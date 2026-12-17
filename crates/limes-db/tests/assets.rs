@@ -1,0 +1,244 @@
+//! Inventory behaviour against a real Postgres (`DATABASE_URL`); each test gets its own database.
+
+use limes_core::asset::AssetKind;
+use limes_db::assets::{self, FactChange};
+use limes_db::users::{self, NewUser};
+use limes_db::{DbError, projects};
+use serde_json::json;
+use sqlx::PgPool;
+
+async fn project(pool: &PgPool, name: &str) -> (i64, i64) {
+    let new_user = NewUser {
+        username: name,
+        email: None,
+        password_hash: None,
+        is_global_admin: false,
+    };
+    let user = users::create(pool, &new_user).await.unwrap().id;
+    let project = projects::create(pool, name, name, user).await.unwrap().id;
+    (project, user)
+}
+
+async fn record_dns(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+    value: serde_json::Value,
+) -> FactChange {
+    let mut connection = pool.acquire().await.unwrap();
+    assets::record_fact(
+        &mut connection,
+        project_id,
+        asset_id,
+        "dns",
+        "A",
+        &value,
+        "dnsx",
+    )
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn manual_assets_are_normalised_deduplicated_and_scoped(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let root = assets::add_manual(
+        &pool,
+        project_id,
+        AssetKind::RootDomain,
+        " Example.COM. ",
+        user,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (root.value.as_str(), root.scope_tier.as_str()),
+        ("example.com", "owned_root")
+    );
+    let again = assets::add_manual(
+        &pool,
+        project_id,
+        AssetKind::RootDomain,
+        "example.com",
+        user,
+    )
+    .await
+    .unwrap();
+    assert_eq!(again.id, root.id);
+
+    let inside = assets::add_manual(
+        &pool,
+        project_id,
+        AssetKind::Hostname,
+        "WWW.example.com",
+        user,
+    )
+    .await
+    .unwrap();
+    assert_eq!(inside.scope_tier, "owned_host");
+    let outside = assets::add_manual(
+        &pool,
+        project_id,
+        AssetKind::Hostname,
+        "evilexample.com",
+        user,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outside.scope_tier, "candidate");
+
+    for bad in ["localhost", "*.example.com", "10.0.0.1"] {
+        let kind = if bad.starts_with("10.") {
+            AssetKind::Ip
+        } else {
+            AssetKind::Hostname
+        };
+        assert!(matches!(
+            assets::add_manual(&pool, project_id, kind, bad, user).await,
+            Err(DbError::Invalid)
+        ));
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn one_project_cannot_see_or_use_another_projects_assets(pool: PgPool) {
+    let (first, first_user) = project(&pool, "alice").await;
+    let (second, second_user) = project(&pool, "bob").await;
+    let secret = assets::add_manual(
+        &pool,
+        first,
+        AssetKind::RootDomain,
+        "example.com",
+        first_user,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        assets::find(&pool, second, secret.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(assets::list(&pool, second, 0, 50).await.unwrap().is_empty());
+    assert!(
+        assets::facts(&pool, second, secret.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // The same value in another project is a different asset.
+    let own = assets::add_manual(
+        &pool,
+        second,
+        AssetKind::RootDomain,
+        "example.com",
+        second_user,
+    )
+    .await
+    .unwrap();
+    assert_ne!(own.id, secret.id);
+
+    // The database refuses a fact that points at another project's asset.
+    let mut connection = pool.acquire().await.unwrap();
+    let result = assets::record_fact(
+        &mut connection,
+        second,
+        secret.id,
+        "dns",
+        "A",
+        &json!(["1.1.1.1"]),
+        "dnsx",
+    )
+    .await;
+    assert!(result.is_err());
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn only_changes_reach_the_history_and_the_event_log(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let host = assets::add_manual(
+        &pool,
+        project_id,
+        AssetKind::Hostname,
+        "www.example.com",
+        user,
+    )
+    .await
+    .unwrap();
+    let first = json!({"a": ["1.1.1.1"], "ttl": 60});
+    let reordered_keys = json!({"ttl": 60, "a": ["1.1.1.1"]});
+    let moved = json!({"a": ["2.2.2.2"], "ttl": 60});
+    assert_eq!(
+        record_dns(&pool, project_id, host.id, first).await,
+        FactChange::New
+    );
+    assert_eq!(
+        record_dns(&pool, project_id, host.id, reordered_keys).await,
+        FactChange::Unchanged
+    );
+    assert_eq!(
+        record_dns(&pool, project_id, host.id, moved.clone()).await,
+        FactChange::Changed
+    );
+    assert_eq!(
+        record_dns(&pool, project_id, host.id, moved).await,
+        FactChange::Unchanged
+    );
+
+    let history = assets::fact_history(&pool, project_id, host.id)
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].value["a"], json!(["1.1.1.1"]));
+    let current = assets::facts(&pool, project_id, host.id).await.unwrap();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].value["a"], json!(["2.2.2.2"]));
+    let events: (i64,) = sqlx::query_as("SELECT count(*) FROM change_events WHERE project_id = $1")
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        events.0, 2,
+        "one event for the new fact, one for the change"
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn deleting_a_project_removes_its_inventory(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let host = assets::add_manual(
+        &pool,
+        project_id,
+        AssetKind::Hostname,
+        "a.example.com",
+        user,
+    )
+    .await
+    .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    assets::record_fact(
+        &mut connection,
+        project_id,
+        host.id,
+        "dns",
+        "A",
+        &json!(1),
+        "dnsx",
+    )
+    .await
+    .unwrap();
+    drop(connection);
+    sqlx::query("DELETE FROM projects WHERE id = $1")
+        .bind(project_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let left: (i64,) =
+        sqlx::query_as("SELECT (SELECT count(*) FROM assets) + (SELECT count(*) FROM asset_facts)")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(left.0, 0);
+}
