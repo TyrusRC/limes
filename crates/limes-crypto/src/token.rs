@@ -18,7 +18,12 @@ pub fn new_token() -> Result<String, RandomFailed> {
 /// SHA-256 of a high-entropy token, hex encoded. Tokens are random, so a fast hash is appropriate here (passwords
 /// are not: they use argon2 elsewhere).
 pub fn hash_token(token: &str) -> String {
-    hex(&Sha256::digest(token.as_bytes()))
+    hex(&hash_token_bytes(token))
+}
+
+/// The raw SHA-256 of a high-entropy token, for storage in a `bytea` column.
+pub fn hash_token_bytes(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
 }
 
 /// Constant-time comparison of a presented token against a stored hash.
@@ -51,6 +56,11 @@ mod tests {
         assert!(token_matches(&token, &stored));
         assert!(!token_matches(&new_token().unwrap(), &stored));
         assert!(!token_matches("", &stored));
+    }
+
+    #[test]
+    fn raw_hash_matches_the_hex_hash() {
+        assert_eq!(hex(&hash_token_bytes("abc")), hash_token("abc"));
     }
 
     #[test]

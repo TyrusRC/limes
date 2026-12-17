@@ -7,6 +7,7 @@ pub mod assets;
 mod audit;
 mod error;
 pub mod projects;
+pub mod sessions;
 pub mod users;
 
 pub use audit::record_audit_event;
