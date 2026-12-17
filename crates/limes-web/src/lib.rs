@@ -1,34 +1,105 @@
-//! Web layer of Limes: server-rendered Askama pages with htmx partials behind a strict security
-//! middleware stack. This is the M0 spike skeleton: one placeholder page and one htmx fragment.
+//! Web layer of Limes: server-rendered Askama pages behind a strict security middleware stack, with sessions,
+//! CSRF protection and a per-route authorization policy.
+//!
+//! Every route is registered through [`routing::PolicyRouter`], which refuses a route without a [`Policy`]; the
+//! only way to obtain a [`ProjectScope`] is [`policy::authorize`]. See `docs/ARCHITECTURE-PLAN.md` section 7.
 
+mod csrf;
+mod error;
 mod pages;
+pub mod policy;
+pub mod routing;
 mod security;
+mod session;
+mod validation;
+mod views;
 
-use axum::{Router, middleware};
-use tower_http::{limit::RequestBodyLimitLayer, services::ServeDir};
+use std::{sync::Arc, time::Duration};
 
+use axum::{Router, http::StatusCode, middleware};
+use limes_auth::{client_ip::Cidr, throttle::LoginThrottle};
+use sqlx::PgPool;
+use tower_http::{
+    limit::RequestBodyLimitLayer,
+    timeout::{RequestBodyTimeoutLayer, TimeoutLayer},
+};
+
+pub use policy::{Policy, Principal, ProjectScope};
+pub use routing::RouteInfo;
 pub use security::CONTENT_SECURITY_POLICY;
 
 /// Request bodies above this size are rejected before any handler runs.
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
+/// A request that has not been answered after this long is abandoned.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// A client that stalls this long while sending the body is dropped.
+const BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Runtime settings of the web layer.
 #[derive(Clone, Debug)]
 pub struct WebConfig {
     /// Host names (no port, no wildcard) the server answers to; any other `Host` header is refused.
     pub allowed_hosts: Vec<String>,
+    /// Whether the session cookie is `Secure` and `__Host-` prefixed (and HSTS is sent). Off only for plain-HTTP
+    /// localhost.
+    pub cookie_secure: bool,
+    /// Reverse proxies whose `X-Real-IP` is believed when rate-limiting logins.
+    pub trusted_proxies: Vec<Cidr>,
 }
 
-/// Builds the full router: pages, fragments, static assets and the security layers.
-pub fn router(config: WebConfig) -> Router {
-    let static_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/static");
-    Router::new()
-        .merge(pages::routes())
-        .nest_service("/static", ServeDir::new(static_dir))
-        .layer(RequestBodyLimitLayer::new(MAX_REQUEST_BODY_BYTES))
+/// Everything the handlers share. Cheap to clone.
+#[derive(Clone)]
+pub struct AppState {
+    pub pool: PgPool,
+    pub throttle: Arc<LoginThrottle>,
+    pub config: Arc<WebConfig>,
+}
+
+impl AppState {
+    pub fn new(pool: PgPool, config: WebConfig) -> Self {
+        Self {
+            pool,
+            throttle: Arc::new(LoginThrottle::default()),
+            config: Arc::new(config),
+        }
+    }
+}
+
+/// The full router together with the table of its routes and their policies.
+pub struct App {
+    pub router: Router,
+    pub routes: Vec<RouteInfo>,
+}
+
+/// Builds the full router: pages, static assets and the security layers.
+pub fn router(state: AppState) -> Router {
+    build(state).router
+}
+
+/// Like [`router`], but also returns the registered routes (used by the router-walk test).
+pub fn build(state: AppState) -> App {
+    let allowed_hosts = security::AllowedHosts::new(state.config.allowed_hosts.clone());
+    let is_secure = state.config.cookie_secure;
+    let (routes_router, routes) = pages::routes(routing::PolicyRouter::new(state.clone())).finish();
+    let router = routes_router
         .layer(middleware::from_fn_with_state(
-            security::AllowedHosts::new(config.allowed_hosts),
+            csrf::CsrfGuard::new(allowed_hosts.clone()),
+            csrf::require_csrf,
+        ))
+        .layer(middleware::from_fn_with_state(state, session::load_session))
+        .layer(RequestBodyTimeoutLayer::new(BODY_READ_TIMEOUT))
+        .layer(RequestBodyLimitLayer::new(MAX_REQUEST_BODY_BYTES))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            REQUEST_TIMEOUT,
+        ))
+        .layer(middleware::from_fn_with_state(
+            allowed_hosts,
             security::require_allowed_host,
         ))
-        .layer(middleware::from_fn(security::add_security_headers))
+        .layer(middleware::from_fn_with_state(
+            is_secure,
+            security::add_security_headers,
+        ));
+    App { router, routes }
 }

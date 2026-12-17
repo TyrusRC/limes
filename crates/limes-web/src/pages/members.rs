@@ -1,0 +1,238 @@
+//! Member management for a project admin: add by username, change role, remove. Removing or demoting the last
+//! admin is refused by the database and shown as a message.
+
+use axum::{
+    Form,
+    extract::{Path, State},
+    http::StatusCode,
+    response::{IntoResponse, Redirect, Response},
+};
+use limes_db::{DbError, projects, record_audit_event, users};
+use serde::Deserialize;
+
+use crate::{
+    AppState,
+    error::AppError,
+    policy::{Principal, ProjectScope},
+    validation::parse_role,
+    views::{self, MemberRow, MembersPage},
+};
+
+const MEMBER_ADDED_ACTION: &str = "project_member_added";
+const MEMBER_ROLE_CHANGED_ACTION: &str = "project_member_role_changed";
+const MEMBER_REMOVED_ACTION: &str = "project_member_removed";
+const ROLES: [&str; 3] = ["read_only", "standard", "admin"];
+const LAST_ADMIN_MESSAGE: &str =
+    "A project must keep at least one admin. Make someone else an admin first.";
+const UNKNOWN_ROLE_MESSAGE: &str = "Choose one of the listed roles.";
+
+#[derive(Deserialize)]
+pub struct AddMember {
+    username: String,
+    role: String,
+}
+
+#[derive(Deserialize)]
+pub struct ChangeRole {
+    role: String,
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+) -> Result<Response, AppError> {
+    render_members(&state, &principal, &scope, StatusCode::OK, Vec::new()).await
+}
+
+async fn render_members(
+    state: &AppState,
+    principal: &Principal,
+    scope: &ProjectScope,
+    status: StatusCode,
+    errors: Vec<String>,
+) -> Result<Response, AppError> {
+    let members = projects::members(&state.pool, scope.project().id).await?;
+    let rows = members
+        .into_iter()
+        .filter_map(|member| {
+            let role = parse_role(&member.role)?.as_str();
+            Some(MemberRow::new(member, role))
+        })
+        .collect();
+    Ok(views::render(
+        status,
+        &MembersPage {
+            page: principal.page(),
+            name: scope.project().name.clone(),
+            slug: scope.project().slug.clone(),
+            members: rows,
+            roles: ROLES,
+            errors,
+        },
+    ))
+}
+
+fn members_url(scope: &ProjectScope) -> String {
+    format!("/projects/{}/members", scope.project().slug)
+}
+
+async fn refuse(
+    state: &AppState,
+    principal: &Principal,
+    scope: &ProjectScope,
+    status: StatusCode,
+    message: &str,
+) -> Result<Response, AppError> {
+    render_members(state, principal, scope, status, vec![message.to_owned()]).await
+}
+
+pub async fn add(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    Form(form): Form<AddMember>,
+) -> Result<Response, AppError> {
+    let Some(role) = parse_role(&form.role) else {
+        return refuse(
+            &state,
+            &principal,
+            &scope,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            UNKNOWN_ROLE_MESSAGE,
+        )
+        .await;
+    };
+    let candidate = users::find_by_username(&state.pool, form.username.trim()).await?;
+    let Some(user) = candidate.filter(|user| user.is_active) else {
+        return refuse(
+            &state,
+            &principal,
+            &scope,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "There is no active user with that username.",
+        )
+        .await;
+    };
+    let project_id = scope.project().id;
+    if projects::role_in_project(&state.pool, project_id, user.id)
+        .await?
+        .is_some()
+    {
+        return refuse(
+            &state,
+            &principal,
+            &scope,
+            StatusCode::CONFLICT,
+            "That user is already a member. Change their role in the table instead.",
+        )
+        .await;
+    }
+    projects::set_member_role(&state.pool, project_id, user.id, role).await?;
+    record_audit_event(
+        &state.pool,
+        Some(principal.user_id()),
+        Some(project_id),
+        MEMBER_ADDED_ACTION,
+        &format!("{}:{}", user.username, role.as_str()),
+    )
+    .await?;
+    Ok(Redirect::to(&members_url(&scope)).into_response())
+}
+
+pub async fn change_role(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    Path((_, user_id)): Path<(String, i64)>,
+    Form(form): Form<ChangeRole>,
+) -> Result<Response, AppError> {
+    let project_id = scope.project().id;
+    let Some(role) = parse_role(&form.role) else {
+        return refuse(
+            &state,
+            &principal,
+            &scope,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            UNKNOWN_ROLE_MESSAGE,
+        )
+        .await;
+    };
+    // `set_member_role` would add a stranger as a member, so the target must already belong to this project.
+    if projects::role_in_project(&state.pool, project_id, user_id)
+        .await?
+        .is_none()
+    {
+        return Ok(views::not_found(principal.page()));
+    }
+    match projects::set_member_role(&state.pool, project_id, user_id, role).await {
+        Ok(()) => {}
+        Err(DbError::LastAdmin) => {
+            return refuse(
+                &state,
+                &principal,
+                &scope,
+                StatusCode::CONFLICT,
+                LAST_ADMIN_MESSAGE,
+            )
+            .await;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    record_audit_event(
+        &state.pool,
+        Some(principal.user_id()),
+        Some(project_id),
+        MEMBER_ROLE_CHANGED_ACTION,
+        &format!("{user_id}:{}", role.as_str()),
+    )
+    .await?;
+    Ok(Redirect::to(&members_url(&scope)).into_response())
+}
+
+pub async fn remove(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    Path((_, user_id)): Path<(String, i64)>,
+) -> Result<Response, AppError> {
+    let project_id = scope.project().id;
+    match projects::remove_member(&state.pool, project_id, user_id).await {
+        // Removing someone who is no longer a member is a no-op, so a double click is harmless.
+        Ok(false) => {}
+        Ok(true) => {
+            record_audit_event(
+                &state.pool,
+                Some(principal.user_id()),
+                Some(project_id),
+                MEMBER_REMOVED_ACTION,
+                &user_id.to_string(),
+            )
+            .await?;
+        }
+        Err(DbError::LastAdmin) => {
+            return refuse(
+                &state,
+                &principal,
+                &scope,
+                StatusCode::CONFLICT,
+                LAST_ADMIN_MESSAGE,
+            )
+            .await;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(Redirect::to(&members_url(&scope)).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use limes_core::role::Role;
+
+    #[test]
+    fn the_role_choices_are_exactly_the_known_roles() {
+        let parsed: Vec<Role> = ROLES.iter().map(|name| name.parse().unwrap()).collect();
+        assert_eq!(parsed, [Role::ReadOnly, Role::Standard, Role::Admin]);
+    }
+}

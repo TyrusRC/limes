@@ -7,9 +7,21 @@
   <title>{% block title %}Limes{% endblock %}</title>
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/htmx.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
 </head>
-<body>
-  <main>
+<body{% if !page.csrf_token.is_empty() %} hx-headers='{"X-CSRF-Token":"{{ page.csrf_token }}"}'{% endif %}>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <a class="brand" href="/">Limes</a>
+    {% if let Some(username) = page.username %}
+    <form class="inline-form" method="post" action="/logout">
+      <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+      <span class="signed-in">Signed in as <strong>{{ username }}</strong></span>
+      <button type="submit">Sign out</button>
+    </form>
+    {% endif %}
+  </header>
+  <main id="main" tabindex="-1">
     {% block content %}{% endblock %}
   </main>
 </body>
