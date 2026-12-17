@@ -252,7 +252,8 @@ async fn the_database_sink_stores_findings_closes_only_covered_ones_and_scores_t
             .fetch_one(&lab.pool)
             .await
             .unwrap();
-    assert_eq!(snapshot.0, 1);
+    // The vigil finding plus the expired certificate that the fixture probe reports to the checks stage.
+    assert_eq!(snapshot.0, 2);
     let scored: i64 = sqlx::query_scalar("SELECT count(*) FROM asset_scores WHERE project_id = $1")
         .bind(lab.project)
         .fetch_one(&lab.pool)
