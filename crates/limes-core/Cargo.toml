@@ -6,6 +6,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+limes-crypto = { version = "0.1.0", path = "../limes-crypto" }
 idna = "1.1.0"
 psl = "2.1.280"
 thiserror.workspace = true

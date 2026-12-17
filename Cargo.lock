@@ -1884,6 +1884,7 @@ name = "limes-core"
 version = "0.1.0"
 dependencies = [
  "idna",
+ "limes-crypto",
  "proptest",
  "psl",
  "thiserror 2.0.21",
@@ -1908,6 +1909,7 @@ name = "limes-db"
 version = "0.1.0"
 dependencies = [
  "limes-core",
+ "limes-scoring",
  "serde_json",
  "sqlx",
  "thiserror 2.0.21",

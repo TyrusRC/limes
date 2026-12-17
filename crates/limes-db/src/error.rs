@@ -2,6 +2,7 @@ use sqlx::error::DatabaseError;
 
 const UNIQUE_VIOLATION: &str = "23505";
 const CHECK_VIOLATION: &str = "23514";
+const FOREIGN_KEY_VIOLATION: &str = "23503";
 const RAISED_BY_TRIGGER: &str = "P0001";
 
 #[derive(Debug, thiserror::Error)]
@@ -9,7 +10,7 @@ pub enum DbError {
     /// A unique constraint refused the row (a username, email or slug already exists).
     #[error("already exists")]
     Conflict,
-    /// A check constraint refused the value (bad slug, bad username, too long...).
+    /// A check or foreign key constraint refused the value (bad slug, too long, unknown parent...).
     #[error("invalid value")]
     Invalid,
     /// The change would leave a project without an admin.
@@ -26,7 +27,7 @@ impl From<sqlx::Error> for DbError {
         };
         match database_error.code().as_deref() {
             Some(UNIQUE_VIOLATION) => Self::Conflict,
-            Some(CHECK_VIOLATION) => Self::Invalid,
+            Some(CHECK_VIOLATION | FOREIGN_KEY_VIOLATION) => Self::Invalid,
             Some(RAISED_BY_TRIGGER) if is_last_admin(database_error) => Self::LastAdmin,
             _ => Self::Database(error),
         }
