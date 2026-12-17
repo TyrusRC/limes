@@ -1,0 +1,286 @@
+//! Inventory repository. Every function takes the project id and filters on it, so an id from another project
+//! can never be read or changed through here (the composite foreign keys enforce the same in the database).
+
+use crate::DbError;
+use limes_core::asset::{self, AssetError, AssetKind};
+use serde_json::Value;
+use sqlx::{PgConnection, PgPool};
+
+/// Largest page a caller may ask for.
+pub const MAX_PAGE_SIZE: i64 = 200;
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Asset {
+    pub id: i64,
+    pub kind: String,
+    pub value: String,
+    pub scope_tier: String,
+    pub state: String,
+    pub cadence_tier: String,
+    pub first_seen: String,
+    pub last_seen: String,
+}
+
+/// What happened to a fact when a scanner reported it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactChange {
+    New,
+    Changed,
+    Unchanged,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Fact {
+    pub kind: String,
+    pub key: String,
+    pub value: Value,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct FactVersion {
+    pub kind: String,
+    pub key: String,
+    pub value: Value,
+    pub source: String,
+}
+
+/// The web layer validates with `limes_core::asset::normalise` first to show the reason; here a bad value is just
+/// refused.
+fn invalid(_: AssetError) -> DbError {
+    DbError::Invalid
+}
+
+/// Adds an asset a person typed in. The value is normalised first; root domains are owned roots, hostnames are
+/// owned when they sit under an owned root of the project and candidates otherwise, and addresses and networks the
+/// person adds are owned. Adding the same asset twice returns the existing row.
+pub async fn add_manual(
+    pool: &PgPool,
+    project_id: i64,
+    kind: AssetKind,
+    raw_value: &str,
+    added_by: i64,
+) -> Result<Asset, DbError> {
+    let value = asset::normalise(kind, raw_value).map_err(invalid)?;
+    let mut transaction = pool.begin().await?;
+    let tier = match kind {
+        AssetKind::RootDomain => "owned_root",
+        AssetKind::Hostname => tier_for_hostname(&mut transaction, project_id, &value).await?,
+        AssetKind::Ip | AssetKind::Cidr => "owned_host",
+    };
+    let authorised = tier != "candidate";
+    let inserted: Option<Asset> = sqlx::query_as(
+        "INSERT INTO assets (project_id, kind, value, scope_tier, active_authorized, added_by)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (project_id, kind, value) DO NOTHING
+         RETURNING id, kind, value, scope_tier, state, cadence_tier, first_seen::text AS first_seen, last_seen::text AS last_seen",
+    )
+    .bind(project_id)
+    .bind(kind.as_str())
+    .bind(&value)
+    .bind(tier)
+    .bind(authorised)
+    .bind(added_by)
+    .fetch_optional(&mut *transaction)
+    .await?;
+    let asset = match inserted {
+        Some(asset) => asset,
+        None => {
+            sqlx::query_as(
+                "SELECT id, kind, value, scope_tier, state, cadence_tier, first_seen::text AS first_seen, last_seen::text AS last_seen
+                 FROM assets WHERE project_id = $1 AND kind = $2 AND value = $3",
+            )
+            .bind(project_id)
+            .bind(kind.as_str())
+            .bind(&value)
+            .fetch_one(&mut *transaction)
+            .await?
+        }
+    };
+    transaction.commit().await?;
+    Ok(asset)
+}
+
+/// The scope gate for names a scanner discovered: under an owned root means owned, anything else is a candidate
+/// that a person has to accept.
+async fn tier_for_hostname(
+    connection: &mut PgConnection,
+    project_id: i64,
+    hostname: &str,
+) -> Result<&'static str, DbError> {
+    let roots: Vec<(String,)> = sqlx::query_as(
+        "SELECT value FROM assets WHERE project_id = $1 AND kind = 'root_domain' AND scope_tier = 'owned_root'",
+    )
+    .bind(project_id)
+    .fetch_all(connection)
+    .await?;
+    let owned = roots
+        .iter()
+        .any(|(root,)| asset::is_within_root(hostname, root));
+    Ok(if owned { "owned_host" } else { "candidate" })
+}
+
+/// Pages of assets of one project, oldest first, after `after_id` (keyset paging, stable while rows change).
+pub async fn list(
+    pool: &PgPool,
+    project_id: i64,
+    after_id: i64,
+    limit: i64,
+) -> Result<Vec<Asset>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT id, kind, value, scope_tier, state, cadence_tier, first_seen::text AS first_seen, last_seen::text AS last_seen
+         FROM assets WHERE project_id = $1 AND id > $2 ORDER BY id LIMIT $3",
+    )
+    .bind(project_id)
+    .bind(after_id)
+    .bind(limit.clamp(1, MAX_PAGE_SIZE))
+    .fetch_all(pool)
+    .await?)
+}
+
+/// `None` when the asset does not exist in this project, whatever project it may belong to.
+pub async fn find(pool: &PgPool, project_id: i64, asset_id: i64) -> Result<Option<Asset>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT id, kind, value, scope_tier, state, cadence_tier, first_seen::text AS first_seen, last_seen::text AS last_seen
+         FROM assets WHERE project_id = $1 AND id = $2",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// Records one fact an observer saw. An unchanged value only refreshes `last_seen`; a new or changed value also
+/// writes the previous value to the history and a change event, all in the caller's transaction.
+pub async fn record_fact(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+    kind: &str,
+    key: &str,
+    value: &Value,
+    source: &str,
+) -> Result<FactChange, DbError> {
+    let existing: Option<(Value, bool)> = sqlx::query_as(
+        "SELECT value, value_hash = sha256(convert_to($4::jsonb::text, 'UTF8'))
+         FROM asset_facts WHERE asset_id = $1 AND project_id = $2 AND kind = $3 AND key = $5
+         FOR UPDATE",
+    )
+    .bind(asset_id)
+    .bind(project_id)
+    .bind(kind)
+    .bind(value)
+    .bind(key)
+    .fetch_optional(&mut *connection)
+    .await?;
+    match existing {
+        None => {
+            sqlx::query(
+                "INSERT INTO asset_facts (project_id, asset_id, kind, key, value, value_hash, source)
+                 VALUES ($1, $2, $3, $4, $5, sha256(convert_to($5::jsonb::text, 'UTF8')), $6)",
+            )
+            .bind(project_id)
+            .bind(asset_id)
+            .bind(kind)
+            .bind(key)
+            .bind(value)
+            .bind(source)
+            .execute(&mut *connection)
+            .await?;
+            write_event(connection, project_id, asset_id, "fact_new", kind, key).await?;
+            Ok(FactChange::New)
+        }
+        Some((_, true)) => {
+            sqlx::query(
+                "UPDATE asset_facts SET last_seen = now()
+                 WHERE asset_id = $1 AND project_id = $2 AND kind = $3 AND key = $4",
+            )
+            .bind(asset_id)
+            .bind(project_id)
+            .bind(kind)
+            .bind(key)
+            .execute(connection)
+            .await?;
+            Ok(FactChange::Unchanged)
+        }
+        Some((_, false)) => {
+            sqlx::query(
+                "INSERT INTO asset_fact_history (project_id, asset_id, kind, key, value, valid_from, source)
+                 SELECT project_id, asset_id, kind, key, value, last_seen, source FROM asset_facts
+                 WHERE asset_id = $1 AND project_id = $2 AND kind = $3 AND key = $4",
+            )
+            .bind(asset_id)
+            .bind(project_id)
+            .bind(kind)
+            .bind(key)
+            .execute(&mut *connection)
+            .await?;
+            sqlx::query(
+                "UPDATE asset_facts SET value = $5, value_hash = sha256(convert_to($5::jsonb::text, 'UTF8')),
+                        source = $6, last_seen = now()
+                 WHERE asset_id = $1 AND project_id = $2 AND kind = $3 AND key = $4",
+            )
+            .bind(asset_id)
+            .bind(project_id)
+            .bind(kind)
+            .bind(key)
+            .bind(value)
+            .bind(source)
+            .execute(&mut *connection)
+            .await?;
+            write_event(connection, project_id, asset_id, "fact_changed", kind, key).await?;
+            Ok(FactChange::Changed)
+        }
+    }
+}
+
+async fn write_event(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+    event_kind: &str,
+    fact_kind: &str,
+    key: &str,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO change_events (project_id, kind, asset_id, title, detail)
+         VALUES ($1, $2, $3, $4, jsonb_build_object('fact_kind', $5::text, 'key', $6::text))",
+    )
+    .bind(project_id)
+    .bind(event_kind)
+    .bind(asset_id)
+    .bind(format!("{fact_kind} {key}"))
+    .bind(fact_kind)
+    .bind(key)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+/// Current facts of an asset of this project.
+pub async fn facts(pool: &PgPool, project_id: i64, asset_id: i64) -> Result<Vec<Fact>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT kind, key, value, source FROM asset_facts
+         WHERE project_id = $1 AND asset_id = $2 ORDER BY kind, key",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Superseded values of an asset's facts, newest first.
+pub async fn fact_history(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+) -> Result<Vec<FactVersion>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT kind, key, value, source FROM asset_fact_history
+         WHERE project_id = $1 AND asset_id = $2 ORDER BY valid_to DESC, id DESC LIMIT 500",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .fetch_all(pool)
+    .await?)
+}
