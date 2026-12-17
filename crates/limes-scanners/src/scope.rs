@@ -10,6 +10,7 @@ use crate::target::{Hostname, IpAddress, url_host};
 pub struct Scope {
     root_domains: Vec<Hostname>,
     addresses: Vec<IpAddr>,
+    any_name: bool,
 }
 
 impl Scope {
@@ -17,19 +18,30 @@ impl Scope {
         Self {
             root_domains,
             addresses,
+            any_name: false,
+        }
+    }
+
+    /// Admits every well-formed hostname. Only for passive discovery output, where the names are data to be sorted
+    /// into owned hosts and candidates by the inventory's scope gate; never for a scanner that contacts hosts.
+    pub fn any_name() -> Self {
+        Self {
+            any_name: true,
+            ..Self::default()
         }
     }
 
     /// True for a root domain itself and for any label sequence ending in `.<root>`, so `evil-example.com` is
     /// never inside `example.com`.
     pub fn contains_name(&self, name: &Hostname) -> bool {
-        self.root_domains.iter().any(|root| {
-            name == root
-                || name
-                    .as_str()
-                    .strip_suffix(root.as_str())
-                    .is_some_and(|prefix| prefix.ends_with('.'))
-        })
+        self.any_name
+            || self.root_domains.iter().any(|root| {
+                name == root
+                    || name
+                        .as_str()
+                        .strip_suffix(root.as_str())
+                        .is_some_and(|prefix| prefix.ends_with('.'))
+            })
     }
 
     pub fn contains_address(&self, address: IpAddr) -> bool {
@@ -96,6 +108,18 @@ pub(crate) mod tests {
                 "{outside}"
             );
         }
+    }
+
+    #[test]
+    fn any_name_admits_every_valid_hostname_but_no_address() {
+        let scope = Scope::any_name();
+        assert!(scope.contains_name(&Hostname::parse("evil-example.com").unwrap()));
+        assert_eq!(
+            scope.admit_host("a.example.org").unwrap().as_deref(),
+            Some("a.example.org")
+        );
+        assert!(scope.admit_host("bad host").is_err());
+        assert!(!scope.contains_address("198.51.100.7".parse().unwrap()));
     }
 
     #[test]
