@@ -1940,6 +1940,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "limes-scoring"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "limes-web"
 version = "0.1.0"
 dependencies = [
