@@ -776,3 +776,48 @@ pub async fn stage_urls(
     .fetch_all(connection)
     .await?)
 }
+
+/// A tool invocation as shown on the run page. The arguments were redacted before they were stored.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct CommandLogRow {
+    pub scan_job_id: i64,
+    pub argv_redacted: Vec<String>,
+    pub exit_code: Option<i32>,
+    pub duration_ms: i64,
+    pub timed_out: bool,
+    pub cancelled: bool,
+    pub tail: String,
+}
+
+/// Every command log of a run of this project, in the order the tools ran.
+pub async fn list_command_logs(
+    pool: &PgPool,
+    project_id: i64,
+    run_id: i64,
+) -> Result<Vec<CommandLogRow>, ScanError> {
+    Ok(sqlx::query_as(
+        "SELECT c.scan_job_id, c.argv_redacted, c.exit_code, c.duration_ms, c.timed_out, c.cancelled, c.tail
+         FROM command_logs c JOIN scan_jobs j ON j.project_id = c.project_id AND j.id = c.scan_job_id
+         WHERE c.project_id = $1 AND j.run_id = $2 ORDER BY c.id LIMIT 500",
+    )
+    .bind(project_id)
+    .bind(run_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Whether a run of this root asset is queued, running or stopping, so a second one is not started on top of it.
+pub async fn has_run_in_flight(
+    pool: &PgPool,
+    project_id: i64,
+    root_asset_id: i64,
+) -> Result<bool, ScanError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM scan_runs WHERE project_id = $1 AND root_asset_id = $2
+                        AND status IN ('queued', 'running', 'cancelling'))",
+    )
+    .bind(project_id)
+    .bind(root_asset_id)
+    .fetch_one(pool)
+    .await?)
+}

@@ -1,0 +1,747 @@
+//! The project pages through the real router: filters, forms, decisions, escaping and the shell.
+
+mod support;
+
+use axum::http::StatusCode;
+use limes_core::role::Role;
+use sqlx::PgPool;
+use support::*;
+
+const HOSTILE: &str = "<script>alert(1)</script>";
+const HOSTILE_IMG: &str = "<img src=x onerror=alert(2)>";
+
+struct Lab {
+    app: TestApp,
+    pool: PgPool,
+    project: i64,
+    ids: SeededIds,
+    other: SeededIds,
+    admin: Client,
+    standard: Client,
+    reader: Client,
+}
+
+async fn lab(pool: PgPool) -> Lab {
+    let admin = user_without_password(&pool, "admin", false).await;
+    let standard = user_without_password(&pool, "standard", false).await;
+    let reader = user_without_password(&pool, "reader", false).await;
+    let other_admin = user_without_password(&pool, "other", false).await;
+    let alpha = project(&pool, "alpha", "Alpha", admin).await;
+    member(&pool, alpha, standard, Role::Standard).await;
+    member(&pool, alpha, reader, Role::ReadOnly).await;
+    let beta = project(&pool, "beta", "Beta", other_admin).await;
+    let ids = seed_project(&pool, alpha, admin).await;
+    let other = seed_project(&pool, beta, other_admin).await;
+    let app = app(pool.clone());
+    Lab {
+        admin: app.signed_in(admin).await,
+        standard: app.signed_in(standard).await,
+        reader: app.signed_in(reader).await,
+        app,
+        pool,
+        project: alpha,
+        ids,
+        other,
+    }
+}
+
+async fn count(pool: &PgPool, sql: &'static str) -> i64 {
+    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_overview_says_not_assessed_instead_of_inventing_a_score(pool: PgPool) {
+    let lab = lab(pool).await;
+    let html = text(lab.app.get(&lab.reader, "/projects/alpha").await).await;
+    assert!(html.contains("Not assessed"));
+    assert!(html.contains("There is no history yet"));
+    assert!(html.contains("Top penalties") && html.contains("Categories"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_overview_shows_score_history_and_counts_after_a_snapshot(pool: PgPool) {
+    let lab = lab(pool).await;
+    // The seeded finding sits on an owned root with no coverage row; cover every category so a score exists.
+    sqlx::query(
+        "INSERT INTO asset_category_coverage (project_id, asset_id, category, status)
+         SELECT $1, $2, c, 'assessed' FROM unnest(ARRAY['website','encryption','email','dns','network','vulnerabilities','reputation','brand','leakage']) AS c",
+    )
+    .bind(lab.project)
+    .bind(lab.ids.root)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    let mut connection = lab.pool.acquire().await.unwrap();
+    let now: i64 = sqlx::query_scalar("SELECT extract(epoch FROM now())::bigint")
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    let score = limes_db::findings::recompute_asset_scores(&mut connection, lab.project, now)
+        .await
+        .unwrap();
+    limes_db::findings::write_score_snapshot(&mut connection, lab.project, now, &score)
+        .await
+        .unwrap();
+    drop(connection);
+
+    let html = text(lab.app.get(&lab.reader, "/projects/alpha").await).await;
+    assert!(!html.contains("class=\"score\">Not assessed"), "{html}");
+    assert!(html.contains("of 950"));
+    assert!(html.contains("Cross-site scripting"), "top penalty");
+    assert!(html.contains("medium"));
+    assert!(!html.contains("There is no history yet"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn asset_filters_paging_and_validation(pool: PgPool) {
+    let lab = lab(pool).await;
+    let html = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/assets?scope=candidate")
+            .await,
+    )
+    .await;
+    assert!(html.contains("cand.other.org") && !html.contains(">example.com<"));
+    for bad in ["scope=nope", "state=x", "kind=%27%3B"] {
+        let response = lab
+            .app
+            .get(&lab.reader, &format!("/projects/alpha/assets?{bad}"))
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+    // Paging: more than one page of assets links to the next one by keyset.
+    for number in 0..60 {
+        limes_db::assets::add_manual(
+            &lab.pool,
+            lab.project,
+            limes_core::asset::AssetKind::Hostname,
+            &format!("h{number}.example.com"),
+            1,
+        )
+        .await
+        .unwrap();
+    }
+    let first = text(lab.app.get(&lab.reader, "/projects/alpha/assets").await).await;
+    assert!(first.contains("Next page") && first.contains("after="));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn adding_an_asset_shows_the_reason_on_error_and_a_notice_once_on_success(pool: PgPool) {
+    let lab = lab(pool).await;
+    let response = lab
+        .app
+        .post(
+            &lab.standard,
+            "/projects/alpha/assets",
+            &[("kind", "hostname"), ("value", "*.example.com")],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = text(response).await;
+    assert!(html.contains("Wildcards are not assets") && html.contains("id=\"error-summary\""));
+    assert!(
+        html.contains("value=\"*.example.com\""),
+        "the input is kept"
+    );
+
+    let response = lab
+        .app
+        .post(
+            &lab.standard,
+            "/projects/alpha/assets",
+            &[("kind", "hostname"), ("value", "App.Example.com")],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/projects/alpha/assets");
+    let cookie = header_value(&response, "set-cookie");
+    assert!(cookie.starts_with("limes_flash=asset_saved;") && cookie.contains("HttpOnly"));
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM assets WHERE value = 'app.example.com'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'asset_added'"
+        )
+        .await,
+        1
+    );
+
+    // The notice shows once: the page that shows it also clears the cookie.
+    let mut with_notice = lab.standard.clone();
+    with_notice.cookie = Some(format!(
+        "{}; limes_flash=asset_saved",
+        with_notice.cookie.clone().unwrap()
+    ));
+    let shown = lab.app.get(&with_notice, "/projects/alpha/assets").await;
+    assert!(header_value(&shown, "set-cookie").contains("Max-Age=0"));
+    let html = text(shown).await;
+    assert!(html.contains("The asset was saved.") && html.contains("role=\"status\""));
+    let again = text(lab.app.get(&lab.standard, "/projects/alpha/assets").await).await;
+    assert!(!again.contains("The asset was saved."));
+    // A made-up code shows nothing.
+    let mut forged = lab.standard.clone();
+    forged.cookie = Some(format!(
+        "{}; limes_flash=<b>hi</b>",
+        forged.cookie.clone().unwrap()
+    ));
+    let html = text(lab.app.get(&forged, "/projects/alpha/assets").await).await;
+    assert!(!html.contains("hi</b>") && !html.contains("class=\"flash"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn accepting_a_candidate_is_recorded_and_never_authorises_active_testing(pool: PgPool) {
+    let lab = lab(pool).await;
+    let path = format!("/projects/alpha/assets/{}", lab.ids.candidate);
+    let detail = text(lab.app.get(&lab.standard, &path).await).await;
+    assert!(detail.contains("Accept") && detail.contains("Reject"));
+    let reader_view = text(lab.app.get(&lab.reader, &path).await).await;
+    assert!(!reader_view.contains("/accept"), "a reader cannot decide");
+
+    let response = lab
+        .app
+        .post(
+            &lab.standard,
+            &format!("{path}/accept"),
+            &[("reason", "partner site")],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let (tier, authorised, reason): (String, bool, String) = sqlx::query_as(
+        "SELECT scope_tier, active_authorized, decision_reason FROM assets WHERE id = $1",
+    )
+    .bind(lab.ids.candidate)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (tier.as_str(), authorised, reason.as_str()),
+        ("co_brand", false, "partner site")
+    );
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'asset_accepted'"
+        )
+        .await,
+        1
+    );
+    // Deciding again changes nothing and records nothing.
+    let again = lab
+        .app
+        .post(&lab.standard, &format!("{path}/reject"), &[])
+        .await;
+    assert_eq!(again.status(), StatusCode::SEE_OTHER);
+    assert!(header_value(&again, "set-cookie").contains("asset_not_a_candidate"));
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'asset_rejected'"
+        )
+        .await,
+        0
+    );
+    let too_long = "x".repeat(501);
+    let refused = lab
+        .app
+        .post(
+            &lab.admin,
+            &format!("{path}/accept"),
+            &[("reason", &too_long)],
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn ids_of_another_project_are_always_not_found_and_change_nothing(pool: PgPool) {
+    let lab = lab(pool).await;
+    let foreign_asset = lab.other.candidate;
+    let foreign_run = lab.other.run;
+    let foreign_finding = lab.other.finding;
+    for path in [
+        format!("/projects/alpha/assets/{foreign_asset}"),
+        format!("/projects/alpha/scans/{foreign_run}"),
+        format!("/projects/alpha/scans/{foreign_run}/status"),
+        format!("/projects/alpha/findings/{foreign_finding}"),
+    ] {
+        let response = lab.app.get(&lab.admin, &path).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    let waive = [
+        ("kind", "accepted_risk"),
+        ("justification", "x"),
+        ("expires_days", "30"),
+    ];
+    for (path, fields) in [
+        (
+            format!("/projects/alpha/assets/{foreign_asset}/accept"),
+            vec![],
+        ),
+        (
+            format!("/projects/alpha/assets/{foreign_asset}/reject"),
+            vec![],
+        ),
+        (format!("/projects/alpha/scans/{foreign_run}/stop"), vec![]),
+        (
+            format!("/projects/alpha/findings/{foreign_finding}/reopen"),
+            vec![],
+        ),
+        (
+            format!("/projects/alpha/findings/{foreign_finding}/waive"),
+            waive.to_vec(),
+        ),
+        (
+            "/projects/alpha/scans".to_owned(),
+            vec![("asset_id", "ROOT"), ("mode", "asm")],
+        ),
+    ] {
+        let fields: Vec<(String, String)> = fields
+            .into_iter()
+            .map(|(name, value): (&str, &str)| {
+                let value = if value == "ROOT" {
+                    lab.other.root.to_string()
+                } else {
+                    value.to_owned()
+                };
+                (name.to_owned(), value)
+            })
+            .collect();
+        let borrowed: Vec<(&str, &str)> = fields
+            .iter()
+            .map(|(n, v)| (n.as_str(), v.as_str()))
+            .collect();
+        let response = lab.app.post(&lab.admin, &path, &borrowed).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    assert_eq!(count(&lab.pool, "SELECT count(*) FROM waivers").await, 0);
+    let still: String = sqlx::query_scalar("SELECT scope_tier FROM assets WHERE id = $1")
+        .bind(foreign_asset)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(still, "candidate");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn starting_and_stopping_a_scan(pool: PgPool) {
+    let lab = lab(pool).await;
+    let page = text(lab.app.get(&lab.standard, "/projects/alpha/scans").await).await;
+    assert!(page.contains("Start a scan") && page.contains("example.com"));
+    let reader_page = text(lab.app.get(&lab.reader, "/projects/alpha/scans").await).await;
+    assert!(!reader_page.contains("Start a scan"));
+
+    let root = lab.ids.root.to_string();
+    for (fields, status) in [
+        (
+            vec![("asset_id", root.as_str()), ("mode", "everything")],
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            vec![
+                ("asset_id", &lab.ids.candidate.to_string()[..]),
+                ("mode", "asm"),
+            ],
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let response = lab
+            .app
+            .post(&lab.standard, "/projects/alpha/scans", &fields)
+            .await;
+        assert_eq!(response.status(), status);
+    }
+    let started = lab
+        .app
+        .post(
+            &lab.standard,
+            "/projects/alpha/scans",
+            &[("asset_id", &root), ("mode", "full")],
+        )
+        .await;
+    assert_eq!(started.status(), StatusCode::SEE_OTHER);
+    let run_url = location(&started);
+    assert!(run_url.starts_with("/projects/alpha/scans/"));
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'scan_started'"
+        )
+        .await,
+        1
+    );
+    let jobs = count(
+        &lab.pool,
+        "SELECT count(*) FROM scan_jobs WHERE stage = 'discovery'",
+    )
+    .await;
+    assert!(jobs >= 1);
+
+    // A second scan of the same domain is refused while the first is in flight.
+    let second = lab
+        .app
+        .post(
+            &lab.standard,
+            "/projects/alpha/scans",
+            &[("asset_id", &root), ("mode", "asm")],
+        )
+        .await;
+    assert_eq!(second.status(), StatusCode::CONFLICT);
+
+    // The run page polls while active.
+    let html = text(lab.app.get(&lab.standard, &run_url).await).await;
+    assert!(html.contains("hx-get=\"") && html.contains("hx-trigger=\"every 3s\""));
+    assert!(html.contains("Stop this scan") && html.contains("queued"));
+    let fragment = text(
+        lab.app
+            .get(&lab.standard, &format!("{run_url}/status"))
+            .await,
+    )
+    .await;
+    assert!(fragment.contains("id=\"run-status\"") && !fragment.contains("<html"));
+    let reader_html = text(lab.app.get(&lab.reader, &run_url).await).await;
+    assert!(!reader_html.contains("Stop this scan"));
+
+    // Stop needs the CSRF token.
+    let mut no_token = lab.standard.clone();
+    no_token.csrf = None;
+    let refused = lab
+        .app
+        .post(&no_token, &format!("{run_url}/stop"), &[])
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let stopped = lab
+        .app
+        .post(&lab.standard, &format!("{run_url}/stop"), &[])
+        .await;
+    assert_eq!(stopped.status(), StatusCode::SEE_OTHER);
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM scan_runs ORDER BY id DESC LIMIT 1")
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "cancelled");
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'scan_stop_requested'"
+        )
+        .await,
+        1
+    );
+    // A finished run shows no polling and no Stop button.
+    let done = text(lab.app.get(&lab.standard, &run_url).await).await;
+    assert!(!done.contains("hx-trigger") && !done.contains("Stop this scan"));
+    assert!(done.contains("cancelled"));
+    let again = lab
+        .app
+        .post(&lab.standard, &format!("{run_url}/stop"), &[])
+        .await;
+    assert!(header_value(&again, "set-cookie").contains("run_already_finished"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn findings_filters_detail_waiving_and_reopening(pool: PgPool) {
+    let lab = lab(pool).await;
+    let list = text(lab.app.get(&lab.reader, "/projects/alpha/findings").await).await;
+    assert!(list.contains("Cross-site scripting"));
+    for (query, shown) in [
+        ("severity=medium", true),
+        ("severity=high", false),
+        ("category=leakage", false),
+        ("category=vulnerabilities&status=unresolved", true),
+        ("status=waived", false),
+    ] {
+        let html = text(
+            lab.app
+                .get(&lab.reader, &format!("/projects/alpha/findings?{query}"))
+                .await,
+        )
+        .await;
+        assert_eq!(html.contains("Cross-site scripting"), shown, "{query}");
+    }
+    assert_eq!(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/findings?severity=bogus")
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let path = format!("/projects/alpha/findings/{}", lab.ids.finding);
+    let detail = text(lab.app.get(&lab.standard, &path).await).await;
+    assert!(detail.contains("reflected") && detail.contains("Waive this finding"));
+    assert!(
+        !text(lab.app.get(&lab.reader, &path).await)
+            .await
+            .contains("Waive this finding")
+    );
+
+    let waive = format!("{path}/waive");
+    for fields in [
+        vec![
+            ("kind", "accepted_risk"),
+            ("justification", "  "),
+            ("expires_days", "30"),
+        ],
+        vec![
+            ("kind", "accepted_risk"),
+            ("justification", "ok"),
+            ("expires_days", "9999"),
+        ],
+        vec![
+            ("kind", "other"),
+            ("justification", "ok"),
+            ("expires_days", "30"),
+        ],
+    ] {
+        let response = lab.app.post(&lab.standard, &waive, &fields).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{fields:?}"
+        );
+        assert!(text(response).await.contains("id=\"error-summary\""));
+    }
+    assert_eq!(count(&lab.pool, "SELECT count(*) FROM waivers").await, 0);
+
+    let response = lab
+        .app
+        .post(
+            &lab.standard,
+            &waive,
+            &[
+                ("kind", "false_positive"),
+                ("justification", "the parameter is not reflected"),
+                ("expires_days", "90"),
+            ],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let (kind, requested_by, in_the_future): (String, i64, bool) = sqlx::query_as(
+        "SELECT kind, requested_by, expires_at > now() + interval '89 days' FROM waivers",
+    )
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(kind, "false_positive");
+    assert!(requested_by > 0 && in_the_future);
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'finding_waived'"
+        )
+        .await,
+        1
+    );
+    let waived = text(
+        lab.app
+            .get(
+                &lab.reader,
+                "/projects/alpha/findings?status=false_positive",
+            )
+            .await,
+    )
+    .await;
+    assert!(waived.contains("Cross-site scripting"));
+    let overview = text(lab.app.get(&lab.reader, "/projects/alpha/issues").await).await;
+    assert!(overview.contains("There are no open issues"));
+    let detail = text(lab.app.get(&lab.standard, &path).await).await;
+    assert!(
+        detail.contains("the parameter is not reflected") && detail.contains("Reopen this finding")
+    );
+    // Already covered: a second decision is refused.
+    let twice = lab
+        .app
+        .post(
+            &lab.standard,
+            &waive,
+            &[
+                ("kind", "accepted_risk"),
+                ("justification", "again"),
+                ("expires_days", "30"),
+            ],
+        )
+        .await;
+    assert_eq!(twice.status(), StatusCode::CONFLICT);
+
+    let reopened = lab
+        .app
+        .post(&lab.standard, &format!("{path}/reopen"), &[])
+        .await;
+    assert_eq!(reopened.status(), StatusCode::SEE_OTHER);
+    assert!(header_value(&reopened, "set-cookie").contains("finding_reopened"));
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'finding_reopened'"
+        )
+        .await,
+        1
+    );
+    let issues = text(lab.app.get(&lab.reader, "/projects/alpha/issues").await).await;
+    assert!(issues.contains("Cross-site scripting"));
+    let nothing = lab
+        .app
+        .post(&lab.standard, &format!("{path}/reopen"), &[])
+        .await;
+    assert!(header_value(&nothing, "set-cookie").contains("nothing_to_reopen"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn hostile_text_renders_escaped_on_every_page(pool: PgPool) {
+    let lab = lab(pool).await;
+    // Values a scanner or a tool could report, stored as they would be.
+    sqlx::query("UPDATE assets SET value = $2 WHERE id = $1")
+        .bind(lab.ids.candidate)
+        .bind(HOSTILE)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE finding_definitions SET title = $1")
+        .bind(HOSTILE)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE findings SET evidence = jsonb_build_object($1::text, $2::text), location = $2",
+    )
+    .bind(HOSTILE_IMG)
+    .bind(HOSTILE_IMG)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE projects SET name = $1 WHERE slug = 'alpha'")
+        .bind(HOSTILE)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let job: i64 = sqlx::query_scalar("SELECT id FROM scan_jobs WHERE run_id = $1")
+        .bind(lab.ids.run)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO command_logs (project_id, scan_job_id, argv_redacted, duration_ms, tail)
+         VALUES ($1, $2, ARRAY['httpx', $3], 5, $3)",
+    )
+    .bind(lab.project)
+    .bind(job)
+    .bind(HOSTILE_IMG)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE scan_jobs SET error = $1 WHERE id = $2")
+        .bind(HOSTILE)
+        .bind(job)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    lab.app
+        .post(
+            &lab.admin,
+            &format!("/projects/alpha/findings/{}/waive", lab.ids.finding),
+            &[
+                ("kind", "accepted_risk"),
+                ("justification", HOSTILE),
+                ("expires_days", "30"),
+            ],
+        )
+        .await;
+
+    let pages = [
+        "/projects/alpha".to_owned(),
+        "/projects/alpha/assets".to_owned(),
+        format!("/projects/alpha/assets/{}", lab.ids.candidate),
+        "/projects/alpha/scans".to_owned(),
+        format!("/projects/alpha/scans/{}", lab.ids.run),
+        format!("/projects/alpha/scans/{}/status", lab.ids.run),
+        "/projects/alpha/findings".to_owned(),
+        format!("/projects/alpha/findings/{}", lab.ids.finding),
+        "/projects/alpha/issues".to_owned(),
+        "/projects/alpha/members".to_owned(),
+        "/".to_owned(),
+    ];
+    let mut seen_escaped = 0;
+    for path in &pages {
+        let response = lab.app.get(&lab.admin, path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let html = text(response).await;
+        assert!(
+            !html.contains(HOSTILE) && !html.contains(HOSTILE_IMG),
+            "{path} is not escaped"
+        );
+        assert!(
+            !html.contains("<script>alert") && !html.contains("<img src=x"),
+            "{path}"
+        );
+        if html.contains("&#60;script&#62;") || html.contains("&#60;img") {
+            seen_escaped += 1;
+        }
+        // No inline style; every script tag loads a file from /static.
+        assert!(!html.contains(" style="), "{path}");
+        for script in html.match_indices("<script") {
+            assert!(
+                html[script.0..].starts_with("<script src=\"/static/"),
+                "{path}"
+            );
+        }
+    }
+    assert!(
+        seen_escaped >= 8,
+        "the hostile text was rendered, escaped, on the pages: {seen_escaped}"
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_shell_has_a_switcher_a_user_menu_and_role_aware_navigation(pool: PgPool) {
+    let lab = lab(pool).await;
+    let html = text(lab.app.get(&lab.reader, "/projects/alpha/findings").await).await;
+    assert!(html.contains("<details class=\"menu\">") && html.contains("href=\"/projects/alpha\""));
+    assert!(
+        !html.contains("href=\"/projects/beta\""),
+        "the switcher lists only the user's projects"
+    );
+    assert!(html.contains("aria-current=\"page\">Findings</a>"));
+    assert!(
+        !html.contains("/projects/alpha/members"),
+        "members is for admins"
+    );
+    assert!(
+        html.contains("Signed in as <strong>reader</strong>")
+            && html.contains("action=\"/logout\"")
+    );
+    let admin_html = text(lab.app.get(&lab.admin, "/projects/alpha").await).await;
+    assert!(admin_html.contains("href=\"/projects/alpha/members\""));
+    assert!(admin_html.contains("aria-current=\"page\">Overview</a>"));
+    assert!(admin_html.contains("hx-headers"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn error_pages_are_generic(pool: PgPool) {
+    let lab = lab(pool).await;
+    let missing = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/findings/999999")
+            .await,
+    )
+    .await;
+    assert!(missing.contains("There is nothing here."));
+    let forbidden = lab
+        .app
+        .post(
+            &lab.reader,
+            "/projects/alpha/assets",
+            &[("kind", "hostname"), ("value", "x.example.com")],
+        )
+        .await;
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    let html = text(forbidden).await;
+    assert!(html.contains("You are not allowed to do this.") && !html.contains("assets"));
+}

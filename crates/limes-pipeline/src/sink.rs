@@ -15,17 +15,29 @@ pub struct FindingBatch {
     pub scan_job_id: i64,
     /// Only `Observation::Finding` values.
     pub observations: Vec<Observation>,
+    /// The assets the successful stage actually tested. Only these may have findings closed or coverage recorded.
+    pub covered_asset_ids: Vec<i64>,
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error("the finding sink refused the batch")]
 pub struct SinkError;
 
-/// Where findings go. The findings tables arrive with the findings milestone (M4); until then
-/// [`LoggingFindingSink`] is the only implementation, and findings are counted and dropped. The stage submits at
-/// most once per successful DAST job, never for a stopped or failed one, so a half-run scan cannot close findings.
+/// Where findings go: [`crate::DatabaseFindingSink`] in production, [`LoggingFindingSink`] where nothing should be
+/// stored. The stage submits at most once per successful DAST job, never for a stopped or failed one, so a
+/// half-run scan cannot close findings.
 pub trait FindingSink: Send + Sync {
     fn submit<'a>(&'a self, batch: FindingBatch) -> BoxFuture<'a, Result<(), SinkError>>;
+
+    /// Called after a run reached a final status (succeeded, partial, failed or cancelled), so scores can be
+    /// recomputed from what the run stored. A failure here is logged and never changes the run.
+    fn run_finished<'a>(
+        &'a self,
+        _project_id: i64,
+        _run_id: i64,
+    ) -> BoxFuture<'a, Result<(), SinkError>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// Logs how many findings arrived and drops them.
@@ -39,7 +51,7 @@ impl FindingSink for LoggingFindingSink {
                 run_id = batch.run_id,
                 scan_job_id = batch.scan_job_id,
                 findings = batch.observations.len(),
-                "findings received and dropped: the findings store is not wired yet"
+                "findings received and dropped by the logging sink"
             );
             Ok(())
         })

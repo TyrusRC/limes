@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Scans - Limes{% endblock %}
+{% block content %}
+<h1>Scans</h1>
+{% include "_errors.html" %}
+{% if can_act %}
+<h2>Start a scan</h2>
+{% if roots.is_empty() %}
+<p>Add an owned root domain on the <a href="{{ base }}/assets">Assets</a> page first.</p>
+{% else %}
+<form method="post" action="{{ base }}/scans">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="scan-asset">Root domain</label>
+    <select id="scan-asset" name="asset_id">{% for root in roots %}<option value="{{ root.id }}">{{ root.value }}</option>{% endfor %}</select>
+  </div>
+  <div class="field">
+    <label for="scan-mode">Type</label>
+    <select id="scan-mode" name="mode" aria-describedby="mode-hint">{% for mode in modes %}<option value="{{ mode }}">{{ mode }}</option>{% endfor %}</select>
+    <p id="mode-hint" class="hint">asm maps the attack surface, full adds crawling and the web vulnerability scan, check only re-probes known web services.</p>
+  </div>
+  <button type="submit">Start scan</button>
+</form>
+{% endif %}
+{% endif %}
+<h2>Runs</h2>
+{% if runs.is_empty() %}
+<p>No scan has run yet.</p>
+{% else %}
+<table>
+  <caption class="visually-hidden">Scan runs, newest first</caption>
+  <thead><tr><th scope="col">Run</th><th scope="col">Domain</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col">Finished</th></tr></thead>
+  <tbody>
+    {% for run in runs %}
+    <tr>
+      <th scope="row"><a href="{{ base }}/scans/{{ run.id }}">#{{ run.id }}</a></th>
+      <td>{{ run.root }}</td><td>{{ run.mode }}</td><td>{{ run.status }}</td><td>{{ run.created_at }}</td><td>{{ run.finished_at }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% if let Some(next) = next_query %}<p class="pager"><a href="{{ base }}/scans?{{ next }}">Older runs</a></p>{% endif %}
+{% endblock %}

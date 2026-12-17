@@ -33,7 +33,7 @@ const WAIVER_LATERAL: &str = "LEFT JOIN LATERAL (
         LIMIT 1
     ) active_waiver ON true";
 
-fn waiver_lateral(now_expression: &str) -> String {
+pub(crate) fn waiver_lateral(now_expression: &str) -> String {
     WAIVER_LATERAL.replace("{now}", now_expression)
 }
 
@@ -400,7 +400,14 @@ pub struct FindingFilter {
     /// Matches the effective status: an open finding under an active waiver is `waived` (or `false_positive`).
     pub status: Option<Status>,
     pub min_severity: Option<Severity>,
+    /// Exactly this severity.
+    pub severity: Option<Severity>,
     pub asset_id: Option<i64>,
+    pub category: Option<Category>,
+    pub definition_id: Option<String>,
+    pub finding_id: Option<i64>,
+    /// Only findings that are open or regressed after waivers (the ones that count as issues).
+    pub unresolved_only: bool,
 }
 
 /// Position after the last row of a page: severity descending, then id ascending.
@@ -414,7 +421,10 @@ pub struct FindingCursor {
 pub struct FindingRow {
     pub id: i64,
     pub asset_id: i64,
+    pub asset_value: String,
     pub definition_id: String,
+    pub definition_title: String,
+    pub category: String,
     pub location: String,
     pub severity: i16,
     pub confidence: String,
@@ -447,17 +457,25 @@ pub async fn list_findings(
 ) -> Result<Vec<FindingRow>, DbError> {
     let sql = format!(
         "SELECT * FROM (
-             SELECT f.id, f.asset_id, f.definition_id, f.location, f.severity, f.confidence, f.status,
+             SELECT f.id, f.asset_id, a.value AS asset_value, f.definition_id, d.title AS definition_title,
+                    d.category, f.location, f.severity, f.confidence, f.status,
                     CASE WHEN f.status IN ('open', 'regressed') AND active_waiver.kind IS NOT NULL
                          THEN CASE active_waiver.kind WHEN 'false_positive' THEN 'false_positive' ELSE 'waived' END
                          ELSE f.status END AS effective_status,
                     f.first_seen::text AS first_seen, f.last_seen::text AS last_seen, f.reopened_count, f.evidence
-             FROM findings f {lateral}
+             FROM findings f
+             JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
+             JOIN finding_definitions d ON d.id = f.definition_id
+             {lateral}
              WHERE f.project_id = $1 AND ($2::bigint IS NULL OR f.asset_id = $2)
+               AND ($8::text IS NULL OR d.category = $8) AND ($9::bigint IS NULL OR f.id = $9)
+               AND ($10::smallint IS NULL OR f.severity = $10)
+               AND ($11::text IS NULL OR f.definition_id = $11)
                AND ($3::smallint IS NULL OR f.severity >= $3)
                AND ($4::smallint IS NULL OR f.severity < $4 OR (f.severity = $4 AND f.id > $5))
          ) page
          WHERE ($6::text IS NULL OR effective_status = $6)
+           AND (NOT $12 OR effective_status IN ('open', 'regressed'))
          ORDER BY severity DESC, id ASC LIMIT $7",
         lateral = waiver_lateral("now()")
     );
@@ -469,8 +487,153 @@ pub async fn list_findings(
         .bind(after.map_or(0, |cursor| cursor.id))
         .bind(filter.status.map(Status::as_str))
         .bind(limit.clamp(1, MAX_PAGE_SIZE))
+        .bind(filter.category.map(Category::as_str))
+        .bind(filter.finding_id)
+        .bind(filter.severity.map(Severity::as_i16))
+        .bind(filter.definition_id.as_deref())
+        .bind(filter.unresolved_only)
         .fetch_all(pool)
         .await?)
+}
+
+/// What a definition says about an issue, for the detail page.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct DefinitionText {
+    pub description: String,
+    pub why_it_matters: String,
+    pub remediation: String,
+    pub informational: bool,
+    pub provisional: bool,
+    pub cwe: Vec<String>,
+    pub cve: Vec<String>,
+}
+
+pub async fn definition_text(
+    pool: &PgPool,
+    definition_id: &str,
+) -> Result<Option<DefinitionText>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT description, why_it_matters, remediation, informational, provisional, cwe, cve
+         FROM finding_definitions WHERE id = $1",
+    )
+    .bind(definition_id)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// A waiver that currently covers a finding.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ActiveWaiver {
+    pub id: i64,
+    pub kind: String,
+    pub scope: String,
+    pub justification: String,
+    pub expires_at: Option<String>,
+}
+
+/// The active waivers that cover this finding, strongest first (empty when the finding is not in this project).
+pub async fn active_waivers_for_finding(
+    pool: &PgPool,
+    project_id: i64,
+    finding_id: i64,
+) -> Result<Vec<ActiveWaiver>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT w.id, w.kind, w.scope, w.justification, w.expires_at::text AS expires_at
+         FROM findings f JOIN waivers w ON w.project_id = f.project_id AND w.definition_id = f.definition_id
+         WHERE f.project_id = $1 AND f.id = $2
+           AND w.revoked_at IS NULL AND w.approved_at IS NOT NULL
+           AND (w.expires_at IS NULL OR w.expires_at > now())
+           AND (w.scope = 'definition_all_assets'
+                OR (w.scope = 'finding' AND w.finding_id = f.id)
+                OR (w.scope = 'definition_selected_assets' AND EXISTS (
+                       SELECT 1 FROM waiver_assets wa WHERE wa.waiver_id = w.id AND wa.asset_id = f.asset_id)))
+         ORDER BY (w.kind = 'false_positive') DESC, w.expires_at DESC NULLS FIRST",
+    )
+    .bind(project_id)
+    .bind(finding_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Revokes the active waivers that name exactly this finding. Returns how many; wider waivers (a whole
+/// definition) are left alone, so reopening one finding never lifts a decision about others.
+pub async fn reopen_finding(
+    pool: &PgPool,
+    project_id: i64,
+    finding_id: i64,
+    actor_id: i64,
+) -> Result<u64, DbError> {
+    let result = sqlx::query(
+        "UPDATE waivers SET revoked_at = now(), revoked_by = $3
+         WHERE project_id = $1 AND finding_id = $2 AND scope = 'finding' AND revoked_at IS NULL",
+    )
+    .bind(project_id)
+    .bind(finding_id)
+    .bind(actor_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// Open issues of one definition: how many findings on how many assets.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct IssueGroup {
+    pub definition_id: String,
+    pub title: String,
+    pub category: String,
+    pub informational: bool,
+    pub provisional: bool,
+    pub worst_severity: i16,
+    pub finding_count: i64,
+    pub asset_count: i64,
+}
+
+const MAX_ISSUE_GROUPS: i64 = 500;
+
+/// The project's open or regressed findings that no active waiver covers, grouped by definition, worst first.
+pub async fn list_issue_groups(pool: &PgPool, project_id: i64) -> Result<Vec<IssueGroup>, DbError> {
+    let sql = format!(
+        "SELECT d.id AS definition_id, d.title, d.category, d.informational, d.provisional,
+                max(f.severity) AS worst_severity, count(*) AS finding_count,
+                count(DISTINCT f.asset_id) AS asset_count
+         FROM findings f
+         JOIN finding_definitions d ON d.id = f.definition_id
+         {lateral}
+         WHERE f.project_id = $1 AND f.status IN ('open', 'regressed') AND active_waiver.kind IS NULL
+         GROUP BY d.id
+         ORDER BY max(f.severity) DESC, count(*) DESC, d.id
+         LIMIT $2",
+        lateral = waiver_lateral("now()")
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(MAX_ISSUE_GROUPS)
+        .fetch_all(pool)
+        .await?)
+}
+
+/// Open findings by severity (waived ones excluded), index 0 = info up to 4 = critical.
+pub async fn severity_counts(pool: &PgPool, project_id: i64) -> Result<[i64; 5], DbError> {
+    let sql = format!(
+        "SELECT f.severity, count(*) FROM findings f {lateral}
+         WHERE f.project_id = $1 AND f.status IN ('open', 'regressed') AND active_waiver.kind IS NULL
+         GROUP BY f.severity",
+        lateral = waiver_lateral("now()")
+    );
+    let rows: Vec<(i16, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .fetch_all(pool)
+        .await?;
+    let mut counts = [0; 5];
+    for (severity, count) in rows {
+        if let Some(slot) = usize::try_from(severity)
+            .ok()
+            .and_then(|index| counts.get_mut(index))
+        {
+            *slot = count;
+        }
+    }
+    Ok(counts)
 }
 
 /// The scoring input of a project plus the definition ids behind the model's numeric ones.
@@ -495,7 +658,7 @@ fn scoring_category(category: Category) -> scoring::Category {
     }
 }
 
-fn category_name(category: scoring::Category) -> &'static str {
+pub(crate) fn category_name(category: scoring::Category) -> &'static str {
     match category {
         scoring::Category::Website => Category::Website,
         scoring::Category::Encryption => Category::Encryption,
@@ -576,7 +739,7 @@ pub async fn load_scoring_input(
                 EXISTS (SELECT 1 FROM finding_cves fc JOIN cve_intel ci ON ci.cve = fc.cve
                         WHERE fc.finding_id = f.id AND ci.kev) AS is_kev,
                 active_waiver.kind AS waiver_kind,
-                extract(epoch FROM active_waiver.expires_at)::bigint AS waiver_expires_at
+                floor(extract(epoch FROM active_waiver.expires_at))::bigint AS waiver_expires_at
          FROM findings f
          JOIN finding_definitions d ON d.id = f.definition_id
          JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
@@ -591,7 +754,7 @@ pub async fn load_scoring_input(
         .fetch_all(&mut *connection)
         .await?;
     let coverage_rows: Vec<(i64, String, String, i64)> = sqlx::query_as(
-        "SELECT asset_id, category, status, extract(epoch FROM last_covered_at)::bigint
+        "SELECT asset_id, category, status, floor(extract(epoch FROM last_covered_at))::bigint
          FROM asset_category_coverage WHERE project_id = $1 ORDER BY asset_id, category",
     )
     .bind(project_id)

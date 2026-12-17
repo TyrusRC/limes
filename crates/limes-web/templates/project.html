@@ -1,9 +1,0 @@
-{% extends "base.html" %}
-{% block title %}{{ name }} - Limes{% endblock %}
-{% block content %}
-<nav aria-label="Breadcrumb"><a href="/">Projects</a></nav>
-<h1>{{ name }}</h1>
-<p class="muted">{{ slug }} &middot; your role: {{ role }}</p>
-<p>The dashboard of this project is not built yet.</p>
-{% if can_manage_members %}<p><a href="/projects/{{ slug }}/members">Manage members</a></p>{% endif %}
-{% endblock %}

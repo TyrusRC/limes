@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Assets - Limes{% endblock %}
+{% block content %}
+<h1>Assets</h1>
+<p>Everything Limes knows about the attack surface of this project. Candidates were discovered outside your owned domains and wait for a decision.</p>
+{% include "_errors.html" %}
+<form class="filter-bar" method="get" action="{{ base }}/assets">
+  <div class="field">
+    <label for="filter-scope">Scope</label>
+    <select id="filter-scope" name="scope"><option value="">Any</option>{% for option in scopes %}<option value="{{ option }}"{% if **option == filters.scope %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
+  </div>
+  <div class="field">
+    <label for="filter-state">State</label>
+    <select id="filter-state" name="state"><option value="">Any</option>{% for option in states %}<option value="{{ option }}"{% if **option == filters.state %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
+  </div>
+  <div class="field">
+    <label for="filter-kind">Kind</label>
+    <select id="filter-kind" name="kind"><option value="">Any</option>{% for option in kinds %}<option value="{{ option }}"{% if **option == filters.kind %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
+  </div>
+  <button type="submit">Apply filters</button>
+</form>
+{% if rows.is_empty() %}
+<p>No assets match.</p>
+{% else %}
+<table>
+  <caption class="visually-hidden">Assets</caption>
+  <thead><tr><th scope="col">Value</th><th scope="col">Kind</th><th scope="col">Scope</th><th scope="col">State</th><th scope="col">Last seen</th>{% if can_act %}<th scope="col">Decision</th>{% endif %}</tr></thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <th scope="row"><a href="{{ base }}/assets/{{ row.asset.id }}">{{ row.asset.value }}</a></th>
+      <td>{{ row.asset.kind }}</td>
+      <td>{{ row.asset.scope_tier }}</td>
+      <td>{{ row.asset.state }}</td>
+      <td>{{ row.asset.last_seen }}</td>
+      {% if can_act %}
+      <td>
+        {% if row.is_candidate %}
+        <form class="inline-form" method="post" action="{{ base }}/assets/{{ row.asset.id }}/accept">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit">Accept<span class="visually-hidden"> {{ row.asset.value }}</span></button>
+        </form>
+        <form class="inline-form" method="post" action="{{ base }}/assets/{{ row.asset.id }}/reject">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit">Reject<span class="visually-hidden"> {{ row.asset.value }}</span></button>
+        </form>
+        {% endif %}
+      </td>
+      {% endif %}
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% if let Some(next) = next_query %}<p class="pager"><a href="{{ base }}/assets?{{ next }}">Next page</a></p>{% endif %}
+{% if can_act %}
+<h2>Add an asset</h2>
+<form method="post" action="{{ base }}/assets">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="new-kind">Kind</label>
+    <select id="new-kind" name="kind">{% for option in kinds %}<option value="{{ option }}"{% if **option == form_kind %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
+  </div>
+  <div class="field">
+    <label for="new-value">Value</label>
+    <input id="new-value" name="value" type="text" maxlength="253" required aria-describedby="value-hint" value="{{ form_value }}">
+    <p id="value-hint" class="hint">A domain such as example.com, a host name, a public IP address or a public network (CIDR).</p>
+  </div>
+  <button type="submit">Add asset</button>
+</form>
+{% endif %}
+{% endblock %}

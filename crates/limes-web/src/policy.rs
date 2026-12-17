@@ -22,12 +22,15 @@ use limes_db::{
 };
 use sqlx::PgPool;
 
+use std::sync::Arc;
+
 use crate::{
     AppState,
     error::AppError,
+    flash::{self, Flash},
     session::SessionContext,
     validation::safe_next,
-    views::{self, Page},
+    views::{self, Page, ProjectLink, Section},
 };
 
 /// Name of the path parameter that holds a project's slug in every project route.
@@ -53,7 +56,12 @@ pub struct Principal {
     username: String,
     is_global_admin: bool,
     csrf_token: String,
+    flash: Option<Flash>,
+    projects: Arc<Vec<ProjectLink>>,
 }
+
+/// The switcher lists at most this many projects; a global admin may see far more than fit in a menu.
+const MAX_SWITCHER_PROJECTS: usize = 50;
 
 impl Principal {
     pub fn user_id(&self) -> i64 {
@@ -73,6 +81,22 @@ impl Principal {
         Page {
             csrf_token: self.csrf_token.clone(),
             username: Some(self.username.clone()),
+            flash: self.flash,
+            projects: Arc::clone(&self.projects),
+            project: None,
+        }
+    }
+
+    /// The layout of a page inside `scope`'s project, with `section` marked as current.
+    pub fn page_in(&self, scope: &ProjectScope, section: Section) -> Page {
+        let project = scope.project();
+        Page {
+            project: Some(section.nav(
+                &project.name,
+                &project.slug,
+                scope.role().allows(Role::Admin),
+            )),
+            ..self.page()
         }
     }
 }
@@ -139,6 +163,7 @@ pub async fn enforce(State(guard): State<Guard>, request: Request, next: Next) -
     if guard.policy == Policy::Public {
         return next.run(request).await;
     }
+    let is_secure = guard.state.config.cookie_secure;
     let (mut parts, body) = request.into_parts();
     let slug = RawPathParams::from_request_parts(&mut parts, &())
         .await
@@ -178,8 +203,13 @@ pub async fn enforce(State(guard): State<Guard>, request: Request, next: Next) -
             }
         }
     }
+    let had_flash = principal.flash.is_some();
     parts.extensions.insert(principal);
-    next.run(Request::from_parts(parts, body)).await
+    let mut response = next.run(Request::from_parts(parts, body)).await;
+    if had_flash {
+        flash::clear(&mut response, is_secure);
+    }
+    response
 }
 
 /// The active user of the request's live session, if any. A deactivated user is the same as nobody.
@@ -193,11 +223,22 @@ async fn resolve_principal(state: &AppState, parts: &Parts) -> Result<Option<Pri
     let Some(user) = users::find_by_id(&state.pool, user_id).await? else {
         return Ok(None);
     };
-    Ok(user.is_active.then(|| Principal {
+    if !user.is_active {
+        return Ok(None);
+    }
+    let mut visible = if user.is_global_admin {
+        projects::list_all(&state.pool).await?
+    } else {
+        projects::list_for_user(&state.pool, user.id).await?
+    };
+    visible.truncate(MAX_SWITCHER_PROJECTS);
+    Ok(Some(Principal {
         user_id: user.id,
         username: user.username,
         is_global_admin: user.is_global_admin,
         csrf_token: context.session.csrf_token.clone(),
+        flash: flash::from_headers(&parts.headers, state.config.cookie_secure),
+        projects: Arc::new(visible.into_iter().map(ProjectLink::from).collect()),
     }))
 }
 

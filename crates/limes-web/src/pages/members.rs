@@ -15,7 +15,7 @@ use crate::{
     extract::{AppForm, AppPath},
     policy::{Principal, ProjectScope},
     validation::parse_role,
-    views::{self, MemberRow, MembersPage},
+    views::{self, MemberRow, MembersPage, Section},
 };
 
 const MEMBER_ADDED_ACTION: &str = "project_member_added";
@@ -63,7 +63,7 @@ async fn render_members(
     Ok(views::render(
         status,
         &MembersPage {
-            page: principal.page(),
+            page: principal.page_in(scope, Section::Members),
             name: scope.project().name.clone(),
             slug: scope.project().slug.clone(),
             members: rows,
