@@ -9,6 +9,9 @@ use axum::{
 use limes_db::api_tokens::TokenSummary;
 use limes_db::projects::{Member, Project};
 use limes_db::users::User;
+use std::sync::Arc;
+
+use crate::flash::Flash;
 
 /// What the layout needs on every page.
 #[derive(Clone, Default)]
@@ -17,6 +20,67 @@ pub struct Page {
     pub csrf_token: String,
     /// The signed-in user's name, for the header.
     pub username: Option<String>,
+    /// A one-time notice from the previous request.
+    pub flash: Option<Flash>,
+    /// The projects the user may open, for the switcher in the header.
+    pub projects: Arc<Vec<ProjectLink>>,
+    /// Set on pages inside a project: its name and the section links.
+    pub project: Option<ProjectNav>,
+}
+
+/// The project a page belongs to and the links between its sections.
+#[derive(Clone)]
+pub struct ProjectNav {
+    pub name: String,
+    pub slug: String,
+    pub items: Vec<NavItem>,
+}
+
+#[derive(Clone)]
+pub struct NavItem {
+    pub label: &'static str,
+    pub href: String,
+    pub is_current: bool,
+}
+
+/// The sections of a project, in navigation order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Overview,
+    Assets,
+    Scans,
+    Findings,
+    Issues,
+    Members,
+}
+
+impl Section {
+    const ALL: [(Self, &'static str, &'static str); 6] = [
+        (Self::Overview, "Overview", ""),
+        (Self::Assets, "Assets", "/assets"),
+        (Self::Scans, "Scans", "/scans"),
+        (Self::Findings, "Findings", "/findings"),
+        (Self::Issues, "Issues", "/issues"),
+        (Self::Members, "Members", "/members"),
+    ];
+
+    /// The links for `slug`; the members page is only offered to admins.
+    pub fn nav(self, name: &str, slug: &str, can_manage: bool) -> ProjectNav {
+        let items = Self::ALL
+            .iter()
+            .filter(|(section, _, _)| *section != Self::Members || can_manage)
+            .map(|(section, label, path)| NavItem {
+                label,
+                href: format!("/projects/{slug}{path}"),
+                is_current: *section == self,
+            })
+            .collect();
+        ProjectNav {
+            name: name.to_owned(),
+            slug: slug.to_owned(),
+            items,
+        }
+    }
 }
 
 impl Page {
@@ -86,6 +150,7 @@ pub struct LoginPage {
     pub local_login: bool,
 }
 
+#[derive(Clone)]
 pub struct ProjectLink {
     pub slug: String,
     pub name: String,
@@ -109,16 +174,6 @@ pub struct HomePage {
     pub errors: Vec<String>,
     pub name_value: String,
     pub slug_value: String,
-}
-
-#[derive(Template)]
-#[template(path = "project.html")]
-pub struct ProjectPage {
-    pub page: Page,
-    pub name: String,
-    pub slug: String,
-    pub role: &'static str,
-    pub can_manage_members: bool,
 }
 
 pub struct MemberRow {

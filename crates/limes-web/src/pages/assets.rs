@@ -1,0 +1,453 @@
+//! Assets: the filtered list, adding an asset, the asset page and the decision on candidate assets.
+
+use askama::Template;
+use axum::{
+    extract::State,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use limes_core::asset::{self, AssetError, AssetKind};
+use limes_db::{
+    DbError,
+    assets::{self, Asset, AssetFilter, CandidateDecision, FactVersion},
+    findings::{self, FindingFilter, FindingRow},
+    record_audit_event,
+};
+use serde::Deserialize;
+
+use super::support::{PAGE_SIZE, base_url, choice, query_string, severity_label, shorten};
+use crate::{
+    AppState,
+    error::AppError,
+    extract::{AppForm, AppPath, AppQuery},
+    flash::{self, Flash},
+    policy::{Principal, ProjectScope},
+    views::{self, Page, Section},
+};
+
+const ASSET_ADDED_ACTION: &str = "asset_added";
+const ASSET_ACCEPTED_ACTION: &str = "asset_accepted";
+const ASSET_REJECTED_ACTION: &str = "asset_rejected";
+const SCOPES: [&str; 5] = [
+    "owned_root",
+    "owned_host",
+    "co_brand",
+    "candidate",
+    "rejected",
+];
+const STATES: [&str; 4] = ["active", "missing", "stale", "retired"];
+const KINDS: [&str; 4] = ["root_domain", "hostname", "ip", "cidr"];
+const MAX_REASON_CHARS: usize = 500;
+const MAX_FACT_VALUE_CHARS: usize = 500;
+const MAX_FINDINGS_SHOWN: i64 = 50;
+
+#[derive(Deserialize, Default)]
+pub struct AssetQuery {
+    scope: Option<String>,
+    state: Option<String>,
+    kind: Option<String>,
+    after: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct NewAsset {
+    kind: String,
+    value: String,
+}
+
+#[derive(Deserialize, Default)]
+pub struct Decision {
+    #[serde(default)]
+    reason: String,
+}
+
+#[derive(Default)]
+struct Filters {
+    scope: String,
+    state: String,
+    kind: String,
+}
+
+struct AssetRow {
+    asset: Asset,
+    is_candidate: bool,
+}
+
+#[derive(Template)]
+#[template(path = "assets.html")]
+struct AssetsPage {
+    page: Page,
+    base: String,
+    rows: Vec<AssetRow>,
+    filters: Filters,
+    scopes: &'static [&'static str],
+    states: &'static [&'static str],
+    kinds: &'static [&'static str],
+    next_query: Option<String>,
+    can_act: bool,
+    errors: Vec<String>,
+    form_kind: String,
+    form_value: String,
+}
+
+struct FactRow {
+    kind: String,
+    key: String,
+    value: String,
+    source: String,
+}
+
+struct AssetFinding {
+    id: i64,
+    severity: &'static str,
+    title: String,
+    location: String,
+}
+
+#[derive(Template)]
+#[template(path = "asset_detail.html")]
+struct AssetPage {
+    page: Page,
+    base: String,
+    asset: Asset,
+    facts: Vec<FactRow>,
+    history: Vec<FactRow>,
+    findings: Vec<AssetFinding>,
+    can_decide: bool,
+    errors: Vec<String>,
+}
+
+fn asset_error_message(error: &AssetError) -> String {
+    match error {
+        AssetError::UnknownKind => "Choose one of the listed kinds.".to_owned(),
+        AssetError::Empty => "Enter a value.".to_owned(),
+        AssetError::TooLong => "That value is too long (at most 253 characters).".to_owned(),
+        AssetError::Wildcard => {
+            "Wildcards are not assets. Enter the name itself, such as example.com.".to_owned()
+        }
+        AssetError::InvalidName(reason) => format!("That is not a valid name: {reason}."),
+        AssetError::NotRegistrableDomain => {
+            "Enter a registrable domain such as example.com, not a public suffix.".to_owned()
+        }
+        AssetError::NotPublicAddress => {
+            "That address is not public. Private, loopback and reserved addresses cannot be added."
+                .to_owned()
+        }
+        AssetError::InvalidAddress(reason) => {
+            format!("That is not a valid address or network: {reason}.")
+        }
+    }
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppQuery(query): AppQuery<AssetQuery>,
+) -> Result<Response, AppError> {
+    render_list(
+        &state,
+        &principal,
+        &scope,
+        StatusCode::OK,
+        &query,
+        Vec::new(),
+        ("", ""),
+    )
+    .await
+}
+
+async fn render_list(
+    state: &AppState,
+    principal: &Principal,
+    scope: &ProjectScope,
+    status: StatusCode,
+    query: &AssetQuery,
+    errors: Vec<String>,
+    (form_kind, form_value): (&str, &str),
+) -> Result<Response, AppError> {
+    let scope_filter = choice(query.scope.as_deref(), &SCOPES)?;
+    let state_filter = choice(query.state.as_deref(), &STATES)?;
+    let kind_filter = choice(query.kind.as_deref(), &KINDS)?;
+    let filter = AssetFilter {
+        scope_tier: scope_filter.map(str::to_owned),
+        state: state_filter.map(str::to_owned),
+        kind: kind_filter.map(str::to_owned),
+    };
+    let mut found = assets::list_filtered(
+        &state.pool,
+        scope.project().id,
+        &filter,
+        query.after.unwrap_or(0).max(0),
+        PAGE_SIZE + 1,
+    )
+    .await?;
+    let has_more = found.len() > PAGE_SIZE as usize;
+    found.truncate(PAGE_SIZE as usize);
+    let next_query = match (has_more, found.last()) {
+        (true, Some(last)) => Some(query_string(&[
+            ("scope", scope_filter.unwrap_or_default()),
+            ("state", state_filter.unwrap_or_default()),
+            ("kind", kind_filter.unwrap_or_default()),
+            ("after", &last.id.to_string()),
+        ])),
+        _ => None,
+    };
+    let rows = found
+        .into_iter()
+        .map(|asset| AssetRow {
+            is_candidate: asset.scope_tier == "candidate",
+            asset,
+        })
+        .collect();
+    Ok(views::render(
+        status,
+        &AssetsPage {
+            page: principal.page_in(scope, Section::Assets),
+            base: base_url(scope),
+            rows,
+            filters: Filters {
+                scope: scope_filter.unwrap_or_default().to_owned(),
+                state: state_filter.unwrap_or_default().to_owned(),
+                kind: kind_filter.unwrap_or_default().to_owned(),
+            },
+            scopes: &SCOPES,
+            states: &STATES,
+            kinds: &KINDS,
+            next_query,
+            can_act: scope.role().allows(limes_core::role::Role::Standard),
+            errors,
+            form_kind: form_kind.to_owned(),
+            form_value: form_value.to_owned(),
+        },
+    ))
+}
+
+pub async fn add(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppForm(form): AppForm<NewAsset>,
+) -> Result<Response, AppError> {
+    let no_query = AssetQuery::default();
+    let refuse = |errors: Vec<String>| {
+        render_list(
+            &state,
+            &principal,
+            &scope,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &no_query,
+            errors,
+            (&form.kind, &form.value),
+        )
+    };
+    let kind: AssetKind = match form.kind.parse() {
+        Ok(kind) => kind,
+        Err(error) => return refuse(vec![asset_error_message(&error)]).await,
+    };
+    // Shown to the person before anything is stored; the repository normalises again.
+    if let Err(error) = asset::normalise(kind, &form.value) {
+        return refuse(vec![asset_error_message(&error)]).await;
+    }
+    let project_id = scope.project().id;
+    let created = match assets::add_manual(
+        &state.pool,
+        project_id,
+        kind,
+        &form.value,
+        principal.user_id(),
+    )
+    .await
+    {
+        Ok(created) => created,
+        Err(DbError::Invalid) => {
+            return refuse(vec!["That value could not be added.".to_owned()]).await;
+        }
+        Err(error) => return Err(error.into()),
+    };
+    record_audit_event(
+        &state.pool,
+        Some(principal.user_id()),
+        Some(project_id),
+        ASSET_ADDED_ACTION,
+        &created.id.to_string(),
+    )
+    .await?;
+    Ok(flash::redirect(
+        &format!("{}/assets", base_url(&scope)),
+        Flash::AssetSaved,
+        state.config.cookie_secure,
+    ))
+}
+
+fn fact_text(value: &serde_json::Value) -> String {
+    shorten(&value.to_string(), MAX_FACT_VALUE_CHARS)
+}
+
+pub async fn show(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, asset_id)): AppPath<(String, i64)>,
+) -> Result<Response, AppError> {
+    render_detail(
+        &state,
+        &principal,
+        &scope,
+        asset_id,
+        StatusCode::OK,
+        Vec::new(),
+    )
+    .await
+}
+
+async fn render_detail(
+    state: &AppState,
+    principal: &Principal,
+    scope: &ProjectScope,
+    asset_id: i64,
+    status: StatusCode,
+    errors: Vec<String>,
+) -> Result<Response, AppError> {
+    let project_id = scope.project().id;
+    let Some(asset) = assets::find(&state.pool, project_id, asset_id).await? else {
+        return Ok(views::not_found(principal.page()));
+    };
+    let facts = assets::facts(&state.pool, project_id, asset_id).await?;
+    let history = assets::fact_history(&state.pool, project_id, asset_id).await?;
+    let filter = FindingFilter {
+        asset_id: Some(asset_id),
+        unresolved_only: true,
+        ..FindingFilter::default()
+    };
+    let open =
+        findings::list_findings(&state.pool, project_id, &filter, None, MAX_FINDINGS_SHOWN).await?;
+    let version_row = |version: FactVersion| FactRow {
+        value: fact_text(&version.value),
+        kind: version.kind,
+        key: version.key,
+        source: version.source,
+    };
+    Ok(views::render(
+        status,
+        &AssetPage {
+            page: principal.page_in(scope, Section::Assets),
+            base: base_url(scope),
+            can_decide: asset.scope_tier == "candidate"
+                && scope.role().allows(limes_core::role::Role::Standard),
+            facts: facts
+                .into_iter()
+                .map(|fact| FactRow {
+                    value: fact_text(&fact.value),
+                    kind: fact.kind,
+                    key: fact.key,
+                    source: fact.source,
+                })
+                .collect(),
+            history: history.into_iter().map(version_row).collect(),
+            findings: open.into_iter().map(asset_finding).collect(),
+            asset,
+            errors,
+        },
+    ))
+}
+
+fn asset_finding(row: FindingRow) -> AssetFinding {
+    AssetFinding {
+        id: row.id,
+        severity: severity_label(row.severity),
+        title: row.definition_title,
+        location: row.location,
+    }
+}
+
+pub async fn accept(
+    state: State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    path: AppPath<(String, i64)>,
+    form: AppForm<Decision>,
+) -> Result<Response, AppError> {
+    decide(
+        state,
+        principal,
+        scope,
+        path,
+        form,
+        CandidateDecision::Accept,
+    )
+    .await
+}
+
+pub async fn reject(
+    state: State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    path: AppPath<(String, i64)>,
+    form: AppForm<Decision>,
+) -> Result<Response, AppError> {
+    decide(
+        state,
+        principal,
+        scope,
+        path,
+        form,
+        CandidateDecision::Reject,
+    )
+    .await
+}
+
+async fn decide(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, asset_id)): AppPath<(String, i64)>,
+    AppForm(form): AppForm<Decision>,
+    decision: CandidateDecision,
+) -> Result<Response, AppError> {
+    let project_id = scope.project().id;
+    if assets::find(&state.pool, project_id, asset_id)
+        .await?
+        .is_none()
+    {
+        return Ok(views::not_found(principal.page()));
+    }
+    let reason = form.reason.trim();
+    if reason.chars().count() > MAX_REASON_CHARS || reason.chars().any(char::is_control) {
+        let errors = vec![format!(
+            "Keep the reason to {MAX_REASON_CHARS} characters, without control characters."
+        )];
+        return render_detail(
+            &state,
+            &principal,
+            &scope,
+            asset_id,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            errors,
+        )
+        .await;
+    }
+    let decided =
+        assets::decide_candidate(&state.pool, project_id, asset_id, decision, reason).await?;
+    let (action, notice) = match (decided, decision) {
+        (false, _) => (None, Flash::AssetNotACandidate),
+        (true, CandidateDecision::Accept) => (Some(ASSET_ACCEPTED_ACTION), Flash::AssetAccepted),
+        (true, CandidateDecision::Reject) => (Some(ASSET_REJECTED_ACTION), Flash::AssetRejected),
+    };
+    if let Some(action) = action {
+        record_audit_event(
+            &state.pool,
+            Some(principal.user_id()),
+            Some(project_id),
+            action,
+            &asset_id.to_string(),
+        )
+        .await?;
+    }
+    Ok(flash::redirect(
+        &format!("{}/assets/{asset_id}", base_url(&scope)),
+        notice,
+        state.config.cookie_secure,
+    )
+    .into_response())
+}

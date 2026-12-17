@@ -44,6 +44,8 @@ impl StageTimeouts {
             Stage::Resolve => self.resolve,
             Stage::Ports => self.ports,
             Stage::Probe => self.probe,
+            // No tool runs in this stage; the probe budget is a generous bound on a database-only pass.
+            Stage::Checks => self.probe,
             Stage::Crawl => self.crawl,
             Stage::Dast => self.dast,
         }

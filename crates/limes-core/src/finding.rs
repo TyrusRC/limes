@@ -101,6 +101,18 @@ text_enum!(
 );
 
 text_enum!(
+    /// The closed vocabulary of definition labels. The graph combination rules (plan 4.8) match these, never
+    /// definition ids, so a new check or scanner mapping joins a rule by carrying the label.
+    Label, "label", {
+        AdminPanel => "admin_panel", LoginSurface => "login_surface", TakeoverCapable => "takeover_capable",
+        PublicBucket => "public_bucket", DatabaseService => "database_service",
+        ManagementService => "management_service", DanglingDns => "dangling_dns", InvalidCert => "invalid_cert",
+        WeakTls => "weak_tls", MissingSecurityHeader => "missing_security_header",
+        PlaintextHttp => "plaintext_http", EmailSpoofable => "email_spoofable", Waf => "waf", Cdn => "cdn",
+    }
+);
+
+text_enum!(
     CoverageStatus, "coverage status", { Assessed => "assessed", NotApplicable => "not_applicable" }
 );
 

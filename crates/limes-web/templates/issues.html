@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Issues - Limes{% endblock %}
+{% block content %}
+<h1>Issues</h1>
+<p>Open findings grouped by what was detected, worst first. Findings under an active waiver are not counted.</p>
+{% if rows.is_empty() %}
+<p>There are no open issues.</p>
+{% else %}
+<table>
+  <caption class="visually-hidden">Open issues grouped by definition</caption>
+  <thead><tr><th scope="col">Severity</th><th scope="col">Issue</th><th scope="col">Category</th><th scope="col">Findings</th><th scope="col">Assets</th></tr></thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <td><span class="badge sev-{{ row.severity }}">{{ row.severity }}</span></td>
+      <th scope="row"><a href="{{ row.href }}">{{ row.group.title }}</a>{% if row.group.informational %} <span class="muted">(informational)</span>{% endif %}{% if row.group.provisional %} <span class="muted">(provisional)</span>{% endif %}</th>
+      <td>{{ row.group.category }}</td>
+      <td>{{ row.group.finding_count }}</td>
+      <td>{{ row.group.asset_count }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

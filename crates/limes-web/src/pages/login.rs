@@ -82,7 +82,7 @@ pub(super) fn form_page(
         &LoginPage {
             page: Page {
                 csrf_token,
-                username: None,
+                ..Page::default()
             },
             next: next.to_owned(),
             errors,

@@ -1,0 +1,85 @@
+# The MVP toxic-combination rules (plan 4.8). Conditions are an allowlisted set; the interpreter turns each into a
+# fixed, parameterised query. There is no rule text from users and no SQL built from this file.
+
+[[rule]]
+id = "combo.exposed_admin_kev_no_waf"
+version = 1
+severity = "critical"
+category = "vulnerabilities"
+anchor = "hostname"
+title = "An exposed admin panel on a host with a known-exploited vulnerability and no WAF in front"
+description = "An owned host exposes an admin panel, the host or one of its services carries a CVE listed in CISA KEV, and no WAF or CDN fronts it."
+why_it_matters = "Each issue alone is manageable; together an attacker can reach a privileged interface that has a vulnerability being exploited in the wild, with nothing filtering the traffic."
+remediation = "Take the admin panel off the internet or restrict it by network or VPN, patch the known-exploited vulnerability, and put a WAF in front of the host."
+all = [
+  { finding_label = "admin_panel" },
+  { cve = { kev = true }, via = ["serves"] },
+]
+none = [
+  { edge = "fronted_by", to_tech_label = "waf" },
+  { edge = "fronted_by", to_tech_label = "cdn" },
+]
+
+[[rule]]
+id = "combo.dangling_takeover"
+version = 1
+severity = "critical"
+category = "dns"
+anchor = "hostname"
+title = "A hostname can be taken over: its CNAME points at a claimable provider resource that is gone"
+description = "An owned hostname has a CNAME to an external target, an open dangling-DNS finding, and the target belongs to a provider where anyone can claim unclaimed names."
+why_it_matters = "An attacker can claim the resource and serve content, set cookies or receive mail on a name your customers trust."
+remediation = "Delete the DNS record, or recreate the resource at the provider so the name is yours again."
+all = [
+  { edge = "cname", to_external_label = "takeover_capable" },
+  { finding_label = "dangling_dns" },
+]
+
+[[rule]]
+id = "combo.expired_cert_login"
+version = 1
+severity = "high"
+category = "encryption"
+anchor = "hostname"
+title = "A critical host shows a login page behind an expired or invalid certificate"
+description = "A crown-jewel host has an expired, self-signed or mismatched certificate and a login surface."
+why_it_matters = "Users type credentials on a page their browser flags as untrustworthy, which trains them to click through warnings and makes a man-in-the-middle capture easy."
+remediation = "Install a valid certificate on the host and enable automatic renewal."
+all = [
+  { cadence_tier = "crown_jewel" },
+  { finding_label = "invalid_cert" },
+  { finding_label = "login_surface" },
+]
+
+[[rule]]
+id = "combo.public_bucket_linked"
+version = 1
+severity = "high"
+category = "leakage"
+anchor = "hostname"
+title = "A public storage bucket is referenced by an active owned host"
+description = "A storage bucket with a public-access finding is linked from an owned host that is active."
+why_it_matters = "The host serves or depends on data an anyone-on-the-internet bucket exposes; when the bucket is writable an attacker can also replace what the host serves."
+remediation = "Turn off public access on the bucket and serve public files through a CDN or signed URLs."
+all = [
+  { finding_label = "public_bucket", via = ["references_backend"], neighbour_only = true },
+]
+[rule.escalate]
+severity = "critical"
+evidence_key = "access"
+evidence_equals = "write"
+
+[[rule]]
+id = "combo.exposed_db_exploitable"
+version = 1
+severity = "critical"
+category = "network"
+anchor = "hostname"
+title = "A database or management service is reachable from the internet and has an exploitable vulnerability"
+description = "An internet-reachable database or management service has a CVE that is listed in CISA KEV or has an EPSS score of at least 0.1."
+why_it_matters = "The service is already exposed, and the vulnerability is likely to be exploited soon or already is."
+remediation = "Close the port to the internet first, then patch the vulnerable service."
+all = [
+  { finding_label = ["database_service", "management_service"] },
+  { cve = { kev = true, epss_min = 0.1 }, via = ["serves"] },
+]

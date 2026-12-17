@@ -2,12 +2,18 @@
 //! `Router::route` directly (a test enforces that).
 
 mod admin;
+mod assets;
+mod findings;
 mod health;
 mod home;
+mod issues;
 mod login;
 mod members;
+mod overview;
 mod projects;
+mod scans;
 mod sso;
+mod support;
 mod tokens;
 
 use limes_core::role::Role;
@@ -18,6 +24,8 @@ const STATIC_URL_PREFIX: &str = "/static";
 const STATIC_DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/static");
 
 pub fn routes(router: PolicyRouter) -> PolicyRouter {
+    let read_only = Policy::ProjectRole(Role::ReadOnly);
+    let standard = Policy::ProjectRole(Role::Standard);
     let router = router
         .get("/healthz", Policy::Public, health::healthz)
         .get("/login", Policy::Public, login::form)
@@ -27,11 +35,54 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
         .post("/logout", Policy::Authenticated, login::logout)
         .get("/", Policy::Authenticated, home::index)
         .post("/projects", Policy::GlobalAdmin, projects::create)
+        .get("/projects/{slug}", read_only, overview::show)
+        .get("/projects/{slug}/assets", read_only, assets::list)
+        .post("/projects/{slug}/assets", standard, assets::add)
         .get(
-            "/projects/{slug}",
-            Policy::ProjectRole(Role::ReadOnly),
-            projects::dashboard,
+            "/projects/{slug}/assets/{asset_id}",
+            read_only,
+            assets::show,
         )
+        .post(
+            "/projects/{slug}/assets/{asset_id}/accept",
+            standard,
+            assets::accept,
+        )
+        .post(
+            "/projects/{slug}/assets/{asset_id}/reject",
+            standard,
+            assets::reject,
+        )
+        .get("/projects/{slug}/scans", read_only, scans::list)
+        .post("/projects/{slug}/scans", standard, scans::start)
+        .get("/projects/{slug}/scans/{run_id}", read_only, scans::show)
+        .get(
+            "/projects/{slug}/scans/{run_id}/status",
+            read_only,
+            scans::status,
+        )
+        .post(
+            "/projects/{slug}/scans/{run_id}/stop",
+            standard,
+            scans::stop,
+        )
+        .get("/projects/{slug}/findings", read_only, findings::list)
+        .get(
+            "/projects/{slug}/findings/{finding_id}",
+            read_only,
+            findings::show,
+        )
+        .post(
+            "/projects/{slug}/findings/{finding_id}/waive",
+            standard,
+            findings::waive,
+        )
+        .post(
+            "/projects/{slug}/findings/{finding_id}/reopen",
+            standard,
+            findings::reopen,
+        )
+        .get("/projects/{slug}/issues", read_only, issues::list)
         .get(
             "/projects/{slug}/members",
             Policy::ProjectRole(Role::Admin),

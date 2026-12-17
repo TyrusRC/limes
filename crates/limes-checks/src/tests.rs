@@ -1,0 +1,459 @@
+use super::*;
+use limes_core::finding::{Category, CoverageStatus, Severity};
+use proptest::prelude::*;
+use serde_json::{Value, json};
+
+const NOW: i64 = 1_767_225_600; // 2026-01-01T00:00:00Z
+
+fn asset(hostname: &str, facts: Vec<Fact>) -> AssetFacts {
+    AssetFacts {
+        hostname: hostname.to_owned(),
+        facts,
+        now_unix: NOW,
+    }
+}
+
+fn ids(findings: &[CheckFinding]) -> Vec<&'static str> {
+    findings
+        .iter()
+        .map(|finding| finding.definition_id)
+        .collect()
+}
+
+fn tls(port: &str, value: Value) -> Fact {
+    Fact::new("tls", port, value)
+}
+
+fn email(value: Value) -> Fact {
+    Fact::new("dns", "email", value)
+}
+
+fn http(key: &str, value: Value) -> Fact {
+    Fact::new("http", key, value)
+}
+
+#[test]
+fn expired_certificate_is_high_and_verified() {
+    let facts = asset(
+        "a.example.com",
+        vec![tls(
+            "443",
+            json!({ "subject_cn": "a.example.com", "issuer_cn": "R3", "not_after": "2025-12-31T23:59:59Z" }),
+        )],
+    );
+    let found = evaluate(&facts);
+    assert_eq!(ids(&found), ["tls.expired_cert"]);
+    assert_eq!(found[0].location, "tcp:443");
+    assert_eq!(found[0].severity, Severity::High);
+    assert_eq!(found[0].evidence["not_after"], "2025-12-31T23:59:59Z");
+}
+
+#[test]
+fn certificate_expiring_inside_thirty_days_is_flagged_and_outside_is_not() {
+    let soon = tls(
+        "443",
+        json!({ "subject_cn": "a.example.com", "issuer_cn": "R3", "not_after": "2026-01-30T00:00:00Z" }),
+    );
+    let later = tls(
+        "443",
+        json!({ "subject_cn": "a.example.com", "issuer_cn": "R3", "not_after": "2026-02-02T00:00:00Z" }),
+    );
+    assert_eq!(
+        ids(&evaluate(&asset("a.example.com", vec![soon]))),
+        ["tls.expiring_cert"]
+    );
+    assert!(evaluate(&asset("a.example.com", vec![later])).is_empty());
+}
+
+#[test]
+fn weak_protocols_are_reported_by_name() {
+    let value = json!({ "subject_cn": "a.example.com", "issuer_cn": "R3", "protocols": ["TLSv1.0", "TLSv1.2", "SSLv3"] });
+    let found = evaluate(&asset("a.example.com", vec![tls("443", value)]));
+    assert_eq!(ids(&found), ["tls.weak_protocol"]);
+    assert_eq!(found[0].evidence["accepted"], json!(["TLSv1.0", "SSLv3"]));
+    let modern = json!({ "subject_cn": "a.example.com", "issuer_cn": "R3", "protocol": "TLSv1.3" });
+    assert!(evaluate(&asset("a.example.com", vec![tls("443", modern)])).is_empty());
+}
+
+#[test]
+fn self_signed_by_flag_or_by_equal_names() {
+    let flagged = tls(
+        "8443",
+        json!({ "self_signed": true, "subject_cn": "a.example.com" }),
+    );
+    let same = tls(
+        "443",
+        json!({ "subject_cn": "a.example.com", "issuer_cn": "A.Example.com" }),
+    );
+    assert_eq!(
+        ids(&evaluate(&asset("a.example.com", vec![flagged]))),
+        ["tls.self_signed_cert"]
+    );
+    assert_eq!(
+        ids(&evaluate(&asset("a.example.com", vec![same]))),
+        ["tls.self_signed_cert"]
+    );
+    let denied = tls(
+        "443",
+        json!({ "self_signed": false, "subject_cn": "a.example.com", "issuer_cn": "a.example.com" }),
+    );
+    assert!(evaluate(&asset("a.example.com", vec![denied])).is_empty());
+}
+
+#[test]
+fn hostname_mismatch_honours_sans_and_single_label_wildcards() {
+    let other = tls(
+        "443",
+        json!({ "subject_cn": "other.example.org", "issuer_cn": "R3" }),
+    );
+    assert_eq!(
+        ids(&evaluate(&asset("a.example.com", vec![other]))),
+        ["tls.hostname_mismatch"]
+    );
+    let wildcard = tls(
+        "443",
+        json!({ "subject_cn": "*.example.com", "issuer_cn": "R3" }),
+    );
+    assert!(evaluate(&asset("a.example.com", vec![wildcard.clone()])).is_empty());
+    assert_eq!(
+        ids(&evaluate(&asset("a.b.example.com", vec![wildcard]))),
+        ["tls.hostname_mismatch"]
+    );
+    let san = tls(
+        "443",
+        json!({ "subject_cn": "x.example.org", "sans": ["a.example.com"], "issuer_cn": "R3" }),
+    );
+    assert!(evaluate(&asset("a.example.com", vec![san])).is_empty());
+}
+
+#[test]
+fn unknown_certificate_fields_produce_nothing() {
+    let facts = asset(
+        "a.example.com",
+        vec![tls(
+            "443",
+            json!({ "not_after": "garbage", "subject_cn": 7 }),
+        )],
+    );
+    assert!(evaluate(&facts).is_empty());
+}
+
+#[test]
+fn email_checks_apply_only_when_the_name_receives_mail() {
+    let no_mail = email(json!({ "mx": [], "spf": null, "dmarc": null }));
+    assert!(evaluate(&asset("example.com", vec![no_mail])).is_empty());
+    let bare = email(json!({ "mx": ["mx.example.com"], "spf": null, "dmarc": null }));
+    assert_eq!(
+        ids(&evaluate(&asset("example.com", vec![bare]))),
+        ["email.dmarc_missing", "email.spf_missing"]
+    );
+}
+
+#[test]
+fn spf_qualifier_of_the_last_all_decides() {
+    let found = |spf: &str| {
+        let fact =
+            email(json!({ "mx": ["mx.example.com"], "spf": spf, "dmarc": "v=DMARC1; p=reject" }));
+        ids(&evaluate(&asset("example.com", vec![fact])))
+    };
+    assert_eq!(
+        found("v=spf1 include:_spf.example.net +all"),
+        ["email.spf_permissive"]
+    );
+    assert_eq!(found("v=spf1 ?all"), ["email.spf_permissive"]);
+    assert_eq!(found("v=spf1 all"), ["email.spf_permissive"]);
+    assert!(found("v=spf1 include:_spf.example.net -all").is_empty());
+    assert!(found("v=spf1 mx ~all").is_empty());
+    assert!(found("v=spf1 include:a.example.com?all-in-name -all").is_empty());
+}
+
+#[test]
+fn dmarc_none_is_flagged_and_reject_is_not() {
+    let found = |dmarc: &str| {
+        let fact = email(json!({ "mx": ["mx.example.com"], "spf": "v=spf1 -all", "dmarc": dmarc }));
+        ids(&evaluate(&asset("example.com", vec![fact])))
+    };
+    assert_eq!(
+        found("v=DMARC1; p=none; rua=mailto:r@example.com"),
+        ["email.dmarc_none"]
+    );
+    assert_eq!(found("v=DMARC1;p = NONE"), ["email.dmarc_none"]);
+    assert!(found("v=DMARC1; p=reject").is_empty());
+    assert!(found("v=DMARC1; sp=none; p=quarantine").is_empty());
+}
+
+#[test]
+fn absent_mail_keys_mean_not_collected() {
+    let fact = email(json!({ "mx": ["mx.example.com"] }));
+    assert!(evaluate(&asset("example.com", vec![fact])).is_empty());
+}
+
+#[test]
+fn dangling_cname_splits_on_claimable_providers() {
+    let claimable = Fact::new(
+        "dns",
+        "cname_target",
+        json!({ "target": "acme.github.io", "nxdomain": true }),
+    );
+    let found = evaluate(&asset("blog.example.com", vec![claimable]));
+    assert_eq!(ids(&found), ["dns.takeover_candidate"]);
+    assert_eq!(found[0].evidence["provider"], "github_pages");
+    let plain = Fact::new(
+        "dns",
+        "cname_target",
+        json!({ "target": "old.example.net", "nxdomain": true }),
+    );
+    assert_eq!(
+        ids(&evaluate(&asset("blog.example.com", vec![plain]))),
+        ["dns.dangling_cname"]
+    );
+    let alive = Fact::new(
+        "dns",
+        "cname_target",
+        json!({ "target": "acme.github.io", "nxdomain": false }),
+    );
+    assert!(evaluate(&asset("blog.example.com", vec![alive])).is_empty());
+    let unknown = Fact::new("dns", "cname_target", json!({ "target": "acme.github.io" }));
+    assert!(evaluate(&asset("blog.example.com", vec![unknown])).is_empty());
+}
+
+#[test]
+fn plain_http_without_https_and_without_redirect() {
+    let only_http = http("http:80", json!({ "status": 200 }));
+    assert_eq!(
+        ids(&evaluate(&asset("a.example.com", vec![only_http]))),
+        ["web.https_missing"]
+    );
+    let both = vec![
+        http(
+            "http:80",
+            json!({ "status": 200, "redirect_location": null }),
+        ),
+        http("https:443", json!({ "status": 200 })),
+    ];
+    assert_eq!(
+        ids(&evaluate(&asset("a.example.com", both))),
+        ["web.http_no_redirect"]
+    );
+    let redirected = vec![
+        http(
+            "http:80",
+            json!({ "status": 301, "redirect_location": "HTTPS://a.example.com/" }),
+        ),
+        http("https:443", json!({ "status": 200 })),
+    ];
+    assert!(evaluate(&asset("a.example.com", redirected)).is_empty());
+}
+
+#[test]
+fn security_headers_are_checked_only_when_headers_were_captured() {
+    let no_headers = http("https:443", json!({ "status": 200 }));
+    assert!(evaluate(&asset("a.example.com", vec![no_headers])).is_empty());
+    let bare = http(
+        "https:443",
+        json!({ "status": 200, "headers": { "server": "nginx" } }),
+    );
+    assert_eq!(
+        ids(&evaluate(&asset("a.example.com", vec![bare]))),
+        [
+            "web.content_type_options_missing",
+            "web.csp_missing",
+            "web.frame_options_missing",
+            "web.hsts_missing"
+        ]
+    );
+    let hardened = http(
+        "https:443",
+        json!({ "status": 200, "headers": {
+        "Strict-Transport-Security": "max-age=31536000",
+        "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
+        "x-content-type-options": "nosniff" } }),
+    );
+    assert!(evaluate(&asset("a.example.com", vec![hardened])).is_empty());
+}
+
+#[test]
+fn risky_ports_are_flagged_and_ordinary_ones_are_not() {
+    let ports = vec![
+        Fact::new("ports", "tcp:5432", json!({ "address": "203.0.113.7" })),
+        Fact::new("ports", "tcp:3389", json!({ "address": "203.0.113.7" })),
+        Fact::new("ports", "tcp:443", json!({ "address": "203.0.113.7" })),
+        Fact::new("ports", "udp:53", json!({ "address": "203.0.113.7" })),
+    ];
+    let found = evaluate(&asset("a.example.com", ports));
+    assert_eq!(
+        ids(&found),
+        ["network.exposed_postgres", "network.exposed_rdp"]
+    );
+    assert_eq!(found[0].location, "tcp:5432");
+    assert_eq!(found[0].evidence["address"], "203.0.113.7");
+}
+
+#[test]
+fn coverage_follows_what_the_facts_show() {
+    use CoverageStatus::{Assessed, NotApplicable};
+    let bare = coverage(&asset("a.example.com", vec![]));
+    assert_eq!(
+        bare,
+        [
+            (Category::Website, NotApplicable),
+            (Category::Encryption, NotApplicable)
+        ]
+    );
+    let rich = coverage(&asset(
+        "example.com",
+        vec![
+            http("https:443", json!({ "status": 200 })),
+            email(json!({ "mx": ["mx.example.com"] })),
+            Fact::new("dns", "resolution", json!({ "addresses": ["203.0.113.7"] })),
+            Fact::new("ports", "tcp:443", json!({})),
+        ],
+    ));
+    assert_eq!(
+        rich,
+        [
+            (Category::Website, Assessed),
+            (Category::Encryption, Assessed),
+            (Category::Email, Assessed),
+            (Category::Dns, Assessed),
+            (Category::Network, Assessed),
+        ]
+    );
+    let no_mx = coverage(&asset("example.com", vec![email(json!({ "mx": [] }))]));
+    assert!(no_mx.contains(&(Category::Email, NotApplicable)));
+}
+
+#[test]
+fn catalogue_is_consistent() {
+    let mut seen = std::collections::BTreeSet::new();
+    for definition in DEFINITIONS {
+        assert!(seen.insert(definition.id), "duplicate {}", definition.id);
+        assert!(definition.id.contains('.') && definition.id.len() <= 200);
+        assert!(!definition.title.is_empty() && definition.title.len() <= 300);
+        for text in [
+            definition.description,
+            definition.why_it_matters,
+            definition.remediation,
+        ] {
+            assert!(!text.is_empty() && text.len() <= 5000, "{}", definition.id);
+        }
+    }
+}
+
+fn rich_fixture() -> AssetFacts {
+    asset(
+        "a.example.com",
+        vec![
+            tls(
+                "443",
+                json!({ "subject_cn": "x.example.org", "issuer_cn": "x.example.org", "not_after": "2025-01-01T00:00:00Z", "protocols": ["SSLv3"] }),
+            ),
+            email(
+                json!({ "mx": ["m.example.com"], "spf": "v=spf1 +all", "dmarc": "v=DMARC1; p=none" }),
+            ),
+            Fact::new(
+                "dns",
+                "cname_target",
+                json!({ "target": "x.herokuapp.com", "nxdomain": true }),
+            ),
+            http("http:80", json!({ "status": 200 })),
+            Fact::new("ports", "tcp:6379", json!({ "address": "203.0.113.7" })),
+        ],
+    )
+}
+
+#[test]
+fn every_emitted_id_is_in_the_catalogue_and_matches_its_category_prefix() {
+    let found = evaluate(&rich_fixture());
+    assert!(found.len() >= 8);
+    for finding in &found {
+        let definition = definition(finding.definition_id)
+            .unwrap_or_else(|| panic!("{} not catalogued", finding.definition_id));
+        assert_eq!(finding.severity, definition.default_severity);
+    }
+    for definition in DEFINITIONS {
+        let prefix = definition.id.split('.').next().unwrap();
+        let expected = match prefix {
+            "tls" => Category::Encryption,
+            "email" => Category::Email,
+            "dns" => Category::Dns,
+            "web" => Category::Website,
+            "network" => Category::Network,
+            other => panic!("unknown prefix {other}"),
+        };
+        assert_eq!(definition.category, expected, "{}", definition.id);
+    }
+}
+
+#[test]
+fn every_port_check_id_is_catalogued() {
+    for (_, id) in crate::ports::RISKY_PORTS_FOR_TESTS {
+        assert!(definition(id).is_some(), "{id}");
+    }
+}
+
+fn arbitrary_json() -> impl Strategy<Value = Value> {
+    let leaf = prop_oneof![
+        Just(Value::Null),
+        any::<bool>().prop_map(Value::Bool),
+        any::<i64>().prop_map(|number| json!(number)),
+        ".{0,40}".prop_map(Value::String),
+        prop_oneof![
+            Just("2026-01-01T00:00:00Z"),
+            Just("v=spf1 +all"),
+            Just("TLSv1")
+        ]
+        .prop_map(|text| json!(text)),
+    ];
+    leaf.prop_recursive(3, 24, 4, |inner| {
+        prop_oneof![
+            prop::collection::vec(inner.clone(), 0..4).prop_map(Value::Array),
+            prop::collection::btree_map(
+                prop_oneof![
+                    Just("not_after".to_owned()),
+                    Just("protocols".to_owned()),
+                    Just("mx".to_owned()),
+                    Just("spf".to_owned()),
+                    Just("dmarc".to_owned()),
+                    Just("target".to_owned()),
+                    Just("nxdomain".to_owned()),
+                    Just("headers".to_owned()),
+                    Just("status".to_owned()),
+                    Just("sans".to_owned()),
+                    "[a-z_]{1,10}"
+                ],
+                inner,
+                0..5
+            )
+            .prop_map(|map| Value::Object(map.into_iter().collect())),
+        ]
+    })
+}
+
+proptest! {
+    #[test]
+    fn checks_never_panic_on_arbitrary_facts(
+        entries in prop::collection::vec(
+            (prop_oneof![Just("tls"), Just("http"), Just("dns"), Just("ports"), Just("tech"), Just("x")],
+             prop_oneof![Just("443".to_owned()), Just("email".to_owned()), Just("cname_target".to_owned()),
+                         Just("https:443".to_owned()), Just("http:80".to_owned()), Just("tcp:5432".to_owned()),
+                         Just("resolution".to_owned()), ".{0,12}"],
+             arbitrary_json()),
+            0..8),
+        now in any::<i64>(),
+        hostname in ".{0,30}",
+    ) {
+        let facts = entries.into_iter().map(|(kind, key, value)| Fact { kind: kind.to_owned(), key, value }).collect();
+        let subject = AssetFacts { hostname, facts, now_unix: now };
+        for finding in evaluate(&subject) {
+            prop_assert!(definition(finding.definition_id).is_some());
+            prop_assert!(finding.evidence.to_string().len() <= 8192);
+        }
+        let _ = coverage(&subject);
+    }
+
+    #[test]
+    fn rfc3339_parser_never_panics(text in ".{0,40}") {
+        let _ = parse_rfc3339(&text);
+    }
+}

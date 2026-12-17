@@ -311,6 +311,7 @@ pub async fn list_findings(
         status,
         min_severity,
         asset_id,
+        ..findings::FindingFilter::default()
     };
     let rows =
         findings::list_findings(&scope.pool, scope.project_id()?, &filter, after, limit).await?;

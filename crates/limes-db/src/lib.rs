@@ -9,6 +9,7 @@ mod audit;
 mod error;
 pub mod findings;
 pub mod oidc_identities;
+pub mod overview;
 pub mod projects;
 pub mod scans;
 pub mod sessions;

@@ -1,0 +1,181 @@
+//! One-time notices ("Asset saved") shown on the page after a redirect.
+//!
+//! The cookie holds a short code from the fixed list below, never text, so a forged cookie can only pick one of
+//! these messages. It is read and cleared by the first page that renders afterwards.
+
+use axum::{
+    http::{HeaderMap, HeaderValue, header},
+    response::{IntoResponse, Redirect, Response},
+};
+
+const SECURE_COOKIE_NAME: &str = "__Host-limes_flash";
+const PLAIN_COOKIE_NAME: &str = "limes_flash";
+const COOKIE_LIFETIME_SECONDS: u32 = 60;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlashKind {
+    Success,
+    Problem,
+}
+
+impl FlashKind {
+    pub fn css_class(self) -> &'static str {
+        match self {
+            Self::Success => "flash-success",
+            Self::Problem => "flash-problem",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flash {
+    AssetSaved,
+    AssetAccepted,
+    AssetRejected,
+    AssetNotACandidate,
+    RunStarted,
+    RunStopping,
+    RunAlreadyFinished,
+    FindingWaived,
+    FindingReopened,
+    NothingToReopen,
+}
+
+const ALL: [Flash; 10] = [
+    Flash::AssetSaved,
+    Flash::AssetAccepted,
+    Flash::AssetRejected,
+    Flash::AssetNotACandidate,
+    Flash::RunStarted,
+    Flash::RunStopping,
+    Flash::RunAlreadyFinished,
+    Flash::FindingWaived,
+    Flash::FindingReopened,
+    Flash::NothingToReopen,
+];
+
+impl Flash {
+    fn code(self) -> &'static str {
+        match self {
+            Self::AssetSaved => "asset_saved",
+            Self::AssetAccepted => "asset_accepted",
+            Self::AssetRejected => "asset_rejected",
+            Self::AssetNotACandidate => "asset_not_a_candidate",
+            Self::RunStarted => "run_started",
+            Self::RunStopping => "run_stopping",
+            Self::RunAlreadyFinished => "run_already_finished",
+            Self::FindingWaived => "finding_waived",
+            Self::FindingReopened => "finding_reopened",
+            Self::NothingToReopen => "nothing_to_reopen",
+        }
+    }
+
+    pub fn kind(self) -> FlashKind {
+        match self {
+            Self::AssetNotACandidate | Self::RunAlreadyFinished | Self::NothingToReopen => {
+                FlashKind::Problem
+            }
+            _ => FlashKind::Success,
+        }
+    }
+
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::AssetSaved => "The asset was saved.",
+            Self::AssetAccepted => {
+                "The asset was accepted. It is monitored but not actively tested until someone authorises that."
+            }
+            Self::AssetRejected => "The asset was rejected.",
+            Self::AssetNotACandidate => "That asset is not waiting for a decision.",
+            Self::RunStarted => "The scan was queued.",
+            Self::RunStopping => "Stop requested. The scan ends when its current step has stopped.",
+            Self::RunAlreadyFinished => "That scan has already finished.",
+            Self::FindingWaived => "The decision was recorded.",
+            Self::FindingReopened => "The finding is open again.",
+            Self::NothingToReopen => {
+                "Nothing was reopened: no decision names this finding on its own. A waiver that covers a whole issue is not changed here."
+            }
+        }
+    }
+
+    fn from_code(code: &str) -> Option<Self> {
+        ALL.into_iter().find(|flash| flash.code() == code)
+    }
+}
+
+fn cookie_name(is_secure: bool) -> &'static str {
+    if is_secure {
+        SECURE_COOKIE_NAME
+    } else {
+        PLAIN_COOKIE_NAME
+    }
+}
+
+fn cookie(is_secure: bool, value: &str, max_age_seconds: u32) -> String {
+    let secure = if is_secure { "; Secure" } else { "" };
+    format!(
+        "{}={value}; Max-Age={max_age_seconds}; Path=/; HttpOnly; SameSite=Lax{secure}",
+        cookie_name(is_secure)
+    )
+}
+
+/// The notice the request's cookies carry, if any.
+pub fn from_headers(headers: &HeaderMap, is_secure: bool) -> Option<Flash> {
+    let wanted = cookie_name(is_secure);
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|line| line.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == wanted)
+        .and_then(|(_, value)| Flash::from_code(value))
+}
+
+/// Adds the header that makes the browser drop the notice, unless the response sets a new one.
+pub fn clear(response: &mut Response, is_secure: bool) {
+    let name = cookie_name(is_secure);
+    let sets_new_notice = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .any(|value| value.to_str().is_ok_and(|text| text.starts_with(name)));
+    if sets_new_notice {
+        return;
+    }
+    if let Ok(value) = HeaderValue::from_str(&cookie(is_secure, "", 0)) {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+}
+
+/// A 303 to `location` that shows `flash` on the next page.
+pub fn redirect(location: &str, flash: Flash, is_secure: bool) -> Response {
+    let mut response = Redirect::to(location).into_response();
+    if let Ok(value) =
+        HeaderValue::from_str(&cookie(is_secure, flash.code(), COOKIE_LIFETIME_SECONDS))
+    {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_code_round_trips_and_unknown_codes_are_ignored() {
+        for flash in ALL {
+            assert_eq!(Flash::from_code(flash.code()), Some(flash));
+        }
+        assert_eq!(Flash::from_code("<script>"), None);
+    }
+
+    #[test]
+    fn the_secure_cookie_uses_the_host_prefix() {
+        assert!(cookie(true, "x", 5).starts_with("__Host-limes_flash=x;"));
+        assert!(cookie(true, "x", 5).contains("; Secure"));
+        assert!(!cookie(false, "x", 5).contains("Secure"));
+        assert!(cookie(false, "x", 5).contains("HttpOnly"));
+    }
+}

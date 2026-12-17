@@ -13,9 +13,19 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use limes_auth::{password::hash_password, session};
-use limes_core::role::Role;
+use limes_core::{
+    asset::AssetKind,
+    finding::{Category, Confidence, Severity, Source},
+    role::Role,
+};
 use limes_crypto::LoginTokenSigner;
-use limes_db::{projects, users};
+use limes_db::{
+    assets,
+    findings::{self, NewDefinition, Observation},
+    projects,
+    scans::{RunMode, RunTrigger},
+    users,
+};
 use limes_web::{App, AppState, WebConfig};
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -218,4 +228,107 @@ pub async fn member(pool: &PgPool, project_id: i64, user_id: i64, role: Role) {
     projects::set_member_role(pool, project_id, user_id, role)
         .await
         .unwrap();
+}
+
+/// Ids of the rows seeded into a project: a root domain, a candidate asset, a run and a finding.
+#[derive(Clone, Copy)]
+pub struct SeededIds {
+    pub root: i64,
+    pub candidate: i64,
+    pub run: i64,
+    pub finding: i64,
+}
+
+#[derive(Clone, Copy)]
+pub struct ProjectIds {
+    pub alpha: SeededIds,
+    pub beta: SeededIds,
+}
+
+pub async fn seed_project(pool: &PgPool, project_id: i64, user_id: i64) -> SeededIds {
+    let root = assets::add_manual(
+        pool,
+        project_id,
+        AssetKind::RootDomain,
+        "example.com",
+        user_id,
+    )
+    .await
+    .unwrap()
+    .id;
+    let candidate = assets::add_manual(
+        pool,
+        project_id,
+        AssetKind::Hostname,
+        "cand.other.org",
+        user_id,
+    )
+    .await
+    .unwrap()
+    .id;
+    let mut transaction = pool.begin().await.unwrap();
+    // A finished run, so the matrix can start a new scan of the same root.
+    let run = limes_pipeline::start_run(
+        &mut transaction,
+        project_id,
+        root,
+        RunMode::Check,
+        RunTrigger::Manual,
+        Some(user_id),
+    )
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+    sqlx::query("UPDATE scan_runs SET status = 'succeeded', finished_at = now() WHERE id = $1")
+        .bind(run)
+        .execute(pool)
+        .await
+        .unwrap();
+    let no_text: &[String] = &[];
+    let mut connection = pool.acquire().await.unwrap();
+    findings::upsert_definition(
+        &mut connection,
+        &NewDefinition {
+            id: "vigil:xss",
+            source: Source::Vigil,
+            category: Category::Vulnerabilities,
+            labels: no_text,
+            title: "Cross-site scripting",
+            description: "",
+            why_it_matters: "",
+            remediation: "",
+            default_severity: Severity::Medium,
+            scored: true,
+            provisional: false,
+            informational: false,
+            cwe: no_text,
+            cve: no_text,
+            version: 1,
+        },
+    )
+    .await
+    .unwrap();
+    let evidence = serde_json::json!({"note": "reflected"});
+    let finding = findings::record_finding(
+        &mut connection,
+        project_id,
+        &Observation {
+            asset_id: root,
+            definition_id: "vigil:xss",
+            location: "https://example.com/a",
+            severity: Severity::Medium,
+            confidence: Confidence::Likely,
+            evidence: &evidence,
+            run_id: None,
+        },
+    )
+    .await
+    .unwrap()
+    .id;
+    SeededIds {
+        root,
+        candidate,
+        run,
+        finding,
+    }
 }
