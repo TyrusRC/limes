@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<nmaprun scanner="nmap" args="nmap -Pn -sV -oX - -p 22,80,443 www.example.com" version="7.94">
+<host starttime="1" endtime="2"><status state="up" reason="user-set"/>
+<address addr="198.51.100.7" addrtype="ipv4"/>
+<hostnames><hostname name="www.example.com" type="user"/></hostnames>
+<ports>
+<port protocol="tcp" portid="22"><state state="closed" reason="reset"/><service name="ssh"/></port>
+<port protocol="tcp" portid="80"><state state="open" reason="syn-ack"/><service name="http" product="nginx"/></port>
+<port protocol="tcp" portid="443"><state state="open" reason="syn-ack"/><service name="https" product="nginx"/></port>
+</ports></host>
+<host><address addr="203.0.113.9" addrtype="ipv4"/><ports><port protocol="tcp" portid="22"><state state="open"/></port></ports></host>
+</nmaprun>

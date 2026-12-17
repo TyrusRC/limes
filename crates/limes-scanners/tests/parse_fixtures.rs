@@ -1,0 +1,155 @@
+//! Parser tests over captured tool output.
+//!
+//! Real samples, copied from the legacy test fixtures: `dnsx.jsonl`, `subdomains_plain.txt` (amass names, read
+//! as bare subfinder lines) and `vigil_report.json`.
+//! Built from each tool's documented output schema, no capture available: `subfinder.jsonl`, `naabu.jsonl`,
+//! `httpx.jsonl`, `katana.txt`, `gau.txt` and `nmap.xml`.
+
+use std::net::IpAddr;
+
+use limes_scanners::{
+    Hostname, Observation, ParseError, Protocol, Scope, Severity, parse_dnsx_line, parse_gau_line,
+    parse_httpx_line, parse_katana_line, parse_naabu_line, parse_nmap_xml, parse_subfinder_line,
+    parse_vigil_report,
+};
+
+fn scope() -> Scope {
+    Scope::new(
+        vec![Hostname::parse("example.com").unwrap()],
+        vec!["198.51.100.7".parse::<IpAddr>().unwrap()],
+    )
+}
+
+type LineParser = fn(&str, &Scope) -> Result<Option<Observation>, ParseError>;
+
+/// Parses every line, returning the observations and the number of lines that errored.
+fn run(parser: LineParser, input: &str) -> (Vec<Observation>, usize) {
+    let scope = scope();
+    let mut observations = Vec::new();
+    let mut errors = 0;
+    for line in input.lines() {
+        match parser(line, &scope) {
+            Ok(observation) => observations.extend(observation),
+            Err(_) => errors += 1,
+        }
+    }
+    (observations, errors)
+}
+
+#[test]
+fn subfinder_json_drops_the_lookalike() {
+    let (observations, errors) = run(
+        parse_subfinder_line,
+        include_str!("fixtures/subfinder.jsonl"),
+    );
+    let names: Vec<_> = observations
+        .iter()
+        .map(|observation| match observation {
+            Observation::Subdomain { name, .. } => name.as_str().to_owned(),
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(names, ["api.example.com", "mail.example.com"]);
+    assert_eq!(errors, 0);
+}
+
+#[test]
+fn plain_name_list_keeps_only_scoped_names() {
+    let (observations, errors) = run(
+        parse_subfinder_line,
+        include_str!("fixtures/subdomains_plain.txt"),
+    );
+    assert_eq!(observations.len(), 6);
+    assert_eq!(errors, 0);
+}
+
+#[test]
+fn dnsx_sample_yields_resolutions_and_counts_errors() {
+    let (observations, errors) = run(parse_dnsx_line, include_str!("fixtures/dnsx.jsonl"));
+    // Kept: App.Example.com (2 addresses + cname) and alias.example.com (cname only).
+    assert_eq!(observations.len(), 2);
+    // Two non-JSON lines and the record without a host.
+    assert_eq!(errors, 3);
+    assert!(
+        matches!(&observations[0], Observation::Resolution { host, addresses, .. }
+        if host.as_str() == "app.example.com" && addresses.len() == 2)
+    );
+}
+
+#[test]
+fn naabu_sample_keeps_in_scope_ports() {
+    let (observations, errors) = run(parse_naabu_line, include_str!("fixtures/naabu.jsonl"));
+    assert_eq!(errors, 0);
+    let ports: Vec<u16> = observations
+        .iter()
+        .map(|observation| match observation {
+            Observation::OpenPort {
+                port,
+                protocol: Protocol::Tcp,
+                ..
+            } => *port,
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(ports, [443, 8080]);
+}
+
+#[test]
+fn httpx_sample_yields_services_and_skips_failures() {
+    let (observations, errors) = run(parse_httpx_line, include_str!("fixtures/httpx.jsonl"));
+    assert_eq!(errors, 0);
+    assert_eq!(observations.len(), 2);
+    let Observation::HttpService(first) = &observations[0] else {
+        panic!("expected a service")
+    };
+    assert_eq!(first.title.as_deref(), Some("Example Domain"));
+    assert_eq!(first.tls_issuer_cn.as_deref(), Some("R3"));
+    let Observation::HttpService(redirect) = &observations[1] else {
+        panic!("expected a service")
+    };
+    assert_eq!(
+        redirect.redirect_location.as_deref(),
+        Some("https://www.example.com/")
+    );
+    assert_eq!(
+        redirect.final_url.as_deref(),
+        Some("https://www.example.com/")
+    );
+}
+
+#[test]
+fn url_discovery_samples_drop_third_party_hosts() {
+    for parser in [parse_katana_line as LineParser, parse_gau_line] {
+        let (observations, errors) = run(parser, include_str!("fixtures/katana.txt"));
+        assert_eq!((observations.len(), errors), (3, 0));
+    }
+}
+
+#[test]
+fn nmap_xml_yields_only_open_in_scope_ports() {
+    let observations = parse_nmap_xml(include_str!("fixtures/nmap.xml"), &scope()).unwrap();
+    let ports: Vec<u16> = observations
+        .iter()
+        .map(|observation| match observation {
+            Observation::OpenPort { host, port, .. } => {
+                assert_eq!(host, "www.example.com");
+                *port
+            }
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(ports, [80, 443]);
+}
+
+#[test]
+fn vigil_report_sample_yields_one_high_finding() {
+    let document = include_str!("fixtures/vigil_report.json");
+    // The captured sample targets t.test, which is outside the example scope.
+    assert!(parse_vigil_report(document, &scope()).unwrap().is_empty());
+    let test_scope = Scope::new(vec![Hostname::parse("t.test").unwrap()], Vec::new());
+    let observations = parse_vigil_report(document, &test_scope).unwrap();
+    assert!(
+        matches!(&observations[..], [Observation::Finding { id, severity: Severity::High, url, .. }]
+        if id == "f1" && url == "https://t.test/a?id=1")
+    );
+}
