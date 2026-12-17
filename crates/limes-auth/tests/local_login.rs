@@ -264,7 +264,11 @@ async fn a_busy_hasher_refuses_at_once_instead_of_queueing(pool: PgPool) {
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn concurrent_logins_are_bounded_by_the_attempt_limit(pool: PgPool) {
     add_user(&pool, "alice", Some(PASSWORD), true).await;
-    let throttle = LoginThrottle::default();
+    // Enough hashing slots that only the attempt limit decides, whatever the CPU count of the machine.
+    let throttle = LoginThrottle::new(ThrottleConfig {
+        max_concurrent_hashes: 32,
+        ..ThrottleConfig::default()
+    });
 
     let attempts = (0..20).map(|_| authenticate(&pool, &throttle, ip(), "alice", "wrong"));
     let results = futures_join_all(attempts).await;
