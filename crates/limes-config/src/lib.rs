@@ -3,6 +3,10 @@
 //! The process refuses to start on a missing or placeholder secret, a wildcard allowed host, or a malformed value
 //! (fail closed). Nothing secret is ever shown by `Debug`.
 
+mod sso;
+
+pub use sso::{CALLBACK_PATH, OidcConfig};
+
 use limes_crypto::{KEY_LEN, Key, LoginTokenSigner, SecretBoxError};
 use secrecy::{ExposeSecret, SecretString};
 use std::net::SocketAddr;
@@ -21,7 +25,7 @@ const PLACEHOLDERS: &[&str] = &[
     "example",
 ];
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum ConfigError {
     #[error("{0} is required")]
     Missing(&'static str),
@@ -41,6 +45,14 @@ pub struct Config {
     /// Reverse-proxy addresses or ranges (`LIMES_TRUSTED_PROXIES`, comma separated) whose `X-Real-IP` is believed.
     /// Syntax is checked by the web server at start-up.
     pub trusted_proxies: Vec<String>,
+    /// OpenID Connect sign-in; `None` when `LIMES_OIDC_ISSUER` is not set.
+    pub oidc: Option<OidcConfig>,
+    /// Whether the password form works (`LIMES_LOCAL_LOGIN`, default true). Only `false` together with SSO.
+    pub local_login: bool,
+    /// Whether `limes serve` mounts `/mcp` (`LIMES_MCP_ENABLED`, default false).
+    pub mcp_enabled: bool,
+    /// Whether `read_write` tokens may call the MCP write tools (`LIMES_MCP_WRITES_ENABLED`, default false).
+    pub mcp_writes_enabled: bool,
     secret_key: SecretString,
 }
 
@@ -53,6 +65,10 @@ impl std::fmt::Debug for Config {
             .field("allowed_hosts", &self.allowed_hosts)
             .field("cookie_secure", &self.cookie_secure)
             .field("trusted_proxies", &self.trusted_proxies)
+            .field("oidc", &self.oidc)
+            .field("local_login", &self.local_login)
+            .field("mcp_enabled", &self.mcp_enabled)
+            .field("mcp_writes_enabled", &self.mcp_writes_enabled)
             .field("secret_key", &"[redacted]")
             .finish()
     }
@@ -110,6 +126,27 @@ impl Config {
             })
             .unwrap_or_default();
 
+        let oidc = sso::load(&lookup, &read_file)?;
+        let local_login = sso::parse_bool("LIMES_LOCAL_LOGIN", lookup("LIMES_LOCAL_LOGIN"), true)?;
+        if !local_login && oidc.is_none() {
+            return Err(ConfigError::Invalid(
+                "LIMES_LOCAL_LOGIN",
+                "cannot be false without OIDC, nobody could sign in",
+            ));
+        }
+        let mcp_enabled = sso::parse_bool("LIMES_MCP_ENABLED", lookup("LIMES_MCP_ENABLED"), false)?;
+        let mcp_writes_enabled = sso::parse_bool(
+            "LIMES_MCP_WRITES_ENABLED",
+            lookup("LIMES_MCP_WRITES_ENABLED"),
+            false,
+        )?;
+        if mcp_writes_enabled && !mcp_enabled {
+            return Err(ConfigError::Invalid(
+                "LIMES_MCP_WRITES_ENABLED",
+                "needs LIMES_MCP_ENABLED=true",
+            ));
+        }
+
         let key_path = required("LIMES_SECRET_KEY_FILE")?;
         let key_text = read_file(&key_path).ok_or(ConfigError::Invalid(
             "LIMES_SECRET_KEY_FILE",
@@ -125,6 +162,10 @@ impl Config {
             allowed_hosts,
             cookie_secure,
             trusted_proxies,
+            oidc,
+            local_login,
+            mcp_enabled,
+            mcp_writes_enabled,
             secret_key: SecretString::from(secret_key),
         })
     }
@@ -341,5 +382,150 @@ mod tests {
         for secret in ["s3cr3tpw", GOOD_KEY, "postgres://"] {
             assert!(!shown.contains(secret), "{secret}");
         }
+    }
+
+    fn oidc_env() -> Vec<(&'static str, &'static str)> {
+        let mut pairs = good();
+        pairs.extend([
+            ("LIMES_OIDC_ISSUER", "https://idp.example.org"),
+            ("LIMES_OIDC_CLIENT_ID", "limes"),
+            (
+                "LIMES_OIDC_REDIRECT_URL",
+                "https://limes.example.org/login/oidc/callback",
+            ),
+        ]);
+        pairs
+    }
+
+    #[test]
+    fn sso_is_off_by_default_and_local_login_cannot_be_the_only_thing_removed() {
+        let config = load(&good(), GOOD_KEY).unwrap();
+        assert!(config.oidc.is_none() && config.local_login);
+        assert!(!config.mcp_enabled && !config.mcp_writes_enabled);
+        let mut locked_out = good();
+        locked_out.push(("LIMES_LOCAL_LOGIN", "false"));
+        assert!(load(&locked_out, GOOD_KEY).is_err());
+        let mut sso_only = oidc_env();
+        sso_only.push(("LIMES_LOCAL_LOGIN", "false"));
+        assert!(!load(&sso_only, GOOD_KEY).unwrap().local_login);
+    }
+
+    #[test]
+    fn a_complete_oidc_configuration_loads_with_safe_defaults() {
+        let oidc = load(&oidc_env(), GOOD_KEY).unwrap().oidc.unwrap();
+        assert_eq!(oidc.client_id, "limes");
+        assert!(oidc.client_secret.is_none());
+        assert!(!oidc.link_by_email && !oidc.auto_provision);
+        assert!(oidc.allowed_email_domains.is_empty());
+    }
+
+    #[test]
+    fn oidc_needs_its_required_values_and_a_https_callback() {
+        for name in ["LIMES_OIDC_CLIENT_ID", "LIMES_OIDC_REDIRECT_URL"] {
+            let pairs: Vec<_> = oidc_env()
+                .into_iter()
+                .filter(|(key, _)| *key != name)
+                .collect();
+            assert!(
+                matches!(load(&pairs, GOOD_KEY), Err(ConfigError::Missing(_))),
+                "{name}"
+            );
+        }
+        for (name, value) in [
+            ("LIMES_OIDC_ISSUER", "http://idp.example.org"),
+            ("LIMES_OIDC_ISSUER", "https://user@idp.example.org"),
+            ("LIMES_OIDC_ISSUER", "idp.example.org"),
+            (
+                "LIMES_OIDC_REDIRECT_URL",
+                "http://limes.example.org/login/oidc/callback",
+            ),
+            ("LIMES_OIDC_REDIRECT_URL", "https://limes.example.org/other"),
+            (
+                "LIMES_OIDC_REDIRECT_URL",
+                "https://limes.example.org/login/oidc/callback/x",
+            ),
+        ] {
+            let mut pairs = oidc_env();
+            pairs.push((name, value));
+            // The later duplicate wins in the helper map, which is what a real environment would hold.
+            assert!(load(&pairs, GOOD_KEY).is_err(), "{name}={value}");
+        }
+        let mut loopback = oidc_env();
+        loopback.push((
+            "LIMES_OIDC_REDIRECT_URL",
+            "http://127.0.0.1:8080/login/oidc/callback",
+        ));
+        assert!(load(&loopback, GOOD_KEY).is_ok());
+    }
+
+    #[test]
+    fn the_client_secret_comes_from_a_file_or_a_named_variable_and_stays_hidden() {
+        let mut from_file = oidc_env();
+        from_file.push(("LIMES_OIDC_CLIENT_SECRET_FILE", "/run/secrets/idp"));
+        let config = Config::load(env(&from_file), |path| {
+            Some(if path == "/run/secrets/idp" {
+                "idp-secret-value\n".to_owned()
+            } else {
+                GOOD_KEY.to_owned()
+            })
+        })
+        .unwrap();
+        let secret = config
+            .oidc
+            .as_ref()
+            .unwrap()
+            .client_secret
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            secrecy::ExposeSecret::expose_secret(secret),
+            "idp-secret-value"
+        );
+        assert!(!format!("{config:?}").contains("idp-secret-value"));
+
+        let mut from_variable = oidc_env();
+        from_variable.push(("LIMES_OIDC_CLIENT_SECRET_ENV", "MY_IDP_SECRET"));
+        assert!(load(&from_variable, GOOD_KEY).is_err());
+        from_variable.push(("MY_IDP_SECRET", "variable-secret-value"));
+        assert!(load(&from_variable, GOOD_KEY).is_ok());
+
+        let mut both = from_file;
+        both.push(("LIMES_OIDC_CLIENT_SECRET_ENV", "MY_IDP_SECRET"));
+        assert!(load(&both, GOOD_KEY).is_err());
+    }
+
+    #[test]
+    fn email_domains_and_switches_are_validated() {
+        let mut pairs = oidc_env();
+        pairs.push((
+            "LIMES_OIDC_ALLOWED_EMAIL_DOMAINS",
+            "Example.org, corp.example.com",
+        ));
+        pairs.push(("LIMES_OIDC_LINK_BY_EMAIL", "true"));
+        pairs.push(("LIMES_OIDC_AUTO_PROVISION", "true"));
+        let oidc = load(&pairs, GOOD_KEY).unwrap().oidc.unwrap();
+        assert_eq!(
+            oidc.allowed_email_domains,
+            ["example.org", "corp.example.com"]
+        );
+        assert!(oidc.link_by_email && oidc.auto_provision);
+        for bad in ["*.example.org", "localhost", "a b.org", ".org"] {
+            let mut pairs = oidc_env();
+            pairs.push(("LIMES_OIDC_ALLOWED_EMAIL_DOMAINS", bad));
+            assert!(load(&pairs, GOOD_KEY).is_err(), "{bad}");
+        }
+        let mut maybe = oidc_env();
+        maybe.push(("LIMES_OIDC_AUTO_PROVISION", "maybe"));
+        assert!(load(&maybe, GOOD_KEY).is_err());
+    }
+
+    #[test]
+    fn mcp_writes_need_mcp() {
+        let mut pairs = good();
+        pairs.push(("LIMES_MCP_WRITES_ENABLED", "true"));
+        assert!(load(&pairs, GOOD_KEY).is_err());
+        pairs.push(("LIMES_MCP_ENABLED", "true"));
+        let config = load(&pairs, GOOD_KEY).unwrap();
+        assert!(config.mcp_enabled && config.mcp_writes_enabled);
     }
 }
