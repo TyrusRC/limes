@@ -106,3 +106,31 @@ pub async fn list_all(executor: impl PgExecutor<'_>) -> Result<Vec<User>, DbErro
     .await?;
     Ok(users)
 }
+
+/// The account with this email (emails are citext, so the match ignores case).
+pub async fn find_by_email(
+    executor: impl PgExecutor<'_>,
+    email: &str,
+) -> Result<Option<User>, DbError> {
+    let user = sqlx::query_as(
+        "SELECT id, username::text AS username, email::text AS email, password_hash, is_active, is_global_admin
+         FROM users WHERE email = $1::citext",
+    )
+    .bind(email)
+    .fetch_optional(executor)
+    .await?;
+    Ok(user)
+}
+
+/// The account's global role (`pentester` or `auditor`), when it has one.
+pub async fn global_role(
+    executor: impl PgExecutor<'_>,
+    id: i64,
+) -> Result<Option<String>, DbError> {
+    let role: Option<Option<String>> =
+        sqlx::query_scalar("SELECT global_role FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_optional(executor)
+            .await?;
+    Ok(role.flatten())
+}

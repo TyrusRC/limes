@@ -120,6 +120,50 @@ pub async fn rotate(
     Ok(result.rows_affected() == 1)
 }
 
+/// Stores `value` under `key` in the session's data, replacing any earlier value of that key. False when the
+/// session is not live.
+pub async fn put_data(
+    executor: impl PgExecutor<'_>,
+    id_hash: &[u8],
+    key: &str,
+    value: &serde_json::Value,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(concat!(
+        "UPDATE sessions SET data = jsonb_set(data, ARRAY[$3::text], $4::jsonb, true) WHERE ",
+        live!()
+    ))
+    .bind(id_hash)
+    .bind(IDLE_TIMEOUT_SECONDS as f64)
+    .bind(key)
+    .bind(value)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Removes `key` from the session's data and returns what it held, in one statement, so a value can be used
+/// only once even when two requests race. `None` when the session is not live or the key is absent.
+pub async fn take_data(
+    executor: impl PgExecutor<'_>,
+    id_hash: &[u8],
+    key: &str,
+) -> Result<Option<serde_json::Value>, DbError> {
+    let taken: Option<Option<Json<serde_json::Value>>> = sqlx::query_scalar(
+        "UPDATE sessions s SET data = s.data - $2::text
+         FROM (SELECT id_hash, data -> $2::text AS taken FROM sessions
+               WHERE id_hash = $1 AND expires_at > now() AND last_seen_at > now() - make_interval(secs => $3)
+               FOR UPDATE) old
+         WHERE s.id_hash = old.id_hash
+         RETURNING old.taken",
+    )
+    .bind(id_hash)
+    .bind(key)
+    .bind(IDLE_TIMEOUT_SECONDS as f64)
+    .fetch_optional(executor)
+    .await?;
+    Ok(taken.flatten().map(|json| json.0))
+}
+
 pub async fn delete(executor: impl PgExecutor<'_>, id_hash: &[u8]) -> Result<(), DbError> {
     sqlx::query("DELETE FROM sessions WHERE id_hash = $1")
         .bind(id_hash)
