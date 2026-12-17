@@ -1,0 +1,300 @@
+//! vigil: the DAST scanner (it runs nuclei internally). Findings come from one JSON document on stdout.
+
+use std::ffi::OsString;
+
+use serde::Deserialize;
+
+use crate::argv::Argv;
+use crate::error::{ParseError, TargetError};
+use crate::json::decode_document;
+use crate::observation::{Observation, Severity};
+use crate::sanitize::{
+    MAX_EVIDENCE_CHARS, MAX_LABEL_CHARS, MAX_TITLE_CHARS, MAX_URL_CHARS, clean_list, clean_text,
+};
+use crate::scope::Scope;
+use crate::target::FilePath;
+
+pub const TOOL_NAME: &str = "vigil";
+const MAX_FINDINGS_PER_REPORT: usize = 10_000;
+const MAX_DETECTOR_NAME_BYTES: usize = 40;
+/// Flags that mutate state or send heavy traffic. They are opt-in in vigil and must never be built.
+pub const FORBIDDEN_FLAGS: [&str; 7] = [
+    "--h2-reset",
+    "--h2-continuation",
+    "--h2-madeyoureset",
+    "--redos",
+    "--mass-assign",
+    "--proto-pollution-server",
+    "--rate-limit",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    Quick,
+    Normal,
+    Thorough,
+}
+
+impl Profile {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Quick => "quick",
+            Self::Normal => "normal",
+            Self::Thorough => "thorough",
+        }
+    }
+}
+
+/// The name of a detector to switch off (`--no-<name>`): lowercase letters, digits and hyphens only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectorName(String);
+
+impl DetectorName {
+    pub fn parse(raw: &str) -> Result<Self, TargetError> {
+        let is_valid = !raw.is_empty()
+            && raw.len() <= MAX_DETECTOR_NAME_BYTES
+            && !raw.starts_with('-')
+            && raw
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+        if is_valid {
+            Ok(Self(raw.to_owned()))
+        } else {
+            Err(TargetError::Invalid("detector name"))
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct VigilInput {
+    pub targets_file: FilePath,
+    pub profile: Profile,
+    /// YAML with the identity headers. It holds secrets, so it is a 0600 file and never inline.
+    pub config_file: FilePath,
+    pub output_dir: FilePath,
+    pub disabled_detectors: Vec<DetectorName>,
+}
+
+/// Always `vigil scan`; `vigil serve` is never built. vigil exits 0 (clean) or 2 (findings over a threshold) on
+/// success.
+pub fn build_argv(input: &VigilInput) -> Vec<OsString> {
+    let mut argv = Argv::new()
+        .flag("scan")
+        .option("-l", &input.targets_file)
+        .option("--profile", input.profile.name())
+        .option("--config", &input.config_file)
+        .option("--output-dir", &input.output_dir)
+        .flag("--json");
+    for detector in &input.disabled_detectors {
+        argv = argv.positional(format!("--no-{}", detector.0));
+    }
+    argv.build()
+}
+
+#[derive(Deserialize)]
+struct Report {
+    scan_result: Option<ScanResult>,
+}
+
+#[derive(Deserialize)]
+struct ScanResult {
+    #[serde(default)]
+    findings: Vec<RawFinding>,
+}
+
+#[derive(Deserialize)]
+struct RawFinding {
+    id: Option<String>,
+    #[serde(rename = "type")]
+    class: Option<String>,
+    severity: Option<String>,
+    title: Option<String>,
+    url: Option<String>,
+    evidence: Option<String>,
+    #[serde(default)]
+    references: Vec<String>,
+}
+
+/// Findings whose URL is outside the scope, or that have no URL, are dropped.
+pub fn parse_report(document: &str, scope: &Scope) -> Result<Vec<Observation>, ParseError> {
+    let report: Report = decode_document(document)?;
+    let findings = report
+        .scan_result
+        .map(|result| result.findings)
+        .unwrap_or_default();
+    Ok(findings
+        .into_iter()
+        .take(MAX_FINDINGS_PER_REPORT)
+        .filter_map(|finding| observation_of(finding, scope))
+        .collect())
+}
+
+fn observation_of(finding: RawFinding, scope: &Scope) -> Option<Observation> {
+    let url = scope.admit_url(&finding.url?)?;
+    let class = clean_text(
+        finding.class.as_deref().unwrap_or_default(),
+        MAX_LABEL_CHARS,
+    );
+    let title = match clean_text(
+        finding.title.as_deref().unwrap_or_default(),
+        MAX_TITLE_CHARS,
+    ) {
+        title if title.is_empty() => class.clone(),
+        title => title,
+    };
+    let id = match clean_text(finding.id.as_deref().unwrap_or_default(), MAX_LABEL_CHARS) {
+        id if id.is_empty() => class.clone(),
+        id => id,
+    };
+    Some(Observation::Finding {
+        tool: TOOL_NAME,
+        id,
+        class,
+        severity: Severity::from_label(finding.severity.as_deref().unwrap_or_default()),
+        title,
+        url,
+        evidence: clean_text(
+            finding.evidence.as_deref().unwrap_or_default(),
+            MAX_EVIDENCE_CHARS,
+        ),
+        references: clean_list(&finding.references, MAX_URL_CHARS),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::argv::argv_strings;
+    use crate::scope::tests::example_scope;
+
+    fn path(text: &str) -> FilePath {
+        FilePath::parse(Path::new(text)).unwrap()
+    }
+
+    fn input(disabled_detectors: Vec<DetectorName>) -> VigilInput {
+        VigilInput {
+            targets_file: path("/work/targets.txt"),
+            profile: Profile::Normal,
+            config_file: path("/work/secrets/vigil.yaml"),
+            output_dir: path("/work/out"),
+            disabled_detectors,
+        }
+    }
+
+    #[test]
+    fn argv_is_exact() {
+        let detectors = vec![DetectorName::parse("sqli-time").unwrap()];
+        assert_eq!(
+            argv_strings(&build_argv(&input(detectors))),
+            [
+                "scan",
+                "-l",
+                "/work/targets.txt",
+                "--profile",
+                "normal",
+                "--config",
+                "/work/secrets/vigil.yaml",
+                "--output-dir",
+                "/work/out",
+                "--json",
+                "--no-sqli-time"
+            ]
+        );
+    }
+
+    #[test]
+    fn forbidden_flags_can_never_appear() {
+        for profile in [Profile::Quick, Profile::Normal, Profile::Thorough] {
+            for name in [
+                "h2-reset",
+                "redos",
+                "mass-assign",
+                "proto-pollution-server",
+                "rate-limit",
+                "h2-continuation",
+            ] {
+                let mut built = input(vec![DetectorName::parse(name).unwrap()]);
+                built.profile = profile;
+                let argv = build_argv(&built);
+                let strings = argv_strings(&argv);
+                assert!(
+                    strings
+                        .iter()
+                        .all(|argument| !FORBIDDEN_FLAGS.contains(argument)),
+                    "{strings:?}"
+                );
+                assert_ne!(strings[0], "serve");
+            }
+        }
+    }
+
+    #[test]
+    fn detector_names_reject_injection() {
+        for value in [
+            "",
+            "-x",
+            "a b",
+            "A",
+            "a;b",
+            "--redos",
+            "a=b",
+            &"a".repeat(100),
+        ] {
+            assert!(DetectorName::parse(value).is_err(), "accepted {value:?}");
+        }
+    }
+
+    #[test]
+    fn findings_are_mapped_cleaned_and_scoped() {
+        let document = r#"{"scan_result":{"findings":[
+            {"id":"f1","type":"sql-injection","severity":"HIGH","title":"SQLi\u202e","url":"https://app.example.com/a?id=1","evidence":"err\u0000or","references":["https://cwe.mitre.org/89"],"unknown":{}},
+            {"id":"f2","type":"xss","severity":"low","title":"Out","url":"https://evil-example.com/"},
+            {"id":"f3","type":"xss","severity":"low","title":"No url"},
+            {"type":"info-leak","severity":"weird","url":"https://example.com/.git/HEAD"}]}}"#;
+        let observations = parse_report(document, &example_scope()).unwrap();
+        assert_eq!(observations.len(), 2);
+        assert_eq!(
+            observations[0],
+            Observation::Finding {
+                tool: TOOL_NAME,
+                id: "f1".into(),
+                class: "sql-injection".into(),
+                severity: Severity::High,
+                title: "SQLi".into(),
+                url: "https://app.example.com/a?id=1".into(),
+                evidence: "error".into(),
+                references: vec!["https://cwe.mitre.org/89".into()],
+            }
+        );
+        assert!(
+            matches!(&observations[1], Observation::Finding { severity: Severity::Unknown, id, title, .. } if id == "info-leak" && title == "info-leak")
+        );
+    }
+
+    #[test]
+    fn empty_and_malformed_documents() {
+        let scope = example_scope();
+        assert!(
+            parse_report(r#"{"summary":{}}"#, &scope)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(parse_report(r#"{"scan_result":{"findings":null}}"#, &scope).is_err());
+        assert!(parse_report("not json", &scope).is_err());
+        assert!(parse_report(r#"{"scan_result":{"findings":[{"url":5}]}}"#, &scope).is_err());
+    }
+
+    #[test]
+    fn evidence_is_capped() {
+        let document = format!(
+            r#"{{"scan_result":{{"findings":[{{"type":"x","url":"https://a.example.com/","evidence":"{}"}}]}}}}"#,
+            "e".repeat(1_000_000)
+        );
+        let observations = parse_report(&document, &example_scope()).unwrap();
+        assert!(
+            matches!(&observations[0], Observation::Finding { evidence, .. } if evidence.chars().count() == MAX_EVIDENCE_CHARS)
+        );
+    }
+}
