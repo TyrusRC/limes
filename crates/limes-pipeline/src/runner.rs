@@ -113,6 +113,7 @@ enum Finish {
     Succeeded {
         pending: Pending,
         findings: Vec<Observation>,
+        covered_asset_ids: Vec<i64>,
     },
     Cancelled {
         pending: Pending,
@@ -340,7 +341,12 @@ where
             Step::Ended { finish } => return Ok(finish),
         }
     }
-    Ok(Finish::Succeeded { pending, findings })
+    let covered_asset_ids = targets.hosts.iter().map(|host| host.asset_id).collect();
+    Ok(Finish::Succeeded {
+        pending,
+        findings,
+        covered_asset_ids,
+    })
 }
 
 /// The checks stage: no tool, only the stored facts of each vetted host, one transaction per host.
@@ -645,13 +651,18 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
             kind,
             pending,
         } => end_job(env, info, &pending, End::Failed { error, kind }).await,
-        Finish::Succeeded { pending, findings } => {
+        Finish::Succeeded {
+            pending,
+            findings,
+            covered_asset_ids,
+        } => {
             if info.stage == Stage::Dast {
                 let batch = FindingBatch {
                     project_id: info.project_id,
                     run_id: info.run_id,
                     scan_job_id: info.scan_job_id,
                     observations: findings,
+                    covered_asset_ids,
                 };
                 if env.findings.submit(batch).await.is_err() {
                     let end = End::Failed {
@@ -706,9 +717,25 @@ async fn complete_job<R>(
         )
         .await?;
     }
-    scans::finish_run_if_done(&mut transaction, info.project_id, info.run_id).await?;
+    let finished =
+        scans::finish_run_if_done(&mut transaction, info.project_id, info.run_id).await?;
     transaction.commit().await?;
+    if finished.is_some() {
+        announce_run_finished(env, info).await;
+    }
     Ok(())
+}
+
+/// Tells the finding sink that the run ended. Its failure is logged only: the run's outcome is already stored.
+async fn announce_run_finished<R>(env: &Env<R>, info: &JobInfo) {
+    if env
+        .findings
+        .run_finished(info.project_id, info.run_id)
+        .await
+        .is_err()
+    {
+        tracing::error!(run_id = info.run_id, "the finished run could not be scored");
+    }
 }
 
 enum End {
@@ -787,8 +814,12 @@ async fn end_job<R>(
             }
         }
     }
-    scans::finish_run_if_done(&mut transaction, info.project_id, info.run_id).await?;
+    let finished =
+        scans::finish_run_if_done(&mut transaction, info.project_id, info.run_id).await?;
     transaction.commit().await?;
+    if finished.is_some() {
+        announce_run_finished(env, info).await;
+    }
     Ok(())
 }
 

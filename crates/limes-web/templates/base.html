@@ -14,14 +14,36 @@
   <header class="site-header">
     <a class="brand" href="/">Limes</a>
     {% if let Some(username) = page.username %}
-    <form class="inline-form" method="post" action="/logout">
-      <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-      <span class="signed-in">Signed in as <strong>{{ username }}</strong></span>
-      <button type="submit">Sign out</button>
-    </form>
+    <div class="header-menus">
+      <details class="menu">
+        <summary>{% if let Some(project) = page.project %}{{ project.name }}{% else %}Projects{% endif %}</summary>
+        <ul class="menu-list">
+          {% for project in page.projects.iter() %}<li><a href="/projects/{{ project.slug }}">{{ project.name }}</a></li>{% endfor %}
+          <li><a href="/">All projects</a></li>
+        </ul>
+      </details>
+      <details class="menu">
+        <summary>Account</summary>
+        <div class="menu-list">
+          <p class="signed-in">Signed in as <strong>{{ username }}</strong></p>
+          <form class="inline-form" method="post" action="/logout">
+            <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+            <button type="submit">Sign out</button>
+          </form>
+        </div>
+      </details>
+    </div>
     {% endif %}
   </header>
+  {% if let Some(project) = page.project %}
+  <nav class="section-nav" aria-label="{{ project.name }}">
+    <ul>
+      {% for item in project.items %}<li><a href="{{ item.href }}"{% if item.is_current %} aria-current="page"{% endif %}>{{ item.label }}</a></li>{% endfor %}
+    </ul>
+  </nav>
+  {% endif %}
   <main id="main" tabindex="-1">
+    {% if let Some(flash) = page.flash %}<div class="flash {{ flash.kind().css_class() }}" role="status">{{ flash.text() }}</div>{% endif %}
     {% block content %}{% endblock %}
   </main>
 </body>

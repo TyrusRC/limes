@@ -3,7 +3,6 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Redirect, Response},
 };
-use limes_core::role::Role;
 use limes_db::{DbError, projects, record_audit_event};
 use serde::Deserialize;
 
@@ -12,9 +11,8 @@ use crate::{
     AppState,
     error::AppError,
     extract::AppForm,
-    policy::{Principal, ProjectScope},
+    policy::Principal,
     validation::{clean_project_name, is_valid_slug},
-    views::{self, ProjectPage},
 };
 
 const PROJECT_CREATED_ACTION: &str = "project_created";
@@ -73,17 +71,4 @@ pub async fn create(
         }
         Err(error) => Err(error.into()),
     }
-}
-
-pub async fn dashboard(principal: Principal, scope: ProjectScope) -> Response {
-    views::render(
-        StatusCode::OK,
-        &ProjectPage {
-            page: principal.page(),
-            name: scope.project().name.clone(),
-            slug: scope.project().slug.clone(),
-            role: scope.role().as_str(),
-            can_manage_members: scope.role().allows(Role::Admin),
-        },
-    )
 }

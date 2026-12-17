@@ -9,12 +9,13 @@
 //! - A job ends in one transaction that stores the last batch, completes the queue job, enqueues the next stage
 //!   and finishes the run when nothing is left. Stop (`limes_db::scans::request_stop`) cancels queued jobs; the
 //!   worker learns of it at the next lease heartbeat and `limes-exec` ends the tool's process group.
-//! - Findings leave through the [`FindingSink`] trait. The findings tables belong to a later milestone, so the
-//!   only implementation today is [`LoggingFindingSink`], which counts and drops them.
+//! - Findings leave through the [`FindingSink`] trait. [`DatabaseFindingSink`] stores them (and recomputes scores
+//!   when a run ends); [`LoggingFindingSink`] counts and drops them.
 
 mod checks;
 mod config;
 mod error;
+mod findings_sink;
 mod ingest;
 mod plan;
 mod run;
@@ -31,6 +32,7 @@ pub use checks::{
 };
 pub use config::{ConfigError, StageTimeouts, Tool, ToolPaths, WorkerConfig};
 pub use error::PipelineError;
+pub use findings_sink::DatabaseFindingSink;
 pub use ingest::BATCH_SIZE;
 pub use run::{StagePayload, enqueue_stage, priority_for, start_run};
 pub use runner::JobControl;
@@ -50,7 +52,7 @@ use tokio_util::sync::CancellationToken;
 /// Connections beyond one per slot: the listener, the heartbeats and the housekeeping.
 const EXTRA_CONNECTIONS: u32 = 6;
 
-/// Runs a worker until SIGTERM or Ctrl-C, with the system resolver, no scan identity and the logging finding
+/// Runs a worker until SIGTERM or Ctrl-C, with the system resolver, no scan identity and the database finding
 /// sink.
 pub async fn run_worker(config: WorkerConfig) -> Result<(), PipelineError> {
     let connections = u32::try_from(config.slots)
@@ -61,13 +63,8 @@ pub async fn run_worker(config: WorkerConfig) -> Result<(), PipelineError> {
         .max_connections(connections)
         .connect(&config.database_url)
         .await?;
-    let worker = Worker::new(
-        pool,
-        config,
-        SystemResolver,
-        Arc::new(NoIdentity),
-        Arc::new(LoggingFindingSink),
-    )?;
+    let findings = Arc::new(DatabaseFindingSink::new(pool.clone()));
+    let worker = Worker::new(pool, config, SystemResolver, Arc::new(NoIdentity), findings)?;
     let shutdown = CancellationToken::new();
     tokio::spawn(cancel_on_signal(shutdown.clone()));
     worker.run(shutdown).await

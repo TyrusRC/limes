@@ -74,7 +74,7 @@ fn form_page(state: &AppState, next: &str, errors: Vec<String>) -> Result<Respon
         &LoginPage {
             page: Page {
                 csrf_token,
-                username: None,
+                ..Page::default()
             },
             next: next.to_owned(),
             errors,
