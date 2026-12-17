@@ -1,0 +1,8 @@
+[advisories]
+# Both exceptions come from the `rsa` crate (through openidconnect) and concern secret integers:
+#  - RUSTSEC-2023-0071 (Marvin): timing attack on RSA private-key operations; no fixed release exists.
+#  - RUSTSEC-2026-0387 (crypto-bigint): non-constant-time arithmetic on secret integers; the fix needs
+#    crypto-bigint >= 0.7.9 while rsa 0.9 pins 0.5.
+# Limes only verifies RS256 ID-token signatures with the identity provider's public key and holds no RSA private
+# key, so no secret integer is ever processed. Revisit when rsa 0.10 ships or if Limes ever signs with RSA.
+ignore = ["RUSTSEC-2023-0071", "RUSTSEC-2026-0387"]

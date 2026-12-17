@@ -12,6 +12,6 @@ mod url_policy;
 
 pub use allowlist::host_matches_allowlist;
 pub use error::NetError;
-pub use fetch::{FetchLimits, Fetched, allowlisted_get, pinned_get};
+pub use fetch::{FetchLimits, Fetched, allowlisted_get, pinned_get, pinned_post};
 pub use resolve::{Resolve, SystemResolver, resolve_vetted};
 pub use url_policy::vet_url;
