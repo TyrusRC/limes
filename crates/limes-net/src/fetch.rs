@@ -40,19 +40,40 @@ pub async fn pinned_get(
     limits: &FetchLimits,
     headers: &[(&str, &str)],
 ) -> Result<Fetched, NetError> {
+    pinned_request(raw_url, limits, headers, None).await
+}
+
+/// POST `body` to `raw_url` under the same rules as [`pinned_get`]. The caller sets `Content-Type` in `headers`
+/// (for a form body: `application/x-www-form-urlencoded`).
+pub async fn pinned_post(
+    raw_url: &str,
+    limits: &FetchLimits,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Result<Fetched, NetError> {
+    pinned_request(raw_url, limits, headers, Some(body)).await
+}
+
+async fn pinned_request(
+    raw_url: &str,
+    limits: &FetchLimits,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+) -> Result<Fetched, NetError> {
     // One deadline covers the DNS lookup as well as the request.
     tokio::time::timeout(
         limits.deadline,
-        pinned_get_unbounded(raw_url, limits, headers),
+        pinned_request_unbounded(raw_url, limits, headers, body),
     )
     .await
     .map_err(|_| NetError::Request("deadline exceeded".into()))?
 }
 
-async fn pinned_get_unbounded(
+async fn pinned_request_unbounded(
     raw_url: &str,
     limits: &FetchLimits,
     headers: &[(&str, &str)],
+    body: Option<&[u8]>,
 ) -> Result<Fetched, NetError> {
     let url = vet_url(raw_url)?;
     // Caller headers may carry credentials; they never travel over cleartext http.
@@ -68,7 +89,7 @@ async fn pinned_get_unbounded(
         }
         None => return Err(NetError::UrlRefused("no host")),
     };
-    fetch_pinned(&url, address, limits, headers).await
+    fetch_pinned(&url, address, limits, headers, body).await
 }
 
 /// Like [`pinned_get`] for fixed third-party APIs: https on the default port only, and the host must be exactly one
@@ -149,21 +170,25 @@ fn build_headers(headers: &[(&str, &str)]) -> Result<HeaderMap, NetError> {
     Ok(header_map)
 }
 
-/// Sends the request to `address` (already vetted by the caller). The URL's host is kept for TLS and the Host
-/// header, so certificate verification still checks the name.
+/// Sends the request to `address` (already vetted by the caller): a POST when `body` is given, a GET otherwise.
+/// The URL's host is kept for TLS and the Host header, so certificate verification still checks the name.
 pub(crate) async fn fetch_pinned(
     url: &Url,
     address: IpAddr,
     limits: &FetchLimits,
     headers: &[(&str, &str)],
+    body: Option<&[u8]>,
 ) -> Result<Fetched, NetError> {
     let host = url.host_str().ok_or(NetError::UrlRefused("no host"))?;
     let client = build_client(host, address, limits)?;
     let header_map = build_headers(headers)?;
 
     let work = async {
-        let mut response = client
-            .get(url.clone())
+        let request = match body {
+            Some(payload) => client.post(url.clone()).body(payload.to_vec()),
+            None => client.get(url.clone()),
+        };
+        let mut response = request
             .headers(header_map)
             .send()
             .await
@@ -260,6 +285,7 @@ mod tests {
             "127.0.0.1".parse().unwrap(),
             &FetchLimits::default(),
             &[],
+            None,
         )
         .await
         .unwrap();
@@ -282,6 +308,7 @@ mod tests {
             "127.0.0.1".parse().unwrap(),
             &FetchLimits::default(),
             &[],
+            None,
         )
         .await
         .unwrap();
@@ -300,7 +327,14 @@ mod tests {
             max_body_bytes: 1024,
             ..FetchLimits::default()
         };
-        let result = fetch_pinned(&target(port), "127.0.0.1".parse().unwrap(), &limits, &[]).await;
+        let result = fetch_pinned(
+            &target(port),
+            "127.0.0.1".parse().unwrap(),
+            &limits,
+            &[],
+            None,
+        )
+        .await;
         assert!(matches!(
             result,
             Err(NetError::BodyTooLarge { limit: 1024 })
@@ -314,7 +348,14 @@ mod tests {
             deadline: Duration::from_millis(200),
             ..FetchLimits::default()
         };
-        let result = fetch_pinned(&target(port), "127.0.0.1".parse().unwrap(), &limits, &[]).await;
+        let result = fetch_pinned(
+            &target(port),
+            "127.0.0.1".parse().unwrap(),
+            &limits,
+            &[],
+            None,
+        )
+        .await;
         assert!(matches!(result, Err(NetError::Request(_))));
     }
 
@@ -405,9 +446,63 @@ mod tests {
         let (port, _) = server(http("200 OK", "", "x"), Duration::ZERO).await;
         let address: IpAddr = "127.0.0.1".parse().unwrap();
         for bad in [("Bad Name", "v"), ("X-Ok", "line\r\nbreak")] {
-            let result =
-                fetch_pinned(&target(port), address, &FetchLimits::default(), &[bad]).await;
+            let result = fetch_pinned(
+                &target(port),
+                address,
+                &FetchLimits::default(),
+                &[bad],
+                None,
+            )
+            .await;
             assert!(result.is_err(), "{bad:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn post_sends_the_body_and_headers_to_the_pinned_address() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let received = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0u8; 4096];
+            let read = socket.read(&mut buffer).await.unwrap();
+            socket.write_all(&http("200 OK", "", "done")).await.unwrap();
+            String::from_utf8_lossy(&buffer[..read]).into_owned()
+        });
+        let fetched = fetch_pinned(
+            &target(port),
+            "127.0.0.1".parse().unwrap(),
+            &FetchLimits::default(),
+            &[("Content-Type", "application/x-www-form-urlencoded")],
+            Some(b"code=abc&grant_type=authorization_code"),
+        )
+        .await
+        .unwrap();
+        let request = received.await.unwrap();
+        assert_eq!(fetched.body, b"done");
+        assert!(request.starts_with("POST / HTTP/1.1"), "{request}");
+        assert!(request.contains("application/x-www-form-urlencoded"));
+        assert!(request.ends_with("code=abc&grant_type=authorization_code"));
+    }
+
+    #[tokio::test]
+    async fn pinned_post_refuses_internal_targets_and_cleartext_credentials() {
+        let body = b"a=b";
+        let limits = FetchLimits::default();
+        for raw in [
+            "http://127.0.0.1/",
+            "https://localhost/",
+            "https://10.0.0.1/",
+        ] {
+            assert!(pinned_post(raw, &limits, &[], body).await.is_err(), "{raw}");
+        }
+        let result = pinned_post(
+            "http://example.com/",
+            &limits,
+            &[("Authorization", "Basic x")],
+            body,
+        )
+        .await;
+        assert!(matches!(result, Err(NetError::UrlRefused(_))));
     }
 }
