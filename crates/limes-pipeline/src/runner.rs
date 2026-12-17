@@ -1,6 +1,7 @@
 //! Runs one claimed stage job from start to finish: scope gate, tool invocations with streamed ingestion, command
 //! logs, and the single transaction that ends the job and enqueues its successor.
 
+use crate::checks::{CheckContext, evaluate_checks};
 use crate::config::{ToolPaths, WorkerConfig};
 use crate::error::PipelineError;
 use crate::ingest::IngestContext;
@@ -139,6 +140,10 @@ pub(crate) async fn process_job<R>(env: &Env<R>, job: Job, control: &JobControl)
 where
     R: Resolve + Send + Sync + 'static,
 {
+    if job.kind == limes_graph::EVALUATE_JOB_KIND {
+        run_graph_job(env, &job).await;
+        return;
+    }
     let info = match job_info(env, &job).await {
         Ok(info) => info,
         Err(error) => {
@@ -164,6 +169,35 @@ where
     if let Err(error) = finalize(env, &info, finish).await {
         // The lease will expire and the reaper requeues the job; nothing was half-applied.
         tracing::error!(job_id = job.id, %error, "could not record the end of a job");
+    }
+}
+
+/// Edge derivation and combination rules for the assets a stage touched. A failure is transient: the next
+/// attempt re-reads the current facts, so nothing is half-applied.
+async fn run_graph_job<R>(env: &Env<R>, job: &Job) {
+    let outcome = match limes_graph::run_evaluate_job(&env.pool, job).await {
+        Ok(_) => limes_jobs::complete(&env.pool, job.id, &env.worker_name)
+            .await
+            .map(|_| ()),
+        Err(error) => {
+            tracing::warn!(job_id = job.id, %error, "graph evaluation failed");
+            let kind = match error {
+                limes_graph::GraphError::InvalidPayload => FailureKind::Permanent,
+                _ => FailureKind::Transient,
+            };
+            limes_jobs::fail(
+                &env.pool,
+                job.id,
+                &env.worker_name,
+                "graph evaluation failed",
+                kind,
+            )
+            .await
+            .map(|_| ())
+        }
+    };
+    if let Err(error) = outcome {
+        tracing::error!(job_id = job.id, %error, "could not record the end of a graph job");
     }
 }
 
@@ -228,6 +262,9 @@ where
             ));
         }
     };
+    if info.stage == Stage::Checks {
+        return run_checks(env, info, &targets, control).await;
+    }
     let job_dir = prepare_job_dir(env, info).await?;
     let headers = match env.identity.headers(info.project_id).await {
         Ok(headers) => headers,
@@ -309,6 +346,47 @@ where
         pending,
         findings,
         covered_asset_ids,
+    })
+}
+
+/// The checks stage: no tool, only the stored facts of each vetted host, one transaction per host.
+async fn run_checks<R>(
+    env: &Env<R>,
+    info: &JobInfo,
+    targets: &VettedTargets,
+    control: &JobControl,
+) -> Result<Finish, PipelineError> {
+    let context = CheckContext {
+        run_id: Some(info.run_id),
+        scan_job_id: Some(info.scan_job_id),
+    };
+    for host in &targets.hosts {
+        if control.token.is_cancelled() {
+            return Ok(if control.lease_was_lost() {
+                Finish::LeaseLost
+            } else if control.stop_was_requested() {
+                Finish::Cancelled {
+                    pending: Pending::empty(),
+                }
+            } else {
+                Finish::failed("the worker is shutting down", FailureKind::Transient)
+            });
+        }
+        evaluate_checks(&env.pool, info.project_id, host.asset_id, context).await?;
+    }
+    let touched: Vec<i64> = targets.hosts.iter().map(|host| host.asset_id).collect();
+    let mut connection = env.pool.acquire().await?;
+    limes_graph::enqueue_evaluate(
+        &mut connection,
+        info.project_id,
+        &touched,
+        Some(info.run_id),
+    )
+    .await?;
+    Ok(Finish::Succeeded {
+        pending: Pending::empty(),
+        findings: Vec::new(),
+        covered_asset_ids: Vec::new(),
     })
 }
 

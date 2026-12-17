@@ -245,6 +245,45 @@ pub async fn mark_fixed_if_covered(
     Ok(result.rows_affected())
 }
 
+/// "Fixed only when proven", per category: closes the open or regressed findings of an asset whose definition is of
+/// `source` and in one of the `assessed_categories`, and whose fingerprint is not in `seen_fingerprints`. A category
+/// the evaluation could not assess closes nothing. The caller records the seen findings in the same transaction.
+pub async fn mark_fixed_in_categories(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+    source: Source,
+    assessed_categories: &[Category],
+    seen_fingerprints: &[[u8; 32]],
+) -> Result<u64, DbError> {
+    if assessed_categories.is_empty() {
+        return Ok(0);
+    }
+    let categories: Vec<&str> = assessed_categories
+        .iter()
+        .map(|category| category.as_str())
+        .collect();
+    let seen: Vec<&[u8]> = seen_fingerprints
+        .iter()
+        .map(|print| print.as_slice())
+        .collect();
+    let result = sqlx::query(
+        "UPDATE findings f SET status = 'fixed', fixed_at = now()
+         FROM finding_definitions d
+         WHERE f.project_id = $1 AND f.asset_id = $2 AND d.id = f.definition_id
+           AND d.source = $3 AND d.category = ANY($4) AND f.status IN ('open', 'regressed')
+           AND NOT (f.fingerprint = ANY($5))",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(source.as_str())
+    .bind(&categories)
+    .bind(&seen)
+    .execute(connection)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 /// Records what a successful job established for one category of an asset. Run it in the same transaction as the
 /// findings of that job. The asset must belong to the project, otherwise `DbError::Invalid`.
 pub async fn upsert_coverage(

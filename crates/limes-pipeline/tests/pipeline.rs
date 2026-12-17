@@ -15,7 +15,7 @@ use support::{
 use tokio_util::sync::CancellationToken;
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
-async fn an_asm_run_discovers_resolves_scans_and_probes(pool: PgPool) {
+async fn an_asm_run_discovers_resolves_scans_probes_and_checks(pool: PgPool) {
     let lab = Lab::new(pool).await;
     lab.install_fixture_tools();
     let worker = lab.worker(FakeResolver::public());
@@ -31,7 +31,7 @@ async fn an_asm_run_discovers_resolves_scans_and_probes(pool: PgPool) {
         .collect();
     assert_eq!(
         stages,
-        ["discovery", "resolve", "ports", "probe"]
+        ["discovery", "resolve", "ports", "probe", "checks"]
             .map(|stage| (stage.to_owned(), "succeeded".to_owned()))
     );
 
@@ -48,6 +48,16 @@ async fn an_asm_run_discovers_resolves_scans_and_probes(pool: PgPool) {
         lab.asset_tier("evil-example.com").await,
         Some(("candidate".into(), false))
     );
+
+    // The checks stage queued the graph evaluation, and the worker ran it: edges came from the facts.
+    let resolved_edges: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM graph_edges WHERE project_id = $1 AND kind = 'resolves_to'",
+    )
+    .bind(lab.project)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert!(resolved_edges > 0);
 
     // Resolve, ports and probe wrote facts to the right assets.
     let app: i64 = sqlx::query_scalar(
@@ -170,7 +180,7 @@ async fn a_full_run_crawls_and_hands_findings_to_the_sink(pool: PgPool) {
         "{:?}",
         lab.job_states(run).await
     );
-    assert_eq!(lab.job_states(run).await.len(), 6);
+    assert_eq!(lab.job_states(run).await.len(), 7);
     let crawled: i64 =
         sqlx::query_scalar("SELECT count(*) FROM asset_facts WHERE key LIKE 'url:%'")
             .fetch_one(&lab.pool)
@@ -207,7 +217,7 @@ async fn the_database_sink_stores_findings_closes_only_covered_ones_and_scores_t
     let stored: Vec<(String, String, String, i16, i64)> = sqlx::query_as(
         "SELECT f.definition_id, f.location, f.status, f.severity,
                 (SELECT count(*) FROM finding_sightings s WHERE s.finding_id = f.id)
-         FROM findings f",
+         FROM findings f WHERE f.definition_id LIKE 'vigil:%'",
     )
     .fetch_all(&lab.pool)
     .await
@@ -242,7 +252,8 @@ async fn the_database_sink_stores_findings_closes_only_covered_ones_and_scores_t
             .fetch_one(&lab.pool)
             .await
             .unwrap();
-    assert_eq!(snapshot.0, 1);
+    // The vigil finding plus the expired certificate that the fixture probe reports to the checks stage.
+    assert_eq!(snapshot.0, 2);
     let scored: i64 = sqlx::query_scalar("SELECT count(*) FROM asset_scores WHERE project_id = $1")
         .bind(lab.project)
         .fetch_one(&lab.pool)
@@ -255,10 +266,11 @@ async fn the_database_sink_stores_findings_closes_only_covered_ones_and_scores_t
     let second = lab.start(RunMode::Full).await;
     lab.drain(&worker).await;
     assert_eq!(lab.run_status(second).await, "succeeded");
-    let status: String = sqlx::query_scalar("SELECT status FROM findings")
-        .fetch_one(&lab.pool)
-        .await
-        .unwrap();
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM findings WHERE definition_id LIKE 'vigil:%'")
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
     assert_eq!(status, "fixed");
     let open: i32 =
         sqlx::query_scalar("SELECT open_issues FROM score_snapshots WHERE project_id = $1")
@@ -266,7 +278,8 @@ async fn the_database_sink_stores_findings_closes_only_covered_ones_and_scores_t
             .fetch_one(&lab.pool)
             .await
             .unwrap();
-    assert_eq!(open, 0);
+    // Only the expired certificate from the checks stage is still open.
+    assert_eq!(open, 1);
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
@@ -288,10 +301,11 @@ async fn a_failed_dast_stage_closes_nothing(pool: PgPool) {
     let failing = lab.start(RunMode::Full).await;
     lab.drain(&worker).await;
     assert_ne!(lab.run_status(failing).await, "succeeded");
-    let status: String = sqlx::query_scalar("SELECT status FROM findings")
-        .fetch_one(&lab.pool)
-        .await
-        .unwrap();
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM findings WHERE definition_id LIKE 'vigil:%'")
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
     assert_eq!(status, "open");
 }
 

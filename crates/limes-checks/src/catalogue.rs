@@ -1,0 +1,242 @@
+//! The definition catalogue as data: every id a check can emit, with the wording a person reads. The pipeline seeds
+//! these into `finding_definitions`; a test asserts that every emitted id is listed here.
+
+use limes_core::finding::{Category, Label, Severity};
+
+#[derive(Debug, Clone, Copy)]
+pub struct Definition {
+    pub id: &'static str,
+    pub category: Category,
+    pub labels: &'static [Label],
+    pub title: &'static str,
+    pub description: &'static str,
+    pub why_it_matters: &'static str,
+    pub remediation: &'static str,
+    pub default_severity: Severity,
+}
+
+/// Looks a definition up by id.
+pub fn definition(id: &str) -> Option<&'static Definition> {
+    DEFINITIONS.iter().find(|definition| definition.id == id)
+}
+
+macro_rules! exposed_service {
+    ($id:literal, $label:expr, $severity:expr, $service:literal) => {
+        Definition {
+            id: concat!("network.exposed_", $id),
+            category: Category::Network,
+            labels: &[$label],
+            title: concat!($service, " is reachable from the internet"),
+            description: concat!(
+                $service,
+                " answers on its standard port on an address of this asset."
+            ),
+            why_it_matters: "Database and remote-administration services are a leading path to compromise: they \
+                are probed constantly, often have weak or default credentials, and their software has a long \
+                history of remotely exploitable bugs.",
+            remediation: "Close the port to the internet with a firewall or security group, or reach the service \
+                through a VPN or an SSH tunnel.",
+            default_severity: $severity,
+        }
+    };
+}
+
+use Label::{DatabaseService, ManagementService};
+use Severity::{Critical, High, Low, Medium};
+
+pub static DEFINITIONS: &[Definition] = &[
+    Definition {
+        id: "tls.expired_cert",
+        category: Category::Encryption,
+        labels: &[Label::InvalidCert],
+        title: "The TLS certificate has expired",
+        description: "The certificate presented on this port is past its not-after date.",
+        why_it_matters: "Browsers and clients refuse or warn about the site, users learn to click through \
+            warnings, and automated integrations fail.",
+        remediation: "Renew the certificate and deploy it, ideally with automatic renewal.",
+        default_severity: High,
+    },
+    Definition {
+        id: "tls.expiring_cert",
+        category: Category::Encryption,
+        labels: &[],
+        title: "The TLS certificate expires within 30 days",
+        description: "The certificate presented on this port expires within the next 30 days.",
+        why_it_matters: "An unnoticed expiry takes the service offline for clients that validate certificates.",
+        remediation: "Renew the certificate before it expires and set up automatic renewal with monitoring.",
+        default_severity: Medium,
+    },
+    Definition {
+        id: "tls.weak_protocol",
+        category: Category::Encryption,
+        labels: &[Label::WeakTls],
+        title: "The server accepts an obsolete TLS or SSL protocol",
+        description: "SSLv2, SSLv3, TLS 1.0 or TLS 1.1 is accepted on this port.",
+        why_it_matters: "These protocol versions have known weaknesses and are deprecated by current standards \
+            and by payment-card rules.",
+        remediation: "Disable SSLv2, SSLv3, TLS 1.0 and TLS 1.1 and allow only TLS 1.2 or newer.",
+        default_severity: Medium,
+    },
+    Definition {
+        id: "tls.self_signed_cert",
+        category: Category::Encryption,
+        labels: &[Label::InvalidCert],
+        title: "The TLS certificate is self-signed",
+        description: "The certificate was issued by the same name it certifies, so no public authority vouches for it.",
+        why_it_matters: "Clients cannot tell the real server from an impostor, and users are trained to accept \
+            certificate warnings.",
+        remediation: "Install a certificate from a trusted certificate authority, including the intermediate chain.",
+        default_severity: High,
+    },
+    Definition {
+        id: "tls.hostname_mismatch",
+        category: Category::Encryption,
+        labels: &[Label::InvalidCert],
+        title: "The TLS certificate does not cover the hostname",
+        description: "None of the names in the certificate match the name of this asset.",
+        why_it_matters: "Clients reject the connection, and a certificate for another name can indicate a \
+            misrouted or hijacked host.",
+        remediation: "Issue a certificate that lists this hostname, or a wildcard that covers it.",
+        default_severity: High,
+    },
+    Definition {
+        id: "email.spf_missing",
+        category: Category::Email,
+        labels: &[Label::EmailSpoofable],
+        title: "The domain receives mail but has no SPF record",
+        description: "No TXT record starting with v=spf1 was found.",
+        why_it_matters: "Without SPF, receivers cannot tell which servers may send mail for the domain, which \
+            makes spoofing and phishing in its name easier.",
+        remediation: "Publish an SPF TXT record that lists the servers allowed to send mail for the domain.",
+        default_severity: Medium,
+    },
+    Definition {
+        id: "email.spf_permissive",
+        category: Category::Email,
+        labels: &[Label::EmailSpoofable],
+        title: "The SPF record allows any sender",
+        description: "The SPF record ends with +all, ?all or a bare all.",
+        why_it_matters: "A record that accepts every sender gives no protection against spoofed mail.",
+        remediation: "End the SPF record with -all, or ~all while the sender list is still being verified.",
+        default_severity: Medium,
+    },
+    Definition {
+        id: "email.dmarc_missing",
+        category: Category::Email,
+        labels: &[Label::EmailSpoofable],
+        title: "The domain receives mail but has no DMARC record",
+        description: "No TXT record starting with v=DMARC1 was found at _dmarc.",
+        why_it_matters: "Without DMARC the domain owner gets no reports and cannot tell receivers to reject spoofed mail.",
+        remediation: "Publish a DMARC TXT record at _dmarc.<domain>, starting with p=none and reports, then tighten.",
+        default_severity: Medium,
+    },
+    Definition {
+        id: "email.dmarc_none",
+        category: Category::Email,
+        labels: &[Label::EmailSpoofable],
+        title: "The DMARC policy is p=none",
+        description: "The DMARC record asks receivers to take no action on mail that fails authentication.",
+        why_it_matters: "Spoofed mail is still delivered; the policy only produces reports.",
+        remediation: "Move the policy to quarantine and then reject once the reports show only legitimate senders.",
+        default_severity: Low,
+    },
+    Definition {
+        id: "dns.dangling_cname",
+        category: Category::Dns,
+        labels: &[Label::DanglingDns],
+        title: "A CNAME points at a name that does not exist",
+        description: "The target of this hostname's CNAME record no longer resolves (NXDOMAIN).",
+        why_it_matters: "A stale record is clutter at best; if the target name can be registered by someone else \
+            they can serve content on this hostname.",
+        remediation: "Delete the DNS record, or restore the target it points to.",
+        default_severity: Medium,
+    },
+    Definition {
+        id: "dns.takeover_candidate",
+        category: Category::Dns,
+        labels: &[Label::DanglingDns, Label::TakeoverCapable],
+        title: "A CNAME points at a claimable cloud resource that no longer exists",
+        description: "The CNAME target belongs to a provider where unclaimed names can be registered by anyone, \
+            and it no longer resolves.",
+        why_it_matters: "An attacker can claim the resource and serve content, steal cookies or send mail as \
+            this hostname.",
+        remediation: "Delete the DNS record, or recreate the resource at the provider so the name is yours again.",
+        default_severity: High,
+    },
+    Definition {
+        id: "web.https_missing",
+        category: Category::Website,
+        labels: &[Label::PlaintextHttp],
+        title: "The site answers over HTTP but not over HTTPS",
+        description: "A plain HTTP service responds and no HTTPS service was found for this host.",
+        why_it_matters: "Traffic, sessions and credentials cross the network in clear text and can be read or altered.",
+        remediation: "Serve the site over HTTPS with a valid certificate and redirect HTTP to it.",
+        default_severity: High,
+    },
+    Definition {
+        id: "web.http_no_redirect",
+        category: Category::Website,
+        labels: &[Label::PlaintextHttp],
+        title: "HTTP requests are not redirected to HTTPS",
+        description: "The plain HTTP service answers without redirecting to an https:// address.",
+        why_it_matters: "Users who type the bare name or follow an old link stay on an unencrypted connection.",
+        remediation: "Redirect every HTTP request to the HTTPS version of the same host.",
+        default_severity: Medium,
+    },
+    Definition {
+        id: "web.hsts_missing",
+        category: Category::Website,
+        labels: &[Label::MissingSecurityHeader],
+        title: "The HTTPS site does not send Strict-Transport-Security",
+        description: "Responses on this HTTPS service carry no Strict-Transport-Security header.",
+        why_it_matters: "Browsers keep accepting plain HTTP for the site, which allows downgrade and \
+            stripping attacks on a hostile network.",
+        remediation: "Send Strict-Transport-Security with a long max-age on all HTTPS responses.",
+        default_severity: Medium,
+    },
+    Definition {
+        id: "web.csp_missing",
+        category: Category::Website,
+        labels: &[Label::MissingSecurityHeader],
+        title: "The site does not send a Content-Security-Policy",
+        description: "Responses carry no Content-Security-Policy header.",
+        why_it_matters: "A policy limits the damage of a cross-site scripting bug by restricting where \
+            scripts and other content may load from.",
+        remediation: "Define a Content-Security-Policy that allows only the sources the site needs.",
+        default_severity: Low,
+    },
+    Definition {
+        id: "web.frame_options_missing",
+        category: Category::Website,
+        labels: &[Label::MissingSecurityHeader],
+        title: "The site can be framed by other sites",
+        description: "Responses carry neither X-Frame-Options nor a CSP frame-ancestors directive.",
+        why_it_matters: "Another site can embed the pages invisibly and trick users into clicking (clickjacking).",
+        remediation: "Send X-Frame-Options or a Content-Security-Policy frame-ancestors directive.",
+        default_severity: Low,
+    },
+    Definition {
+        id: "web.content_type_options_missing",
+        category: Category::Website,
+        labels: &[Label::MissingSecurityHeader],
+        title: "The site does not send X-Content-Type-Options: nosniff",
+        description: "Responses lack the X-Content-Type-Options header set to nosniff.",
+        why_it_matters: "Browsers may guess a content type and run an uploaded file as a script.",
+        remediation: "Send X-Content-Type-Options: nosniff on all responses.",
+        default_severity: Low,
+    },
+    exposed_service!("ftp", ManagementService, Medium, "FTP"),
+    exposed_service!("telnet", ManagementService, High, "Telnet"),
+    exposed_service!("smb", ManagementService, High, "SMB"),
+    exposed_service!("rdp", ManagementService, High, "Remote Desktop (RDP)"),
+    exposed_service!("vnc", ManagementService, High, "VNC"),
+    exposed_service!("docker", ManagementService, Critical, "The Docker API"),
+    exposed_service!("mssql", DatabaseService, High, "Microsoft SQL Server"),
+    exposed_service!("oracle", DatabaseService, High, "Oracle Database"),
+    exposed_service!("mysql", DatabaseService, High, "MySQL"),
+    exposed_service!("postgres", DatabaseService, High, "PostgreSQL"),
+    exposed_service!("redis", DatabaseService, High, "Redis"),
+    exposed_service!("elasticsearch", DatabaseService, High, "Elasticsearch"),
+    exposed_service!("memcached", DatabaseService, High, "Memcached"),
+    exposed_service!("mongodb", DatabaseService, High, "MongoDB"),
+];

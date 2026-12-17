@@ -1,0 +1,183 @@
+//! The `checks` stage: runs the pure checks of `limes-checks` over an asset's stored facts and records the result
+//! in one transaction (findings, sightings, coverage and "fixed only when proven").
+
+use crate::error::PipelineError;
+use limes_checks::{AssetFacts, CheckFinding, Fact, coverage, definition, evaluate};
+use limes_core::finding::{Category, CoverageStatus, Source, normalise_location};
+use limes_db::findings::{self, FindingChange, NewDefinition, Observation};
+use sqlx::{PgConnection, PgPool};
+
+/// Where an evaluation belongs: the run and stage job that triggered it, if any.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CheckContext {
+    pub run_id: Option<i64>,
+    pub scan_job_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CheckOutcome {
+    pub new: u64,
+    pub seen: u64,
+    pub regressed: u64,
+    pub fixed: u64,
+}
+
+/// Loads the asset's facts, runs the checks, and stores the findings and coverage in one transaction.
+///
+/// A finding disappears (becomes `fixed`) only in a category this evaluation assessed; a category the facts say
+/// nothing about is left alone. A category that does not apply (no HTTP service, no MX) is recorded as
+/// `not_applicable` and closes nothing. An asset of another project is `DbError::Invalid`.
+pub async fn evaluate_checks(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+    context: CheckContext,
+) -> Result<CheckOutcome, PipelineError> {
+    let mut transaction = pool.begin().await?;
+    let outcome = evaluate_in_transaction(&mut transaction, project_id, asset_id, context).await?;
+    transaction.commit().await?;
+    Ok(outcome)
+}
+
+/// The body of [`evaluate_checks`], for a caller that owns the transaction.
+pub async fn evaluate_in_transaction(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+    context: CheckContext,
+) -> Result<CheckOutcome, PipelineError> {
+    let asset = load(connection, project_id, asset_id).await?;
+    let found = evaluate(&asset);
+    let mut outcome = CheckOutcome::default();
+    let mut seen = Vec::with_capacity(found.len());
+    for finding in &found {
+        let recorded = record(connection, project_id, asset_id, context, finding).await?;
+        match recorded.change {
+            FindingChange::New => outcome.new += 1,
+            FindingChange::Seen => outcome.seen += 1,
+            FindingChange::Regressed => outcome.regressed += 1,
+        }
+        seen.push(recorded.fingerprint);
+    }
+    let mut assessed: Vec<Category> = Vec::new();
+    for (category, status) in coverage(&asset) {
+        findings::upsert_coverage(
+            connection,
+            project_id,
+            asset_id,
+            category,
+            status,
+            context.scan_job_id,
+        )
+        .await?;
+        if status == CoverageStatus::Assessed {
+            assessed.push(category);
+        }
+    }
+    outcome.fixed = findings::mark_fixed_in_categories(
+        connection,
+        project_id,
+        asset_id,
+        Source::Check,
+        &assessed,
+        &seen,
+    )
+    .await?;
+    Ok(outcome)
+}
+
+async fn load(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+) -> Result<AssetFacts, PipelineError> {
+    let (hostname, now_unix): (String, i64) = sqlx::query_as(
+        "SELECT value, extract(epoch FROM now())::bigint FROM assets WHERE project_id = $1 AND id = $2",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .fetch_optional(&mut *connection)
+    .await?
+    .ok_or(limes_db::DbError::Invalid)?;
+    let rows: Vec<(String, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT kind, key, value FROM asset_facts WHERE project_id = $1 AND asset_id = $2 ORDER BY kind, key",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .fetch_all(connection)
+    .await?;
+    let facts = rows
+        .into_iter()
+        .map(|(kind, key, value)| Fact { kind, key, value })
+        .collect();
+    Ok(AssetFacts {
+        hostname,
+        facts,
+        now_unix,
+    })
+}
+
+async fn record(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+    context: CheckContext,
+    finding: &CheckFinding,
+) -> Result<findings::RecordedFinding, PipelineError> {
+    let catalogued = definition(finding.definition_id).ok_or(PipelineError::InvalidPayload)?;
+    seed_definition(connection, catalogued).await?;
+    let location = normalise_location(Source::Check, &finding.location, None)
+        .map_err(|_| PipelineError::InvalidPayload)?;
+    let recorded = findings::record_finding(
+        connection,
+        project_id,
+        &Observation {
+            asset_id,
+            definition_id: finding.definition_id,
+            location: &location,
+            severity: finding.severity,
+            confidence: finding.confidence,
+            evidence: &finding.evidence,
+            run_id: context.run_id,
+        },
+    )
+    .await?;
+    if let Some(run_id) = context.run_id {
+        findings::record_sighting(connection, project_id, recorded.id, run_id).await?;
+    }
+    Ok(recorded)
+}
+
+/// Writes one catalogue entry into `finding_definitions` (idempotent; a newer stored version is kept).
+pub async fn seed_definition(
+    connection: &mut PgConnection,
+    definition: &limes_checks::Definition,
+) -> Result<(), PipelineError> {
+    let labels: Vec<String> = definition
+        .labels
+        .iter()
+        .map(|label| label.as_str().to_owned())
+        .collect();
+    findings::upsert_definition(
+        connection,
+        &NewDefinition {
+            id: definition.id,
+            source: Source::Check,
+            category: definition.category,
+            labels: &labels,
+            title: definition.title,
+            description: definition.description,
+            why_it_matters: definition.why_it_matters,
+            remediation: definition.remediation,
+            default_severity: definition.default_severity,
+            scored: true,
+            provisional: false,
+            informational: false,
+            cwe: &[],
+            cve: &[],
+            version: 1,
+        },
+    )
+    .await?;
+    Ok(())
+}

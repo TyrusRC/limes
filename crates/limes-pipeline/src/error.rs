@@ -14,6 +14,8 @@ pub enum PipelineError {
     Jobs(#[from] JobsError),
     #[error("database error: {0}")]
     Sql(#[from] sqlx::Error),
+    #[error("graph error: {0}")]
+    Graph(#[from] limes_graph::GraphError),
     #[error("supervisor error: {0}")]
     Exec(#[from] ExecError),
     #[error("i/o error: {0}")]
