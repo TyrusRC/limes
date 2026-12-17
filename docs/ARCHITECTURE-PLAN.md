@@ -2,8 +2,11 @@
 
 Status: proposal, written 2026-12-17 against `main` at `5bf2eb5`. Read-only research: nothing in `web/` was changed.
 Revision 2 (2026-12-17): the user's answers to the open questions are applied (§10), the score model is redesigned
-(§4.7), the SAST stage is replaced (§5.9), remote-worker readiness is specified (§5.0), and lessons from OASM
-(open-asm, `github.com/oasm-platform`) are folded in (§11).
+(§4.7), remote-worker readiness is specified (§5.0), and lessons from OASM (open-asm, `github.com/oasm-platform`)
+are folded in (§11).
+Revision 3 (2026-12-17): the SAST/code-audit stage is removed entirely (mantis and opengrep dropped; vigil covers
+client-code exposure, §10 decision 1), and an external attack-surface **security graph** inspired by Wiz's Security
+Graph is added (§4.8).
 Inputs: the code in `web/`, the earlier research in `docs/` (above all
 `superpowers/specs/2026-10-07-phase0-performance-pipeline-design.md`, `…-asm-platform-roadmap-design.md`,
 `…-asm-2a-asset-inventory-design.md`, `…-a5b-continuous-monitoring-design.md`, `…-a4-risk-score-design.md`,
@@ -26,8 +29,8 @@ Decisions the user has already made, which this plan does not reopen:
 | Topic | Recommendation |
 |---|---|
 | Approach | **A big-bang rewrite in a new repository whose root is the Cargo workspace, with feature parity reached slice by slice.** No strangler. The Django repository stays frozen as the reference implementation and is archived at cut-over; no Django code is copied. |
-| MVP | Parity of today's features with plain screens (M0–M7). New features, the two client islands' extras, remote workers, S3 and optional opengrep are post-MVP (§9.2). |
-| Web | axum 0.8 + **Askama 0.16** templates + **htmx 2**. Small client-side "islands" only for the score chart and the attribution graph. |
+| MVP | Parity of today's features with plain screens (M0–M7). New features, the two client islands (score chart, graph explorer), remote workers and S3 are post-MVP (§9.2). |
+| Web | axum 0.8 + **Askama 0.16** templates + **htmx 2**. Small client-side "islands" only for the score chart and the graph explorer. |
 | DB | PostgreSQL 17+ through **sqlx 0.9** (compile-time-checked queries, built-in migrations). No ORM. |
 | Datastores | **Postgres plus the filesystem only.** Redis, pgbouncer and django-celery-beat are dropped. No search engine, no columnar store (justified in §4.6). |
 | Queue | **A thin custom Postgres queue** (`FOR UPDATE SKIP LOCKED`, leases, LISTEN/NOTIFY wake-ups). `apalis-postgres` 1.2 is the fallback if the M0 spike shows it covers cancel-by-run and per-project caps. |
@@ -38,10 +41,11 @@ Decisions the user has already made, which this plan does not reopen:
 | MCP | **rmcp 3.x** (the official Rust SDK), Streamable HTTP mounted at `/mcp`, plus a `limes mcp-stdio` subcommand. |
 | Data model | A unified **Finding** model replaces `Vulnerability` + `RiskCheck` + `TrackedIssue`. **Asset facts** are kept as a current table plus a change-only history table, and change events are derived from the diffs. Composite `(project_id, id)` foreign keys keep every row in its own project at the database level. |
 | Scoring | **`limes-score-v2`**: v1's severity points and ceilings kept, now per category with fixed weights, a saturating curve and per-(asset, category) coverage (§4.7). |
-| Code audit | **mantis/SAST dropped.** A native Rust secret and exposure scanner over the crawled JS, source maps and `.git` files (§5.9). opengrep is an optional post-MVP stage. |
+| Code audit | **No SAST/code-audit stage.** mantis and opengrep are dropped, and Limes has no secret-pattern scanner of its own. vigil already reports exposed `.git` and source maps, JS-bundle backends (Supabase/Firebase) and vulnerable JS libraries, and Limes ingests those like any other vigil finding (§10). |
+| Security graph | **Postgres `graph_nodes` + `graph_edges`** over the existing inventory, with toxic-combination rules as data that raise prioritised attack-path findings. MVP: edges, 5 rules, an attack-path list and a per-asset blast-radius list; the visual explorer is post-MVP (§4.8). |
 | Workers | Single host in the MVP. Workers reach the queue only through a `JobSource`/`IngestSink` boundary and share no filesystem with the server, so remote workers can be added later without a redesign (§5.0). |
 | Reports | HTML with a print stylesheet; PDF is the browser's print-to-PDF. Scheduled reports are emailed as a link. |
-| Effort | About 16–22 engineer-weeks to parity for one experienced Rust developer (§9). |
+| Effort | About 17–23 engineer-weeks to parity for one experienced Rust developer (§9). |
 
 ---
 
@@ -72,9 +76,9 @@ under 1k each), 89 migrations, 50 templates, about 20 first-party JS files, and 
 | `tasks/` (base, runner, control, stages, inventory, persistence, resolution, attribution, intel, notifications) | **Redesign** as `limes-jobs` (queue and runtime), `limes-pipeline` (stage DAG) and `limes-ingest` (upserts). |
 | `commands.py`, `tasks/runner.py` | **Port the semantics** into `limes-exec`: argument lists only, process group, timeout, 64 KB tail, writes every 5 s, redaction. The `legacy_argv` `sh -c` path is **dropped**. |
 | `pipeline/` (amass, dnsx, crawl argument builders) and `integrations/vigil.py` | **Port** to `limes-scanners` (pure argument builders plus parsers). |
-| `integrations/mantis.py` (Python library, run in-process) | **Drop.** Replaced by the native client-code scanner in `limes-checks` (§5.9), which absorbs `checks/leak.py`'s detectors. |
-| `code_search.py` (GitHub code search for owned roots next to a credential; opt-in, provisional) | **Post-MVP.** Port later onto the same secret detectors. |
-| `checks/` (dns, email, tls, web, network, cloud, api, ai, leak, takeover, mailpolicy, catalogue) | **Port** to `limes-checks`. The catalogue becomes data, loaded into the `finding_definitions` table. |
+| `integrations/mantis.py` (Python library, run in-process), the `code_audit` stage, `checks/leak.py` (`scan_artifacts`) and the artifact download in `pipeline/crawl.py` | **Drop.** No code-audit stage and no Limes-side secret scanner: vigil covers exposed `.git`, source maps, JS-bundle backends and JS-library CVEs, and its findings are ingested as `source = vigil` (§10 decision 1). |
+| `code_search.py` (GitHub code search for owned roots next to a credential; opt-in, provisional) | **Drop.** It reused the dropped secret detectors; revisit only on demand. |
+| `checks/` (dns, email, tls, web, network, cloud, api, ai, takeover, mailpolicy, catalogue; `leak` keeps only the HIBP check) | **Port** to `limes-checks`. The catalogue becomes data, loaded into the `finding_definitions` table. |
 | `intel/` (crt.sh, InternetDB, RIPEstat, delegation, rate limiter) | **Port** to `limes-intel`. The rate-limit buckets move from Redis to Postgres or memory (§5.7). |
 | `ct/` (certspotter supervisor, hook, ingest, match, Cert Spotter API, health) | **Port.** The Python hook becomes `limes ct-hook`, a subcommand of the same static binary. |
 | `lookalike/` (dnstwist generator, RDAP, checks) | **Port.** The dnstwist fuzzers are reimplemented in Rust (about 400 LOC) with golden tests against dnstwist output captured once (§8). |
@@ -85,15 +89,15 @@ under 1k each), 89 migrations, 50 templates, about 20 first-party JS files, and 
 | `mcp/` | **Port** to `limes-mcp` on rmcp. |
 | `monitor.py`, `continuous.py`, `event_queue.py`, `reaper.py`, `dns_delta.py`, `dangling.py` | **Redesign** into the scheduler and job kinds (§5). The Redis event queue becomes jobs with dedupe keys. |
 | `sizing.py`, `autoscale.py`, `celery*.py` | **Replace.** Sizing is kept (it reads cgroup v2 limits). The autoscaler and Celery are dropped: tokio semaphores bound the concurrency. |
-| `portfolios.py`, `subsidiaries.py`, `tags.py`, `owned_ranges.py`, `api_discovery.py`, `cloud_storage.py`, `code_search.py`, `exploit.py`, `evidence.py`, `identity.py`, `urlfiles.py`, `search.py`, `health.py` | **Port**, each into the crate that owns its domain. |
+| `portfolios.py`, `subsidiaries.py`, `tags.py`, `owned_ranges.py`, `api_discovery.py`, `cloud_storage.py`, `exploit.py`, `evidence.py`, `identity.py`, `urlfiles.py`, `search.py`, `health.py` | **Port**, each into the crate that owns its domain. |
 | `common_func.py` (whatportis, tldextract), `utilities.py`, `context_processors.py`, `definitions.py`, `init.py`, `db_ops.py`, `fsutil.py` | **Replace.** whatportis becomes the IANA service-names CSV embedded at build time. tldextract becomes the `psl` crate (updated daily on crates.io). The rest is mostly Django glue and is dropped. |
 
 ### 1.3 External tools (unchanged, still subprocesses)
-subfinder, amass v5, dnsx, naabu, nmap (+ vulscan NSE), httpx, katana, gau, curl, vigil (DAST, runs nuclei
+subfinder, amass v5, dnsx, naabu, nmap (+ vulscan NSE), httpx, katana, gau, vigil (DAST, runs nuclei
 internally), certspotter. All are Go, C or Lua, so none adds Python. The image has no `pip`, no
-`whatportis --update`, no Python runtime and no mantis. opengrep (OCaml) is added only if the optional post-MVP
-stage of §5.9 is built. The tools are baked into the worker image at pinned versions; no worker ever mounts
-`docker.sock` (§11).
+`whatportis --update`, no Python runtime, no mantis and no opengrep. curl is no longer needed: it only downloaded
+code artifacts for the dropped code-audit stage, and katana/gau now only discover URLs for vigil. The tools are
+baked into the worker image at pinned versions; no worker ever mounts `docker.sock` (§11).
 
 ---
 
@@ -120,7 +124,8 @@ The Rust code lives in a **new repository**. Its root is the Cargo workspace (no
     limes-exec/              # subprocess supervisor: process group, timeout, cancel, tail, redaction, 0600 secret files
     limes-scanners/          # per-tool argv builders + streaming parsers (JSONL, nmap XML, vigil JSON)
     limes-checks/            # risk checks (dns/email/tls/web/network/cloud/api/ai/leak/takeover) + catalogue data
-                             #   + the client-code secret/exposure scanner (§5.9)
+    limes-graph/             # security graph: node/edge repos, edge derivation, bounded traversal,
+                             #   toxic-combination rules + interpreter, attack paths (§4.8)
     limes-intel/             # crt.sh, InternetDB, RIPEstat, Cert Spotter API, RDAP, KEV/EPSS feeds, HIBP, lookalike fuzzers
     limes-ingest/            # upsert of assets/facts/findings, fingerprinting, diff -> change events
     limes-scoring/           # pure score model (limes-score-v2), categories, forecast
@@ -137,7 +142,7 @@ The Rust code lives in a **new repository**. Its root is the Cargo workspace (no
                              #   serve | worker --queues scan,io | scheduler | ct-watch | ct-hook
                              #   migrate | admin (create-user, reset-password) | mcp-stdio | seed-bench
   templates/                 # Askama .html (compiled into limes-web)
-  static/                    # css, htmx, the two island bundles
+  static/                    # css, htmx, the two island bundles (post-MVP)
 ```
 
 What moves from the old repository, and how:
@@ -230,8 +235,8 @@ Guard rails:
 2. **Current state plus change history, not per-scan copies.** Scanners report *observations*. Ingestion compares
    each one with the current value: an unchanged value only moves `last_seen`, a changed value writes one history row
    and one change event. That gives history and "what changed" without storing the same thing again on every run.
-3. **One finding model.** Scanner findings (nuclei, vigil, the client-code scanner) and configuration checks (TLS, DNS, email,
-   exposure) are the same thing: a *definition* that holds on an *asset* at a *location*. One canonical row per
+3. **One finding model.** Scanner findings (nuclei, vigil), configuration checks (TLS, DNS, email, exposure) and
+   graph combinations (§4.8) are the same thing: a *definition* that holds on an *asset* at a *location*. One canonical row per
    fingerprint, with a lifecycle. "Issues" (a definition across assets) are a grouped query, not a separate table.
 4. **Every project-owned row carries `project_id`.** Child FKs are composite `(project_id, x_id)` →
    `parent(project_id, id)`, so the database itself refuses a finding whose asset belongs to another project.
@@ -258,17 +263,17 @@ migrate than `CREATE TYPE`, and are mirrored by Rust enums through `sqlx::Type`.
 - `audit_log` (id, at, actor_user_id null, actor_name, token_id null, project_id null, action, target_kind, target_id, detail jsonb, outcome). **One table** replaces `AccessAudit`, `McpCallLog` and the remediation and waiver event trails. It is partitioned by month and purged by retention per `action` class (MCP 90 days, access changes kept).
 
 **Inventory**
-- `assets` (project_id, id, kind ∈ {root_domain, hostname, ip, cidr, api, url_endpoint?}, value, parent_id, subsidiary_id, scope_tier ∈ {owned_root, owned_host, co_brand, candidate, rejected}, active_authorized bool, state ∈ {active, missing, stale, retired}, cadence_tier ∈ {crown_jewel, standard, inactive, off}, confidence real, first_seen, last_seen, missed_count, next_check_at, next_scan_at, last_check_at, added_by, decision_reason; unique (project_id, kind, value))
+- `assets` (project_id, id, kind ∈ {root_domain, hostname, ip, cidr, api, storage_bucket, url_endpoint?}, value, parent_id, subsidiary_id, scope_tier ∈ {owned_root, owned_host, co_brand, candidate, rejected}, active_authorized bool, state ∈ {active, missing, stale, retired}, cadence_tier ∈ {crown_jewel, standard, inactive, off}, confidence real, first_seen, last_seen, missed_count, next_check_at, next_scan_at, last_check_at, added_by, decision_reason; unique (project_id, kind, value))
   - Indexes: `(project_id, scope_tier, state)`, `(next_check_at) where cadence_tier <> 'off'`, and a trigram GIN on `value` for search.
-- `asset_edges` (project_id, src_asset_id, dst_asset_id or dst_value, kind ∈ {resolves_to, cname, in_cidr, in_asn, ns, mx, shares_cert, favicon, registrant, …}, source, confidence, first_seen, last_seen). Holds the attribution graph and replaces `AssetFact`, the M2Ms with `IpAddress` and `Port`, and parent chains other than the hostname→root parent.
-- `asset_facts` (project_id, asset_id, kind ∈ {dns, http, tls, ports, tech, whois, internetdb, cdn, screenshot, api_doc}, key text, value jsonb, value_hash bytea, first_seen, last_seen, source; PK (asset_id, kind, key)). **The current state.** One row per fact, for example `(http, 'https:443')` or `(tls, '443')`, or `(tech, 'nginx')` whose value holds the version.
+- `graph_nodes` and `graph_edges` (§4.8). They hold the attribution graph and the security graph, and replace `AssetFact`, the M2Ms with `IpAddress` and `Port`, and parent chains other than the hostname→root parent.
+- `asset_facts` (project_id, id, asset_id, kind ∈ {dns, http, tls, ports, tech, whois, internetdb, cdn, screenshot, api_doc}, key text, value jsonb, value_hash bytea, first_seen, last_seen, source; unique (asset_id, kind, key); `id` exists so a service or technology fact can be a graph node). **The current state.** One row per fact, for example `(http, 'https:443')` or `(tls, '443')`, or `(tech, 'nginx')` whose value holds the version.
 - `asset_fact_history` (asset_id, kind, key, value jsonb, valid_from, valid_to, source). Only *changes* are written, so its size grows with churn, not with scan count. Partitioned by `valid_from`, monthly, with a BRIN index.
 - `tags`, `asset_tags`, `subsidiaries`, `portfolios` (a saved filter: `filter jsonb` validated against a schema, plus explicit `portfolio_assets` for pins)
-- `cert_sightings` (project_id, tbs_sha256, cert_sha256, asset_id, names text[] ≤100, other_names int, wildcard, issuer, not_before, not_after, log_uri, entry_index, source, first_seen_at; unique (project_id, tbs_sha256))
+- `cert_sightings` (project_id, id, tbs_sha256, cert_sha256, asset_id, names text[] ≤100, other_names int, wildcard, issuer, not_before, not_after, log_uri, entry_index, source, first_seen_at; unique (project_id, tbs_sha256))
 - `lookalikes` (project_id, domain, root_asset_id, fuzzers text[], status, dns jsonb, rdap jsonb, ct jsonb, http jsonb, decided_by, decided_at; unique (project_id, domain))
 
 **Findings**
-- `finding_definitions` (id text such as `tls.expired_cert`, `nuclei:CVE-2024-1234` or `leak.secret.aws_access_key`, source ∈ {check, nuclei, vigil, client_code, nmap} (plus `opengrep` if the post-MVP stage is built), category ∈ {website, encryption, email, dns, network, vulnerabilities, reputation, brand, leakage}, title, description, why_it_matters, remediation, default_severity, scored bool, provisional bool, informational bool, cwe text[], cve text[], version). Check definitions are seeded from code at start-up. Scanner definitions are upserted the first time they are seen.
+- `finding_definitions` (id text such as `tls.expired_cert`, `nuclei:CVE-2024-1234`, `vigil:exposure.git_config` or `combo.dangling_takeover`, source ∈ {check, nuclei, vigil, nmap, graph}, category ∈ {website, encryption, email, dns, network, vulnerabilities, reputation, brand, leakage}, labels text[] (a closed vocabulary such as `admin_panel`, `login_surface`, `takeover_capable`, `public_bucket`, `database_service`, `dangling_dns`; scanner definitions get labels from a mapping of vigil classes and nuclei tags in code; the combination rules of §4.8 match labels, not definition ids), title, description, why_it_matters, remediation, default_severity, scored bool, provisional bool, informational bool, cwe text[], cve text[], version). Check definitions are seeded from code at start-up. Scanner definitions are upserted the first time they are seen.
 - `findings` (project_id, id, asset_id, definition_id, location text (normalised URL path, port, parameter or file:line), fingerprint bytea = sha256(asset_id ‖ definition_id ‖ location), severity smallint, confidence ∈ {verified, likely, unverified}, status ∈ {open, fixed, waived, false_positive, regressed}, first_seen, last_seen, fixed_at, reopened_count, evidence jsonb (latest, capped), last_run_id; unique (project_id, fingerprint))
   - Indexes: `(project_id, status, severity desc)`, `(project_id, definition_id) where status in ('open','regressed')`, `(asset_id) where status = 'open'`.
 - `finding_sightings` (finding_id, run_id, seen_at, evidence_hash). Kept for "found again in run N" and the precision stats. Retained 180 days. Partitioned monthly.
@@ -300,8 +305,8 @@ migrate than `CREATE TYPE`, and are mirrored by Rust enums through `sqlx::Type`.
 - **Finding location normalisation** depends on the source:
   - vigil and nuclei: scheme + host + path with the query keys sorted and their values dropped, plus the parameter name;
   - checks: port or record name;
-  - client-code scanner: source URL of the artifact plus detector kind plus a hash of the secret's masked shape
-    (kind and last 4 characters), not the line number, which drifts between bundle builds.
+  - graph combinations: the rule id only, so one combination finding exists per (anchor asset, rule) however its
+    contributing nodes change; the contributing path lives in `attack_paths` (§4.8).
 - **Category and severity per definition.** Scoring counts each definition once per asset at its highest severity,
   the same rule as today's A4 ("the same issue on 50 URLs is one penalty").
 - **Fixed only when proven.** At the end of each `scan_job`, open findings on that asset whose `definition.source`
@@ -318,7 +323,8 @@ migrate than `CREATE TYPE`, and are mirrored by Rust enums through `sqlx::Type`.
    - upsert the assets, enforcing the scope gate: a new hostname under an owned root becomes `owned_host`, anything else becomes `candidate`;
    - upsert the facts with `INSERT … ON CONFLICT DO UPDATE … WHERE value_hash IS DISTINCT FROM excluded.value_hash RETURNING (xmax = 0) AS inserted, old_value`. A data-modifying CTE writes the history row and the `change_events` row for real changes only;
    - upsert the findings by fingerprint, giving new, regressed or seen;
-   - enqueue follow-up jobs in the **same** transaction (an outbox), so a crash can neither lose them nor double them.
+   - derive graph nodes and edges from the changed facts (§4.8);
+   - enqueue follow-up jobs, including `evaluate_combinations` for the touched assets, in the **same** transaction (an outbox), so a crash can neither lose them nor double them.
 3. After commit, `pg_notify('limes_jobs', queue)` wakes the workers, and `asset_scores` are recomputed for the touched assets (cheap and pure: `limes-scoring` over the open findings of N assets).
 
 ### 4.5 Read paths (why the dashboard needs no cache)
@@ -335,6 +341,7 @@ migrate than `CREATE TYPE`, and are mirrored by Rust enums through `sqlx::Type`.
 | pgbouncer | Connection fan-in for hundreds of Celery processes | **Dropped.** About 4 Rust processes × a pool of 10–20 connections stays far under `max_connections`. Without it, `LISTEN/NOTIFY`, session advisory locks and prepared statements work normally. |
 | OpenSearch / Meilisearch / tantivy | Full-text search | **Rejected.** The searchable corpus is hostnames and finding titles for one organization (at most hundreds of thousands of rows). `pg_trgm` handles substring and fuzzy hostname search, which is what users type. Revisit only if crawled page bodies or JS ever become searchable (tantivy embedded would be the step). |
 | ClickHouse / TimescaleDB | Columnar time-series analytics | **Rejected for now.** Change-only history keeps the volume to O(changes). Monthly partitions plus BRIN plus retention cover 1/3/12-month trends. Revisit if `asset_fact_history` passes about 100M rows; TimescaleDB compression is the cheapest step because it is the same database. |
+| Graph database (Neo4j) or the Apache AGE extension | Cypher queries over the security graph | **Rejected.** Rules are 1–3-hop patterns and traversals are bounded, which plain SQL and recursive CTEs handle; a second store would break the one-transaction ingest and the composite-FK tenancy (§4.8). |
 | Object storage (S3/MinIO) | Artifacts | **Post-MVP.** The filesystem volume behind the `ArtifactStore` trait is the MVP. An S3-compatible backend is needed only when scan workers run on separate hosts (§5.0). |
 
 ### 4.7 Score model `limes-score-v2`
@@ -368,10 +375,10 @@ versioned judgement, with exploitable exposure ranked first, hygiene next, and n
 
 | Category | Check groups and sources mapped to it | w | Why |
 |---|---|---|---|
-| vulnerabilities | nuclei and vigil findings, CVEs from service versions | 25 | Directly exploitable; the main ASM signal. |
+| vulnerabilities | nuclei and vigil findings (except vigil's exposure classes), CVEs from service versions | 25 | Directly exploitable; the main ASM signal. |
 | network | exposed services and ports (`network.*`), risky protocols | 15 | Exposed management and database ports are a leading breach path. |
 | website | `web.*`, `api.*`, `ai.*` checks (headers, exposed admin, misconfig) | 15 | Common, actionable, but mostly hardening. |
-| leakage | `leak.*`, open cloud storage (`cloud.*`), client-code secrets (§5.9), exposed `.git` | 12 | A leaked credential is often a direct compromise; kept below vulnerabilities because many hits are low-impact keys. |
+| leakage | `leak.*` (HIBP), open cloud storage (`cloud.*`), vigil exposure classes (exposed `.git`, source maps, keys in JS bundles) | 12 | A leaked credential is often a direct compromise; kept below vulnerabilities because many hits are low-impact keys. |
 | encryption | `tls.*` | 12 | Expired or weak TLS is visible and fixable; rarely the breach itself. |
 | email | `email.*`, `mailpolicy.*` | 8 | Spoofing risk; per-root, so few assets carry it. |
 | dns | `dns.*`, `takeover.*` | 8 | Hygiene; takeovers are critical and are caught by the ceiling, not the weight. |
@@ -409,6 +416,16 @@ function `limes_scoring::asset_score(&AssetInput) -> AssetScore`, and the projec
 over `asset_scores`. `forecast` is the same function with an extra excluded set. Top penalties are the findings
 ordered by their marginal effect on `score(a)`.
 
+**Graph combinations (§4.8) are not scored in v2.** Their definitions have `scored = false`, the same zero-cost
+class as provisional and informational ones (invariant 7), so all 13 invariants hold unchanged. That is deliberate:
+a combination's constituents are already scored (and already trigger the ceilings), so scoring the combination too
+would count the same risk twice, and a combination can span two assets (a bucket and the host that references it),
+which would break locality (invariant 6). Combinations act on **priority**, not on the score: they sort first in
+Top risks, Issues and the remediation wizard, and they can trigger immediate alerts. A later model version may add a
+combination ceiling (a verified critical combination caps its anchor asset at 599); that is a new `model_version`
+whose locality invariant would be restated as "a finding changes only its own asset, or the anchor of a combination
+it contributes to" (§9.2 P4).
+
 **Versioning.** Weights, `τ`, the curve and the thresholds are constants of the model version. Changing any of them
 bumps `model_version`; snapshots store it and the history chart breaks the line at a version change.
 
@@ -419,13 +436,150 @@ bumps `model_version`; snapshots store it and the history chart breaks the line 
 4. Ceilings: a verified or likely critical ⇒ the asset is ≤ 599; a high ⇒ ≤ 799.
 5. No fake clean: an asset with `cov < 0.5` or no assessed category has score `null`; a project with no scored asset is "Not assessed".
 6. Locality: a finding in category `c` changes only `S_c` of its own asset.
-7. Zero-cost classes: provisional, informational and `brand` findings never change a score.
+7. Zero-cost classes: provisional, informational, `brand` and graph-combination findings never change a score.
 8. Duplication invariance: duplicating every asset with its findings leaves the project score unchanged.
 9. Immediate recovery: after a verified fix the asset score equals its score before the finding existed.
 10. Waiver expiry: once `expires_at` passes, headline and raw agree for that finding.
 11. Raw vs headline: `headline ≥ raw` always.
 12. Determinism: the result does not depend on input order.
 13. Reconciliation: the category counts on Overview add up to the open issues on the Issues page.
+
+### 4.8 Security graph (external attack surface)
+
+**What Wiz does, and what carries over.** From Wiz's public material: its Security Graph models cloud resources,
+identities and permissions as nodes and their relations as edges, and attack-path analysis walks that graph for
+chains of individually modest issues that reach a valuable asset, ranking paths by impact and pointing at choke
+points where one fix breaks many paths ([attack path analysis](https://www.wiz.io/academy/attack-path-analysis)).
+A *toxic combination* is several manageable risks that together make one critical issue, such as an internet-exposed
+machine with an exploitable vulnerability that can reach sensitive data; the factors combined are network exposure,
+vulnerabilities, excessive permissions, unprotected data and lateral movement, and the ranking turns very large
+finding counts into a short list of critical paths
+([anatomy of a toxic combination](https://wiz.io/blog/the-anatomy-of-a-toxic-combination-of-risk)). Wiz ASM applies
+this outside-in: it discovers internet-facing domains, IPs and APIs, validates exposures, and links them to owners
+and to what sits behind them ([introducing Wiz ASM](https://www.wiz.io/blog/introducing-wiz-asm)). Wiz also
+describes graph-based blast-radius analysis as the impact an incident could have
+([incident response](https://wiz.io/blog/wiz-security-graph-enhances-cloud-incident-response)).
+
+Limes sees only the outside, so its graph is an **external attack-surface graph**. Wiz's four context dimensions
+map as follows:
+
+| Wiz dimension | Limes external analogue (signals it already collects) |
+|---|---|
+| Exposure | Owned host or IP that answers from the internet; open ports; no WAF/CDN in front (`cdn` fact); origin IP reachable directly |
+| Vulnerability | Findings with CVEs, KEV and EPSS (`cve_intel`), vigil-verified findings |
+| Identity | Authentication surface: login forms, admin panels, default credentials, SSO endpoints (definition labels) |
+| Data | Storage buckets, database services, data-exposure findings, leaked keys in JS |
+| Ownership / business context | Subsidiary, cadence tier `crown_jewel`, tags such as `production` |
+
+**Decision: Postgres only, two tables over the existing inventory.** No graph database and no Apache AGE (§4.6).
+AGE would add Cypher, but it is an extension not offered by every managed Postgres, its graphs live outside our
+tables (so the composite-FK tenancy and sqlx compile-time checks would not cover them), and our queries do not need
+it: rules are 1–3-hop joins and traversals are bounded. A recursive CTE with a depth bound and Postgres's `CYCLE`
+clause covers blast radius. Expected size is a few edges per asset (at most a few million rows per instance).
+
+```
+graph_nodes (project_id, id, kind ∈ {asset, service, tech, cert, subsidiary, external},
+             asset_id null, fact_id null, cert_id null, subsidiary_id null, value text null,
+             CHECK exactly one ref is set, or kind = 'external' and value is set,
+             composite FKs (project_id, <ref>) → <table>(project_id, id) ON DELETE CASCADE,
+             unique (project_id, kind, <ref or value>))
+graph_edges (project_id, id, src_node_id, dst_node_id, kind, source, run_id null,
+             confidence real CHECK 0..1, evidence jsonb (small, capped), first_seen, last_seen,
+             state ∈ {active, ended}, ended_at,
+             FK (project_id, src_node_id) and (project_id, dst_node_id) → graph_nodes(project_id, id),
+             unique (project_id, src_node_id, dst_node_id, kind))
+index (project_id, src_node_id) where state = 'active'; index (project_id, dst_node_id) where state = 'active'
+attack_paths (project_id, finding_id, rule_id, rule_version, node_ids bigint[], edge_ids bigint[],
+              contributing_finding_ids bigint[], evaluated_at; PK (finding_id))
+```
+
+- **Node mapping.** Domains, hostnames, IPs, CIDRs, APIs and storage buckets are `assets` (bucket is a new asset
+  kind). A port/service and a technology are `asset_facts` rows (`ports`, `tech`). A certificate is a
+  `cert_sightings` row. An owner is a `subsidiaries` row. `external` holds out-of-inventory values (a CNAME target at
+  a SaaS provider, a third-party backend). Findings are not nodes: they hang off their asset (and port, through
+  `location`), and views attach them as leaves.
+- **DNS records are edges, not nodes**: a record is a relation between a name and a target, and the record itself
+  stays a `dns` fact. Relations that already have an FK column (`assets.parent_id`, `assets.subsidiary_id`,
+  `findings.asset_id`) are **not** copied into edges; views union them in.
+- **Edge kinds** (a Rust enum mirrored by a `CHECK`), each with a `propagates` flag that says whether blast radius
+  follows it: `resolves_to` (host → IP), `cname`, `ns`, `mx`, `in_cidr`, `in_asn`, `serves` (host or IP → service),
+  `runs` (service → tech), `presents_cert` (service → cert), `cert_covers` (cert → host), `fronted_by` (host → CDN/WAF
+  tech), `references_backend` (host → bucket or external backend, from vigil's JS-bundle findings) are propagating;
+  `shares_cert`, `favicon` and `registrant` are attribution-only (non-propagating, usually lower confidence).
+- **Provenance.** Every edge records `source` (tool or check), the run that last saw it, and a confidence. Edges are
+  derived in the ingest transaction from the facts that changed (§4.4). An edge is **ended only when proven**: the
+  same rule as fixing findings (§4.3) — a successful job of the covering stage no longer reports it. A failed or
+  partial stage never ends an edge.
+- **Ownership caveat.** The same IP in two projects is two nodes. Nodes and edges are never shared across projects.
+
+**Toxic-combination rules as data.** Rules live in `limes-graph` as embedded TOML compiled into a typed `Rule`
+struct at build time, are seeded into `finding_definitions` (`source = graph`, `scored = false`) and are versioned.
+A rule names an anchor node kind, `all` conditions, optional `none` conditions, and a hop bound. Each condition is
+one of a small allowlisted set — *finding with label L on this node or a neighbour over edge kinds K*, *CVE with KEV
+or EPSS ≥ x*, *fact predicate*, *edge exists / does not exist* — and the interpreter turns each into a fixed,
+parameterised SQL fragment. There is no user-written rule text and no string-built SQL. Labels come from `finding_definitions.labels` (§4.2)
+and from a small technology catalogue in code (for example `waf`, `cdn`, `takeover_capable` providers). Example:
+
+```toml
+[[rule]]
+id = "combo.exposed_admin_kev_no_waf"
+version = 1
+severity = "critical"
+category = "vulnerabilities"
+anchor = "hostname"            # owned, active
+all  = [ { finding_label = "admin_panel" },
+         { cve = { kev = true }, via = ["serves"] } ]
+none = [ { edge = "fronted_by", to_tech_label = "waf" } ]
+```
+
+| Rule (MVP) | Matches when | Severity |
+|---|---|---|
+| `combo.exposed_admin_kev_no_waf` | An owned host exposes an admin panel, the host or one of its services carries a KEV-listed CVE, and nothing fronts it with a WAF/CDN | critical |
+| `combo.dangling_takeover` | An owned hostname has a `cname` edge to an external target, an open finding labelled `dangling_dns` (the target does not resolve or is unclaimed), and the target's provider fingerprint is labelled `takeover_capable` | critical |
+| `combo.expired_cert_login` | A host tagged `production` or tier `crown_jewel` has an expired or invalid certificate and a login surface | high |
+| `combo.public_bucket_linked` | A storage bucket with a `public_bucket` finding is `references_backend`-linked from an active owned host | critical (write), high (read) |
+| `combo.exposed_db_exploitable` | An internet-reachable database or management service has a CVE that is KEV-listed or EPSS ≥ 0.1 | critical |
+
+Post-MVP candidates: origin IP answering directly behind a WAF-fronted host (WAF bypass), default credentials plus
+admin panel, leaked key in JS plus the backend it opens, and choke-point ranking (the node shared by most paths).
+
+**From rule to attack-path finding.**
+1. Ingestion enqueues `evaluate_combinations(project, asset_ids)` with `dedupe_key = 'graph:'||project_id||':'||asset_id`
+   for the touched assets and their 1-hop neighbours (a bucket change re-evaluates the hosts that reference it),
+   at most 500 anchors per job; a daily `evaluate_all_combinations` tick sweeps each project.
+2. A match upserts a finding on the anchor asset (`definition = combo.<rule>`, fingerprint by rule id, §4.3) and
+   replaces its `attack_paths` row with the ordered nodes, edges and contributing findings.
+3. Combinations read **current** state, so they inherit the "fixed only when proven" rule: a combination becomes
+   `fixed` only when re-evaluation shows a condition gone because a constituent was proven fixed or an edge proven
+   ended. A `false_positive` waiver on a constituent removes it from matching; an `accepted_risk` waiver does not
+   (the risk still exists). The combination itself can be waived like any finding.
+4. Combinations raise change events and can be marked immediate in alert rules.
+5. **Priority** (shown and sortable, separate from the score): combinations first, then by
+   `(severity, KEV, verified, crown_jewel or production, EPSS)`. Scoring is unchanged (§4.7).
+
+**Query API** (all project-scoped, read role; JSON under `/api`, HTML fragments for htmx):
+- `GET /p/{slug}/assets/{id}/blast-radius?depth=1..4&kinds=…` — nodes grouped by hop, the edge kind reached by,
+  open findings and worst severity per node, combinations touching them. Default depth 2, propagating kinds only,
+  confidence ≥ 0.5.
+- `GET /p/{slug}/attack-paths` — combination findings with their path, filterable by rule, severity and status.
+- `GET /p/{slug}/graph/nodes/{id}/neighbours` — one hop, paginated (feeds the post-MVP explorer).
+- MCP read tools `list_attack_paths` and `get_blast_radius` with the same limits and the §7 output pipeline.
+
+**Scoping and safety invariants** (added to §7 as item 26):
+- Every node and edge row carries `project_id`, and composite FKs make a cross-project edge impossible in the database.
+- Traversals are built only from a `ProjectScope`; the anchor **and** the recursive term both filter
+  `project_id = $scope`, which a SQL-level test asserts for every graph query.
+- Hard limits: depth ≤ 4, at most 2,000 nodes and 5,000 edges per response (a `truncated` flag is returned),
+  `SET LOCAL statement_timeout = '2s'`, edge kinds and depth parsed into enums (no free-form filters, §7 item 5),
+  per-user rate limit on graph endpoints.
+- Being in the graph never makes anything contactable: `external` nodes and candidate assets stay out of scope, and
+  the scope gate (§7 item 14) is unchanged.
+- Node labels are attacker-controlled text and are escaped like every other value (§7 item 17).
+
+**MVP vs post-MVP.** MVP (M2 + M4): both tables, edge derivation in ingestion (replacing the old edges table), the
+rule interpreter with the five rules above, attack-path findings, the Attack paths page and the blast-radius list on
+asset detail. Post-MVP (P3): the graph explorer island, more rules, choke points, per-project rule toggles and
+severity overrides, and a scored combination ceiling as a new score model version (P4).
 
 ---
 
@@ -550,11 +704,11 @@ index (run_id) where status in ('queued','running')
 
 ### 5.5 Pipeline orchestration without joins
 - A run is a small DAG defined in code. **asm:** discovery → resolve → passive intel + checks → probe/screenshot.
-  **full:** asm + ports → crawl → {DAST, client-code scan (§5.9)} per asset.
+  **full:** asm + ports → crawl (katana and gau URL discovery only) → DAST (vigil) per asset.
 - The rule is that **completion of a job enqueues its successors**: when a job finishes it decrements
   `scan_runs.pending_<stage>` with `UPDATE … RETURNING`, and whichever job sees 0 enqueues the next stage, in the same
   transaction. No task ever waits on another, which matches the `test_no_joins` intent by construction.
-- Per-asset stages (DAST, client-code scan) are one job per in-scope asset, so a single host can be rescheduled. Batched
+- Per-asset stages (DAST) are one job per in-scope asset, so a single host can be rescheduled. Batched
   stages (resolve, ports, probe) are one job per run.
 - **The scope gate runs at job claim time** (`may_attack` / `may_contact` from `limes-net::scope`), not only at
   enqueue. Fail closed: an error means skip, recorded as `refused_scope`.
@@ -576,7 +730,7 @@ index (run_id) where status in ('queued','running')
   | `reap_leases` | 60 s (was 300 s) |
   | `generate_due_reports` | 15 min |
   | `refresh_feeds`, `age_assets` | 1 h |
-  | daily set: `snapshot_scores`, `send_digest`, `expire_waivers`, `remind_waivers`, `remediation_overdue`, `purge_retention`, `hibp_sync`, `generate_lookalikes` | 24 h, at a configured local time |
+  | daily set: `snapshot_scores`, `send_digest`, `expire_waivers`, `remind_waivers`, `remediation_overdue`, `purge_retention`, `hibp_sync`, `generate_lookalikes`, `evaluate_all_combinations` | 24 h, at a configured local time |
 
 - **Per-project and per-asset cadence** is data, not schedule rows: `assets.next_scan_at` (roots, per cadence tier:
   24 h, 7 d, 30 d, off) and `assets.next_check_at` (light monitor checks).
@@ -613,44 +767,6 @@ across every worker and fails closed.
 above 256 KB), validates `TBS_SHA256` as 64 hex characters, and writes `spool/<hash>.json` atomically (temp file,
 then rename).
 
-### 5.9 Client-code scan (replaces the mantis SAST stage)
-**What the legacy stage really covers** (`web/limes/tasks/stages.py` `code_audit`, `integrations/mantis.py`,
-`pipeline/crawl.py`, `checks/leak.py`):
-- It runs only in `full` mode, after the crawl, and only on what the crawl downloaded from owned hosts: at most 300
-  files of at most 10 MB each, namely `.js`, `.mjs` and `.map` files (plus a guessed `<file>.map` next to each
-  script) and exposed `.git` files (`HEAD`, `config`, `packed-refs`, `logs/HEAD`, `index`).
-- Two scanners run over that folder. `leak.scan_artifacts` (native) finds Supabase secret and service-role keys and
-  backend references (Supabase, Firebase, S3). mantis runs opengrep with the `secrets` and `web` rule packs (network
-  engines and the LLM off) and maps each hit to its source URL as a `Vulnerability`.
-- It never sees a customer's source repository. It sees minified production bundles, mostly third-party library
-  code.
-
-**Value for an ASM product.**
-- *High:* secrets shipped to browsers (cloud keys, payment keys, service-role tokens), publicly served source maps
-  and an exposed `.git`. They are externally reachable, often directly exploitable, and standard in ASM products.
-- *Low:* generic SAST rules (the `web` pack: `innerHTML`, `eval`, `postMessage` sinks) on minified bundles. Without
-  taint confirmation these are vendor-library noise, they cannot be verified from outside, and they would pollute the
-  score. The `secrets` pack overlaps with the native detectors.
-
-**Decision: drop mantis and generic SAST; keep the stage as a native Rust scanner in `limes-checks`.**
-MVP scope:
-1. Secret detectors ported from `checks/leak.py`: AWS access keys, GitHub, Slack and Stripe live keys, Google API
-   keys, private-key headers, Supabase `sb_secret_` keys and service-role JWTs. Each uses bounded patterns (the Rust
-   `regex` crate is linear-time, so no ReDoS), a placeholder filter and a minimum-distinct-characters filter. Only
-   the kind plus the last 4 characters is ever stored or logged. Definitions `leak.secret.<kind>`, category
-   `leakage`, `confidence = likely` (a live-key check is out of scope).
-2. Exposure findings: `leak.git_exposed` (high, when `HEAD` or `config` parses as git data) and
-   `leak.source_map_exposed` (low).
-3. Backend references (Supabase, Firebase, S3 hosts) become `asset_edges` of kind `references_backend`, not
-   findings; open-bucket checks already live in `cloud.*`.
-4. Golden tests: one fixture per detector (hit, placeholder miss, near-miss), plus a hostile-input test (huge lines,
-   deep JSON in a source map) that must finish within a time bound.
-
-Post-MVP (only if users ask for it): more provider shapes; scanning the original sources embedded in source maps
-(`sourcesContent`); the GitHub public-code search (`code_search.py`) on the same detectors; and an optional opengrep
-stage with a small curated rule pack whose findings are `informational` (unscored) until their precision is
-measured. SAST over customer repositories is a different product and is out of scope.
-
 ---
 
 ## 6. UI plan
@@ -669,9 +785,11 @@ measured. SAST over customer repositories is a different product and is out of s
   1. **Score history chart** with 1/3/12-month ranges and click or drag to open "View changes". This is a small
      island on uPlot (about 50 KB, no dependencies), fed by a JSON endpoint. Its HTML fallback is a table.
      *MVP:* a server-rendered inline SVG line plus the table; the uPlot island is post-MVP.
-  2. **Attribution graph** ("why is this mine?" beyond the parent chain), which also serves as the asset topology
-     view (root → hosts → IPs → services). An island with cytoscape.js, loaded only on that tab. Its HTML fallback
-     is the evidence path as a list. *MVP:* the list only; the graph island is post-MVP.
+  2. **Graph explorer** over the security graph of §4.8, scoped to one project. It merges the attribution graph
+     ("why is this mine?" beyond the parent chain), the asset topology (root → hosts → IPs → services → certs/tech)
+     and attack-path highlighting. An island with cytoscape.js, loaded only on that page, fed by the bounded
+     neighbours endpoint and expanded one hop at a time. Its HTML fallback is the blast-radius and attack-path lists.
+     *MVP:* the lists only; the explorer island is post-MVP.
   3. Nothing else. No SPA framework, no DataTables, no SweetAlert. Native `<dialog>` is used for confirmations and
      drawers.
 - **CSP** is strict:
@@ -694,7 +812,7 @@ Left rail, grouped:
 
 | Group | Pages |
 |---|---|
-| **Monitor** | Home (All activity / My tasks), Overview (risk profile), Issues, Vulnerabilities (CVE view: CVSS, EPSS, KEV, verified) |
+| **Monitor** | Home (All activity / My tasks), Overview (risk profile), **Attack paths** (§4.8), Issues, Vulnerabilities (CVE view: CVSS, EPSS, KEV, verified), Graph explorer (post-MVP) |
 | **Inventory** | Assets (tabs Domains, IPs & ranges, APIs, Certificates; sub-tabs Active / Inactive), Review queue (candidates), Lookalikes |
 | **Operate** | Scans (runs, live log), Remediation (Active / Completed / Archived), Waivers |
 | **Report** | Reports (Generated / Recurring), Executive summary |
@@ -711,14 +829,20 @@ Left rail, grouped:
   - open findings by severity (critical / high / medium / low), each linking to the filtered Issues page;
   - history chart with "View changes" (simple SVG in the MVP, §6.1);
   - category cards linking to filtered Issues;
-  - Top risks (points, first detected);
+  - Top risks (attack paths first, then by points; first detected);
   - Exposure, Certificates expiring (TLS expiry in 7/30/90 days), Technologies, Discovery sources, Coverage,
     Real-time card.
 - **Issues:** grouped by definition, worst first. An expandable row lists the affected assets. The detail shows what
   was detected, why it matters, the remediation, expected vs actual, and first detected per asset. Informational and
   provisional findings are marked and are never scored.
 - **Asset detail (page plus drawer):** tabs Overview, Findings, DNS, Ports & services, HTTP/TLS, Technologies,
-  History, Evidence/Why mine. History renders `asset_fact_history` as a timeline of changes.
+  **Blast radius**, History, Evidence/Why mine. History renders `asset_fact_history` as a timeline of changes.
+  Blast radius is a list grouped by hop: each row shows the node, the edge kind it was reached by, its open findings
+  and worst severity, and any attack path through it; depth and edge-kind chips filter it (§4.8 limits).
+- **Attack paths:** one row per combination finding, sorted by priority, showing rule, anchor asset and severity. The
+  row expands into the path as ordered steps (host → service → finding …) with links to each node and finding, and
+  the drawer offers the usual actions (Waive, Request remediation). A banner explains that attack paths rank work
+  and do not change the score.
 - **Scan run:** a stage timeline (DAG) with per-job status, live tail over SSE, a Stop button, and redacted command lines.
 - **Remediation wizard:** a three-step `<form>` (pick findings → assignee, due date, message → review) with the live
   "potential score" from `limes-scoring::forecast` returned as an htmx fragment.
@@ -801,8 +925,8 @@ Rust test, written **before** the code it covers (§8).
     - Tests: `test_scope.py`, `test_stage_scope.py`, `test_stage4_targets.py`.
 15. **Secret identity headers.**
     - Encrypted at rest. Passed to tools only through 0600 `@file`s that are deleted on every path, and redacted everywhere.
-    - **They never follow a redirect:** curl without `-L` and with `--proto =http,https`, keeping only 2xx bodies; httpx `-fhr` when secret headers exist; katana `-dr`.
-    - Tests: `test_sec_artifact_redirect.py`, `test_crawl_artifacts.py`, `test_http_identity.py`, redaction tests.
+    - **They never follow a redirect:** httpx `-fhr` when secret headers exist; katana `-dr`. (The curl artifact download is gone with the code-audit stage.)
+    - Tests: `test_http_identity.py`, redaction tests, and the no-redirect intent of `test_sec_artifact_redirect.py` applied to the httpx and katana argv.
 16. **Outbound alert channels.**
     - The URL is https, at most 500 characters, with no credentials, whitespace or backslash, and not internal. It is re-vetted and pinned at send time, and redirects are not followed.
     - Errors never include the URL.
@@ -849,6 +973,14 @@ Rust test, written **before** the code it covers (§8).
     - start-up refuses the placeholder secrets;
     - the CSP of §6.1;
     - a password-login throttle.
+26. **Security graph scoping** (new, §4.8).
+    - Nodes and edges carry `project_id` with composite FKs, so no edge crosses projects; infrastructure shared
+      between projects is duplicated per project, never merged.
+    - Every traversal starts from a `ProjectScope` and filters `project_id` in both the anchor and the recursive term.
+    - Depth ≤ 4, at most 2,000 nodes and 5,000 edges per response, a 2 s statement timeout, enum-only filters and a
+      per-user rate limit.
+    - Combination rules are compiled-in data turned into fixed parameterised SQL; no user-supplied rule text.
+    - A graph node is never a scan target by itself: item 14 alone decides what may be contacted.
 
 Every change to authentication, authorization, input handling, outbound fetches or secrets gets an independent review
 pass (OWASP Top 10) before merge, as the completion roadmap already required for security-sensitive streams.
@@ -864,9 +996,9 @@ coverage can be traced. That file is created in M0.
 ### 8.1 Layers
 | Layer | Tool | Covers |
 |---|---|---|
-| Pure units | `cargo test`, proptest | normalisation, PSL, reserved ranges, scope decisions, fingerprints, the 13 scoring invariants of §4.7, CT match, DNS-delta heuristic, lookalike fuzzers, client-code secret detectors (§5.9), argv builders (no destructive flags, no shell) |
+| Pure units | `cargo test`, proptest | normalisation, PSL, reserved ranges, scope decisions, fingerprints, the 13 scoring invariants of §4.7, CT match, DNS-delta heuristic, lookalike fuzzers, combination-rule interpreter (golden graphs per rule: match, near-miss, waived constituent), argv builders (no destructive flags, no shell) |
 | Parsers | insta snapshots over **real captured tool outputs** (subfinder, amass, dnsx, naabu, nmap XML, httpx, katana, gau, vigil, certspotter JSON), with samples copied from the old repo's `web/tests` fixtures into `fixtures/` | the tool-output → record mapping |
-| DB / ingestion | `#[sqlx::test]` | upsert-with-diff (no history row when the value is unchanged), regressed and fixed rules, coverage-aware fixing, composite-FK cross-project refusal, queue claim/lease/reap/dedupe/cancel, scheduler double-fire, per-project caps |
+| DB / ingestion | `#[sqlx::test]` | upsert-with-diff (no history row when the value is unchanged), regressed and fixed rules, coverage-aware fixing, composite-FK cross-project refusal (findings and graph edges), bounded traversal (depth, size and timeout limits; no row from another project ever returned), edge ending only after a successful covering stage, queue claim/lease/reap/dedupe/cancel, scheduler double-fire, per-project caps |
 | Supervisor | fake tool binaries in `limes-testkit` (a tiny Rust bin that sleeps, forks a child, floods output, or prints secrets) | a timeout kills the **whole group**, Stop kills the group within 15 s even with NOTIFY dropped, a bounded number of DB writes for 10k lines, redaction in argv, stdout and stderr, secret files deleted on panic |
 | HTTP | axum `Router` + `tower::ServiceExt::oneshot` | the **access matrix** (every route × role × project-member/non-member → expected status), strict bodies, CSRF, redirects, escaping of hostile names on every page, CSP header present |
 | OIDC | a mock IdP (wiremock + locally generated keys) | every rule in §7 items 8–12, including `alg=none`, HS256, a small RSA key, a `kid` miss, `aud`/`azp`, skew, replayed state |
@@ -882,7 +1014,7 @@ coverage can be traced. That file is created in M0.
 6. Lifecycle and cadence: the A5b dispatcher and aging tests, the asset lifecycle, and the CT/event-queue caps (`test_ct_*`, `test_event_*`).
 7. Alerts: outbound vetting, signing, masking, immediacy rules, coalescing.
 
-Tests that are dropped with their feature: legacy chat senders (Lark, Telegram, Discord), mantis/code-audit mapping, DataTables, the old scan wizard, and the Django-specific migration tests.
+Tests that are dropped with their feature: legacy chat senders (Lark, Telegram, Discord), mantis/code-audit mapping, the artifact download and leak scanner (`test_crawl_artifacts.py`, the `scan_artifacts` tests), DataTables, the old scan wizard, and the Django-specific migration tests.
 
 ### 8.3 CI gates
 - `cargo fmt --check`, `clippy -D warnings`, `cargo test` (with a Postgres service), `cargo deny check`, `cargo audit`.
@@ -917,9 +1049,9 @@ drawer patterns, no client islands, one host. Items marked *(post-MVP)* inside a
 |---|---|---|---|---|
 | M0 | Foundations and spikes | New repository, workspace, CI gates, config loader, tracing, `limes-core`, `limes-net` (SSRF core), `limes-crypto`. Spikes: (a) custom queue vs apalis-postgres against the 5 requirements; (b) rmcp Streamable HTTP behind our auth layer; (c) Askama + htmx + CSP page skeleton; (d) openidconnect with a custom HTTP client and the alg restriction. TESTMAP.md. | §7 items 13–14 ported and green. Spike decisions recorded. | 2–3 w |
 | M1 | Identity and access | Schema part 1 (users, projects, members, sessions, tokens, audit), local login, sessions, CSRF, RBAC policy plus the router-walk test, members page, OIDC | Access-matrix and OIDC suites green. §7 items 1–12 and 25. | 2–3 w |
-| M2 | Inventory and ingestion | assets, facts and history, edges, tags, subsidiaries, portfolios. `limes-ingest` with diff-to-events. Manual add with validation. Assets UI (list, drawer, detail tabs), review queue. | Dedup and history property tests. Asset pages under the access matrix. | 2–3 w |
-| M3 | Jobs and pipeline | jobs queue, `JobSource`/`IngestSink` (local impls), `workers` registry, worker runtime, sizing, `limes-exec`, scanners (discovery, resolve, ports, probe, crawl, vigil), client-code scan (§5.9), streaming batches, scan runs, Stop, scheduler, cadence dispatcher, aging, reaper, System and Workers pages, tool catalog | An asm run and a full run on the lab target. The supervisor and cancel suites pass. No stuck runs in 20 concurrent runs (the phase-0 benchmark). | 4–5 w |
-| M4 | Findings and scoring | finding definitions (catalogue), the checks crate, unified findings, coverage-aware fixing and `asset_category_coverage`, waivers, CVE feeds (KEV, EPSS), `limes-score-v2`, categories, snapshots, Issues/Vulnerabilities/Overview UI with the SVG history and severity counts | The 13 scoring invariants. Category reconciliation. Overview p95 target. | 3–4 w |
+| M2 | Inventory and ingestion | assets, facts and history, `graph_nodes`/`graph_edges` with edge derivation in ingestion (§4.8), tags, subsidiaries, portfolios. `limes-ingest` with diff-to-events. Manual add with validation. Assets UI (list, drawer, detail tabs), review queue. | Dedup and history property tests. Graph scoping tests (§7 item 26). Asset pages under the access matrix. | 2–3 w |
+| M3 | Jobs and pipeline | jobs queue, `JobSource`/`IngestSink` (local impls), `workers` registry, worker runtime, sizing, `limes-exec`, scanners (discovery, resolve, ports, probe, crawl, vigil), streaming batches, scan runs, Stop, scheduler, cadence dispatcher, aging, reaper, System and Workers pages, tool catalog | An asm run and a full run on the lab target. The supervisor and cancel suites pass. No stuck runs in 20 concurrent runs (the phase-0 benchmark). | 4–5 w |
+| M4 | Findings and scoring | finding definitions (catalogue), the checks crate, unified findings, coverage-aware fixing and `asset_category_coverage`, waivers, CVE feeds (KEV, EPSS), `limes-score-v2`, categories, snapshots, Issues/Vulnerabilities/Overview UI with the SVG history and severity counts; `limes-graph` rule interpreter with the 5 MVP combination rules, `attack_paths`, Attack paths page, blast-radius list (§4.8) | The 13 scoring invariants. Category reconciliation. Golden tests per combination rule. Blast radius p95 < 300 ms at depth 2 on the seed dataset. Overview p95 target. | 4–5 w |
 | M5 | Monitoring and real time | monitor checks, event-driven checks, DNS watch, CT watch plus hook, Cert Spotter poller, intel providers with budgets, lookalikes (Rust fuzzers), HIBP, Real-time card, SSE live feed | CT and event-queue suites. A real CT flow on a test root the operator controls. | 2–3 w |
 | M6 | Workflow and output | alerts (rules; webhook, Slack, Jira and email channels; outbox; digest), in-app notifications and Home, remediation, reports (HTML/print-to-PDF, XLSX/CSV, schedules, email with a link) | Alert security suite. Report idempotency. | 2–3 w |
 | M7 | MCP, hardening, cut-over | rmcp tools (read and write), redaction, rate limits, stdio. Security review pass. Docs rewritten. Compose and Dockerfile without Python. Archive the old repository. | MCP suites green. Independent security review closed. An image with no Python (`! command -v python3`). | 2 w |
@@ -928,19 +1060,22 @@ drawer patterns, no client islands, one host. Items marked *(post-MVP)* inside a
 
 | # | Item | Notes |
 |---|---|---|
-| P1 | UI polish | uPlot score-history island, attribution/topology graph island, `/` command palette, `j`/`k` keys, restyle pass |
+| P1 | UI polish | uPlot score-history island, `/` command palette, `j`/`k` keys, restyle pass |
 | P2 | Remote scan workers | `/worker/v1` API, join keys, per-worker tokens, sealed per-job secrets, S3 `ArtifactStore`, fleet page with revoke (§5.0). 2–3 w |
-| P3 | Detection extras | more secret shapes, `sourcesContent` scanning, GitHub public-code search, optional opengrep stage (informational) (§5.9) |
-| P4 | Score model tuning | EPSS in scoring, weight review against real data; any change ships as a new `model_version` |
+| P3 | Security graph extras | graph explorer island (attribution, topology and attack-path highlighting, §6.1), more combination rules, choke-point ranking, per-project rule toggles and severity overrides (§4.8). About 2 w |
+| P4 | Score model tuning | EPSS in scoring, weight review against real data, an optional combination ceiling once rule precision is measured (§4.7); any change ships as a new `model_version` |
 
-Total: about **19–26 weeks of calendar time for one person**, or about 16–22 weeks of focused effort. With two
-people (one on UI and web, one on pipeline and jobs from M2), about 11–14 weeks.
+Total: about **20–27 weeks of calendar time for one person**, or about 17–23 weeks of focused effort (the security
+graph adds about a week to M4; dropping the code-audit stage saves a little in M3). With two people (one on UI and
+web, one on pipeline and jobs from M2), about 12–15 weeks.
 
 ### 9.3 Risks
 | Risk | Mitigation |
 |---|---|
 | Underestimating the checks and intel surface (`checks/`, `intel/`, `ct/`, `lookalike/` together are a large share of `limes/`) | Port by catalogue entry. Every check carries its own fixture test. Provisional checks can ship after M4 without blocking. |
-| Losing detections by dropping mantis | The secrets it found are covered by the native detectors (§5.9); the dropped `web` rules were unscorable noise on bundles. Optional opengrep is post-MVP. |
+| Losing detections by dropping the code-audit stage | vigil reports exposed `.git` and source maps, JS-bundle backends and JS-library CVEs; the dropped generic SAST rules were unscorable noise on minified bundles. A key shape vigil misses is added upstream in vigil, not as a Limes scanner. |
+| Graph rules produce noisy attack paths | Rules match labelled, current-state findings only; combinations are unscored in v2 (§4.7), every rule has golden tests, and per-project toggles come in P3. |
+| Graph queries get expensive on large estates | Depth, size and timeout limits (§7 item 26), partial indexes on active edges, and a blast-radius latency gate in M4. |
 | New score weights surprise users | The Overview shows the per-category breakdown and the points each finding costs; weights are versioned constants with a written rationale (§4.7). |
 | Remote workers needed earlier than planned | The `JobSource`/`IngestSink` boundary and the no-shared-filesystem rule are built in M3, so P2 adds an HTTP implementation, not a redesign. |
 | dnstwist parity | Golden files generated once from dnstwist for 50 seed domains. Our fuzzers must produce a superset or an explained subset. |
@@ -958,7 +1093,7 @@ The open questions of revision 1, answered by the user on 2026-12-17.
 
 | # | Question | Decision | Where |
 |---|---|---|---|
-| 1 | mantis (SAST) | **Drop mantis and generic SAST rules.** The stage only ever saw crawled client-side files (JS, source maps, exposed `.git`), never customer repositories. Keep its valuable part as a native Rust secret and exposure scanner (MVP); optional opengrep with a curated, unscored pack is post-MVP. | §5.9 |
+| 1 | mantis (SAST) | **SAST (mantis/opengrep) dropped; vigil covers client-code secrets/exposure.** The stage only ever saw crawled client-side files (JS, source maps, exposed `.git`), never customer repositories. No code-audit stage, no Limes secret scanner, no artifact download; vigil findings are ingested (revision 3). | §1.2, §4.7 |
 | 2 | SAML | **OIDC only.** SAML, if ever needed, is brokered by an IdP that speaks OIDC. | §3 |
 | 3 | Workspace location | **New, separate repository** with the Cargo workspace at its root. The Django tree is not carried over; the old repository is the read-only reference and is archived at cut-over. | §2, §9.1 |
 | 4 | Score model | **`limes-score-v2`**: v1's points, ceilings, P10 and grades kept; fixed category weights (vulnerabilities 25, network 15, website 15, leakage 12, encryption 12, email 8, dns 8, reputation 5, brand 0), a saturating per-category curve, KEV bump, confidence factor, per-(asset, category) coverage. | §4.7 |
@@ -967,11 +1102,13 @@ The open questions of revision 1, answered by the user on 2026-12-17.
 | 7 | Legacy chat channels | **Dropped** (Lark, Telegram, Discord). Webhook, Slack, Jira and email stay. | §1.1, §7 |
 | 8 | Retention defaults | **Accepted:** fact history 24 months, finding sightings 180 days, change events 400 days, MCP audit 90 days, raw tool output 30 days. | §4.2 |
 | 9 | MVP principle | **Keep it simple: migrate first, then features and UI polish.** MVP = M0–M7 parity with plain screens; P1–P4 after. | §9.2 |
+| 10 | Security graph (revision 3) | **Adopt a Wiz-style graph, adapted to the external surface.** Postgres `graph_nodes`/`graph_edges` (no graph DB, no AGE), toxic-combination rules as compiled-in data, attack paths unscored in v2 but ranked first. MVP: edges, 5 rules, attack-path list, blast-radius list; explorer post-MVP. | §4.8, §6, §9.2 |
 
 Remaining open questions (none blocks M0):
 1. **Weights sign-off.** Are the v2 category weights in §4.7 acceptable as the first published version, or should
    any category (for example reputation or leakage) move before M4?
-2. **`leak.git_exposed` severity.** High is proposed; confirm, since an exposed `.git` often leaks full source.
+2. **Combination rules.** Are the five MVP rules of §4.8 the right first set, and which tags mark production
+   hosts (`production` is proposed)?
 3. **Repository name and hosting** for the new repository, and who reviews milestone merges.
 4. **Remote workers timing.** Is there a concrete need (another network, a scan-from-region requirement) that would
    move P2 ahead of P1?
@@ -996,7 +1133,7 @@ and, where adopted, folded into the section named.
 | Secrets sealed to the worker that runs the job | **Adapt** | Needed only for remote workers (post-MVP); MVP decrypts into 0600 files at job start. | §5.0, §5.3 |
 | Internal event bus feeding audit, notifications and integrations | **Adapt** | No separate bus: `change_events` plus the outbox, written in the ingest transaction, are the bus; an in-memory bus would lose events on a crash. | §4.4, §5.6 |
 | Dashboard: score, severity counts, TLS expiry | **Adopt** | Cheap queries on existing tables; MVP. | §6.3 |
-| Dashboard: topology graph | **Adapt** | Merged with the attribution graph island; post-MVP. | §6.1 |
+| Dashboard: topology graph | **Adapt** | Merged into the security-graph explorer island; post-MVP. | §4.8, §6.1 |
 | Worker fleet page | **Adopt** | Simple list in the MVP; revoke and join keys with remote workers. | §6.2 |
 | Tool catalog page | **Adopt** (read-only) | Shows pinned versions and health; no install or configure actions. | §6.2 |
 | Workers with `docker.sock` mounted to run tool containers | **Reject** | Root-equivalent on the host. Tools are baked into the image and the worker runs non-root. | §1.3, §5.2 |
