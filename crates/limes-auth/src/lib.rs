@@ -1,3 +1,7 @@
+//! Authentication for Limes: OpenID Connect sign-in, and the local-login core (passwords, server-side sessions,
+//! CSRF tokens, login throttling and the credential check that combines them). There are no HTTP routes here; the
+//! web crate wires these pieces into the router.
+//!
 //! OpenID Connect sign-in (authorization code + PKCE) on top of the `openidconnect` crate.
 //!
 //! All outbound traffic to the identity provider goes through an [`HttpTransport`]; production code uses
@@ -5,7 +9,13 @@
 //! we restrict ID-token algorithms to RS256 and ES256, refuse RSA keys under 2048 bits, cap every response at
 //! 32 KB and require a matching `azp` (see `docs/spikes/oidc.md`).
 
+pub mod client_ip;
+pub mod csrf;
+pub mod login;
 mod oidc;
+pub mod password;
+pub mod session;
+pub mod throttle;
 mod transport;
 
 pub use oidc::{Identity, OidcError, OidcProvider, OidcSettings, PendingLogin};
