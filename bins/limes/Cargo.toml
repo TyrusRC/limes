@@ -1,0 +1,12 @@
+[package]
+name = "limes"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap.workspace = true
+limes-core = { path = "../../crates/limes-core" }
+
+[lints]
+workspace = true
