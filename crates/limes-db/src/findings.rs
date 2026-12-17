@@ -400,9 +400,14 @@ pub struct FindingFilter {
     /// Matches the effective status: an open finding under an active waiver is `waived` (or `false_positive`).
     pub status: Option<Status>,
     pub min_severity: Option<Severity>,
+    /// Exactly this severity.
+    pub severity: Option<Severity>,
     pub asset_id: Option<i64>,
     pub category: Option<Category>,
+    pub definition_id: Option<String>,
     pub finding_id: Option<i64>,
+    /// Only findings that are open or regressed after waivers (the ones that count as issues).
+    pub unresolved_only: bool,
 }
 
 /// Position after the last row of a page: severity descending, then id ascending.
@@ -464,10 +469,13 @@ pub async fn list_findings(
              {lateral}
              WHERE f.project_id = $1 AND ($2::bigint IS NULL OR f.asset_id = $2)
                AND ($8::text IS NULL OR d.category = $8) AND ($9::bigint IS NULL OR f.id = $9)
+               AND ($10::smallint IS NULL OR f.severity = $10)
+               AND ($11::text IS NULL OR f.definition_id = $11)
                AND ($3::smallint IS NULL OR f.severity >= $3)
                AND ($4::smallint IS NULL OR f.severity < $4 OR (f.severity = $4 AND f.id > $5))
          ) page
          WHERE ($6::text IS NULL OR effective_status = $6)
+           AND (NOT $12 OR effective_status IN ('open', 'regressed'))
          ORDER BY severity DESC, id ASC LIMIT $7",
         lateral = waiver_lateral("now()")
     );
@@ -481,6 +489,9 @@ pub async fn list_findings(
         .bind(limit.clamp(1, MAX_PAGE_SIZE))
         .bind(filter.category.map(Category::as_str))
         .bind(filter.finding_id)
+        .bind(filter.severity.map(Severity::as_i16))
+        .bind(filter.definition_id.as_deref())
+        .bind(filter.unresolved_only)
         .fetch_all(pool)
         .await?)
 }
@@ -728,7 +739,7 @@ pub async fn load_scoring_input(
                 EXISTS (SELECT 1 FROM finding_cves fc JOIN cve_intel ci ON ci.cve = fc.cve
                         WHERE fc.finding_id = f.id AND ci.kev) AS is_kev,
                 active_waiver.kind AS waiver_kind,
-                extract(epoch FROM active_waiver.expires_at)::bigint AS waiver_expires_at
+                floor(extract(epoch FROM active_waiver.expires_at))::bigint AS waiver_expires_at
          FROM findings f
          JOIN finding_definitions d ON d.id = f.definition_id
          JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
@@ -743,7 +754,7 @@ pub async fn load_scoring_input(
         .fetch_all(&mut *connection)
         .await?;
     let coverage_rows: Vec<(i64, String, String, i64)> = sqlx::query_as(
-        "SELECT asset_id, category, status, extract(epoch FROM last_covered_at)::bigint
+        "SELECT asset_id, category, status, floor(extract(epoch FROM last_covered_at))::bigint
          FROM asset_category_coverage WHERE project_id = $1 ORDER BY asset_id, category",
     )
     .bind(project_id)
