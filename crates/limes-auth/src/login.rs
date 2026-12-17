@@ -93,7 +93,7 @@ pub async fn authenticate(
 }
 
 /// Names the `users` table could hold: ASCII letters, digits and `_ . @ + -`, at most 100 characters.
-fn is_valid_username(username: &str) -> bool {
+pub fn is_valid_username(username: &str) -> bool {
     (1..=MAX_USERNAME_CHARS).contains(&username.len())
         && username
             .bytes()

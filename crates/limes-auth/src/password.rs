@@ -14,6 +14,8 @@ const PARALLELISM: u32 = 1;
 
 /// Longer candidates are refused before hashing, so a huge request body cannot be turned into CPU work.
 pub const MAX_PASSWORD_BYTES: usize = 1024;
+/// Shortest password accepted when one is set (the login check does not apply it, so older accounts still work).
+pub const MIN_PASSWORD_CHARS: usize = 12;
 
 /// Only used to build [`DUMMY_HASH`]; it protects nothing.
 const DUMMY_PASSWORD: &str = "limes timing equalisation, not a real password";
@@ -22,6 +24,8 @@ const DUMMY_PASSWORD: &str = "limes timing equalisation, not a real password";
 pub enum PasswordError {
     #[error("the password is longer than {MAX_PASSWORD_BYTES} bytes")]
     TooLong,
+    #[error("the password must have at least {MIN_PASSWORD_CHARS} characters")]
+    TooShort,
     #[error("the password could not be hashed")]
     HashingFailed,
 }
@@ -38,6 +42,15 @@ fn current_params() -> Params {
 
 fn hasher() -> Argon2<'static> {
     Argon2::new(Algorithm::Argon2id, Version::V0x13, current_params())
+}
+
+/// Hashes a new password after checking its length: at least [`MIN_PASSWORD_CHARS`] characters and at most
+/// [`MAX_PASSWORD_BYTES`] bytes. Use this wherever a person chooses a password.
+pub fn hash_new_password(password: &str) -> Result<String, PasswordError> {
+    if password.chars().count() < MIN_PASSWORD_CHARS {
+        return Err(PasswordError::TooShort);
+    }
+    hash_password(password)
 }
 
 /// Hashes a password into a PHC string (`$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>`) with a fresh salt from the
@@ -86,6 +99,20 @@ pub fn needs_rehash(stored_hash: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_passwords_need_twelve_characters() {
+        assert!(matches!(
+            hash_new_password("short-11-ch"),
+            Err(PasswordError::TooShort)
+        ));
+        // Characters, not bytes: twelve multi-byte characters are enough.
+        assert!(hash_new_password(&"é".repeat(MIN_PASSWORD_CHARS)).is_ok());
+        assert!(matches!(
+            hash_new_password(&"a".repeat(MAX_PASSWORD_BYTES + 1)),
+            Err(PasswordError::TooLong)
+        ));
+    }
 
     #[test]
     fn a_correct_password_verifies_and_a_wrong_one_does_not() {

@@ -330,3 +330,65 @@ async fn global_roles_are_limited(pool: PgPool) {
         assert_eq!(result.is_ok(), accepted, "{role}");
     }
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn project_listings_members_and_lookup(pool: PgPool) {
+    let alice = user(&pool, "alice").await;
+    let bob = user(&pool, "bob").await;
+    let alpha = projects::create(&pool, "alpha", "Alpha", alice)
+        .await
+        .unwrap();
+    projects::create(&pool, "beta", "Beta", bob).await.unwrap();
+    projects::set_member_role(&pool, alpha.id, bob, Role::ReadOnly)
+        .await
+        .unwrap();
+
+    let found = projects::find_by_slug(&pool, "alpha")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.id, alpha.id);
+    assert!(
+        projects::find_by_slug(&pool, "gamma")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let slugs = |list: Vec<projects::Project>| list.into_iter().map(|p| p.slug).collect::<Vec<_>>();
+    assert_eq!(
+        slugs(projects::list_for_user(&pool, alice).await.unwrap()),
+        ["alpha"]
+    );
+    assert_eq!(
+        slugs(projects::list_for_user(&pool, bob).await.unwrap()),
+        ["alpha", "beta"]
+    );
+    assert_eq!(
+        slugs(projects::list_all(&pool).await.unwrap()),
+        ["alpha", "beta"]
+    );
+
+    let members = projects::members(&pool, alpha.id).await.unwrap();
+    let pairs: Vec<_> = members
+        .iter()
+        .map(|m| (m.username.as_str(), m.role.as_str()))
+        .collect();
+    assert_eq!(pairs, [("alice", "admin"), ("bob", "read_only")]);
+    assert_eq!(
+        projects::role_in_project(&pool, alpha.id, bob)
+            .await
+            .unwrap(),
+        Some(Role::ReadOnly)
+    );
+    assert_eq!(
+        projects::role_in_project(&pool, alpha.id, 999_999)
+            .await
+            .unwrap(),
+        None
+    );
+
+    let everyone = users::list_all(&pool).await.unwrap();
+    assert_eq!(everyone.len(), 2);
+    assert!(everyone.iter().all(|u| u.password_hash.is_none()));
+}
