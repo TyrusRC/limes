@@ -1839,11 +1839,13 @@ dependencies = [
 name = "limes"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "clap",
  "limes-auth",
  "limes-config",
  "limes-core",
  "limes-db",
+ "limes-web",
  "rpassword",
  "secrecy",
  "sqlx",
@@ -1997,8 +1999,13 @@ version = "0.1.0"
 dependencies = [
  "askama",
  "axum",
+ "form_urlencoded",
  "http-body-util",
+ "limes-auth",
+ "limes-core",
+ "limes-db",
  "serde",
+ "sqlx",
  "tokio",
  "tower",
  "tower-http 0.7.1",

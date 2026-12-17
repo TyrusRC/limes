@@ -1,5 +1,6 @@
 mod admin;
 mod migrate;
+mod serve;
 
 use clap::{Parser, Subcommand};
 use limes_config::Config;
@@ -83,7 +84,8 @@ fn main() -> ExitCode {
         Command::Migrate => run_blocking(run_migrate()),
         Command::Admin { command } => run_blocking(run_admin(command)),
         // Filled in by later milestones (see docs/ARCHITECTURE-PLAN.md).
-        Command::Serve | Command::Worker => {
+        Command::Serve => run_blocking(serve::run()),
+        Command::Worker => {
             tracing::error!("this subcommand is not implemented yet");
             ExitCode::from(2)
         }
@@ -114,8 +116,12 @@ fn run_blocking(command: impl std::future::Future<Output = Result<(), String>>) 
 
 async fn connect() -> Result<PgPool, String> {
     let config = Config::from_env().map_err(|error| error.to_string())?;
+    connect_with(&config, CLI_POOL_CONNECTIONS).await
+}
+
+async fn connect_with(config: &Config, max_connections: u32) -> Result<PgPool, String> {
     PgPoolOptions::new()
-        .max_connections(CLI_POOL_CONNECTIONS)
+        .max_connections(max_connections)
         .connect(config.database_url.expose_secret())
         .await
         .map_err(|_| "cannot connect to the database (check DATABASE_URL)".to_owned())
