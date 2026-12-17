@@ -17,9 +17,10 @@ pub mod login;
 mod oidc;
 pub mod password;
 pub mod session;
+pub mod sso;
 pub mod throttle;
 mod transport;
 
 pub use key_limiter::KeyedRateLimiter;
-pub use oidc::{Identity, OidcError, OidcProvider, OidcSettings, PendingLogin};
+pub use oidc::{Identity, OidcError, OidcProvider, OidcSettings, PendingLogin, StoredLogin};
 pub use transport::{GuardedTransport, HttpTransport, MAX_RESPONSE_BYTES, TransportError};
