@@ -3,6 +3,11 @@ updates:
   - package-ecosystem: cargo
     directory: /
     schedule: { interval: weekly }
+    ignore:
+      # openidconnect still depends on rsa 0.9; bumping only our test helper to 0.10 adds a second copy and no
+      # security gain. Remove this rule when openidconnect moves to rsa 0.10 (and drop the two advisory exceptions
+      # in deny.toml and .cargo/audit.toml with it).
+      - dependency-name: rsa
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
