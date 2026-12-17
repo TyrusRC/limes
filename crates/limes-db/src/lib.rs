@@ -1,0 +1,15 @@
+//! Database access for Limes: the schema (all migrations live here) and repositories.
+//!
+//! Repositories take a pool or an open transaction and never build SQL from caller text: every value is a bound
+//! parameter.
+
+mod audit;
+mod error;
+pub mod projects;
+pub mod users;
+
+pub use audit::record_audit_event;
+pub use error::DbError;
+
+/// Every migration of the application. One set for the whole database, because sqlx tracks versions in one table.
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
