@@ -6,6 +6,7 @@
 pub mod assets;
 mod audit;
 mod error;
+pub mod findings;
 pub mod projects;
 pub mod sessions;
 pub mod users;

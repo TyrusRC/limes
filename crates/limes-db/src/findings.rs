@@ -1,0 +1,814 @@
+//! Findings repository. Every function takes the project id and filters on it; the composite foreign keys make the
+//! database refuse a row that points at another project's asset or finding.
+//!
+//! Functions that take a `&mut PgConnection` are meant to run inside the caller's transaction (ingestion writes
+//! findings, sightings, closures and coverage together).
+
+use crate::DbError;
+use limes_core::finding::{
+    self, Category, Confidence, CoverageStatus, Severity, Source, Status, WaiverKind,
+};
+use limes_scoring as scoring;
+use serde_json::{Value, json};
+use sqlx::{PgConnection, PgPool};
+use std::collections::BTreeMap;
+
+/// Largest page a caller may ask for.
+pub const MAX_PAGE_SIZE: i64 = 200;
+const MAX_JUSTIFICATION_LEN: usize = 2000;
+
+/// Active waivers covering the finding `f`, strongest first, at the instant `{now}` (a SQL expression chosen in
+/// this file, never caller text). A waiver covers a finding of its definition when it names that finding, is
+/// definition-wide (assets added later included) or lists the finding's asset.
+const WAIVER_LATERAL: &str = "LEFT JOIN LATERAL (
+        SELECT w.kind, w.expires_at FROM waivers w
+        WHERE w.project_id = f.project_id AND w.definition_id = f.definition_id
+          AND w.revoked_at IS NULL AND w.approved_at IS NOT NULL
+          AND (w.expires_at IS NULL OR w.expires_at > {now})
+          AND (w.scope = 'definition_all_assets'
+               OR (w.scope = 'finding' AND w.finding_id = f.id)
+               OR (w.scope = 'definition_selected_assets' AND EXISTS (
+                      SELECT 1 FROM waiver_assets wa WHERE wa.waiver_id = w.id AND wa.asset_id = f.asset_id)))
+        ORDER BY (w.kind = 'false_positive') DESC, w.expires_at DESC NULLS FIRST
+        LIMIT 1
+    ) active_waiver ON true";
+
+fn waiver_lateral(now_expression: &str) -> String {
+    WAIVER_LATERAL.replace("{now}", now_expression)
+}
+
+#[derive(Debug, Clone)]
+pub struct NewDefinition<'a> {
+    pub id: &'a str,
+    pub source: Source,
+    pub category: Category,
+    pub labels: &'a [String],
+    pub title: &'a str,
+    pub description: &'a str,
+    pub why_it_matters: &'a str,
+    pub remediation: &'a str,
+    pub default_severity: Severity,
+    pub scored: bool,
+    pub provisional: bool,
+    pub informational: bool,
+    pub cwe: &'a [String],
+    pub cve: &'a [String],
+    pub version: i32,
+}
+
+/// Creates a definition or refreshes it from a newer or equal `version`; an older version never overwrites.
+pub async fn upsert_definition(
+    connection: &mut PgConnection,
+    definition: &NewDefinition<'_>,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO finding_definitions
+            (id, source, category, labels, title, description, why_it_matters, remediation, default_severity,
+             scored, provisional, informational, cwe, cve, version)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         ON CONFLICT (id) DO UPDATE SET
+            source = excluded.source, category = excluded.category, labels = excluded.labels,
+            title = excluded.title, description = excluded.description,
+            why_it_matters = excluded.why_it_matters, remediation = excluded.remediation,
+            default_severity = excluded.default_severity, scored = excluded.scored,
+            provisional = excluded.provisional, informational = excluded.informational,
+            cwe = excluded.cwe, cve = excluded.cve, version = excluded.version
+         WHERE finding_definitions.version <= excluded.version",
+    )
+    .bind(definition.id)
+    .bind(definition.source.as_str())
+    .bind(definition.category.as_str())
+    .bind(definition.labels)
+    .bind(definition.title)
+    .bind(definition.description)
+    .bind(definition.why_it_matters)
+    .bind(definition.remediation)
+    .bind(definition.default_severity.as_i16())
+    .bind(definition.scored)
+    .bind(definition.provisional)
+    .bind(definition.informational)
+    .bind(definition.cwe)
+    .bind(definition.cve)
+    .bind(definition.version)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+/// One observation of an issue. `location` must already be normalised (`limes_core::finding`).
+#[derive(Debug, Clone)]
+pub struct Observation<'a> {
+    pub asset_id: i64,
+    pub definition_id: &'a str,
+    pub location: &'a str,
+    pub severity: Severity,
+    pub confidence: Confidence,
+    pub evidence: &'a Value,
+    pub run_id: Option<i64>,
+}
+
+/// What recording an observation did to the finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindingChange {
+    New,
+    Seen,
+    Regressed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordedFinding {
+    pub id: i64,
+    pub change: FindingChange,
+    pub fingerprint: [u8; 32],
+}
+
+/// Inserts the finding or refreshes it. A finding in `fixed` that is seen again becomes `regressed` with
+/// `reopened_count + 1` and its `first_seen` resets; `waived` and `false_positive` keep their status. The asset
+/// must belong to the project, otherwise `DbError::Invalid`.
+pub async fn record_finding(
+    connection: &mut PgConnection,
+    project_id: i64,
+    observation: &Observation<'_>,
+) -> Result<RecordedFinding, DbError> {
+    let fingerprint = finding::fingerprint(
+        observation.asset_id,
+        observation.definition_id,
+        observation.location,
+    );
+    // Read the current status under a row lock first: inside the upsert statement itself the old row is not
+    // reliably visible after the update.
+    let prior_status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM findings WHERE project_id = $1 AND fingerprint = $2 FOR UPDATE",
+    )
+    .bind(project_id)
+    .bind(fingerprint.as_slice())
+    .fetch_optional(&mut *connection)
+    .await?;
+    let row: Option<(i64, bool)> = sqlx::query_as(
+        "INSERT INTO findings (project_id, asset_id, definition_id, location, fingerprint, severity, confidence,
+                               evidence, last_run_id)
+         SELECT a.project_id, a.id, $3, $5, $4, $6, $7, $8, $9
+         FROM assets a WHERE a.project_id = $1 AND a.id = $2
+         ON CONFLICT (project_id, fingerprint) DO UPDATE SET
+            status = CASE WHEN findings.status = 'fixed' THEN 'regressed' ELSE findings.status END,
+            reopened_count = findings.reopened_count + (findings.status = 'fixed')::int,
+            first_seen = CASE WHEN findings.status = 'fixed' THEN now() ELSE findings.first_seen END,
+            fixed_at = CASE WHEN findings.status = 'fixed' THEN NULL ELSE findings.fixed_at END,
+            last_seen = now(), severity = excluded.severity, confidence = excluded.confidence,
+            evidence = excluded.evidence, last_run_id = excluded.last_run_id
+         RETURNING id, (xmax = 0)",
+    )
+    .bind(project_id)
+    .bind(observation.asset_id)
+    .bind(observation.definition_id)
+    .bind(fingerprint.as_slice())
+    .bind(observation.location)
+    .bind(observation.severity.as_i16())
+    .bind(observation.confidence.as_str())
+    .bind(observation.evidence)
+    .bind(observation.run_id)
+    .fetch_optional(connection)
+    .await?;
+    let (id, inserted) = row.ok_or(DbError::Invalid)?;
+    let change = match (inserted, prior_status.as_deref()) {
+        (true, _) => FindingChange::New,
+        (false, Some("fixed")) => FindingChange::Regressed,
+        (false, _) => FindingChange::Seen,
+    };
+    Ok(RecordedFinding {
+        id,
+        change,
+        fingerprint,
+    })
+}
+
+/// Notes that a finding of this project was seen again in a run. Idempotent per (finding, run); `false` when the
+/// sighting already existed or the finding is not in this project.
+pub async fn record_sighting(
+    connection: &mut PgConnection,
+    project_id: i64,
+    finding_id: i64,
+    run_id: i64,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "INSERT INTO finding_sightings (project_id, finding_id, run_id, evidence_hash)
+         SELECT project_id, id, $3, sha256(convert_to(evidence::text, 'UTF8'))
+         FROM findings WHERE project_id = $1 AND id = $2
+         ON CONFLICT (finding_id, run_id) DO NOTHING",
+    )
+    .bind(project_id)
+    .bind(finding_id)
+    .bind(run_id)
+    .execute(connection)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// "Fixed only when proven": closes the open or regressed findings of an asset whose definition source is in
+/// `covered_sources` and that this run did not see (neither by fingerprint nor by `last_run_id`).
+///
+/// The caller passes the sources of a stage that **succeeded**. A failed or partial stage passes an empty slice,
+/// which closes nothing. Returns the number of findings closed.
+pub async fn mark_fixed_if_covered(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+    covered_sources: &[Source],
+    run_id: i64,
+    seen_fingerprints: &[[u8; 32]],
+) -> Result<u64, DbError> {
+    if covered_sources.is_empty() {
+        return Ok(0);
+    }
+    let sources: Vec<&str> = covered_sources
+        .iter()
+        .map(|source| source.as_str())
+        .collect();
+    let seen: Vec<&[u8]> = seen_fingerprints
+        .iter()
+        .map(|print| print.as_slice())
+        .collect();
+    let result = sqlx::query(
+        "UPDATE findings f SET status = 'fixed', fixed_at = now()
+         FROM finding_definitions d
+         WHERE f.project_id = $1 AND f.asset_id = $2 AND d.id = f.definition_id
+           AND d.source = ANY($3) AND f.status IN ('open', 'regressed')
+           AND f.last_run_id IS DISTINCT FROM $4 AND NOT (f.fingerprint = ANY($5))",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(&sources)
+    .bind(run_id)
+    .bind(&seen)
+    .execute(connection)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// Records what a successful job established for one category of an asset. Run it in the same transaction as the
+/// findings of that job. The asset must belong to the project, otherwise `DbError::Invalid`.
+pub async fn upsert_coverage(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+    category: Category,
+    status: CoverageStatus,
+    job_id: Option<i64>,
+) -> Result<(), DbError> {
+    let result = sqlx::query(
+        "INSERT INTO asset_category_coverage (project_id, asset_id, category, status, job_id)
+         SELECT project_id, id, $3, $4, $5 FROM assets WHERE project_id = $1 AND id = $2
+         ON CONFLICT (asset_id, category) DO UPDATE SET
+            status = excluded.status, job_id = excluded.job_id, last_covered_at = now()",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(category.as_str())
+    .bind(status.as_str())
+    .bind(job_id)
+    .execute(connection)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(DbError::Invalid);
+    }
+    Ok(())
+}
+
+/// What a waiver covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaiverScope {
+    /// One finding.
+    Finding(i64),
+    /// A definition on every asset of the project, assets added later included.
+    DefinitionAllAssets(String),
+    /// A definition on the listed assets only.
+    DefinitionSelectedAssets {
+        definition_id: String,
+        asset_ids: Vec<i64>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct NewWaiver<'a> {
+    pub kind: WaiverKind,
+    pub scope: WaiverScope,
+    pub justification: &'a str,
+    pub actor_id: i64,
+    /// Unix seconds; must lie in the future. Waivers always expire.
+    pub expires_at: i64,
+}
+
+/// Creates an approved waiver (the actor is requester and approver until an approval flow exists). Findings of the
+/// project are "waived" by the computed query from then until expiry or revocation. Unknown findings, assets or
+/// definitions, an empty or oversized justification and a past expiry are `DbError::Invalid`.
+pub async fn create_waiver(
+    pool: &PgPool,
+    project_id: i64,
+    waiver: &NewWaiver<'_>,
+) -> Result<i64, DbError> {
+    let justification = waiver.justification.trim();
+    if justification.is_empty() || justification.chars().count() > MAX_JUSTIFICATION_LEN {
+        return Err(DbError::Invalid);
+    }
+    let mut transaction = pool.begin().await?;
+    let (scope, definition_id, finding_id, asset_ids): (&str, String, Option<i64>, &[i64]) =
+        match &waiver.scope {
+            WaiverScope::Finding(finding_id) => {
+                let definition: Option<(String,)> = sqlx::query_as(
+                    "SELECT definition_id FROM findings WHERE project_id = $1 AND id = $2",
+                )
+                .bind(project_id)
+                .bind(finding_id)
+                .fetch_optional(&mut *transaction)
+                .await?;
+                let (definition_id,) = definition.ok_or(DbError::Invalid)?;
+                ("finding", definition_id, Some(*finding_id), &[])
+            }
+            WaiverScope::DefinitionAllAssets(definition_id) => {
+                ("definition_all_assets", definition_id.clone(), None, &[])
+            }
+            WaiverScope::DefinitionSelectedAssets {
+                definition_id,
+                asset_ids,
+            } => (
+                "definition_selected_assets",
+                definition_id.clone(),
+                None,
+                asset_ids,
+            ),
+        };
+    let (waiver_id,): (i64,) = sqlx::query_as(
+        "INSERT INTO waivers (project_id, kind, scope, definition_id, finding_id, justification, requested_by,
+                              approver_id, approved_at, expires_at)
+         SELECT $1, $2, $3, $4, $5, $6, $7, $7, now(), to_timestamp($8) WHERE to_timestamp($8) > now()
+         RETURNING id",
+    )
+    .bind(project_id)
+    .bind(waiver.kind.as_str())
+    .bind(scope)
+    .bind(&definition_id)
+    .bind(finding_id)
+    .bind(justification)
+    .bind(waiver.actor_id)
+    .bind(waiver.expires_at as f64)
+    .fetch_optional(&mut *transaction)
+    .await?
+    .ok_or(DbError::Invalid)?;
+    if scope == "definition_selected_assets" {
+        let mut distinct = asset_ids.to_vec();
+        distinct.sort_unstable();
+        distinct.dedup();
+        let inserted = sqlx::query(
+            "INSERT INTO waiver_assets (project_id, waiver_id, asset_id)
+             SELECT project_id, $2, id FROM assets WHERE project_id = $1 AND id = ANY($3)",
+        )
+        .bind(project_id)
+        .bind(waiver_id)
+        .bind(&distinct)
+        .execute(&mut *transaction)
+        .await?
+        .rows_affected();
+        if distinct.is_empty() || inserted != distinct.len() as u64 {
+            return Err(DbError::Invalid);
+        }
+    }
+    transaction.commit().await?;
+    Ok(waiver_id)
+}
+
+/// Revokes a waiver of this project. `false` when it does not exist here or was already revoked.
+pub async fn revoke_waiver(
+    pool: &PgPool,
+    project_id: i64,
+    waiver_id: i64,
+    actor_id: i64,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE waivers SET revoked_at = now(), revoked_by = $3
+         WHERE project_id = $1 AND id = $2 AND revoked_at IS NULL",
+    )
+    .bind(project_id)
+    .bind(waiver_id)
+    .bind(actor_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FindingFilter {
+    /// Matches the effective status: an open finding under an active waiver is `waived` (or `false_positive`).
+    pub status: Option<Status>,
+    pub min_severity: Option<Severity>,
+    pub asset_id: Option<i64>,
+}
+
+/// Position after the last row of a page: severity descending, then id ascending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FindingCursor {
+    pub severity: i16,
+    pub id: i64,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct FindingRow {
+    pub id: i64,
+    pub asset_id: i64,
+    pub definition_id: String,
+    pub location: String,
+    pub severity: i16,
+    pub confidence: String,
+    /// The stored lifecycle status.
+    pub status: String,
+    /// The status after applying active waivers.
+    pub effective_status: String,
+    pub first_seen: String,
+    pub last_seen: String,
+    pub reopened_count: i32,
+    pub evidence: Value,
+}
+
+impl FindingRow {
+    pub fn cursor(&self) -> FindingCursor {
+        FindingCursor {
+            severity: self.severity,
+            id: self.id,
+        }
+    }
+}
+
+/// One page of the project's findings, most severe first, after `after` (keyset paging).
+pub async fn list_findings(
+    pool: &PgPool,
+    project_id: i64,
+    filter: &FindingFilter,
+    after: Option<FindingCursor>,
+    limit: i64,
+) -> Result<Vec<FindingRow>, DbError> {
+    let sql = format!(
+        "SELECT * FROM (
+             SELECT f.id, f.asset_id, f.definition_id, f.location, f.severity, f.confidence, f.status,
+                    CASE WHEN f.status IN ('open', 'regressed') AND active_waiver.kind IS NOT NULL
+                         THEN CASE active_waiver.kind WHEN 'false_positive' THEN 'false_positive' ELSE 'waived' END
+                         ELSE f.status END AS effective_status,
+                    f.first_seen::text AS first_seen, f.last_seen::text AS last_seen, f.reopened_count, f.evidence
+             FROM findings f {lateral}
+             WHERE f.project_id = $1 AND ($2::bigint IS NULL OR f.asset_id = $2)
+               AND ($3::smallint IS NULL OR f.severity >= $3)
+               AND ($4::smallint IS NULL OR f.severity < $4 OR (f.severity = $4 AND f.id > $5))
+         ) page
+         WHERE ($6::text IS NULL OR effective_status = $6)
+         ORDER BY severity DESC, id ASC LIMIT $7",
+        lateral = waiver_lateral("now()")
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(filter.asset_id)
+        .bind(filter.min_severity.map(Severity::as_i16))
+        .bind(after.map(|cursor| cursor.severity))
+        .bind(after.map_or(0, |cursor| cursor.id))
+        .bind(filter.status.map(Status::as_str))
+        .bind(limit.clamp(1, MAX_PAGE_SIZE))
+        .fetch_all(pool)
+        .await?)
+}
+
+/// The scoring input of a project plus the definition ids behind the model's numeric ones.
+#[derive(Debug, Clone)]
+pub struct ScoringInput {
+    pub input: scoring::ProjectInput,
+    /// `definitions[n]` is the `finding_definitions.id` the model sees as `DefinitionId` `n`.
+    pub definitions: Vec<String>,
+}
+
+fn scoring_category(category: Category) -> scoring::Category {
+    match category {
+        Category::Website => scoring::Category::Website,
+        Category::Encryption => scoring::Category::Encryption,
+        Category::Email => scoring::Category::Email,
+        Category::Dns => scoring::Category::Dns,
+        Category::Network => scoring::Category::Network,
+        Category::Vulnerabilities => scoring::Category::Vulnerabilities,
+        Category::Reputation => scoring::Category::Reputation,
+        Category::Brand => scoring::Category::Brand,
+        Category::Leakage => scoring::Category::Leakage,
+    }
+}
+
+fn category_name(category: scoring::Category) -> &'static str {
+    match category {
+        scoring::Category::Website => Category::Website,
+        scoring::Category::Encryption => Category::Encryption,
+        scoring::Category::Email => Category::Email,
+        scoring::Category::Dns => Category::Dns,
+        scoring::Category::Network => Category::Network,
+        scoring::Category::Vulnerabilities => Category::Vulnerabilities,
+        scoring::Category::Reputation => Category::Reputation,
+        scoring::Category::Brand => Category::Brand,
+        scoring::Category::Leakage => Category::Leakage,
+    }
+    .as_str()
+}
+
+fn scoring_severity(severity: Severity) -> scoring::Severity {
+    match severity {
+        Severity::Info => scoring::Severity::Info,
+        Severity::Low => scoring::Severity::Low,
+        Severity::Medium => scoring::Severity::Medium,
+        Severity::High => scoring::Severity::High,
+        Severity::Critical => scoring::Severity::Critical,
+    }
+}
+
+fn parse_stored<T: std::str::FromStr>(text: &str) -> Result<T, DbError> {
+    text.parse().map_err(|_| DbError::Invalid)
+}
+
+#[derive(sqlx::FromRow)]
+struct ScoringFindingRow {
+    asset_id: i64,
+    definition_id: String,
+    source: String,
+    category: String,
+    scored: bool,
+    provisional: bool,
+    informational: bool,
+    severity: i16,
+    confidence: String,
+    is_kev: bool,
+    waiver_kind: Option<String>,
+    waiver_expires_at: Option<i64>,
+}
+
+fn definition_class(row: &ScoringFindingRow) -> scoring::DefinitionClass {
+    if row.source == Source::Graph.as_str() {
+        scoring::DefinitionClass::GraphCombination
+    } else if row.provisional {
+        scoring::DefinitionClass::Provisional
+    } else if row.informational || !row.scored {
+        scoring::DefinitionClass::Informational
+    } else {
+        scoring::DefinitionClass::Scored
+    }
+}
+
+/// Loads what the score model needs: the project's owned, non-retired addresses and names with their open or
+/// regressed findings (waivers as of `now`, a Unix timestamp, so a result can be reproduced) and the coverage
+/// rows. The model itself applies the 30 day freshness rule to `last_covered_at`. Findings stored as `waived` or
+/// `false_positive` are not open and are left out.
+pub async fn load_scoring_input(
+    connection: &mut PgConnection,
+    project_id: i64,
+    now: i64,
+) -> Result<ScoringInput, DbError> {
+    let asset_ids: Vec<(i64,)> = sqlx::query_as(
+        "SELECT id FROM assets
+         WHERE project_id = $1 AND scope_tier IN ('owned_root', 'owned_host')
+           AND kind IN ('root_domain', 'hostname', 'ip') AND state <> 'retired'
+         ORDER BY id",
+    )
+    .bind(project_id)
+    .fetch_all(&mut *connection)
+    .await?;
+    let finding_sql = format!(
+        "SELECT f.asset_id, f.definition_id, d.source, d.category, d.scored, d.provisional, d.informational,
+                f.severity, f.confidence,
+                EXISTS (SELECT 1 FROM finding_cves fc JOIN cve_intel ci ON ci.cve = fc.cve
+                        WHERE fc.finding_id = f.id AND ci.kev) AS is_kev,
+                active_waiver.kind AS waiver_kind,
+                extract(epoch FROM active_waiver.expires_at)::bigint AS waiver_expires_at
+         FROM findings f
+         JOIN finding_definitions d ON d.id = f.definition_id
+         JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
+         {lateral}
+         WHERE f.project_id = $1 AND f.status IN ('open', 'regressed')
+         ORDER BY f.id",
+        lateral = waiver_lateral("to_timestamp($2)")
+    );
+    let finding_rows: Vec<ScoringFindingRow> = sqlx::query_as(sqlx::AssertSqlSafe(finding_sql))
+        .bind(project_id)
+        .bind(now as f64)
+        .fetch_all(&mut *connection)
+        .await?;
+    let coverage_rows: Vec<(i64, String, String, i64)> = sqlx::query_as(
+        "SELECT asset_id, category, status, extract(epoch FROM last_covered_at)::bigint
+         FROM asset_category_coverage WHERE project_id = $1 ORDER BY asset_id, category",
+    )
+    .bind(project_id)
+    .fetch_all(&mut *connection)
+    .await?;
+
+    let mut definitions: Vec<String> = finding_rows
+        .iter()
+        .map(|row| row.definition_id.clone())
+        .collect();
+    definitions.sort();
+    definitions.dedup();
+    let mut assets: BTreeMap<i64, scoring::AssetInput> = asset_ids
+        .iter()
+        .map(|(id,)| (*id, empty_asset(*id)))
+        .collect();
+    for row in &finding_rows {
+        let Some(asset) = assets.get_mut(&row.asset_id) else {
+            continue;
+        };
+        let definition_index = definitions
+            .binary_search(&row.definition_id)
+            .expect("definition ids were collected from these rows");
+        asset.findings.push(scoring::Finding {
+            definition_id: definition_index as u64,
+            class: definition_class(row),
+            category: scoring_category(parse_stored(&row.category)?),
+            severity: scoring_severity(
+                Severity::from_i16(row.severity).map_err(|_| DbError::Invalid)?,
+            ),
+            is_kev: row.is_kev,
+            confidence: match parse_stored::<Confidence>(&row.confidence)? {
+                Confidence::Verified => scoring::Confidence::Verified,
+                Confidence::Likely => scoring::Confidence::Likely,
+                Confidence::Unverified => scoring::Confidence::Unverified,
+            },
+            waiver: match &row.waiver_kind {
+                None => None,
+                Some(kind) => Some(scoring::Waiver {
+                    kind: match parse_stored::<WaiverKind>(kind)? {
+                        WaiverKind::AcceptedRisk => scoring::WaiverKind::AcceptedRisk,
+                        WaiverKind::FalsePositive => scoring::WaiverKind::FalsePositive,
+                    },
+                    expires_at: row.waiver_expires_at,
+                }),
+            },
+        });
+    }
+    for (asset_id, category, status, covered_at) in coverage_rows {
+        let Some(asset) = assets.get_mut(&asset_id) else {
+            continue;
+        };
+        asset.coverage.push(scoring::CategoryCoverage {
+            category: scoring_category(parse_stored(&category)?),
+            status: match parse_stored::<CoverageStatus>(&status)? {
+                CoverageStatus::Assessed => scoring::CoverageStatus::Assessed,
+                CoverageStatus::NotApplicable => scoring::CoverageStatus::NotApplicable,
+            },
+            checked_at: covered_at,
+        });
+    }
+    Ok(ScoringInput {
+        input: scoring::ProjectInput {
+            now,
+            assets: assets.into_values().collect(),
+        },
+        definitions,
+    })
+}
+
+fn empty_asset(id: i64) -> scoring::AssetInput {
+    scoring::AssetInput {
+        id: id as u64,
+        findings: Vec::new(),
+        coverage: Vec::new(),
+    }
+}
+
+/// A scored project and the definition ids behind its penalties.
+#[derive(Debug, Clone)]
+pub struct ProjectScore {
+    pub output: scoring::ScoreOutput,
+    pub definitions: Vec<String>,
+}
+
+fn grade_text(grade: Option<scoring::Grade>) -> Option<String> {
+    grade.map(|grade| format!("{grade:?}"))
+}
+
+fn categories_json(categories: &[scoring::CategoryScore]) -> Value {
+    categories
+        .iter()
+        .map(|entry| {
+            json!({
+                "category": category_name(entry.category),
+                "score": entry.score,
+                "open_issues": entry.open_issues,
+            })
+        })
+        .collect()
+}
+
+/// Scores the project as of `now` and stores each asset's current score (`NULL` score means "Not assessed").
+/// Rows of assets that left the scoring scope are removed. Run it in the transaction that changed the findings.
+pub async fn recompute_asset_scores(
+    connection: &mut PgConnection,
+    project_id: i64,
+    now: i64,
+) -> Result<ProjectScore, DbError> {
+    let loaded = load_scoring_input(connection, project_id, now).await?;
+    let output = scoring::score(&loaded.input);
+    let ids: Vec<i64> = output
+        .assets
+        .iter()
+        .map(|asset| asset.asset_id as i64)
+        .collect();
+    let scores: Vec<Option<i16>> = output
+        .assets
+        .iter()
+        .map(|a| a.score.map(|s| s as i16))
+        .collect();
+    let raw_scores: Vec<Option<i16>> = output
+        .assets
+        .iter()
+        .map(|a| a.raw_score.map(|s| s as i16))
+        .collect();
+    let grades: Vec<Option<String>> = output
+        .assets
+        .iter()
+        .map(|a| grade_text(a.score.map(scoring::Grade::from_score)))
+        .collect();
+    let coverages: Vec<i16> = output
+        .assets
+        .iter()
+        .map(|a| a.coverage_permille as i16)
+        .collect();
+    let categories: Vec<Value> = output
+        .assets
+        .iter()
+        .map(|a| categories_json(&a.categories))
+        .collect();
+    sqlx::query(
+        "INSERT INTO asset_scores (project_id, asset_id, model_version, score, raw_score, grade,
+                                   coverage_permille, categories, updated_at)
+         SELECT $1, asset_id, $2, score, raw_score, grade, coverage, categories, to_timestamp($8)
+         FROM unnest($3::bigint[], $4::smallint[], $5::smallint[], $6::text[], $7::smallint[], $9::jsonb[])
+              AS t(asset_id, score, raw_score, grade, coverage, categories)
+         ON CONFLICT (asset_id) DO UPDATE SET
+            model_version = excluded.model_version, score = excluded.score, raw_score = excluded.raw_score,
+            grade = excluded.grade, coverage_permille = excluded.coverage_permille,
+            categories = excluded.categories, updated_at = excluded.updated_at",
+    )
+    .bind(project_id)
+    .bind(scoring::MODEL_VERSION)
+    .bind(&ids)
+    .bind(&scores)
+    .bind(&raw_scores)
+    .bind(&grades)
+    .bind(&coverages)
+    .bind(now as f64)
+    .bind(&categories)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query("DELETE FROM asset_scores WHERE project_id = $1 AND NOT (asset_id = ANY($2))")
+        .bind(project_id)
+        .bind(&ids)
+        .execute(connection)
+        .await?;
+    Ok(ProjectScore {
+        output,
+        definitions: loaded.definitions,
+    })
+}
+
+/// Stores the project's score for the UTC day of `now`, replacing an earlier snapshot of the same day. The same
+/// input always writes the same row.
+pub async fn write_score_snapshot(
+    connection: &mut PgConnection,
+    project_id: i64,
+    now: i64,
+    score: &ProjectScore,
+) -> Result<(), DbError> {
+    let output = &score.output;
+    let penalties: Value = output
+        .penalties
+        .iter()
+        .map(|penalty| {
+            json!({
+                "asset_id": penalty.asset_id,
+                "definition_id": score.definitions.get(penalty.definition_id as usize),
+                "category": category_name(penalty.category),
+                "points": penalty.points,
+            })
+        })
+        .collect();
+    sqlx::query(
+        "INSERT INTO score_snapshots (project_id, date, model_version, score, raw_score, grade,
+                                      coverage_permille, unscored_assets, open_issues, categories, top_penalties)
+         VALUES ($1, (to_timestamp($2) AT TIME ZONE 'UTC')::date, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT (project_id, date) DO UPDATE SET
+            model_version = excluded.model_version, score = excluded.score, raw_score = excluded.raw_score,
+            grade = excluded.grade, coverage_permille = excluded.coverage_permille,
+            unscored_assets = excluded.unscored_assets, open_issues = excluded.open_issues,
+            categories = excluded.categories, top_penalties = excluded.top_penalties",
+    )
+    .bind(project_id)
+    .bind(now as f64)
+    .bind(output.model_version)
+    .bind(output.score.map(|value| value as i16))
+    .bind(output.raw_score.map(|value| value as i16))
+    .bind(grade_text(output.grade))
+    .bind(output.coverage.ratio_permille as i16)
+    .bind(output.coverage.unscored_assets as i32)
+    .bind(output.open_issues as i32)
+    .bind(categories_json(&output.categories))
+    .bind(penalties)
+    .execute(connection)
+    .await?;
+    Ok(())
+}

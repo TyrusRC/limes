@@ -1,0 +1,1091 @@
+//! Findings behaviour against a real Postgres (`DATABASE_URL`); each test gets its own database.
+
+use limes_core::asset::AssetKind;
+use limes_core::finding::{
+    Category, Confidence, CoverageStatus, Severity, Source, Status, WaiverKind, fingerprint,
+    web_location,
+};
+use limes_db::findings::{
+    self, FindingChange, FindingFilter, NewDefinition, NewWaiver, Observation, WaiverScope,
+};
+use limes_db::users::{self, NewUser};
+use limes_db::{DbError, assets, projects};
+use serde_json::json;
+use sqlx::PgPool;
+
+async fn project(pool: &PgPool, name: &str) -> (i64, i64) {
+    let new_user = NewUser {
+        username: name,
+        email: None,
+        password_hash: None,
+        is_global_admin: false,
+    };
+    let user = users::create(pool, &new_user).await.unwrap().id;
+    let project = projects::create(pool, name, name, user).await.unwrap().id;
+    (project, user)
+}
+
+async fn asset(pool: &PgPool, project_id: i64, user: i64, kind: AssetKind, value: &str) -> i64 {
+    let created = assets::add_manual(pool, project_id, kind, value, user)
+        .await
+        .unwrap();
+    // Scoring only covers owned assets; make hostnames owned without adding a root asset to the project.
+    sqlx::query(
+        "UPDATE assets SET scope_tier = 'owned_host' WHERE id = $1 AND scope_tier = 'candidate'",
+    )
+    .bind(created.id)
+    .execute(pool)
+    .await
+    .unwrap();
+    created.id
+}
+
+async fn definition(
+    pool: &PgPool,
+    id: &str,
+    source: Source,
+    category: Category,
+    severity: Severity,
+) {
+    let no_text: &[String] = &[];
+    let mut connection = pool.acquire().await.unwrap();
+    findings::upsert_definition(
+        &mut connection,
+        &NewDefinition {
+            id,
+            source,
+            category,
+            labels: no_text,
+            title: id,
+            description: "",
+            why_it_matters: "",
+            remediation: "",
+            default_severity: severity,
+            scored: source != Source::Graph,
+            provisional: false,
+            informational: false,
+            cwe: no_text,
+            cve: no_text,
+            version: 1,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn observe(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+    definition_id: &str,
+    location: &str,
+    run_id: i64,
+) -> findings::RecordedFinding {
+    let evidence = json!({"run": run_id});
+    let mut connection = pool.acquire().await.unwrap();
+    findings::record_finding(
+        &mut connection,
+        project_id,
+        &Observation {
+            asset_id,
+            definition_id,
+            location,
+            severity: Severity::High,
+            confidence: Confidence::Verified,
+            evidence: &evidence,
+            run_id: Some(run_id),
+        },
+    )
+    .await
+    .unwrap()
+}
+
+async fn status_of(pool: &PgPool, finding_id: i64) -> (String, i32) {
+    sqlx::query_as("SELECT status, reopened_count FROM findings WHERE id = $1")
+        .bind(finding_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn close(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+    sources: &[Source],
+    run: i64,
+    seen: &[[u8; 32]],
+) -> u64 {
+    let mut connection = pool.acquire().await.unwrap();
+    findings::mark_fixed_if_covered(&mut connection, project_id, asset_id, sources, run, seen)
+        .await
+        .unwrap()
+}
+
+async fn list(pool: &PgPool, project_id: i64, filter: &FindingFilter) -> Vec<findings::FindingRow> {
+    findings::list_findings(pool, project_id, filter, None, 100)
+        .await
+        .unwrap()
+}
+
+async fn now(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT extract(epoch FROM now())::bigint")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+fn waiver<'a>(scope: WaiverScope, user: i64, expires_at: i64) -> NewWaiver<'a> {
+    NewWaiver {
+        kind: WaiverKind::AcceptedRisk,
+        scope,
+        justification: "accepted by the owner",
+        actor_id: user,
+        expires_at,
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn open_fixed_seen_again_is_regressed(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let host = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "a.example.com",
+    )
+    .await;
+    definition(
+        &pool,
+        "vigil:git",
+        Source::Vigil,
+        Category::Leakage,
+        Severity::High,
+    )
+    .await;
+
+    let first = observe(
+        &pool,
+        project_id,
+        host,
+        "vigil:git",
+        "https://a.example.com/.git",
+        1,
+    )
+    .await;
+    assert_eq!(first.change, FindingChange::New);
+    let again = observe(
+        &pool,
+        project_id,
+        host,
+        "vigil:git",
+        "https://a.example.com/.git",
+        2,
+    )
+    .await;
+    assert_eq!((again.id, again.change), (first.id, FindingChange::Seen));
+
+    assert_eq!(
+        close(&pool, project_id, host, &[Source::Vigil], 3, &[]).await,
+        1
+    );
+    assert_eq!(status_of(&pool, first.id).await, ("fixed".into(), 0));
+
+    let back = observe(
+        &pool,
+        project_id,
+        host,
+        "vigil:git",
+        "https://a.example.com/.git",
+        4,
+    )
+    .await;
+    assert_eq!((back.id, back.change), (first.id, FindingChange::Regressed));
+    assert_eq!(status_of(&pool, first.id).await, ("regressed".into(), 1));
+    let seen_after = observe(
+        &pool,
+        project_id,
+        host,
+        "vigil:git",
+        "https://a.example.com/.git",
+        5,
+    )
+    .await;
+    assert_eq!(seen_after.change, FindingChange::Seen);
+    assert_eq!(status_of(&pool, first.id).await, ("regressed".into(), 1));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn waived_and_false_positive_keep_their_status_when_seen_again(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let host = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "a.example.com",
+    )
+    .await;
+    definition(
+        &pool,
+        "check:tls",
+        Source::Check,
+        Category::Encryption,
+        Severity::Medium,
+    )
+    .await;
+    let recorded = observe(&pool, project_id, host, "check:tls", "port:443", 1).await;
+    for stored in ["waived", "false_positive"] {
+        sqlx::query("UPDATE findings SET status = $2 WHERE id = $1")
+            .bind(recorded.id)
+            .bind(stored)
+            .execute(&pool)
+            .await
+            .unwrap();
+        observe(&pool, project_id, host, "check:tls", "port:443", 2).await;
+        assert_eq!(status_of(&pool, recorded.id).await.0, stored);
+        assert_eq!(
+            close(&pool, project_id, host, &[Source::Check], 9, &[]).await,
+            0
+        );
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn findings_close_only_when_their_source_was_covered_and_not_seen(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let host = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "a.example.com",
+    )
+    .await;
+    definition(
+        &pool,
+        "nuclei:one",
+        Source::Nuclei,
+        Category::Vulnerabilities,
+        Severity::High,
+    )
+    .await;
+    definition(
+        &pool,
+        "nuclei:two",
+        Source::Nuclei,
+        Category::Vulnerabilities,
+        Severity::High,
+    )
+    .await;
+    definition(
+        &pool,
+        "check:port",
+        Source::Check,
+        Category::Network,
+        Severity::Medium,
+    )
+    .await;
+    let one = observe(
+        &pool,
+        project_id,
+        host,
+        "nuclei:one",
+        "https://a.example.com/",
+        1,
+    )
+    .await;
+    let two = observe(
+        &pool,
+        project_id,
+        host,
+        "nuclei:two",
+        "https://a.example.com/",
+        1,
+    )
+    .await;
+    let check = observe(&pool, project_id, host, "check:port", "port:22", 1).await;
+
+    // A failed or partial stage reports no covered source and closes nothing.
+    assert_eq!(close(&pool, project_id, host, &[], 2, &[]).await, 0);
+    // The nuclei stage succeeded and saw only `one`: `two` closes, the uncovered check stays open.
+    assert_eq!(
+        close(
+            &pool,
+            project_id,
+            host,
+            &[Source::Nuclei],
+            2,
+            &[one.fingerprint]
+        )
+        .await,
+        1
+    );
+    assert_eq!(status_of(&pool, one.id).await.0, "open");
+    assert_eq!(status_of(&pool, two.id).await.0, "fixed");
+    assert_eq!(status_of(&pool, check.id).await.0, "open");
+
+    // Seen in this very run (by last_run_id) also protects a finding even if the caller forgot its fingerprint.
+    observe(
+        &pool,
+        project_id,
+        host,
+        "nuclei:one",
+        "https://a.example.com/",
+        3,
+    )
+    .await;
+    assert_eq!(
+        close(&pool, project_id, host, &[Source::Nuclei], 3, &[]).await,
+        0
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_same_issue_on_fifty_urls_is_one_finding(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let host = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "a.example.com",
+    )
+    .await;
+    definition(
+        &pool,
+        "nuclei:xss",
+        Source::Nuclei,
+        Category::Vulnerabilities,
+        Severity::High,
+    )
+    .await;
+    let mut ids = std::collections::BTreeSet::new();
+    for index in 0..50 {
+        let url = format!("https://A.example.com:443/search?q=v{index}&page={index}");
+        let location = web_location(&url, None).unwrap();
+        ids.insert(
+            observe(&pool, project_id, host, "nuclei:xss", &location, 1)
+                .await
+                .id,
+        );
+    }
+    assert_eq!(ids.len(), 1);
+    assert_eq!(
+        list(&pool, project_id, &FindingFilter::default())
+            .await
+            .len(),
+        1
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn definition_wide_waivers_cover_assets_added_later_and_expire(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let first = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "a.example.com",
+    )
+    .await;
+    definition(
+        &pool,
+        "check:tls",
+        Source::Check,
+        Category::Encryption,
+        Severity::Medium,
+    )
+    .await;
+    let on_first = observe(&pool, project_id, first, "check:tls", "port:443", 1).await;
+
+    let expires = now(&pool).await + 3600;
+    let waiver_id = findings::create_waiver(
+        &pool,
+        project_id,
+        &waiver(
+            WaiverScope::DefinitionAllAssets("check:tls".into()),
+            user,
+            expires,
+        ),
+    )
+    .await
+    .unwrap();
+    let later = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "b.example.com",
+    )
+    .await;
+    let on_later = observe(&pool, project_id, later, "check:tls", "port:443", 2).await;
+
+    let waived = FindingFilter {
+        status: Some(Status::Waived),
+        ..FindingFilter::default()
+    };
+    let rows = list(&pool, project_id, &waived).await;
+    assert_eq!(rows.len(), 2, "both the old and the later asset are waived");
+    assert!(rows.iter().all(|row| row.status == "open"));
+    let open = FindingFilter {
+        status: Some(Status::Open),
+        ..FindingFilter::default()
+    };
+    assert!(list(&pool, project_id, &open).await.is_empty());
+
+    // Expiry: move the expiry into the past and the findings are open again.
+    sqlx::query("UPDATE waivers SET expires_at = now() - interval '1 second' WHERE id = $1")
+        .bind(waiver_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(list(&pool, project_id, &open).await.len(), 2);
+
+    // Selected assets and single findings cover only what they name; a revoked waiver covers nothing.
+    let selected = findings::create_waiver(
+        &pool,
+        project_id,
+        &waiver(
+            WaiverScope::DefinitionSelectedAssets {
+                definition_id: "check:tls".into(),
+                asset_ids: vec![first],
+            },
+            user,
+            expires,
+        ),
+    )
+    .await
+    .unwrap();
+    let waived_ids: Vec<i64> = list(&pool, project_id, &waived)
+        .await
+        .iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(waived_ids, vec![on_first.id]);
+    assert!(
+        findings::revoke_waiver(&pool, project_id, selected, user)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !findings::revoke_waiver(&pool, project_id, selected, user)
+            .await
+            .unwrap()
+    );
+    assert!(list(&pool, project_id, &waived).await.is_empty());
+    findings::create_waiver(
+        &pool,
+        project_id,
+        &waiver(WaiverScope::Finding(on_later.id), user, expires),
+    )
+    .await
+    .unwrap();
+    let waived_ids: Vec<i64> = list(&pool, project_id, &waived)
+        .await
+        .iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(waived_ids, vec![on_later.id]);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn waivers_reject_bad_input(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let host = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "a.example.com",
+    )
+    .await;
+    definition(
+        &pool,
+        "check:tls",
+        Source::Check,
+        Category::Encryption,
+        Severity::Medium,
+    )
+    .await;
+    let future = now(&pool).await + 3600;
+    let scope = || WaiverScope::DefinitionAllAssets("check:tls".into());
+    let mut blank = waiver(scope(), user, future);
+    blank.justification = "   ";
+    for bad in [blank, waiver(scope(), user, future - 7200)] {
+        assert!(matches!(
+            findings::create_waiver(&pool, project_id, &bad).await,
+            Err(DbError::Invalid)
+        ));
+    }
+    let unknown_finding = waiver(WaiverScope::Finding(9999), user, future);
+    assert!(matches!(
+        findings::create_waiver(&pool, project_id, &unknown_finding).await,
+        Err(DbError::Invalid)
+    ));
+    let unknown_asset = waiver(
+        WaiverScope::DefinitionSelectedAssets {
+            definition_id: "check:tls".into(),
+            asset_ids: vec![host, 9999],
+        },
+        user,
+        future,
+    );
+    assert!(matches!(
+        findings::create_waiver(&pool, project_id, &unknown_asset).await,
+        Err(DbError::Invalid)
+    ));
+    let unknown_definition = waiver(
+        WaiverScope::DefinitionAllAssets("nope".into()),
+        user,
+        future,
+    );
+    assert!(matches!(
+        findings::create_waiver(&pool, project_id, &unknown_definition).await,
+        Err(DbError::Invalid)
+    ));
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM waivers")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0, "a refused waiver leaves nothing behind");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn listing_pages_by_keyset_and_filters(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let host = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "a.example.com",
+    )
+    .await;
+    let other = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "b.example.com",
+    )
+    .await;
+    definition(
+        &pool,
+        "check:port",
+        Source::Check,
+        Category::Network,
+        Severity::Medium,
+    )
+    .await;
+    for port in 1..=5 {
+        observe(
+            &pool,
+            project_id,
+            host,
+            "check:port",
+            &format!("port:{port}"),
+            1,
+        )
+        .await;
+    }
+    observe(&pool, project_id, other, "check:port", "port:1", 1).await;
+
+    let filter = FindingFilter::default();
+    let mut seen = Vec::new();
+    let mut after = None;
+    loop {
+        let page = findings::list_findings(&pool, project_id, &filter, after, 4)
+            .await
+            .unwrap();
+        let Some(last) = page.last() else { break };
+        after = Some(last.cursor());
+        seen.extend(page.iter().map(|row| row.id));
+    }
+    assert_eq!(seen.len(), 6);
+    assert_eq!(
+        seen.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        6
+    );
+    let on_other = FindingFilter {
+        asset_id: Some(other),
+        ..FindingFilter::default()
+    };
+    assert_eq!(list(&pool, project_id, &on_other).await.len(), 1);
+    let critical = FindingFilter {
+        min_severity: Some(Severity::Critical),
+        ..FindingFilter::default()
+    };
+    assert!(list(&pool, project_id, &critical).await.is_empty());
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn every_function_is_isolated_between_projects(pool: PgPool) {
+    let (alice, alice_user) = project(&pool, "alice").await;
+    let (bob, bob_user) = project(&pool, "bob").await;
+    let alice_host = asset(
+        &pool,
+        alice,
+        alice_user,
+        AssetKind::Hostname,
+        "a.example.com",
+    )
+    .await;
+    let bob_host = asset(&pool, bob, bob_user, AssetKind::Hostname, "a.example.com").await;
+    definition(
+        &pool,
+        "check:tls",
+        Source::Check,
+        Category::Encryption,
+        Severity::High,
+    )
+    .await;
+    let alice_finding = observe(&pool, alice, alice_host, "check:tls", "port:443", 1).await;
+    let evidence = json!({});
+
+    // Recording against another project's asset is refused.
+    let mut connection = pool.acquire().await.unwrap();
+    let foreign = Observation {
+        asset_id: alice_host,
+        definition_id: "check:tls",
+        location: "port:443",
+        severity: Severity::High,
+        confidence: Confidence::Verified,
+        evidence: &evidence,
+        run_id: Some(1),
+    };
+    assert!(matches!(
+        findings::record_finding(&mut connection, bob, &foreign).await,
+        Err(DbError::Invalid)
+    ));
+    // Same fingerprint inputs under another asset id stay separate rows.
+    let bob_finding = observe(&pool, bob, bob_host, "check:tls", "port:443", 1).await;
+    assert_ne!(bob_finding.id, alice_finding.id);
+    assert_ne!(
+        bob_finding.fingerprint,
+        fingerprint(alice_host, "check:tls", "port:443")
+    );
+
+    // Sightings, closing, coverage and waivers do not cross over.
+    assert!(
+        !findings::record_sighting(&mut connection, bob, alice_finding.id, 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        findings::record_sighting(&mut connection, alice, alice_finding.id, 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !findings::record_sighting(&mut connection, alice, alice_finding.id, 1)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        findings::mark_fixed_if_covered(&mut connection, bob, alice_host, &[Source::Check], 5, &[])
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(matches!(
+        findings::upsert_coverage(
+            &mut connection,
+            bob,
+            alice_host,
+            Category::Dns,
+            CoverageStatus::Assessed,
+            None
+        )
+        .await,
+        Err(DbError::Invalid)
+    ));
+    let expires = now(&pool).await + 3600;
+    assert!(matches!(
+        findings::create_waiver(
+            &pool,
+            bob,
+            &waiver(WaiverScope::Finding(alice_finding.id), bob_user, expires)
+        )
+        .await,
+        Err(DbError::Invalid)
+    ));
+    let alice_waiver = findings::create_waiver(
+        &pool,
+        alice,
+        &waiver(
+            WaiverScope::DefinitionAllAssets("check:tls".into()),
+            alice_user,
+            expires,
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !findings::revoke_waiver(&pool, bob, alice_waiver, bob_user)
+            .await
+            .unwrap()
+    );
+
+    // Alice's definition-wide waiver does not hide Bob's finding.
+    let bob_rows = list(&pool, bob, &FindingFilter::default()).await;
+    assert_eq!(
+        bob_rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![bob_finding.id]
+    );
+    assert_eq!(bob_rows[0].effective_status, "open");
+    assert_eq!(
+        list(
+            &pool,
+            alice,
+            &FindingFilter {
+                asset_id: Some(bob_host),
+                ..Default::default()
+            }
+        )
+        .await
+        .len(),
+        0
+    );
+    assert_eq!(status_of(&pool, alice_finding.id).await.0, "open");
+
+    // Scoring input and scores only contain the project's own assets.
+    findings::upsert_coverage(
+        &mut connection,
+        alice,
+        alice_host,
+        Category::Dns,
+        CoverageStatus::Assessed,
+        None,
+    )
+    .await
+    .unwrap();
+    let at = now(&pool).await;
+    let bob_input = findings::load_scoring_input(&mut connection, bob, at)
+        .await
+        .unwrap();
+    assert_eq!(bob_input.input.assets.len(), 1);
+    assert_eq!(bob_input.input.assets[0].id, bob_host as u64);
+    assert!(bob_input.input.assets[0].coverage.is_empty());
+    assert_eq!(bob_input.input.assets[0].findings.len(), 1);
+    assert!(bob_input.input.assets[0].findings[0].waiver.is_none());
+    findings::recompute_asset_scores(&mut connection, alice, at)
+        .await
+        .unwrap();
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM asset_scores WHERE project_id = $1")
+        .bind(bob)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn definitions_only_move_forward_in_version(pool: PgPool) {
+    definition(
+        &pool,
+        "check:tls",
+        Source::Check,
+        Category::Encryption,
+        Severity::High,
+    )
+    .await;
+    let no_text: &[String] = &[];
+    let mut connection = pool.acquire().await.unwrap();
+    let mut older = NewDefinition {
+        id: "check:tls",
+        source: Source::Check,
+        category: Category::Encryption,
+        labels: no_text,
+        title: "newer title",
+        description: "",
+        why_it_matters: "",
+        remediation: "",
+        default_severity: Severity::High,
+        scored: true,
+        provisional: false,
+        informational: false,
+        cwe: no_text,
+        cve: no_text,
+        version: 2,
+    };
+    findings::upsert_definition(&mut connection, &older)
+        .await
+        .unwrap();
+    older.title = "stale title";
+    older.version = 1;
+    findings::upsert_definition(&mut connection, &older)
+        .await
+        .unwrap();
+    let title: String =
+        sqlx::query_scalar("SELECT title FROM finding_definitions WHERE id = 'check:tls'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(title, "newer title");
+}
+
+/// Assesses every scored category of the asset.
+async fn assess_everything(pool: &PgPool, project_id: i64, asset_id: i64) {
+    let mut connection = pool.acquire().await.unwrap();
+    for category in Category::ALL {
+        findings::upsert_coverage(
+            &mut connection,
+            project_id,
+            asset_id,
+            *category,
+            CoverageStatus::Assessed,
+            Some(7),
+        )
+        .await
+        .unwrap();
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn scores_follow_findings_waivers_and_coverage_and_snapshots_reproduce(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let covered = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "a.example.com",
+    )
+    .await;
+    let unassessed = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "b.example.com",
+    )
+    .await;
+    definition(
+        &pool,
+        "nuclei:rce",
+        Source::Nuclei,
+        Category::Vulnerabilities,
+        Severity::Critical,
+    )
+    .await;
+    assess_everything(&pool, project_id, covered).await;
+    let at = now(&pool).await;
+
+    let mut transaction = pool.begin().await.unwrap();
+    let clean = findings::recompute_asset_scores(&mut transaction, project_id, at)
+        .await
+        .unwrap();
+    transaction.commit().await.unwrap();
+    let clean_asset = |score: &findings::ProjectScore, id: i64| {
+        score
+            .output
+            .assets
+            .iter()
+            .find(|a| a.asset_id == id as u64)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(clean_asset(&clean, covered).score, Some(950));
+    assert_eq!(
+        clean_asset(&clean, unassessed).score,
+        None,
+        "no coverage means Not assessed, never 950"
+    );
+    assert_eq!(clean.output.score, Some(950));
+
+    let recorded = observe(
+        &pool,
+        project_id,
+        covered,
+        "nuclei:rce",
+        "https://a.example.com/",
+        1,
+    )
+    .await;
+    sqlx::query("UPDATE findings SET severity = 4 WHERE id = $1")
+        .bind(recorded.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    let hit = findings::recompute_asset_scores(&mut connection, project_id, at)
+        .await
+        .unwrap();
+    assert!(
+        clean_asset(&hit, covered).score.unwrap() <= 599,
+        "a critical caps the asset"
+    );
+    let stored: (Option<i16>, Option<String>) =
+        sqlx::query_as("SELECT score, grade FROM asset_scores WHERE asset_id = $1")
+            .bind(covered)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored.0.map(|s| s as u16), clean_asset(&hit, covered).score);
+    assert!(stored.1.is_some());
+    let unscored: (Option<i16>,) =
+        sqlx::query_as("SELECT score FROM asset_scores WHERE asset_id = $1")
+            .bind(unassessed)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(unscored.0, None);
+
+    // An accepted-risk waiver lifts the headline but not the raw score.
+    findings::create_waiver(
+        &pool,
+        project_id,
+        &waiver(WaiverScope::Finding(recorded.id), user, at + 3600),
+    )
+    .await
+    .unwrap();
+    let waived = findings::recompute_asset_scores(&mut connection, project_id, at)
+        .await
+        .unwrap();
+    let waived_asset = clean_asset(&waived, covered);
+    assert_eq!(waived_asset.score, Some(950));
+    assert!(waived_asset.raw_score.unwrap() <= 599);
+
+    // Snapshots: one row per project and day, written twice with the same input gives the same row.
+    findings::write_score_snapshot(&mut connection, project_id, at, &waived)
+        .await
+        .unwrap();
+    let read = || async {
+        sqlx::query_as::<_, (String, Option<i16>, Option<i16>, String, i32, serde_json::Value, serde_json::Value)>(
+            "SELECT model_version, score, raw_score, date::text, open_issues, categories, top_penalties
+             FROM score_snapshots WHERE project_id = $1",
+        )
+        .bind(project_id)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let first = read().await;
+    let again = findings::recompute_asset_scores(&mut connection, project_id, at)
+        .await
+        .unwrap();
+    findings::write_score_snapshot(&mut connection, project_id, at, &again)
+        .await
+        .unwrap();
+    assert_eq!(read().await, first);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].0, limes_scoring::MODEL_VERSION);
+    assert_eq!(first[0].1, Some(950));
+    // A later snapshot on another day adds a row.
+    findings::write_score_snapshot(&mut connection, project_id, at + 2 * 86_400, &again)
+        .await
+        .unwrap();
+    assert_eq!(read().await.len(), 2);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn stale_coverage_leaves_the_asset_unassessed(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let host = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "a.example.com",
+    )
+    .await;
+    assess_everything(&pool, project_id, host).await;
+    sqlx::query("UPDATE asset_category_coverage SET last_covered_at = now() - interval '31 days'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    let at = now(&pool).await;
+    let score = findings::recompute_asset_scores(&mut connection, project_id, at)
+        .await
+        .unwrap();
+    assert_eq!(score.output.assets[0].score, None);
+    assert_eq!(score.output.score, None);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn deleting_a_project_removes_everything_it_owns(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let host = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "a.example.com",
+    )
+    .await;
+    definition(
+        &pool,
+        "check:tls",
+        Source::Check,
+        Category::Encryption,
+        Severity::High,
+    )
+    .await;
+    let recorded = observe(&pool, project_id, host, "check:tls", "port:443", 1).await;
+    let mut connection = pool.acquire().await.unwrap();
+    findings::record_sighting(&mut connection, project_id, recorded.id, 1)
+        .await
+        .unwrap();
+    assess_everything(&pool, project_id, host).await;
+    let at = now(&pool).await;
+    findings::create_waiver(
+        &pool,
+        project_id,
+        &waiver(
+            WaiverScope::DefinitionSelectedAssets {
+                definition_id: "check:tls".into(),
+                asset_ids: vec![host],
+            },
+            user,
+            at + 3600,
+        ),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO finding_cves (project_id, finding_id, cve) VALUES ($1, $2, 'CVE-2024-1234')",
+    )
+    .bind(project_id)
+    .bind(recorded.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let score = findings::recompute_asset_scores(&mut connection, project_id, at)
+        .await
+        .unwrap();
+    findings::write_score_snapshot(&mut connection, project_id, at, &score)
+        .await
+        .unwrap();
+
+    sqlx::query("DELETE FROM projects WHERE id = $1")
+        .bind(project_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for table in [
+        "findings",
+        "finding_sightings",
+        "finding_cves",
+        "waivers",
+        "waiver_assets",
+        "asset_category_coverage",
+        "asset_scores",
+        "score_snapshots",
+    ] {
+        let count: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+    let definitions: i64 = sqlx::query_scalar("SELECT count(*) FROM finding_definitions")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(definitions, 1, "definitions are global and stay");
+}
