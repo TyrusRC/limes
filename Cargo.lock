@@ -1804,9 +1804,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "limes-db"
+version = "0.1.0"
+dependencies = [
+ "limes-core",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "limes-jobs"
 version = "0.1.0"
 dependencies = [
+ "limes-db",
  "serde_json",
  "sqlx",
  "thiserror 2.0.21",

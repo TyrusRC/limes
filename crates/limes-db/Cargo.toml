@@ -1,0 +1,17 @@
+[package]
+name = "limes-db"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+limes-core = { version = "0.1.0", path = "../limes-core" }
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "migrate", "macros"] }
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros"] }

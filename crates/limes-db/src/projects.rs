@@ -1,0 +1,101 @@
+use crate::DbError;
+use limes_core::role::Role;
+use sqlx::{PgExecutor, PgPool};
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Project {
+    pub id: i64,
+    pub slug: String,
+    pub name: String,
+}
+
+/// Creates a project and its first admin in one transaction, so a project never exists without an admin.
+pub async fn create(
+    pool: &PgPool,
+    slug: &str,
+    name: &str,
+    first_admin_id: i64,
+) -> Result<Project, DbError> {
+    let mut transaction = pool.begin().await?;
+    let project: Project = sqlx::query_as(
+        "INSERT INTO projects (slug, name) VALUES ($1, $2) RETURNING id, slug, name",
+    )
+    .bind(slug)
+    .bind(name)
+    .fetch_one(&mut *transaction)
+    .await?;
+    sqlx::query("INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, 'admin')")
+        .bind(project.id)
+        .bind(first_admin_id)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(project)
+}
+
+/// Adds the member, or changes the role of an existing one. Demoting the last admin is refused.
+pub async fn set_member_role(
+    executor: impl PgExecutor<'_>,
+    project_id: i64,
+    user_id: i64,
+    role: Role,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, $3)
+         ON CONFLICT (project_id, user_id) DO UPDATE SET role = EXCLUDED.role",
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .bind(role.as_str())
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
+/// Removes the member. Removing the last admin is refused.
+pub async fn remove_member(
+    executor: impl PgExecutor<'_>,
+    project_id: i64,
+    user_id: i64,
+) -> Result<bool, DbError> {
+    let result = sqlx::query("DELETE FROM project_members WHERE project_id = $1 AND user_id = $2")
+        .bind(project_id)
+        .bind(user_id)
+        .execute(executor)
+        .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// The user's role in the project with this slug, or `None` when the project does not exist or they are not a
+/// member. Callers must treat both the same way (answer "not found").
+pub async fn member_role(
+    executor: impl PgExecutor<'_>,
+    user_id: i64,
+    slug: &str,
+) -> Result<Option<Role>, DbError> {
+    let role: Option<String> = sqlx::query_scalar(
+        "SELECT m.role FROM project_members m JOIN projects p ON p.id = m.project_id
+         WHERE m.user_id = $1 AND p.slug = $2",
+    )
+    .bind(user_id)
+    .bind(slug)
+    .fetch_optional(executor)
+    .await?;
+    // The CHECK constraint guarantees a known value; anything else is treated as no access.
+    Ok(role.and_then(|text| text.parse().ok()))
+}
+
+/// Slugs of the projects the user belongs to, in name order.
+pub async fn slugs_for_user(
+    executor: impl PgExecutor<'_>,
+    user_id: i64,
+) -> Result<Vec<String>, DbError> {
+    let slugs = sqlx::query_scalar(
+        "SELECT p.slug FROM projects p JOIN project_members m ON m.project_id = p.id
+         WHERE m.user_id = $1 ORDER BY p.name, p.slug",
+    )
+    .bind(user_id)
+    .fetch_all(executor)
+    .await?;
+    Ok(slugs)
+}
