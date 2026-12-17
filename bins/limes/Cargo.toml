@@ -7,7 +7,10 @@ license.workspace = true
 
 [dependencies]
 clap.workspace = true
+limes-config = { version = "0.1.0", path = "../../crates/limes-config" }
 limes-core = { path = "../../crates/limes-core" }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["json", "env-filter"] }
 
 [lints]
 workspace = true
