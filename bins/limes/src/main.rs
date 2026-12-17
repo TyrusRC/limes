@@ -1,4 +1,10 @@
 use clap::{Parser, Subcommand};
+use limes_config::Config;
+use std::process::ExitCode;
+use tracing_subscriber::EnvFilter;
+
+const LOG_FILTER_ENV: &str = "LIMES_LOG";
+const DEFAULT_LOG_FILTER: &str = "info";
 
 #[derive(Parser)]
 #[command(name = "limes", version, about = "Limes attack-surface platform")]
@@ -9,6 +15,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Validate the configuration and exit (secrets are never printed).
+    CheckConfig,
     /// Run the web server.
     Serve,
     /// Run a job worker.
@@ -17,14 +25,34 @@ enum Command {
     Migrate,
 }
 
-fn main() {
-    let cli = Cli::parse();
-    // Subcommands are filled in by later milestones (see docs/rust-migration/PLAN.md).
-    let name = match cli.command {
-        Command::Serve => "serve",
-        Command::Worker => "worker",
-        Command::Migrate => "migrate",
-    };
-    eprintln!("limes {name}: not implemented yet");
-    std::process::exit(2);
+/// Structured JSON logs on stderr. The filter comes from `LIMES_LOG`; request and header values are never logged.
+fn init_tracing() {
+    let filter = EnvFilter::try_from_env(LOG_FILTER_ENV)
+        .unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG_FILTER));
+    tracing_subscriber::fmt()
+        .json()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
+}
+
+fn main() -> ExitCode {
+    init_tracing();
+    match Cli::parse().command {
+        Command::CheckConfig => match Config::from_env() {
+            Ok(config) => {
+                tracing::info!(bind = %config.bind, hosts = config.allowed_hosts.len(), "configuration is valid");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                tracing::error!(%error, "invalid configuration");
+                ExitCode::FAILURE
+            }
+        },
+        // Filled in by later milestones (see docs/ARCHITECTURE-PLAN.md).
+        Command::Serve | Command::Worker | Command::Migrate => {
+            tracing::error!("this subcommand is not implemented yet");
+            ExitCode::from(2)
+        }
+    }
 }

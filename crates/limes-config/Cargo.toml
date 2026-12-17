@@ -1,0 +1,15 @@
+[package]
+name = "limes-config"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+base64 = "0.23.1"
+limes-crypto = { version = "0.1.0", path = "../limes-crypto" }
+secrecy = "0.10.3"
+thiserror.workspace = true
+
+[lints]
+workspace = true
