@@ -10,14 +10,10 @@ workspace = true
 
 [dependencies]
 thiserror.workspace = true
-<<<<<<< HEAD
-base64 = "0.23"
-=======
 argon2 = "0.6.0"
-base64 = "0.22"
+base64 = "0.23"
 limes-crypto = { version = "0.1.0", path = "../limes-crypto" }
 limes-db = { version = "0.1.0", path = "../limes-db" }
->>>>>>> bbc986b (feat(auth): add the local-login core (password, session, csrf, throttle, login))
 limes-net = { version = "0.1.0", path = "../limes-net" }
 openidconnect = { version = "4.1.0", default-features = false }
 serde_json = "1"
