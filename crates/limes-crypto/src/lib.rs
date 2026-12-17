@@ -7,4 +7,4 @@ mod secret_box;
 mod token;
 
 pub use secret_box::{KEY_LEN, Key, SecretBox, SecretBoxError};
-pub use token::{hash_token, new_token, token_matches};
+pub use token::{RandomFailed, hash_token, new_token, token_matches};
