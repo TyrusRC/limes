@@ -1,14 +1,18 @@
-use rand::Rng;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 const TOKEN_BYTES: usize = 32;
 
-/// A new random API token (256 bits, hex). Show it to the user once and store only [`hash_token`] of it.
-pub fn new_token() -> String {
+#[derive(Debug, thiserror::Error)]
+#[error("the operating system random generator failed")]
+pub struct RandomFailed;
+
+/// A new random API token (256 bits from the OS generator, hex). Show it to the user once and store only
+/// [`hash_token`] of it.
+pub fn new_token() -> Result<String, RandomFailed> {
     let mut bytes = [0u8; TOKEN_BYTES];
-    rand::rng().fill_bytes(&mut bytes);
-    hex(&bytes)
+    getrandom::fill(&mut bytes).map_err(|_| RandomFailed)?;
+    Ok(hex(&bytes))
 }
 
 /// SHA-256 of a high-entropy token, hex encoded. Tokens are random, so a fast hash is appropriate here (passwords
@@ -35,17 +39,17 @@ mod tests {
 
     #[test]
     fn tokens_are_unique_and_long() {
-        let (first, second) = (new_token(), new_token());
+        let (first, second) = (new_token().unwrap(), new_token().unwrap());
         assert_ne!(first, second);
         assert_eq!(first.len(), TOKEN_BYTES * 2);
     }
 
     #[test]
     fn only_the_original_token_matches_its_hash() {
-        let token = new_token();
+        let token = new_token().unwrap();
         let stored = hash_token(&token);
         assert!(token_matches(&token, &stored));
-        assert!(!token_matches(&new_token(), &stored));
+        assert!(!token_matches(&new_token().unwrap(), &stored));
         assert!(!token_matches("", &stored));
     }
 

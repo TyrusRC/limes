@@ -40,7 +40,25 @@ pub async fn pinned_get(
     limits: &FetchLimits,
     headers: &[(&str, &str)],
 ) -> Result<Fetched, NetError> {
+    // One deadline covers the DNS lookup as well as the request.
+    tokio::time::timeout(
+        limits.deadline,
+        pinned_get_unbounded(raw_url, limits, headers),
+    )
+    .await
+    .map_err(|_| NetError::Request("deadline exceeded".into()))?
+}
+
+async fn pinned_get_unbounded(
+    raw_url: &str,
+    limits: &FetchLimits,
+    headers: &[(&str, &str)],
+) -> Result<Fetched, NetError> {
     let url = vet_url(raw_url)?;
+    // Caller headers may carry credentials; they never travel over cleartext http.
+    if !headers.is_empty() && url.scheme() != "https" {
+        return Err(NetError::UrlRefused("headers are only sent over https"));
+    }
     let address = match url.host() {
         Some(Host::Ipv4(address)) => IpAddr::V4(address),
         Some(Host::Ipv6(address)) => IpAddr::V6(address),
@@ -74,6 +92,63 @@ pub async fn allowlisted_get(
     pinned_get(raw_url, limits, headers).await
 }
 
+/// Headers the caller may not set: they would change routing or framing of the request.
+const FORBIDDEN_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "upgrade",
+    "te",
+    "trailer",
+    "expect",
+];
+
+/// A DNS resolver that always fails. reqwest consults the pinned override first and only falls back to its
+/// resolver when the request host does not match the override, so this makes a mismatch an error instead of an
+/// unpinned lookup.
+struct RefuseUnpinnedLookup;
+
+impl reqwest::dns::Resolve for RefuseUnpinnedLookup {
+    fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async { Err("unpinned dns lookup refused".into()) })
+    }
+}
+
+fn build_client(
+    host: &str,
+    address: IpAddr,
+    limits: &FetchLimits,
+) -> Result<reqwest::Client, NetError> {
+    reqwest::Client::builder()
+        .redirect(Policy::none())
+        .no_proxy()
+        .resolve(host, SocketAddr::new(address, 0))
+        .dns_resolver(std::sync::Arc::new(RefuseUnpinnedLookup))
+        .timeout(limits.deadline)
+        .user_agent(USER_AGENT)
+        .build()
+        .map_err(|_| NetError::Request("could not build the client".into()))
+}
+
+fn build_headers(headers: &[(&str, &str)]) -> Result<HeaderMap, NetError> {
+    let mut header_map = HeaderMap::new();
+    for (name, value) in headers {
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| NetError::UrlRefused("invalid header name"))?;
+        if FORBIDDEN_HEADERS.contains(&name.as_str()) || name.as_str().starts_with("proxy-") {
+            return Err(NetError::UrlRefused("header not allowed"));
+        }
+        let mut value = HeaderValue::from_str(value)
+            .map_err(|_| NetError::UrlRefused("invalid header value"))?;
+        value.set_sensitive(true);
+        if header_map.insert(name, value).is_some() {
+            return Err(NetError::UrlRefused("duplicate header"));
+        }
+    }
+    Ok(header_map)
+}
+
 /// Sends the request to `address` (already vetted by the caller). The URL's host is kept for TLS and the Host
 /// header, so certificate verification still checks the name.
 pub(crate) async fn fetch_pinned(
@@ -83,24 +158,8 @@ pub(crate) async fn fetch_pinned(
     headers: &[(&str, &str)],
 ) -> Result<Fetched, NetError> {
     let host = url.host_str().ok_or(NetError::UrlRefused("no host"))?;
-    let client = reqwest::Client::builder()
-        .redirect(Policy::none())
-        .no_proxy()
-        .resolve(host, SocketAddr::new(address, 0))
-        .timeout(limits.deadline)
-        .user_agent(USER_AGENT)
-        .build()
-        .map_err(|_| NetError::Request("could not build the client".into()))?;
-
-    let mut header_map = HeaderMap::new();
-    for (name, value) in headers {
-        let name = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| NetError::UrlRefused("invalid header name"))?;
-        let mut value = HeaderValue::from_str(value)
-            .map_err(|_| NetError::UrlRefused("invalid header value"))?;
-        value.set_sensitive(true);
-        header_map.insert(name, value);
-    }
+    let client = build_client(host, address, limits)?;
+    let header_map = build_headers(headers)?;
 
     let work = async {
         let mut response = client
@@ -293,6 +352,52 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn credentials_are_never_sent_over_cleartext_http() {
+        let result = pinned_get(
+            "http://example.com/",
+            &FetchLimits::default(),
+            &[("Authorization", "Bearer x")],
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(NetError::UrlRefused("headers are only sent over https"))
+        ));
+    }
+
+    #[tokio::test]
+    async fn routing_and_framing_headers_and_duplicates_are_rejected() {
+        for headers in [
+            vec![("Host", "evil.example")],
+            vec![("content-length", "1")],
+            vec![("Transfer-Encoding", "chunked")],
+            vec![("Connection", "close")],
+            vec![("Proxy-Authorization", "x")],
+            vec![("X-A", "1"), ("x-a", "2")],
+        ] {
+            assert!(build_headers(&headers).is_err(), "{headers:?}");
+        }
+        assert!(build_headers(&[("Authorization", "Bearer x"), ("X-Api-Key", "k")]).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_host_that_does_not_match_the_pin_fails_instead_of_resolving() {
+        let (port, requests) = server(http("200 OK", "", "leak"), Duration::ZERO).await;
+        let client = build_client(
+            "pinned.example",
+            "127.0.0.1".parse().unwrap(),
+            &FetchLimits::default(),
+        )
+        .unwrap();
+        let result = client
+            .get(format!("http://other.example:{port}/"))
+            .send()
+            .await;
+        assert!(result.is_err());
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
