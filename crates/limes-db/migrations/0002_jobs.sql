@@ -1,4 +1,4 @@
--- The job queue. project_id and run_id get their foreign keys when the tables they point to exist (M1/M3).
+-- The job queue. project_id and run_id get their foreign keys when the tables they point to exist (M2/M3).
 CREATE TABLE jobs (
     id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     queue            text        NOT NULL CHECK (queue IN ('scan', 'io')),

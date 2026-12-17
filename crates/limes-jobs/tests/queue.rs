@@ -25,7 +25,7 @@ async fn status_of(pool: &PgPool, id: i64) -> String {
         .unwrap()
 }
 
-#[sqlx::test(migrator = "limes_jobs::MIGRATOR")]
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn higher_priority_runs_first_and_delayed_jobs_wait(pool: PgPool) {
     let mut low = NewJob::new(Queue::Scan, "low", 1);
     low.priority = 0;
@@ -51,7 +51,7 @@ async fn higher_priority_runs_first_and_delayed_jobs_wait(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrator = "limes_jobs::MIGRATOR")]
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn a_dedupe_key_allows_one_active_job_and_is_free_again_after_completion(pool: PgPool) {
     let mut job = NewJob::new(Queue::Io, "check", 1);
     job.dedupe_key = Some("check:asset:7".into());
@@ -73,7 +73,7 @@ async fn a_dedupe_key_allows_one_active_job_and_is_free_again_after_completion(p
     assert!(enqueue(&pool, &job).await.unwrap().is_some());
 }
 
-#[sqlx::test(migrator = "limes_jobs::MIGRATOR")]
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn enqueue_shares_the_callers_transaction(pool: PgPool) {
     let mut rolled_back = pool.begin().await.unwrap();
     enqueue(&mut *rolled_back, &NewJob::new(Queue::Scan, "ghost", 1))
@@ -94,7 +94,7 @@ async fn enqueue_shares_the_callers_transaction(pool: PgPool) {
     assert_eq!(kinds, ["real"]);
 }
 
-#[sqlx::test(migrator = "limes_jobs::MIGRATOR")]
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn concurrent_claimers_get_every_job_exactly_once(pool: PgPool) {
     const JOBS: i64 = 200;
     for index in 0..JOBS {
@@ -136,7 +136,7 @@ async fn concurrent_claimers_get_every_job_exactly_once(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrator = "limes_jobs::MIGRATOR")]
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn the_per_project_cap_holds_even_with_concurrent_claimers(pool: PgPool) {
     for project in [1, 2] {
         for _ in 0..10 {
@@ -176,7 +176,7 @@ async fn the_per_project_cap_holds_even_with_concurrent_claimers(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrator = "limes_jobs::MIGRATOR")]
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn a_slot_frees_up_when_a_job_finishes(pool: PgPool) {
     for _ in 0..4 {
         enqueue(&pool, &NewJob::new(Queue::Scan, "scan", 1))
@@ -196,7 +196,7 @@ async fn a_slot_frees_up_when_a_job_finishes(pool: PgPool) {
     assert_eq!(next.len(), 1);
 }
 
-#[sqlx::test(migrator = "limes_jobs::MIGRATOR")]
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn an_expired_lease_requeues_the_job_then_kills_it_when_attempts_run_out(pool: PgPool) {
     let mut job = NewJob::new(Queue::Scan, "scan", 1);
     job.max_attempts = 2;
@@ -216,7 +216,7 @@ async fn an_expired_lease_requeues_the_job_then_kills_it_when_attempts_run_out(p
     }
 }
 
-#[sqlx::test(migrator = "limes_jobs::MIGRATOR")]
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn only_the_lease_holder_can_extend_complete_or_fail(pool: PgPool) {
     let id = enqueue(&pool, &NewJob::new(Queue::Scan, "scan", 1))
         .await
@@ -248,7 +248,7 @@ async fn only_the_lease_holder_can_extend_complete_or_fail(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrator = "limes_jobs::MIGRATOR")]
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn stop_cancels_queued_jobs_and_tells_running_ones(pool: PgPool) {
     let mut in_run = NewJob::new(Queue::Scan, "scan", 1);
     in_run.run_id = Some(42);
@@ -282,7 +282,7 @@ async fn stop_cancels_queued_jobs_and_tells_running_ones(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrator = "limes_jobs::MIGRATOR")]
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn failures_retry_with_backoff_or_end_by_kind(pool: PgPool) {
     let mut job = NewJob::new(Queue::Io, "intel", 1);
     job.max_attempts = 2;
@@ -333,7 +333,7 @@ async fn failures_retry_with_backoff_or_end_by_kind(pool: PgPool) {
     );
 }
 
-#[sqlx::test(migrator = "limes_jobs::MIGRATOR")]
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn committing_an_enqueue_wakes_a_listening_worker(pool: PgPool) {
     let mut listener = listen(&pool).await.unwrap();
 
@@ -348,7 +348,7 @@ async fn committing_an_enqueue_wakes_a_listening_worker(pool: PgPool) {
     assert_eq!(notification.payload(), "scan");
 }
 
-#[sqlx::test(migrator = "limes_jobs::MIGRATOR")]
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn queues_do_not_share_jobs(pool: PgPool) {
     enqueue(&pool, &NewJob::new(Queue::Io, "intel", 1))
         .await

@@ -10,9 +10,6 @@ pub use queue::{
     complete, enqueue, extend_lease, fail, listen, reap,
 };
 
-/// The migrations that create the queue's tables.
-pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
-
 #[derive(Debug, thiserror::Error)]
 pub enum JobsError {
     #[error("database error: {0}")]
