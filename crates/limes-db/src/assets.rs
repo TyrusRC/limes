@@ -234,6 +234,90 @@ pub async fn list(
     .await?)
 }
 
+/// Optional equality filters for [`list_filtered`]. The values are bound, never spliced into SQL.
+#[derive(Debug, Clone, Default)]
+pub struct AssetFilter {
+    pub scope_tier: Option<String>,
+    pub state: Option<String>,
+    pub kind: Option<String>,
+}
+
+/// Like [`list`], with filters. An unknown filter value simply matches nothing.
+pub async fn list_filtered(
+    pool: &PgPool,
+    project_id: i64,
+    filter: &AssetFilter,
+    after_id: i64,
+    limit: i64,
+) -> Result<Vec<Asset>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT id, kind, value, scope_tier, state, cadence_tier, first_seen::text AS first_seen, last_seen::text AS last_seen
+         FROM assets
+         WHERE project_id = $1 AND id > $2
+           AND ($3::text IS NULL OR scope_tier = $3)
+           AND ($4::text IS NULL OR state = $4)
+           AND ($5::text IS NULL OR kind = $5)
+         ORDER BY id LIMIT $6",
+    )
+    .bind(project_id)
+    .bind(after_id)
+    .bind(filter.scope_tier.as_deref())
+    .bind(filter.state.as_deref())
+    .bind(filter.kind.as_deref())
+    .bind(limit.clamp(1, MAX_PAGE_SIZE))
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The values of these assets of the project, by id (assets of other projects are never returned).
+pub async fn values_by_id(
+    pool: &PgPool,
+    project_id: i64,
+    asset_ids: &[i64],
+) -> Result<std::collections::HashMap<i64, String>, DbError> {
+    let rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id, value FROM assets WHERE project_id = $1 AND id = ANY($2)")
+            .bind(project_id)
+            .bind(asset_ids)
+            .fetch_all(pool)
+            .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// A person's decision on a candidate asset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidateDecision {
+    /// Becomes `co_brand`: known and monitored, but never actively tested until someone authorises that.
+    Accept,
+    Reject,
+}
+
+/// Decides a candidate of this project and stores the reason. `false` when the asset is not a candidate (it does
+/// not exist here, or was decided already), so a repeated click changes nothing.
+pub async fn decide_candidate(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+    decision: CandidateDecision,
+    reason: &str,
+) -> Result<bool, DbError> {
+    let tier = match decision {
+        CandidateDecision::Accept => "co_brand",
+        CandidateDecision::Reject => "rejected",
+    };
+    let result = sqlx::query(
+        "UPDATE assets SET scope_tier = $3, active_authorized = false, decision_reason = $4
+         WHERE project_id = $1 AND id = $2 AND scope_tier = 'candidate'",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(tier)
+    .bind(reason)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
 /// `None` when the asset does not exist in this project, whatever project it may belong to.
 pub async fn find(pool: &PgPool, project_id: i64, asset_id: i64) -> Result<Option<Asset>, DbError> {
     Ok(sqlx::query_as(
