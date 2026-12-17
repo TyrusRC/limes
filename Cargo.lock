@@ -1880,6 +1880,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "limes-checks"
+version = "0.1.0"
+dependencies = [
+ "limes-core",
+ "proptest",
+ "serde_json",
+]
+
+[[package]]
 name = "limes-config"
 version = "0.1.0"
 dependencies = [
