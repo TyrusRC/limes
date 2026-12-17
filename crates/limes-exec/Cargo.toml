@@ -1,0 +1,21 @@
+[package]
+name = "limes-exec"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23.1"
+nix = { version = "0.30", default-features = false, features = ["signal"] }
+percent-encoding = "2.3"
+serde_json = "1"
+thiserror.workspace = true
+tokio = { version = "1.54.2", features = ["process", "io-util", "time", "sync", "fs", "rt", "macros"] }
+tokio-util = "0.7"
+
+[dev-dependencies]
+tempfile = "3"
