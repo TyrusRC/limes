@@ -1,0 +1,5 @@
+[advisories]
+# RUSTSEC-2023-0071 (Marvin timing attack) concerns RSA private-key operations (decryption and signing). Limes only
+# verifies RS256 ID-token signatures with the identity provider's public key and never holds an RSA private key,
+# and no fixed release of the rsa crate exists. Revisit when one ships or when we sign with RSA.
+ignore = ["RUSTSEC-2023-0071"]

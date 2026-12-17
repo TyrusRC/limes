@@ -76,9 +76,12 @@ async fn pinned_request_unbounded(
     body: Option<&[u8]>,
 ) -> Result<Fetched, NetError> {
     let url = vet_url(raw_url)?;
-    // Caller headers may carry credentials; they never travel over cleartext http.
-    if !headers.is_empty() && url.scheme() != "https" {
-        return Err(NetError::UrlRefused("headers are only sent over https"));
+    // Caller headers and request bodies may carry credentials (an OIDC token request carries the client secret);
+    // they never travel over cleartext http.
+    if (!headers.is_empty() || body.is_some()) && url.scheme() != "https" {
+        return Err(NetError::UrlRefused(
+            "headers and bodies are only sent over https",
+        ));
     }
     let address = match url.host() {
         Some(Host::Ipv4(address)) => IpAddr::V4(address),
@@ -405,7 +408,26 @@ mod tests {
         .await;
         assert!(matches!(
             result,
-            Err(NetError::UrlRefused("headers are only sent over https"))
+            Err(NetError::UrlRefused(
+                "headers and bodies are only sent over https"
+            ))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_post_body_is_never_sent_over_cleartext_http() {
+        let result = pinned_post(
+            "http://example.com/",
+            &FetchLimits::default(),
+            &[],
+            b"client_secret=x",
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(NetError::UrlRefused(
+                "headers and bodies are only sent over https"
+            ))
         ));
     }
 
