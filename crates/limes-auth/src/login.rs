@@ -2,19 +2,22 @@
 //! password, an inactive account and an account without a local password all give [`LoginError::InvalidCredentials`]
 //! after the same password-hashing work, so neither the response nor its timing says which one it was.
 
-use crate::password::verify_password;
+use crate::password::{hash_password, needs_rehash, verify_password};
 use crate::throttle::LoginThrottle;
 use limes_db::users::{self, User};
 use limes_db::{DbError, record_audit_event};
 use sqlx::PgPool;
 use std::net::IpAddr;
+use tokio::sync::OwnedSemaphorePermit;
 
 const LOGIN_SUCCESS_ACTION: &str = "login_success";
 const LOGIN_FAILURE_ACTION: &str = "login_failure";
 /// Attacker-controlled names are cut to this many characters before they reach the audit log.
 const AUDITED_USERNAME_CHARS: usize = 100;
-/// The `users` table refuses longer names, so there is nothing to look up.
-const MAX_USERNAME_BYTES: usize = 150;
+const MAX_USERNAME_CHARS: usize = 100;
+/// Stands in for an invalid username in the throttle: it is not a valid name, so it cannot collide with a real
+/// account, yet such attempts are still counted per address.
+const INVALID_USERNAME_THROTTLE_KEY: &str = "";
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoginError {
@@ -32,6 +35,13 @@ impl From<DbError> for LoginError {
     }
 }
 
+/// What the blocking password step found out.
+struct PasswordCheck {
+    matches: bool,
+    /// A hash with the current parameters, when the stored one is outdated and the password matched.
+    upgraded_hash: Option<String>,
+}
+
 /// Checks the credentials and returns the user. The caller then starts a session with
 /// [`crate::session::establish_login`].
 pub async fn authenticate(
@@ -41,21 +51,34 @@ pub async fn authenticate(
     username: &str,
     password: &str,
 ) -> Result<User, LoginError> {
+    let is_valid_username = is_valid_username(username);
+    let throttle_name = if is_valid_username {
+        username
+    } else {
+        INVALID_USERNAME_THROTTLE_KEY
+    };
     throttle
-        .check(ip, username)
+        .check(ip, throttle_name)
+        .map_err(|_| LoginError::Throttled)?;
+    let hashing_permit = throttle
+        .try_acquire_hashing()
         .map_err(|_| LoginError::Throttled)?;
 
-    let user = find_user(pool, username).await?;
+    // An invalid name is never looked up, but still goes through the same password work below.
+    let user = if is_valid_username {
+        users::find_by_username(pool, username).await?
+    } else {
+        None
+    };
     let stored_hash = user.as_ref().and_then(|user| user.password_hash.clone());
-    let password_matches = verify_off_the_async_threads(stored_hash, password).await?;
+    let check = check_password_off_the_async_threads(stored_hash, password, hashing_permit).await?;
 
     match user {
-        Some(user) if password_matches && user.is_active => {
-            record_success(pool, throttle, &user).await?;
+        Some(user) if check.matches && user.is_active => {
+            record_success(pool, throttle, ip, &user, check.upgraded_hash.as_deref()).await?;
             Ok(user)
         }
         _ => {
-            throttle.record_failure(ip, username);
             record_audit_event(
                 pool,
                 None,
@@ -69,32 +92,52 @@ pub async fn authenticate(
     }
 }
 
-async fn find_user(pool: &PgPool, username: &str) -> Result<Option<User>, LoginError> {
-    let can_exist = username.len() <= MAX_USERNAME_BYTES && !username.contains('\0');
-    if !can_exist {
-        return Ok(None);
-    }
-    Ok(users::find_by_username(pool, username).await?)
+/// Names the `users` table could hold: ASCII letters, digits and `_ . @ + -`, at most 100 characters.
+fn is_valid_username(username: &str) -> bool {
+    (1..=MAX_USERNAME_CHARS).contains(&username.len())
+        && username
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.@+-".contains(&byte))
 }
 
-/// Argon2 takes tens of milliseconds of CPU, which must not block the async executor.
-async fn verify_off_the_async_threads(
+/// Argon2 takes tens of milliseconds of CPU and 19 MiB, so it runs on the blocking pool, and the permit moves
+/// into the task so the concurrency limit covers the work itself even if the request is cancelled.
+async fn check_password_off_the_async_threads(
     stored_hash: Option<String>,
     password: &str,
-) -> Result<bool, LoginError> {
+    hashing_permit: OwnedSemaphorePermit,
+) -> Result<PasswordCheck, LoginError> {
     let password = password.to_owned();
-    tokio::task::spawn_blocking(move || verify_password(stored_hash.as_deref(), &password))
-        .await
-        .map_err(|_| LoginError::Internal)
+    tokio::task::spawn_blocking(move || {
+        let _permit = hashing_permit;
+        let matches = verify_password(stored_hash.as_deref(), &password);
+        let upgraded_hash = match stored_hash.as_deref() {
+            Some(hash) if matches && needs_rehash(hash) => {
+                Some(hash_password(&password).map_err(|_| LoginError::Internal)?)
+            }
+            _ => None,
+        };
+        Ok(PasswordCheck {
+            matches,
+            upgraded_hash,
+        })
+    })
+    .await
+    .map_err(|_| LoginError::Internal)?
 }
 
 async fn record_success(
     pool: &PgPool,
     throttle: &LoginThrottle,
+    ip: IpAddr,
     user: &User,
+    upgraded_hash: Option<&str>,
 ) -> Result<(), LoginError> {
     let mut transaction = pool.begin().await.map_err(DbError::from)?;
     users::record_login(&mut *transaction, user.id).await?;
+    if let Some(hash) = upgraded_hash {
+        users::set_password_hash(&mut *transaction, user.id, hash).await?;
+    }
     record_audit_event(
         &mut *transaction,
         Some(user.id),
@@ -104,7 +147,7 @@ async fn record_success(
     )
     .await?;
     transaction.commit().await.map_err(DbError::from)?;
-    throttle.record_success(&user.username);
+    throttle.record_success(ip, &user.username);
     Ok(())
 }
 
@@ -139,5 +182,26 @@ mod tests {
             audited_username(&"é".repeat(150)).chars().count(),
             AUDITED_USERNAME_CHARS
         );
+    }
+
+    #[test]
+    fn only_account_shaped_names_are_valid() {
+        let longest = "a".repeat(MAX_USERNAME_CHARS);
+        for valid in ["alice", "A.b_c-d+e@f", longest.as_str()] {
+            assert!(is_valid_username(valid), "{valid}");
+        }
+        let too_long = "a".repeat(MAX_USERNAME_CHARS + 1);
+        for invalid in [
+            "",
+            "a b",
+            "é",
+            "a\0",
+            "a\n",
+            "a/b",
+            "a'b",
+            too_long.as_str(),
+        ] {
+            assert!(!is_valid_username(invalid), "{invalid:?}");
+        }
     }
 }

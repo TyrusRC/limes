@@ -3,7 +3,7 @@
 use limes_auth::login::{LoginError, authenticate};
 use limes_auth::password::hash_password;
 use limes_auth::session::{self, SessionId};
-use limes_auth::throttle::{LoginThrottle, MAX_FAILURES_PER_USERNAME};
+use limes_auth::throttle::{LoginThrottle, MAX_FAILURES_PER_IP_AND_USERNAME, ThrottleConfig};
 use limes_db::users::{self, NewUser};
 use sqlx::PgPool;
 use std::net::IpAddr;
@@ -123,7 +123,7 @@ async fn repeated_failures_lock_the_username_even_for_the_right_password(pool: P
     add_user(&pool, "alice", Some(PASSWORD), true).await;
     let throttle = LoginThrottle::default();
 
-    for _ in 0..MAX_FAILURES_PER_USERNAME {
+    for _ in 0..MAX_FAILURES_PER_IP_AND_USERNAME {
         let result = authenticate(&pool, &throttle, ip(), "alice", "wrong").await;
         assert!(matches!(result, Err(LoginError::InvalidCredentials)));
     }
@@ -136,13 +136,13 @@ async fn a_success_clears_the_username_counter(pool: PgPool) {
     add_user(&pool, "alice", Some(PASSWORD), true).await;
     let throttle = LoginThrottle::default();
 
-    for _ in 0..MAX_FAILURES_PER_USERNAME - 1 {
+    for _ in 0..MAX_FAILURES_PER_IP_AND_USERNAME - 1 {
         let _ = authenticate(&pool, &throttle, ip(), "alice", "wrong").await;
     }
     authenticate(&pool, &throttle, ip(), "alice", PASSWORD)
         .await
         .unwrap();
-    for _ in 0..MAX_FAILURES_PER_USERNAME - 1 {
+    for _ in 0..MAX_FAILURES_PER_IP_AND_USERNAME - 1 {
         let result = authenticate(&pool, &throttle, ip(), "alice", "wrong").await;
         assert!(matches!(result, Err(LoginError::InvalidCredentials)));
     }
@@ -223,4 +223,128 @@ async fn the_database_holds_only_the_hash_of_the_session_id(pool: PgPool) {
     .unwrap();
     assert_eq!(id_in_any_column, 0);
     assert!(!format!("{session:?}").contains(&session.csrf_token));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn invalid_usernames_are_never_looked_up_but_still_throttled_per_address(pool: PgPool) {
+    add_user(&pool, "alice", Some(PASSWORD), true).await;
+    let throttle = LoginThrottle::default();
+
+    // Distinct invalid names all share one counter, so they cannot be used to spray without limit.
+    for index in 0..MAX_FAILURES_PER_IP_AND_USERNAME {
+        let result = authenticate(&pool, &throttle, ip(), &format!("bad name {index}"), "x").await;
+        assert!(matches!(result, Err(LoginError::InvalidCredentials)));
+    }
+    let result = authenticate(&pool, &throttle, ip(), "bad name again", "x").await;
+    assert!(matches!(result, Err(LoginError::Throttled)));
+    // A real account is unaffected.
+    authenticate(&pool, &throttle, ip(), "alice", PASSWORD)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_busy_hasher_refuses_at_once_instead_of_queueing(pool: PgPool) {
+    add_user(&pool, "alice", Some(PASSWORD), true).await;
+    let throttle = LoginThrottle::new(ThrottleConfig {
+        max_concurrent_hashes: 1,
+        ..ThrottleConfig::default()
+    });
+    let busy = throttle.try_acquire_hashing().unwrap();
+
+    let result = authenticate(&pool, &throttle, ip(), "alice", PASSWORD).await;
+    assert!(matches!(result, Err(LoginError::Throttled)));
+
+    drop(busy);
+    authenticate(&pool, &throttle, ip(), "alice", PASSWORD)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn concurrent_logins_are_bounded_by_the_attempt_limit(pool: PgPool) {
+    add_user(&pool, "alice", Some(PASSWORD), true).await;
+    let throttle = LoginThrottle::default();
+
+    let attempts = (0..20).map(|_| authenticate(&pool, &throttle, ip(), "alice", "wrong"));
+    let results = futures_join_all(attempts).await;
+
+    let hashed = results
+        .iter()
+        .filter(|result| matches!(result, Err(LoginError::InvalidCredentials)))
+        .count();
+    assert_eq!(hashed, MAX_FAILURES_PER_IP_AND_USERNAME);
+    assert!(results.iter().all(|result| matches!(
+        result,
+        Err(LoginError::InvalidCredentials | LoginError::Throttled)
+    )));
+}
+
+/// Polls all futures on this task, so they interleave at every await point.
+async fn futures_join_all<F: std::future::Future>(
+    futures: impl IntoIterator<Item = F>,
+) -> Vec<F::Output> {
+    let mut pending: Vec<_> = futures.into_iter().map(|future| Box::pin(future)).collect();
+    let mut results: Vec<Option<F::Output>> = pending.iter().map(|_| None).collect();
+    std::future::poll_fn(|context| {
+        let mut all_done = true;
+        for (future, slot) in pending.iter_mut().zip(results.iter_mut()) {
+            if slot.is_none() {
+                match future.as_mut().poll(context) {
+                    std::task::Poll::Ready(value) => *slot = Some(value),
+                    std::task::Poll::Pending => all_done = false,
+                }
+            }
+        }
+        if all_done {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+    results.into_iter().flatten().collect()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_outdated_hash_is_upgraded_after_a_successful_login(pool: PgPool) {
+    use argon2::{Algorithm, Argon2, Params, PasswordHasher, Version};
+    let weak = Argon2::new(
+        Algorithm::Argon2id,
+        Version::V0x13,
+        Params::new(8, 1, 1, None).unwrap(),
+    )
+    .hash_password_with_salt(PASSWORD.as_bytes(), &[9; 16])
+    .unwrap()
+    .to_string();
+    let new_user = NewUser {
+        username: "alice",
+        email: None,
+        password_hash: Some(&weak),
+        is_global_admin: false,
+    };
+    let id = users::create(&pool, &new_user).await.unwrap().id;
+    let throttle = LoginThrottle::default();
+
+    let wrong = authenticate(&pool, &throttle, ip(), "alice", "wrong").await;
+    assert!(wrong.is_err());
+    let stored: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, weak, "a failed login must not touch the hash");
+
+    authenticate(&pool, &throttle, ip(), "alice", PASSWORD)
+        .await
+        .unwrap();
+    let upgraded: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(upgraded.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
+    authenticate(&pool, &throttle, ip(), "alice", PASSWORD)
+        .await
+        .unwrap();
 }
