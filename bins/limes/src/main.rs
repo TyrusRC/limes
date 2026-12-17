@@ -50,9 +50,28 @@ fn main() -> ExitCode {
             }
         },
         // Filled in by later milestones (see docs/ARCHITECTURE-PLAN.md).
-        Command::Serve | Command::Worker | Command::Migrate => {
+        Command::Worker => run_worker(),
+        Command::Serve | Command::Migrate => {
             tracing::error!("this subcommand is not implemented yet");
             ExitCode::from(2)
+        }
+    }
+}
+
+fn run_worker() -> ExitCode {
+    let outcome = limes_pipeline::WorkerConfig::from_env()
+        .map_err(|error| error.to_string())
+        .and_then(|config| {
+            let runtime = tokio::runtime::Runtime::new().map_err(|error| error.to_string())?;
+            runtime
+                .block_on(limes_pipeline::run_worker(config))
+                .map_err(|error| error.to_string())
+        });
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!(%error, "worker stopped");
+            ExitCode::FAILURE
         }
     }
 }
