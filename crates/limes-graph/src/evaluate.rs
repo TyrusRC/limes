@@ -41,6 +41,7 @@ impl Evidence {
     }
 }
 
+#[derive(sqlx::FromRow)]
 struct Reached {
     node_id: i64,
     depth: i32,
@@ -267,23 +268,14 @@ async fn walk(
         }]);
     }
     let kinds: Vec<&str> = via.iter().map(|kind| kind.as_str()).collect();
-    let rows: Vec<(i64, i32, Vec<i64>, Vec<i64>, Option<i64>)> = sqlx::query_as(sql::WALK_OUT)
+    let rows: Vec<Reached> = sqlx::query_as(sql::WALK_OUT)
         .bind(project_id)
         .bind(anchor_node)
         .bind(&kinds)
         .bind(i32::from(hops))
         .fetch_all(connection)
         .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(node_id, depth, node_path, edge_path, asset_id)| Reached {
-            node_id,
-            depth,
-            node_path,
-            edge_path,
-            asset_id,
-        })
-        .collect())
+    Ok(rows)
 }
 
 fn assets_of(reached: &[Reached], neighbour_only: bool) -> Vec<i64> {

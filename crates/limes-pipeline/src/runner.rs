@@ -139,6 +139,10 @@ pub(crate) async fn process_job<R>(env: &Env<R>, job: Job, control: &JobControl)
 where
     R: Resolve + Send + Sync + 'static,
 {
+    if job.kind == limes_graph::EVALUATE_JOB_KIND {
+        run_graph_job(env, &job).await;
+        return;
+    }
     let info = match job_info(env, &job).await {
         Ok(info) => info,
         Err(error) => {
@@ -164,6 +168,35 @@ where
     if let Err(error) = finalize(env, &info, finish).await {
         // The lease will expire and the reaper requeues the job; nothing was half-applied.
         tracing::error!(job_id = job.id, %error, "could not record the end of a job");
+    }
+}
+
+/// Edge derivation and combination rules for the assets a stage touched. A failure is transient: the next
+/// attempt re-reads the current facts, so nothing is half-applied.
+async fn run_graph_job<R>(env: &Env<R>, job: &Job) {
+    let outcome = match limes_graph::run_evaluate_job(&env.pool, job).await {
+        Ok(_) => limes_jobs::complete(&env.pool, job.id, &env.worker_name)
+            .await
+            .map(|_| ()),
+        Err(error) => {
+            tracing::warn!(job_id = job.id, %error, "graph evaluation failed");
+            let kind = match error {
+                limes_graph::GraphError::InvalidPayload => FailureKind::Permanent,
+                _ => FailureKind::Transient,
+            };
+            limes_jobs::fail(
+                &env.pool,
+                job.id,
+                &env.worker_name,
+                "graph evaluation failed",
+                kind,
+            )
+            .await
+            .map(|_| ())
+        }
+    };
+    if let Err(error) = outcome {
+        tracing::error!(job_id = job.id, %error, "could not record the end of a graph job");
     }
 }
 
@@ -335,6 +368,15 @@ async fn run_checks<R>(
         }
         evaluate_checks(&env.pool, info.project_id, host.asset_id, context).await?;
     }
+    let touched: Vec<i64> = targets.hosts.iter().map(|host| host.asset_id).collect();
+    let mut connection = env.pool.acquire().await?;
+    limes_graph::enqueue_evaluate(
+        &mut connection,
+        info.project_id,
+        &touched,
+        Some(info.run_id),
+    )
+    .await?;
     Ok(Finish::Succeeded {
         pending: Pending::empty(),
         findings: Vec::new(),

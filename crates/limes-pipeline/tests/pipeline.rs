@@ -49,6 +49,16 @@ async fn an_asm_run_discovers_resolves_scans_probes_and_checks(pool: PgPool) {
         Some(("candidate".into(), false))
     );
 
+    // The checks stage queued the graph evaluation, and the worker ran it: edges came from the facts.
+    let resolved_edges: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM graph_edges WHERE project_id = $1 AND kind = 'resolves_to'",
+    )
+    .bind(lab.project)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert!(resolved_edges > 0);
+
     // Resolve, ports and probe wrote facts to the right assets.
     let app: i64 = sqlx::query_scalar(
         "SELECT id FROM assets WHERE project_id = $1 AND value = 'app.example.com'",

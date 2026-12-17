@@ -12,6 +12,16 @@ pub const MAX_EDGES: i64 = 5000;
 const DEFAULT_MIN_CONFIDENCE: f32 = 0.5;
 const STATEMENT_TIMEOUT: &str = "SET LOCAL statement_timeout = '2s'";
 
+#[derive(sqlx::FromRow)]
+struct WalkRow {
+    node_id: i64,
+    depth: i32,
+    via_kind: Option<String>,
+    kind: String,
+    value: Option<String>,
+    asset_id: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlastNode {
     pub node_id: i64,
@@ -106,15 +116,7 @@ async fn radius(
             .collect()
     };
     let kind_names: Vec<&str> = allowed.iter().map(|kind| kind.as_str()).collect();
-    let rows: Vec<(
-        i64,
-        i32,
-        Option<i64>,
-        Option<String>,
-        String,
-        Option<String>,
-        Option<i64>,
-    )> = sqlx::query_as(sql::BLAST_WALK)
+    let rows: Vec<WalkRow> = sqlx::query_as(sql::BLAST_WALK)
         .bind(project_id)
         .bind(start)
         .bind(&kind_names)
@@ -125,8 +127,8 @@ async fn radius(
         .await?;
     let truncated_nodes = rows.len() as i64 > MAX_NODES;
     let rows: Vec<_> = rows.into_iter().take(MAX_NODES as usize).collect();
-    let node_ids: Vec<i64> = rows.iter().map(|row| row.0).collect();
-    let asset_ids: Vec<i64> = rows.iter().filter_map(|row| row.6).collect();
+    let node_ids: Vec<i64> = rows.iter().map(|row| row.node_id).collect();
+    let asset_ids: Vec<i64> = rows.iter().filter_map(|row| row.asset_id).collect();
 
     let edge_count: i64 = sqlx::query_scalar(sql::BLAST_EDGE_COUNT)
         .bind(project_id)
@@ -151,7 +153,16 @@ async fn radius(
 
     let mut nodes: Vec<BlastNode> = rows
         .into_iter()
-        .map(|(node_id, hop, _edge, via, node_kind, value, asset)| {
+        .map(|row| {
+            let WalkRow {
+                node_id,
+                depth: hop,
+                via_kind: via,
+                kind: node_kind,
+                value,
+                asset_id: asset,
+                ..
+            } = row;
             let summary = asset.and_then(|id| findings.get(&id).copied());
             BlastNode {
                 node_id,

@@ -2012,6 +2012,7 @@ dependencies = [
  "limes-core",
  "limes-db",
  "limes-exec",
+ "limes-graph",
  "limes-jobs",
  "limes-net",
  "limes-scanners",
