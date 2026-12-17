@@ -1,6 +1,7 @@
 //! Runs one claimed stage job from start to finish: scope gate, tool invocations with streamed ingestion, command
 //! logs, and the single transaction that ends the job and enqueues its successor.
 
+use crate::checks::{CheckContext, evaluate_checks};
 use crate::config::{ToolPaths, WorkerConfig};
 use crate::error::PipelineError;
 use crate::ingest::IngestContext;
@@ -227,6 +228,9 @@ where
             ));
         }
     };
+    if info.stage == Stage::Checks {
+        return run_checks(env, info, &targets, control).await;
+    }
     let job_dir = prepare_job_dir(env, info).await?;
     let headers = match env.identity.headers(info.project_id).await {
         Ok(headers) => headers,
@@ -304,6 +308,37 @@ where
         }
     }
     Ok(Finish::Succeeded { pending, findings })
+}
+
+/// The checks stage: no tool, only the stored facts of each vetted host, one transaction per host.
+async fn run_checks<R>(
+    env: &Env<R>,
+    info: &JobInfo,
+    targets: &VettedTargets,
+    control: &JobControl,
+) -> Result<Finish, PipelineError> {
+    let context = CheckContext {
+        run_id: Some(info.run_id),
+        scan_job_id: Some(info.scan_job_id),
+    };
+    for host in &targets.hosts {
+        if control.token.is_cancelled() {
+            return Ok(if control.lease_was_lost() {
+                Finish::LeaseLost
+            } else if control.stop_was_requested() {
+                Finish::Cancelled {
+                    pending: Pending::empty(),
+                }
+            } else {
+                Finish::failed("the worker is shutting down", FailureKind::Transient)
+            });
+        }
+        evaluate_checks(&env.pool, info.project_id, host.asset_id, context).await?;
+    }
+    Ok(Finish::Succeeded {
+        pending: Pending::empty(),
+        findings: Vec::new(),
+    })
 }
 
 enum Step {

@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+limes-checks = { version = "0.1.0", path = "../limes-checks" }
 limes-core = { version = "0.1.0", path = "../limes-core" }
 limes-db = { version = "0.1.0", path = "../limes-db" }
 limes-exec = { version = "0.1.0", path = "../limes-exec" }

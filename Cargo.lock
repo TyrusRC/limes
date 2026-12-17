@@ -1992,6 +1992,7 @@ dependencies = [
 name = "limes-pipeline"
 version = "0.1.0"
 dependencies = [
+ "limes-checks",
  "limes-core",
  "limes-db",
  "limes-exec",

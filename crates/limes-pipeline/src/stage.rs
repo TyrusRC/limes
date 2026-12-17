@@ -8,20 +8,29 @@ pub enum Stage {
     Resolve,
     Ports,
     Probe,
+    /// Evaluates the stored facts; runs no tool.
+    Checks,
     Crawl,
     Dast,
 }
 
-const ASM_STAGES: &[Stage] = &[Stage::Discovery, Stage::Resolve, Stage::Ports, Stage::Probe];
+const ASM_STAGES: &[Stage] = &[
+    Stage::Discovery,
+    Stage::Resolve,
+    Stage::Ports,
+    Stage::Probe,
+    Stage::Checks,
+];
 const FULL_STAGES: &[Stage] = &[
     Stage::Discovery,
     Stage::Resolve,
     Stage::Ports,
     Stage::Probe,
+    Stage::Checks,
     Stage::Crawl,
     Stage::Dast,
 ];
-const CHECK_STAGES: &[Stage] = &[Stage::Probe];
+const CHECK_STAGES: &[Stage] = &[Stage::Probe, Stage::Checks];
 
 impl Stage {
     pub fn as_str(self) -> &'static str {
@@ -30,6 +39,7 @@ impl Stage {
             Self::Resolve => "resolve",
             Self::Ports => "ports",
             Self::Probe => "probe",
+            Self::Checks => "checks",
             Self::Crawl => "crawl",
             Self::Dast => "dast",
         }
@@ -60,7 +70,7 @@ impl Stage {
     }
 }
 
-/// asm = discovery, resolve, ports, probe; full = asm + crawl, dast; check = probe only.
+/// asm = discovery, resolve, ports, probe, checks; full = asm + crawl, dast; check = probe, checks.
 pub fn stages_for(mode: RunMode) -> &'static [Stage] {
     match mode {
         RunMode::Asm => ASM_STAGES,
@@ -87,14 +97,22 @@ mod tests {
     fn modes_plan_the_documented_stages() {
         assert_eq!(
             stages_for(RunMode::Asm),
-            [Stage::Discovery, Stage::Resolve, Stage::Ports, Stage::Probe]
+            [
+                Stage::Discovery,
+                Stage::Resolve,
+                Stage::Ports,
+                Stage::Probe,
+                Stage::Checks
+            ]
         );
-        assert_eq!(stages_for(RunMode::Check), [Stage::Probe]);
-        assert_eq!(stages_for(RunMode::Full).len(), 6);
-        assert_eq!(next_stage(RunMode::Asm, Stage::Probe), None);
-        assert_eq!(next_stage(RunMode::Full, Stage::Probe), Some(Stage::Crawl));
+        assert_eq!(stages_for(RunMode::Check), [Stage::Probe, Stage::Checks]);
+        assert_eq!(stages_for(RunMode::Full).len(), 7);
+        assert_eq!(next_stage(RunMode::Asm, Stage::Probe), Some(Stage::Checks));
+        assert_eq!(next_stage(RunMode::Asm, Stage::Checks), None);
+        assert_eq!(next_stage(RunMode::Full, Stage::Checks), Some(Stage::Crawl));
         assert_eq!(next_stage(RunMode::Full, Stage::Crawl), Some(Stage::Dast));
         assert_eq!(next_stage(RunMode::Check, Stage::Discovery), None);
+        assert!(!Stage::Checks.is_active());
     }
 
     #[test]

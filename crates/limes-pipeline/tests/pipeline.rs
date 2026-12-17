@@ -15,7 +15,7 @@ use support::{
 use tokio_util::sync::CancellationToken;
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
-async fn an_asm_run_discovers_resolves_scans_and_probes(pool: PgPool) {
+async fn an_asm_run_discovers_resolves_scans_probes_and_checks(pool: PgPool) {
     let lab = Lab::new(pool).await;
     lab.install_fixture_tools();
     let worker = lab.worker(FakeResolver::public());
@@ -31,7 +31,7 @@ async fn an_asm_run_discovers_resolves_scans_and_probes(pool: PgPool) {
         .collect();
     assert_eq!(
         stages,
-        ["discovery", "resolve", "ports", "probe"]
+        ["discovery", "resolve", "ports", "probe", "checks"]
             .map(|stage| (stage.to_owned(), "succeeded".to_owned()))
     );
 
@@ -170,7 +170,7 @@ async fn a_full_run_crawls_and_hands_findings_to_the_sink(pool: PgPool) {
         "{:?}",
         lab.job_states(run).await
     );
-    assert_eq!(lab.job_states(run).await.len(), 6);
+    assert_eq!(lab.job_states(run).await.len(), 7);
     let crawled: i64 =
         sqlx::query_scalar("SELECT count(*) FROM asset_facts WHERE key LIKE 'url:%'")
             .fetch_one(&lab.pool)
