@@ -266,10 +266,11 @@ async fn the_database_sink_stores_findings_closes_only_covered_ones_and_scores_t
     let second = lab.start(RunMode::Full).await;
     lab.drain(&worker).await;
     assert_eq!(lab.run_status(second).await, "succeeded");
-    let status: String = sqlx::query_scalar("SELECT status FROM findings")
-        .fetch_one(&lab.pool)
-        .await
-        .unwrap();
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM findings WHERE definition_id LIKE 'vigil:%'")
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
     assert_eq!(status, "fixed");
     let open: i32 =
         sqlx::query_scalar("SELECT open_issues FROM score_snapshots WHERE project_id = $1")
@@ -277,7 +278,8 @@ async fn the_database_sink_stores_findings_closes_only_covered_ones_and_scores_t
             .fetch_one(&lab.pool)
             .await
             .unwrap();
-    assert_eq!(open, 0);
+    // Only the expired certificate from the checks stage is still open.
+    assert_eq!(open, 1);
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
@@ -299,10 +301,11 @@ async fn a_failed_dast_stage_closes_nothing(pool: PgPool) {
     let failing = lab.start(RunMode::Full).await;
     lab.drain(&worker).await;
     assert_ne!(lab.run_status(failing).await, "succeeded");
-    let status: String = sqlx::query_scalar("SELECT status FROM findings")
-        .fetch_one(&lab.pool)
-        .await
-        .unwrap();
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM findings WHERE definition_id LIKE 'vigil:%'")
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
     assert_eq!(status, "open");
 }
 
