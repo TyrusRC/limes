@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Users - Limes{% endblock %}
+{% block content %}
+<nav aria-label="Breadcrumb"><a href="/">Projects</a></nav>
+<h1>Users</h1>
+<table>
+  <caption class="visually-hidden">All accounts</caption>
+  <thead><tr><th scope="col">Username</th><th scope="col">Active</th><th scope="col">Global admin</th></tr></thead>
+  <tbody>
+    {% for user in users %}
+    <tr>
+      <th scope="row">{{ user.username }}</th>
+      <td>{% if user.is_active %}yes{% else %}no{% endif %}</td>
+      <td>{% if user.is_global_admin %}yes{% else %}no{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

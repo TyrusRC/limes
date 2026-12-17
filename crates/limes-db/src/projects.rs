@@ -99,3 +99,77 @@ pub async fn slugs_for_user(
     .await?;
     Ok(slugs)
 }
+
+/// The project with this slug, if it exists.
+pub async fn find_by_slug(
+    executor: impl PgExecutor<'_>,
+    slug: &str,
+) -> Result<Option<Project>, DbError> {
+    let project = sqlx::query_as("SELECT id, slug, name FROM projects WHERE slug = $1")
+        .bind(slug)
+        .fetch_optional(executor)
+        .await?;
+    Ok(project)
+}
+
+/// The projects the user is a member of, in name order.
+pub async fn list_for_user(
+    executor: impl PgExecutor<'_>,
+    user_id: i64,
+) -> Result<Vec<Project>, DbError> {
+    let projects = sqlx::query_as(
+        "SELECT p.id, p.slug, p.name FROM projects p JOIN project_members m ON m.project_id = p.id
+         WHERE m.user_id = $1 ORDER BY p.name, p.slug",
+    )
+    .bind(user_id)
+    .fetch_all(executor)
+    .await?;
+    Ok(projects)
+}
+
+/// Every project (for global admins), in name order.
+pub async fn list_all(executor: impl PgExecutor<'_>) -> Result<Vec<Project>, DbError> {
+    let projects = sqlx::query_as("SELECT id, slug, name FROM projects ORDER BY name, slug")
+        .fetch_all(executor)
+        .await?;
+    Ok(projects)
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Member {
+    pub user_id: i64,
+    pub username: String,
+    pub role: String,
+}
+
+/// The members of a project, by username.
+pub async fn members(
+    executor: impl PgExecutor<'_>,
+    project_id: i64,
+) -> Result<Vec<Member>, DbError> {
+    let members = sqlx::query_as(
+        "SELECT u.id AS user_id, u.username::text AS username, m.role
+         FROM project_members m JOIN users u ON u.id = m.user_id
+         WHERE m.project_id = $1 ORDER BY u.username",
+    )
+    .bind(project_id)
+    .fetch_all(executor)
+    .await?;
+    Ok(members)
+}
+
+/// The role of one user in the project with this id, or `None` when they are not a member.
+pub async fn role_in_project(
+    executor: impl PgExecutor<'_>,
+    project_id: i64,
+    user_id: i64,
+) -> Result<Option<Role>, DbError> {
+    let role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2",
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(role.and_then(|text| text.parse().ok()))
+}

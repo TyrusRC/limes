@@ -8,7 +8,7 @@ use axum::{
         HeaderName, HeaderValue, StatusCode,
         header::{
             CACHE_CONTROL, CONTENT_SECURITY_POLICY as CSP_HEADER, CONTENT_TYPE, HOST,
-            REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
+            REFERRER_POLICY, STRICT_TRANSPORT_SECURITY, X_CONTENT_TYPE_OPTIONS,
         },
         uri::Authority,
     },
@@ -37,9 +37,17 @@ impl AllowedHosts {
         )
     }
 
-    fn contains(&self, host: &str) -> bool {
+    pub fn contains(&self, host: &str) -> bool {
         self.0.iter().any(|allowed| allowed == host)
     }
+}
+
+/// The host name of an `Authority`-shaped value (`Host` header, or the authority of an `Origin`), lower-cased and
+/// without port.
+pub fn host_of(authority: &str) -> Option<String> {
+    Authority::from_str(authority)
+        .ok()
+        .map(|authority| authority.host().to_ascii_lowercase())
 }
 
 /// Rejects requests whose `Host` is missing or malformed (400) or not on the allow-list (421).
@@ -52,8 +60,7 @@ pub async fn require_allowed_host(
         .headers()
         .get(HOST)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| Authority::from_str(value).ok())
-        .map(|authority| authority.host().to_ascii_lowercase());
+        .and_then(host_of);
     match host {
         None => StatusCode::BAD_REQUEST.into_response(),
         Some(host) if allowed.contains(&host) => next.run(request).await,
@@ -61,8 +68,15 @@ pub async fn require_allowed_host(
     }
 }
 
-/// Adds the hardening headers to every response; HTML is additionally marked uncacheable.
-pub async fn add_security_headers(request: Request, next: Next) -> Response {
+/// One year, the usual HSTS lifetime. Sent only when the cookie is `Secure`, that is when TLS is in front.
+const HSTS_VALUE: &str = "max-age=31536000; includeSubDomains";
+
+/// Adds the hardening headers to every response; HTML is additionally marked uncacheable. `is_secure` turns on HSTS.
+pub async fn add_security_headers(
+    State(is_secure): State<bool>,
+    request: Request,
+    next: Next,
+) -> Response {
     let mut response = next.run(request).await;
     let is_html = response
         .headers()
@@ -83,6 +97,12 @@ pub async fn add_security_headers(request: Request, next: Next) -> Response {
         PERMISSIONS_POLICY,
         HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
     );
+    if is_secure {
+        headers.insert(
+            STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static(HSTS_VALUE),
+        );
+    }
     if is_html {
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }

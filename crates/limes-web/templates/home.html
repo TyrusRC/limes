@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Projects - Limes{% endblock %}
+{% block content %}
+<h1>Projects</h1>
+{% include "_errors.html" %}
+{% if projects.is_empty() %}
+<p>You are not a member of any project yet. A global administrator can add you to one.</p>
+{% else %}
+{% if is_global_admin %}<p>As a global administrator you see every project.</p>{% endif %}
+<ul class="project-list">
+  {% for project in projects %}
+  <li><a href="/projects/{{ project.slug }}">{{ project.name }}</a> <span class="muted">({{ project.slug }})</span></li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% if is_global_admin %}<p><a href="/admin/users">Manage users</a></p>{% endif %}
+{% if is_global_admin %}
+<h2>Create a project</h2>
+<form method="post" action="/projects">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="project-name">Name</label>
+    <input id="project-name" name="name" type="text" maxlength="200" required value="{{ name_value }}">
+  </div>
+  <div class="field">
+    <label for="project-slug">Short name for the address</label>
+    <input id="project-slug" name="slug" type="text" maxlength="63" required pattern="[a-z0-9][a-z0-9\-]*" aria-describedby="slug-hint" value="{{ slug_value }}">
+    <p id="slug-hint" class="hint">Lower-case letters, digits and hyphens; it must start with a letter or digit.</p>
+  </div>
+  <button type="submit">Create project</button>
+</form>
+{% endif %}
+{% endblock %}

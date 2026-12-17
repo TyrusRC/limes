@@ -1,2 +1,20 @@
-body { font-family: system-ui, sans-serif; margin: 2rem; }
-.greeting { font-weight: bold; }
+:root { color-scheme: light dark; --accent: #0b5cad; --danger: #b3261e; }
+body { font-family: system-ui, sans-serif; margin: 0; line-height: 1.5; }
+main { max-width: 48rem; margin: 0 auto; padding: 1rem 1.5rem 3rem; }
+.site-header { display: flex; justify-content: space-between; align-items: center; padding: 0.75rem 1.5rem; border-bottom: 1px solid #8884; }
+.brand { font-weight: bold; text-decoration: none; }
+.skip-link { position: absolute; left: -999px; }
+.skip-link:focus { left: 0.5rem; top: 0.5rem; background: Canvas; padding: 0.5rem; z-index: 1; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.inline-form { display: inline-flex; gap: 0.5rem; align-items: center; margin: 0; }
+.field { margin-bottom: 1rem; }
+.field label { display: block; font-weight: bold; }
+input[type="text"], input[type="password"], select { font: inherit; padding: 0.4rem; min-width: 16rem; }
+button { font: inherit; padding: 0.4rem 0.9rem; cursor: pointer; }
+.hint, .muted { color: GrayText; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.error-summary { border: 3px solid var(--danger); padding: 0.5rem 1rem; margin-bottom: 1rem; }
+.error-summary h2 { margin: 0 0 0.25rem; font-size: 1.1rem; }
+table { border-collapse: collapse; width: 100%; margin-bottom: 1.5rem; }
+th, td { text-align: left; padding: 0.4rem 0.5rem; border-bottom: 1px solid #8884; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }

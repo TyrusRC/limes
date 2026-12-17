@@ -1,0 +1,488 @@
+//! Authorization: the access matrix over actor x route x method, the router walk, and the 404 rule.
+
+mod support;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use axum::http::{Method, StatusCode};
+use limes_core::role::Role;
+use limes_web::Policy;
+use sqlx::PgPool;
+use support::*;
+
+/// One request of the matrix. `template` is the registered path; `path` has its parameters filled in.
+struct Spec {
+    method: &'static str,
+    template: &'static str,
+    path: String,
+    fields: Vec<(&'static str, String)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Actor {
+    Anonymous,
+    ReadOnly,
+    Standard,
+    Admin,
+    GlobalAdmin,
+    /// Admin of another project, member of nothing in `alpha`.
+    OtherProjectAdmin,
+}
+
+const ACTORS: [Actor; 6] = [
+    Actor::Anonymous,
+    Actor::ReadOnly,
+    Actor::Standard,
+    Actor::Admin,
+    Actor::GlobalAdmin,
+    Actor::OtherProjectAdmin,
+];
+
+impl Actor {
+    fn role_in_alpha(self) -> Option<Role> {
+        match self {
+            Actor::ReadOnly => Some(Role::ReadOnly),
+            Actor::Standard => Some(Role::Standard),
+            Actor::Admin => Some(Role::Admin),
+            Actor::Anonymous | Actor::GlobalAdmin | Actor::OtherProjectAdmin => None,
+        }
+    }
+
+    fn is_global_admin(self) -> bool {
+        matches!(self, Actor::GlobalAdmin)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Allowed,
+    NotSignedIn,
+    NotFound,
+    Forbidden,
+}
+
+/// What the plan says must happen, derived from the route's policy and `Role::allows`, not from the handlers.
+fn expected(policy: Policy, actor: Actor, method: &str) -> Outcome {
+    match policy {
+        Policy::Public => Outcome::Allowed,
+        // An anonymous browser has no session, so an unsafe request is refused by CSRF before the policy runs.
+        _ if matches!(actor, Actor::Anonymous) && method != "GET" => Outcome::Forbidden,
+        _ if matches!(actor, Actor::Anonymous) => Outcome::NotSignedIn,
+        Policy::Authenticated => Outcome::Allowed,
+        Policy::GlobalAdmin if actor.is_global_admin() => Outcome::Allowed,
+        Policy::GlobalAdmin => Outcome::Forbidden,
+        Policy::ProjectRole(_) if actor.is_global_admin() => Outcome::Allowed,
+        Policy::ProjectRole(required) => match actor.role_in_alpha() {
+            Some(role) if role.allows(required) => Outcome::Allowed,
+            Some(_) => Outcome::Forbidden,
+            None => Outcome::NotFound,
+        },
+    }
+}
+
+fn classify(status: StatusCode, location: Option<&str>) -> Outcome {
+    match status {
+        StatusCode::UNAUTHORIZED => Outcome::NotSignedIn,
+        StatusCode::SEE_OTHER if location.is_some_and(|l| l.starts_with("/login?next=")) => {
+            Outcome::NotSignedIn
+        }
+        StatusCode::NOT_FOUND => Outcome::NotFound,
+        StatusCode::FORBIDDEN => Outcome::Forbidden,
+        _ => Outcome::Allowed,
+    }
+}
+
+struct Fixture {
+    app: TestApp,
+    users: [i64; 5],
+    target_id: i64,
+}
+
+async fn fixture(pool: PgPool) -> Fixture {
+    let reader = user_without_password(&pool, "reader", false).await;
+    let standard = user_without_password(&pool, "standard", false).await;
+    let admin = user_without_password(&pool, "admin", false).await;
+    let global = user_without_password(&pool, "global", true).await;
+    let other = user_without_password(&pool, "other", false).await;
+    let target = user_without_password(&pool, "target", false).await;
+    user_without_password(&pool, "newbie", false).await;
+    let alpha = project(&pool, "alpha", "Alpha", admin).await;
+    member(&pool, alpha, reader, Role::ReadOnly).await;
+    member(&pool, alpha, standard, Role::Standard).await;
+    member(&pool, alpha, target, Role::Standard).await;
+    project(&pool, "beta", "Beta", other).await;
+    Fixture {
+        app: app(pool),
+        users: [reader, standard, admin, global, other],
+        target_id: target,
+    }
+}
+
+impl Fixture {
+    async fn client(&self, actor: Actor) -> Client {
+        match actor {
+            Actor::Anonymous => self.app.anonymous().await,
+            Actor::ReadOnly => self.app.signed_in(self.users[0]).await,
+            Actor::Standard => self.app.signed_in(self.users[1]).await,
+            Actor::Admin => self.app.signed_in(self.users[2]).await,
+            Actor::GlobalAdmin => self.app.signed_in(self.users[3]).await,
+            Actor::OtherProjectAdmin => self.app.signed_in(self.users[4]).await,
+        }
+    }
+
+    /// Every route of the application with a valid request for it. Removal comes last because it is destructive.
+    fn specs(&self) -> Vec<Spec> {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let target = self.target_id;
+        let spec = |method, template, path: String, fields: Vec<(&'static str, String)>| Spec {
+            method,
+            template,
+            path,
+            fields,
+        };
+        let plain =
+            |method, template: &'static str| spec(method, template, template.to_owned(), vec![]);
+        let alpha = |method, template: &'static str, fields| {
+            let path = template
+                .replace("{slug}", "alpha")
+                .replace("{user_id}", &target.to_string());
+            spec(method, template, path, fields)
+        };
+        vec![
+            plain("GET", "/healthz"),
+            plain("GET", "/login"),
+            spec(
+                "POST",
+                "/login",
+                "/login".into(),
+                vec![("username", "nobody".into()), ("password", "x".into())],
+            ),
+            plain("GET", "/static/{file}").with_path("/static/app.css"),
+            plain("GET", "/"),
+            spec(
+                "POST",
+                "/projects",
+                "/projects".into(),
+                vec![
+                    ("name", "Matrix".into()),
+                    (
+                        "slug",
+                        format!("matrix-{}", COUNTER.fetch_add(1, Ordering::SeqCst)),
+                    ),
+                ],
+            ),
+            plain("GET", "/admin/users"),
+            alpha("GET", "/projects/{slug}", vec![]),
+            alpha("GET", "/projects/{slug}/members", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/members",
+                vec![("username", "newbie".into()), ("role", "read_only".into())],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/members/{user_id}/role",
+                vec![("role", "standard".into())],
+            ),
+            plain("POST", "/logout"),
+            alpha("POST", "/projects/{slug}/members/{user_id}/remove", vec![]),
+        ]
+    }
+}
+
+impl Spec {
+    fn with_path(mut self, path: &str) -> Self {
+        self.path = path.to_owned();
+        self
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn access_matrix_over_role_route_and_method(pool: PgPool) {
+    let fixture = fixture(pool).await;
+    let policies: std::collections::HashMap<(&str, String), Policy> = fixture
+        .app
+        .routes
+        .iter()
+        .map(|route| ((route.method, route.path.clone()), route.policy))
+        .collect();
+
+    for spec in fixture.specs() {
+        let policy = policies[&(spec.method, spec.template.to_owned())];
+        for actor in ACTORS {
+            // Matrix requests run with a fresh session each, because logout and removal are destructive.
+            let mut client = fixture.client(actor).await;
+            if spec.template == "/login" && spec.method == "POST" {
+                // Sign-in is the one route that takes the signed form token instead of a session token.
+                client.csrf = Some(signer().issue(now()).unwrap());
+            }
+            // The matrix rows are asserted through the real router, including CSRF: the token is always valid.
+            let method: Method = spec.method.parse().unwrap();
+            let response = if method == Method::GET {
+                fixture.app.get(&client, &spec.path).await
+            } else {
+                let fields: Vec<(&str, &str)> =
+                    spec.fields.iter().map(|(n, v)| (*n, v.as_str())).collect();
+                fixture.app.post(&client, &spec.path, &fields).await
+            };
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let status = response.status();
+            let got = classify(status, location.as_deref());
+            let wanted = expected(policy, actor, spec.method);
+            // Public routes may answer 401/404 on their own terms (bad credentials), so only gate-level
+            // answers are compared for the others.
+            if policy == Policy::Public {
+                assert!(
+                    !matches!(status, StatusCode::FORBIDDEN)
+                        && !(status == StatusCode::SEE_OTHER
+                            && location
+                                .as_deref()
+                                .is_some_and(|l| l.starts_with("/login?next="))),
+                    "{} {} as {actor:?}: public route was gated ({status})",
+                    spec.method,
+                    spec.path
+                );
+                continue;
+            }
+            assert_eq!(
+                got, wanted,
+                "{} {} as {actor:?} answered {status} {location:?}",
+                spec.method, spec.path
+            );
+        }
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn router_walk_every_registered_route_has_a_policy_and_a_matrix_row(pool: PgPool) {
+    let fixture = fixture(pool).await;
+    let specs = fixture.specs();
+
+    // Deny by default: the public surface is exactly this list; anything added must be argued for here.
+    let mut public: Vec<String> = fixture
+        .app
+        .routes
+        .iter()
+        .filter(|route| route.policy == Policy::Public)
+        .map(|route| format!("{} {}", route.method, route.path))
+        .collect();
+    public.sort();
+    assert_eq!(
+        public,
+        [
+            "GET /healthz",
+            "GET /login",
+            "GET /static/{file}",
+            "POST /login"
+        ]
+    );
+
+    for route in &fixture.app.routes {
+        assert!(
+            specs
+                .iter()
+                .any(|spec| spec.method == route.method && spec.template == route.path),
+            "{} {} has no row in the access matrix",
+            route.method,
+            route.path
+        );
+    }
+    for spec in &specs {
+        assert!(
+            fixture
+                .app
+                .routes
+                .iter()
+                .any(|route| route.method == spec.method && route.path == spec.template),
+            "matrix row {} {} is not a registered route",
+            spec.method,
+            spec.template
+        );
+    }
+
+    // A route that is not registered answers 404/405 and never reaches a handler.
+    let signed_in = fixture.app.signed_in(fixture.users[3]).await;
+    assert_eq!(
+        fixture
+            .app
+            .get(&signed_in, "/projects/alpha/secret")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[test]
+fn routes_can_only_be_registered_through_the_policy_router() {
+    fn rust_files(directory: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_files(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    rust_files(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    for file in files {
+        if file.file_name().is_some_and(|name| name == "routing.rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&file).unwrap();
+        for forbidden in [
+            ".route(",
+            ".nest_service(",
+            ".nest(",
+            ".fallback",
+            ".merge(",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "{} uses {forbidden} outside routing.rs",
+                file.display()
+            );
+        }
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_project_the_caller_cannot_see_looks_exactly_like_one_that_does_not_exist(pool: PgPool) {
+    let fixture = fixture(pool).await;
+    let outsider = fixture.client(Actor::OtherProjectAdmin).await;
+    for path in ["/projects/{}", "/projects/{}/members"] {
+        let hidden = fixture
+            .app
+            .get(&outsider, &path.replace("{}", "alpha"))
+            .await;
+        let missing = fixture
+            .app
+            .get(&outsider, &path.replace("{}", "no-such-project"))
+            .await;
+        assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+        assert_eq!(hidden.status(), missing.status());
+        assert_eq!(
+            hidden.headers().get("content-type"),
+            missing.headers().get("content-type")
+        );
+        assert_eq!(text(hidden).await, text(missing).await, "{path}");
+    }
+    for path in [
+        "/projects/{}/members",
+        "/projects/{}/members/1/remove",
+        "/projects/{}/members/1/role",
+    ] {
+        let fields = [("username", "newbie"), ("role", "admin")];
+        let hidden = fixture
+            .app
+            .post(&outsider, &path.replace("{}", "alpha"), &fields)
+            .await;
+        let missing = fixture
+            .app
+            .post(&outsider, &path.replace("{}", "no-such-project"), &fields)
+            .await;
+        assert_eq!(hidden.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(text(hidden).await, text(missing).await, "{path}");
+    }
+    // The outsider's own project works, so the 404 is about alpha and not about the account.
+    assert_eq!(
+        fixture.app.get(&outsider, "/projects/beta").await.status(),
+        StatusCode::OK
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_global_admin_acts_as_admin_in_every_project_and_sees_all_of_them(pool: PgPool) {
+    let fixture = fixture(pool).await;
+    let global = fixture.client(Actor::GlobalAdmin).await;
+    let html = text(fixture.app.get(&global, "/").await).await;
+    assert!(html.contains("/projects/alpha") && html.contains("/projects/beta"));
+    assert_eq!(
+        fixture
+            .app
+            .get(&global, "/projects/beta/members")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let admin = fixture.client(Actor::Admin).await;
+    let html = text(fixture.app.get(&admin, "/").await).await;
+    assert!(html.contains("/projects/alpha") && !html.contains("/projects/beta"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_inactive_user_is_refused_everywhere(pool: PgPool) {
+    let fixture = fixture(pool.clone()).await;
+    let client = fixture.client(Actor::Admin).await;
+    sqlx::query("UPDATE users SET is_active = false WHERE username = 'admin'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for path in ["/", "/projects/alpha", "/projects/alpha/members"] {
+        let response = fixture.app.get(&client, path).await;
+        assert_eq!(
+            classify(
+                response.status(),
+                response
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())
+            ),
+            Outcome::NotSignedIn,
+            "{path}"
+        );
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn only_global_admins_create_projects_and_only_they_see_the_form(pool: PgPool) {
+    let fixture = fixture(pool.clone()).await;
+    for actor in [
+        Actor::ReadOnly,
+        Actor::Standard,
+        Actor::Admin,
+        Actor::OtherProjectAdmin,
+    ] {
+        let client = fixture.client(actor).await;
+        let home = text(fixture.app.get(&client, "/").await).await;
+        assert!(
+            !home.contains("action=\"/projects\""),
+            "{actor:?} sees the create form"
+        );
+        let response = fixture
+            .app
+            .post(&client, "/projects", &[("name", "Mine"), ("slug", "mine")])
+            .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{actor:?}");
+    }
+    let created: i64 = sqlx::query_scalar("SELECT count(*) FROM projects WHERE slug = 'mine'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(created, 0);
+
+    let global = fixture.client(Actor::GlobalAdmin).await;
+    let home = text(fixture.app.get(&global, "/").await).await;
+    assert!(home.contains("action=\"/projects\""));
+    let response = fixture
+        .app
+        .post(&global, "/projects", &[("name", "Mine"), ("slug", "mine")])
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}

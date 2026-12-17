@@ -1839,10 +1839,18 @@ dependencies = [
 name = "limes"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "clap",
+ "limes-auth",
  "limes-config",
  "limes-core",
+ "limes-db",
  "limes-pipeline",
+ "limes-web",
+ "rpassword",
+ "secrecy",
+ "sqlx",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1899,6 +1907,7 @@ dependencies = [
  "aes-gcm",
  "base64 0.23.1",
  "getrandom 0.4.4",
+ "hmac 0.13.0",
  "secrecy",
  "sha2 0.11.3",
  "subtle",
@@ -2014,8 +2023,14 @@ version = "0.1.0"
 dependencies = [
  "askama",
  "axum",
+ "form_urlencoded",
  "http-body-util",
+ "limes-auth",
+ "limes-core",
+ "limes-crypto",
+ "limes-db",
  "serde",
+ "sqlx",
  "tokio",
  "tower",
  "tower-http 0.7.1",
@@ -2909,6 +2924,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpassword"
+version = "7.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa2c5d9304b618df61ff17f3d3485c6e1854a3d94902a49abbb8d43dfbe0464"
+dependencies = [
+ "libc",
+ "rtoolbox",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rsa"
 version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2926,6 +2952,16 @@ dependencies = [
  "spki 0.7.3",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "rtoolbox"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a1efe12a1469752d0e6ff5ebec0b6ef4924cc5c4c71046b0ec730040535819d"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

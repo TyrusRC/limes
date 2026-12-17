@@ -3,7 +3,7 @@
 //! The process refuses to start on a missing or placeholder secret, a wildcard allowed host, or a malformed value
 //! (fail closed). Nothing secret is ever shown by `Debug`.
 
-use limes_crypto::{KEY_LEN, Key, SecretBoxError};
+use limes_crypto::{KEY_LEN, Key, LoginTokenSigner, SecretBoxError};
 use secrecy::{ExposeSecret, SecretString};
 use std::net::SocketAddr;
 
@@ -35,6 +35,12 @@ pub struct Config {
     pub database_url: SecretString,
     pub bind: SocketAddr,
     pub allowed_hosts: Vec<String>,
+    /// Whether the session cookie carries `Secure` (and the `__Host-` prefix). On unless the server listens on a
+    /// loopback address; `LIMES_COOKIE_SECURE=true|false` overrides.
+    pub cookie_secure: bool,
+    /// Reverse-proxy addresses or ranges (`LIMES_TRUSTED_PROXIES`, comma separated) whose `X-Real-IP` is believed.
+    /// Syntax is checked by the web server at start-up.
+    pub trusted_proxies: Vec<String>,
     secret_key: SecretString,
 }
 
@@ -45,6 +51,8 @@ impl std::fmt::Debug for Config {
             .field("database_url", &"[redacted]")
             .field("bind", &self.bind)
             .field("allowed_hosts", &self.allowed_hosts)
+            .field("cookie_secure", &self.cookie_secure)
+            .field("trusted_proxies", &self.trusted_proxies)
             .field("secret_key", &"[redacted]")
             .finish()
     }
@@ -76,12 +84,31 @@ impl Config {
         reject_placeholder("DATABASE_URL", &database_url)?;
 
         let bind = lookup("LIMES_BIND").unwrap_or_else(|| DEFAULT_BIND.to_owned());
-        let bind = bind
+        let bind: SocketAddr = bind
             .trim()
             .parse()
             .map_err(|_| ConfigError::Invalid("LIMES_BIND", "expected host:port"))?;
 
         let allowed_hosts = parse_allowed_hosts(&required("LIMES_ALLOWED_HOSTS")?)?;
+        let cookie_secure = match lookup("LIMES_COOKIE_SECURE").as_deref().map(str::trim) {
+            None | Some("") => !bind.ip().is_loopback(),
+            Some("true") => true,
+            Some("false") => false,
+            Some(_) => {
+                return Err(ConfigError::Invalid(
+                    "LIMES_COOKIE_SECURE",
+                    "expected true or false",
+                ));
+            }
+        };
+        let trusted_proxies = lookup("LIMES_TRUSTED_PROXIES")
+            .map(|text| {
+                text.split(',')
+                    .map(|entry| entry.trim().to_owned())
+                    .filter(|entry| !entry.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let key_path = required("LIMES_SECRET_KEY_FILE")?;
         let key_text = read_file(&key_path).ok_or(ConfigError::Invalid(
@@ -96,6 +123,8 @@ impl Config {
             database_url: SecretString::from(database_url),
             bind,
             allowed_hosts,
+            cookie_secure,
+            trusted_proxies,
             secret_key: SecretString::from(secret_key),
         })
     }
@@ -105,6 +134,15 @@ impl Config {
         let bytes = decode_key(self.secret_key.expose_secret())
             .map_err(|_| SecretBoxError::InvalidKeyLength)?;
         Key::new(FIRST_KEY_ID, &bytes)
+    }
+}
+
+impl Config {
+    /// Signer for the anonymous login form's CSRF tokens, keyed from the secret key by a separate derivation.
+    pub fn login_token_signer(&self) -> Result<LoginTokenSigner, SecretBoxError> {
+        let bytes = decode_key(self.secret_key.expose_secret())
+            .map_err(|_| SecretBoxError::InvalidKeyLength)?;
+        Ok(LoginTokenSigner::new(&bytes))
     }
 }
 
@@ -196,6 +234,31 @@ mod tests {
         assert_eq!(config.bind.to_string(), "127.0.0.1:8080");
         assert_eq!(config.allowed_hosts, ["limes.example.org", "localhost"]);
         assert!(config.secret_box_key().is_ok());
+        assert!(config.login_token_signer().is_ok());
+    }
+
+    #[test]
+    fn the_cookie_is_secure_unless_the_server_is_loopback_only() {
+        assert!(!load(&good(), GOOD_KEY).unwrap().cookie_secure);
+        let mut public = good();
+        public.push(("LIMES_BIND", "0.0.0.0:8080"));
+        assert!(load(&public, GOOD_KEY).unwrap().cookie_secure);
+        public.push(("LIMES_COOKIE_SECURE", "false"));
+        assert!(!load(&public, GOOD_KEY).unwrap().cookie_secure);
+        let mut bad = good();
+        bad.push(("LIMES_COOKIE_SECURE", "maybe"));
+        assert!(load(&bad, GOOD_KEY).is_err());
+    }
+
+    #[test]
+    fn trusted_proxies_are_listed_and_default_to_none() {
+        assert!(load(&good(), GOOD_KEY).unwrap().trusted_proxies.is_empty());
+        let mut proxied = good();
+        proxied.push(("LIMES_TRUSTED_PROXIES", "10.0.0.0/8, 127.0.0.1"));
+        assert_eq!(
+            load(&proxied, GOOD_KEY).unwrap().trusted_proxies,
+            ["10.0.0.0/8", "127.0.0.1"]
+        );
     }
 
     #[test]

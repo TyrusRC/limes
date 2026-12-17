@@ -95,3 +95,14 @@ pub async fn set_password_hash(
         .await?;
     Ok(())
 }
+
+/// Every account, by username (for the global admin's user list). Password hashes are not selected.
+pub async fn list_all(executor: impl PgExecutor<'_>) -> Result<Vec<User>, DbError> {
+    let users = sqlx::query_as(
+        "SELECT id, username::text AS username, email::text AS email, NULL::text AS password_hash, is_active, is_global_admin
+         FROM users ORDER BY username",
+    )
+    .fetch_all(executor)
+    .await?;
+    Ok(users)
+}
