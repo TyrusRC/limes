@@ -1,0 +1,10 @@
+//! Secret storage primitives: an AES-256-GCM secret box with key ids, and token hashing.
+//!
+//! Ciphertexts are bound to a caller-supplied context (for example `project:7:header:Authorization`) through the
+//! AEAD associated data, so a stored value cannot be moved to another row or column and still decrypt.
+
+mod secret_box;
+mod token;
+
+pub use secret_box::{KEY_LEN, Key, SecretBox, SecretBoxError};
+pub use token::{hash_token, new_token, token_matches};
