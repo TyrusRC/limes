@@ -1,0 +1,772 @@
+//! The scan pipeline against a real Postgres (`DATABASE_URL`) and fake scanner tools that print the fixtures of
+//! `limes-scanners`. No real scanner is needed or run.
+
+mod support;
+
+use limes_db::scans::{self, RunMode};
+use limes_db::{assets, scans as scan_repo};
+use limes_pipeline::{LoggingFindingSink, NoIdentity, SchedulerOptions};
+use sqlx::PgPool;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+use support::{
+    CollectingSink, FakeResolver, Lab, PUBLIC_IP, StaticIdentity, is_alive, read_pid, wait_until,
+};
+use tokio_util::sync::CancellationToken;
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_asm_run_discovers_resolves_scans_and_probes(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let worker = lab.worker(FakeResolver::public());
+    let run = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+
+    assert_eq!(lab.run_status(run).await, "succeeded");
+    let stages: Vec<_> = lab
+        .job_states(run)
+        .await
+        .into_iter()
+        .map(|(stage, status, _)| (stage, status))
+        .collect();
+    assert_eq!(
+        stages,
+        ["discovery", "resolve", "ports", "probe"]
+            .map(|stage| (stage.to_owned(), "succeeded".to_owned()))
+    );
+
+    // Discovery: owned names became owned_host, the lookalike a candidate that is not testable.
+    assert_eq!(
+        lab.asset_tier("api.example.com").await,
+        Some(("owned_host".into(), true))
+    );
+    assert_eq!(
+        lab.asset_tier("mail.example.com").await,
+        Some(("owned_host".into(), true))
+    );
+    assert_eq!(
+        lab.asset_tier("evil-example.com").await,
+        Some(("candidate".into(), false))
+    );
+
+    // Resolve, ports and probe wrote facts to the right assets.
+    let app: i64 = sqlx::query_scalar(
+        "SELECT id FROM assets WHERE project_id = $1 AND value = 'app.example.com'",
+    )
+    .bind(lab.project)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let dns = assets::facts(&lab.pool, lab.project, app).await.unwrap();
+    assert!(
+        dns.iter()
+            .any(|fact| fact.kind == "dns" && fact.key == "resolution")
+    );
+    let www: i64 = sqlx::query_scalar(
+        "SELECT id FROM assets WHERE project_id = $1 AND value = 'www.example.com'",
+    )
+    .bind(lab.project)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let kinds: Vec<(String, String)> = assets::facts(&lab.pool, lab.project, www)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|fact| (fact.kind, fact.key))
+        .collect();
+    for expected in [
+        ("ports", "tcp:443"),
+        ("ports", "tcp:8080"),
+        ("http", "https:443"),
+        ("tls", "443"),
+    ] {
+        assert!(
+            kinds.contains(&(expected.0.to_owned(), expected.1.to_owned())),
+            "{expected:?} in {kinds:?}"
+        );
+    }
+
+    // Every tool run is logged with its exit code.
+    let logs: Vec<(String, Option<i32>)> = sqlx::query_as(
+        "SELECT argv_redacted[1], exit_code FROM command_logs WHERE project_id = $1 ORDER BY id",
+    )
+    .bind(lab.project)
+    .fetch_all(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(logs.len(), 4);
+    assert!(logs.iter().all(|(_, code)| *code == Some(0)));
+
+    // The worker registered itself.
+    let worker_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM workers WHERE name = $1")
+        .bind(worker.name())
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        worker_rows, 0,
+        "claim_and_process_one does not register; run() does"
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn history_is_written_only_when_a_fact_changes(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let worker = lab.worker(FakeResolver::public());
+    lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    let facts_after_first: i64 = sqlx::query_scalar("SELECT count(*) FROM asset_facts")
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+
+    // The same output again: nothing new, no history.
+    let second = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(second).await, "succeeded");
+    let facts_after_second: i64 = sqlx::query_scalar("SELECT count(*) FROM asset_facts")
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    let history: i64 = sqlx::query_scalar("SELECT count(*) FROM asset_fact_history")
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!((facts_after_second, history), (facts_after_first, 0));
+
+    // One changed answer: exactly one history row.
+    lab.tool(
+        "dnsx",
+        r#"echo '{"host":"app.example.com","a":["93.184.216.99"],"aaaa":[],"cname":[]}'"#,
+    );
+    lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    let history: Vec<(String, String)> = sqlx::query_as("SELECT kind, key FROM asset_fact_history")
+        .fetch_all(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(history, [("dns".to_owned(), "resolution".to_owned())]);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_full_run_crawls_and_hands_findings_to_the_sink(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let sink = Arc::new(CollectingSink(Mutex::new(Vec::new())));
+    let worker = lab.worker_with(
+        lab.config(),
+        FakeResolver::public(),
+        Arc::new(NoIdentity),
+        sink.clone(),
+    );
+    let run = lab.start(RunMode::Full).await;
+    lab.drain(&worker).await;
+
+    assert_eq!(
+        lab.run_status(run).await,
+        "succeeded",
+        "{:?}",
+        lab.job_states(run).await
+    );
+    assert_eq!(lab.job_states(run).await.len(), 6);
+    let crawled: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM asset_facts WHERE key LIKE 'url:%'")
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+    assert!(crawled >= 2, "katana and gau URLs are stored as facts");
+    let batches = sink.0.lock().unwrap();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].observations.len(), 1);
+    // Secret files never outlive their job.
+    let leftovers: Vec<_> = walk(&lab.work_dir())
+        .into_iter()
+        .filter(|path| path.contains("/secrets"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+fn walk(dir: &std::path::Path) -> Vec<String> {
+    let mut found = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            found.push(entry.path().to_string_lossy().into_owned());
+            found.extend(walk(&entry.path()));
+        }
+    }
+    found
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_scope_gate_refuses_private_resolutions_and_never_runs_the_tool(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let marker = lab.dir.path().join("httpx-ran");
+    lab.tool("httpx", &format!("touch '{}'", marker.display()));
+    for answer in [
+        &["10.0.0.5"][..],
+        &[PUBLIC_IP, "169.254.169.254"][..],
+        &["::1"][..],
+    ] {
+        let worker = lab.worker(FakeResolver::public().with("example.com", answer));
+        let run = lab.start(RunMode::Check).await;
+        lab.drain(&worker).await;
+        let states = lab.job_states(run).await;
+        assert_eq!(states[0].1, "failed", "{answer:?}");
+        assert!(
+            states[0].2.as_deref().unwrap().starts_with("scope_refused"),
+            "{states:?}"
+        );
+        assert_eq!(lab.run_status(run).await, "failed");
+        let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM jobs WHERE run_id = $1")
+            .bind(run)
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+        assert_eq!(attempts, 1, "a refusal is permanent, not retried");
+    }
+    assert!(!marker.exists(), "the tool must not run for a refused job");
+    let logs: i64 = sqlx::query_scalar("SELECT count(*) FROM command_logs")
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(logs, 0);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_scope_gate_refuses_candidates_and_unauthorised_co_brand_assets(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let marker = lab.dir.path().join("httpx-ran");
+    lab.tool("httpx", &format!("touch '{}'", marker.display()));
+    let mut connection = lab.pool.acquire().await.unwrap();
+    let candidate =
+        assets::record_discovered_host(&mut connection, lab.project, "evil-example.com")
+            .await
+            .unwrap();
+    let co_brand: i64 = sqlx::query_scalar(
+        "INSERT INTO assets (project_id, kind, value, scope_tier, active_authorized)
+         VALUES ($1, 'hostname', 'partner.example.net', 'co_brand', false) RETURNING id",
+    )
+    .bind(lab.project)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let worker = lab.worker(FakeResolver::public());
+    for asset in [candidate.asset_id, co_brand] {
+        let run = lab.start_on(asset, RunMode::Check).await;
+        lab.drain(&worker).await;
+        let states = lab.job_states(run).await;
+        assert!(
+            states[0].2.as_deref().unwrap().starts_with("scope_refused"),
+            "{states:?}"
+        );
+    }
+    assert!(!marker.exists());
+
+    // Authorising the co-brand asset lets it through.
+    sqlx::query("UPDATE assets SET active_authorized = true WHERE id = $1")
+        .bind(co_brand)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let run = lab.start_on(co_brand, RunMode::Check).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+    assert!(marker.exists());
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_missing_tool_fails_the_job_with_a_clear_error(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    let worker = lab.worker(FakeResolver::public());
+    let run = lab.start(RunMode::Check).await;
+    lab.drain(&worker).await;
+    let states = lab.job_states(run).await;
+    assert_eq!(states[0].1, "failed");
+    let error = states[0].2.clone().unwrap();
+    assert!(
+        error.contains("httpx") && error.contains("missing"),
+        "{error}"
+    );
+    assert_eq!(lab.run_status(run).await, "failed");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_failing_tool_is_retried_with_backoff_and_then_dies(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.tool("httpx", "echo broken >&2; exit 1");
+    let worker = lab.worker(FakeResolver::public());
+    let run = lab.start(RunMode::Check).await;
+    for attempt in 1..=3 {
+        assert!(
+            worker.claim_and_process_one().await.unwrap(),
+            "attempt {attempt}"
+        );
+        let (status, attempts): (String, i32) =
+            sqlx::query_as("SELECT status, attempts FROM jobs WHERE run_id = $1")
+                .bind(run)
+                .fetch_one(&lab.pool)
+                .await
+                .unwrap();
+        assert_eq!(attempts, attempt);
+        if attempt < 3 {
+            assert_eq!(status, "queued");
+            assert!(
+                !worker.claim_and_process_one().await.unwrap(),
+                "backoff delays the retry"
+            );
+            assert_eq!(lab.job_states(run).await[0].1, "queued");
+            sqlx::query("UPDATE jobs SET run_at = now() WHERE run_id = $1")
+                .bind(run)
+                .execute(&lab.pool)
+                .await
+                .unwrap();
+        } else {
+            assert_eq!(status, "dead");
+        }
+    }
+    assert_eq!(lab.job_states(run).await[0].1, "failed");
+    assert_eq!(lab.run_status(run).await, "failed");
+    let tails: Vec<String> = sqlx::query_scalar("SELECT tail FROM command_logs ORDER BY id")
+        .fetch_all(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(tails.len(), 3);
+    assert!(tails.iter().all(|tail| tail.contains("broken")));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn stop_cancels_a_running_stage_and_leaves_no_orphan_processes(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let pids = lab.dir.path().join("pids");
+    std::fs::create_dir(&pids).unwrap();
+    lab.tool(
+        "subfinder",
+        &format!(
+            "echo $$ > '{0}/leader'\nsleep 300 &\necho $! > '{0}/child'\necho api.example.com\nwait",
+            pids.display()
+        ),
+    );
+    let worker = Arc::new(lab.worker(FakeResolver::public()));
+    let shutdown = CancellationToken::new();
+    let running = tokio::spawn({
+        let (worker, shutdown) = (worker.clone(), shutdown.clone());
+        async move { worker.run(shutdown).await }
+    });
+    let run = lab.start(RunMode::Asm).await;
+    wait_until(20, "the tool to start", || async {
+        pids.join("child").exists()
+    })
+    .await;
+    let (leader, child) = (
+        read_pid(&pids.join("leader")),
+        read_pid(&pids.join("child")),
+    );
+    assert!(is_alive(leader) && is_alive(child));
+
+    let summary = scans::request_stop(&lab.pool, lab.project, run)
+        .await
+        .unwrap();
+    assert_eq!(summary.signalled_jobs, 1);
+    wait_until(20, "the run to end", || async {
+        lab.run_status(run).await == "cancelled"
+    })
+    .await;
+
+    wait_until(10, "the process group to die", || async {
+        !is_alive(leader) && !is_alive(child)
+    })
+    .await;
+    let states = lab.job_states(run).await;
+    assert_eq!(
+        states,
+        [("discovery".to_owned(), "cancelled".to_owned(), None)],
+        "no stage starts after a stop"
+    );
+    let queue: Vec<String> = sqlx::query_scalar("SELECT status FROM jobs WHERE run_id = $1")
+        .bind(run)
+        .fetch_all(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(queue, ["cancelled"]);
+    // What discovery had already printed is kept.
+    assert!(lab.asset_tier("api.example.com").await.is_some());
+    let cancelled: bool = sqlx::query_scalar("SELECT cancelled FROM command_logs")
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert!(cancelled);
+    // The worker registered and heartbeats.
+    let workers: i64 = sqlx::query_scalar("SELECT count(*) FROM workers WHERE name = $1")
+        .bind(worker.name())
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(workers, 1);
+
+    shutdown.cancel();
+    running.await.unwrap().unwrap();
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_crashed_worker_loses_its_lease_and_another_worker_finishes_the_job(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.tool("subfinder", "exec sleep 300");
+    let doomed = Arc::new(lab.worker(FakeResolver::public()));
+    let run = lab.start(RunMode::Asm).await;
+    let crashing = tokio::spawn({
+        let doomed = doomed.clone();
+        async move { doomed.claim_and_process_one().await }
+    });
+    wait_until(20, "the stage to start", || async {
+        lab.job_states(run).await[0].1 == "running"
+    })
+    .await;
+    crashing.abort(); // the process dies: no more heartbeats, the tool is killed with it
+    let _ = crashing.await;
+
+    // Still leased: the reaper must not touch it.
+    assert_eq!(
+        limes_pipeline::reap_expired_leases(&lab.pool)
+            .await
+            .unwrap(),
+        0
+    );
+    sqlx::query("UPDATE jobs SET lease_until = now() - interval '1 second' WHERE run_id = $1")
+        .bind(run)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        limes_pipeline::reap_expired_leases(&lab.pool)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(lab.job_states(run).await[0].1, "queued");
+
+    lab.fixture_tool("subfinder", "subfinder.jsonl");
+    let rescuer = lab.worker(FakeResolver::public());
+    lab.drain(&rescuer).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+    let attempts: i32 = sqlx::query_scalar(
+        "SELECT attempts FROM jobs WHERE run_id = $1 AND kind = 'stage.discovery'",
+    )
+    .bind(run)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(attempts, 2);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_lease_that_ran_out_too_often_ends_the_run_as_failed(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    let run = lab.start(RunMode::Check).await;
+    let options = limes_jobs::ClaimOptions {
+        worker_id: "ghost".into(),
+        batch: 1,
+        lease_seconds: 30,
+        per_project_cap: 4,
+    };
+    for _ in 0..3 {
+        assert_eq!(
+            limes_jobs::claim(&lab.pool, limes_jobs::Queue::Scan, &options)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        sqlx::query("UPDATE jobs SET lease_until = now() - interval '1 second' WHERE run_id = $1")
+            .bind(run)
+            .execute(&lab.pool)
+            .await
+            .unwrap();
+        limes_pipeline::reap_expired_leases(&lab.pool)
+            .await
+            .unwrap();
+    }
+    assert_eq!(lab.job_states(run).await[0].1, "failed");
+    assert_eq!(lab.run_status(run).await, "failed");
+}
+
+/// 600 names with one the database refuses: the first batch of 500 is committed on its own, the second writes
+/// nothing, and the job is retried.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_failing_batch_writes_nothing_while_earlier_batches_stay(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_poison() RETURNS trigger AS $$
+         BEGIN IF NEW.value = 'poison.example.com' THEN RAISE EXCEPTION 'poison'; END IF; RETURN NEW; END
+         $$ LANGUAGE plpgsql;
+         CREATE TRIGGER refuse_poison BEFORE INSERT ON assets FOR EACH ROW EXECUTE FUNCTION refuse_poison();",
+    )
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    let names = |poison_at: u32| {
+        format!(
+            "i=0; while [ $i -lt 600 ]; do if [ $i -eq {poison_at} ]; then echo poison.example.com; \
+             else echo h$i.example.com; fi; i=$((i+1)); done"
+        )
+    };
+    // Only the size limit may split batches here, never the timer.
+    let mut config = lab.config();
+    config.batch_interval = Duration::from_secs(600);
+    let worker = lab.worker_with(
+        config,
+        FakeResolver::public(),
+        Arc::new(NoIdentity),
+        Arc::new(LoggingFindingSink),
+    );
+
+    // Poison in the second batch.
+    lab.tool("subfinder", &names(550));
+    let run = lab.start(RunMode::Asm).await;
+    assert!(worker.claim_and_process_one().await.unwrap());
+    assert_eq!(
+        lab.hostname_count().await,
+        500,
+        "the first batch stays, the failing one wrote nothing"
+    );
+    assert!(lab.asset_tier("h499.example.com").await.is_some());
+    assert!(lab.asset_tier("h500.example.com").await.is_none());
+    assert!(
+        lab.asset_tier("h549.example.com").await.is_none(),
+        "no partial second batch"
+    );
+    let states = lab.job_states(run).await;
+    assert_eq!(states[0].1, "queued", "transient failure: retried later");
+
+    // Poison in the first batch: the tool is stopped and nothing at all is written.
+    sqlx::query("DELETE FROM assets WHERE kind = 'hostname'")
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE jobs SET run_at = now() WHERE run_id = $1")
+        .bind(run)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    lab.tool("subfinder", &names(10));
+    assert!(worker.claim_and_process_one().await.unwrap());
+    assert_eq!(lab.hostname_count().await, 0);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn secret_headers_never_reach_command_logs_or_stored_output(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let secret = "s3cr3t-Token/value+42";
+    let received = lab.dir.path().join("httpx-args");
+    // The fake tool proves it received the secret, then leaks it on stdout and stderr.
+    lab.tool(
+        "httpx",
+        &format!(
+            "echo \"$@\" > '{}'\necho \"debug $@\" >&2\necho \"{{\\\"leak\\\":\\\"{secret}\\\"}}\"\ncat '{FIXTURES}/httpx.jsonl'",
+            received.display(),
+            FIXTURES = support::FIXTURES,
+        ),
+    );
+    lab.tool(
+        "katana",
+        &format!(
+            "echo \"$@\" > '{}'\ncat '{}/katana.txt'",
+            lab.dir.path().join("katana-args").display(),
+            support::FIXTURES
+        ),
+    );
+    let identity = Arc::new(StaticIdentity(vec![(
+        "X-Api-Key".to_owned(),
+        secret.to_owned(),
+    )]));
+    let worker = lab.worker_with(
+        lab.config(),
+        FakeResolver::public(),
+        identity,
+        Arc::new(LoggingFindingSink),
+    );
+    let run = lab.start(RunMode::Full).await;
+    lab.drain(&worker).await;
+    assert_eq!(
+        lab.run_status(run).await,
+        "succeeded",
+        "{:?}",
+        lab.job_states(run).await
+    );
+
+    assert!(
+        std::fs::read_to_string(&received).unwrap().contains(secret),
+        "httpx really got the header"
+    );
+    let katana_args = std::fs::read_to_string(lab.dir.path().join("katana-args")).unwrap();
+    assert!(
+        !katana_args.contains(secret),
+        "katana gets an @file, not the value"
+    );
+    assert!(
+        katana_args.contains("-dr") && katana_args.contains("/secrets/"),
+        "{katana_args}"
+    );
+
+    let dump: Vec<String> = sqlx::query_scalar(
+        "SELECT array_to_string(argv_redacted, ' ') || ' ' || tail FROM command_logs",
+    )
+    .fetch_all(&lab.pool)
+    .await
+    .unwrap();
+    assert!(!dump.is_empty());
+    for row in &dump {
+        assert!(!row.contains(secret), "{row}");
+    }
+    assert!(
+        dump.iter()
+            .any(|row| row.contains("[redacted]") || row.contains("[REDACTED]"))
+    );
+    let stored_everywhere: Vec<String> = sqlx::query_scalar(
+        "SELECT value::text FROM asset_facts UNION ALL SELECT detail::text FROM change_events",
+    )
+    .fetch_all(&lab.pool)
+    .await
+    .unwrap();
+    assert!(stored_everywhere.iter().all(|text| !text.contains(secret)));
+    for path in walk(&lab.work_dir()) {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            assert!(!text.contains(secret), "{path} keeps the secret");
+        }
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn due_scans_respect_cadence_in_flight_runs_and_caps(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    let add_root = |value: &'static str| {
+        let (pool, project, user) = (lab.pool.clone(), lab.project, lab.user);
+        async move {
+            assets::add_manual(
+                &pool,
+                project,
+                limes_core::asset::AssetKind::RootDomain,
+                value,
+                user,
+            )
+            .await
+            .unwrap()
+            .id
+        }
+    };
+    let off = add_root("off-example.org").await;
+    let later = add_root("later-example.org").await;
+    let jewel = add_root("jewel-example.org").await;
+    sqlx::query("UPDATE assets SET cadence_tier = 'off' WHERE id = $1")
+        .bind(off)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE assets SET next_scan_at = now() + interval '2 days' WHERE id = $1")
+        .bind(later)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE assets SET cadence_tier = 'crown_jewel', next_scan_at = now() - interval '1 hour' WHERE id = $1").bind(jewel).execute(&lab.pool).await.unwrap();
+
+    let now = SystemTime::now();
+    let options = SchedulerOptions {
+        max_new_runs: 10,
+        per_project_runs_in_flight: 10,
+        continuous_scans: true,
+    };
+    // The kill switch stops everything.
+    let paused = SchedulerOptions {
+        continuous_scans: false,
+        ..options
+    };
+    assert!(
+        limes_pipeline::enqueue_due_scans(&lab.pool, now, &paused)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let started = limes_pipeline::enqueue_due_scans(&lab.pool, now, &options)
+        .await
+        .unwrap();
+    assert_eq!(
+        started.len(),
+        2,
+        "example.com (never scanned) and the overdue crown jewel"
+    );
+    let roots: Vec<i64> = sqlx::query_scalar("SELECT root_asset_id FROM scan_runs ORDER BY id")
+        .fetch_all(&lab.pool)
+        .await
+        .unwrap();
+    assert!(roots.contains(&lab.root) && roots.contains(&jewel));
+    let priorities: Vec<i16> = sqlx::query_scalar("SELECT priority FROM jobs")
+        .fetch_all(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(priorities, [0, 0], "cadence runs yield to people");
+    let jewel_next: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM next_scan_at - now())::float8 FROM assets WHERE id = $1",
+    )
+    .bind(jewel)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert!((jewel_next - 86_400.0).abs() < 60.0, "{jewel_next}");
+
+    // Roots with a run in flight are skipped; only the root that was not due before is due 8 days later.
+    let week_later = now + Duration::from_secs(8 * 86_400);
+    let second = limes_pipeline::enqueue_due_scans(&lab.pool, week_later, &options)
+        .await
+        .unwrap();
+    assert_eq!(
+        second.len(),
+        1,
+        "example.com and the crown jewel still have their first run in flight"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM scan_runs WHERE root_asset_id = $1")
+        .bind(jewel)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+
+    // Once the runs are stopped, the roots whose next_scan_at passed are due again.
+    for run in started.iter().chain(&second) {
+        scans::request_stop(&lab.pool, lab.project, *run)
+            .await
+            .unwrap();
+    }
+    let again = limes_pipeline::enqueue_due_scans(&lab.pool, week_later, &options)
+        .await
+        .unwrap();
+    assert_eq!(again.len(), 2);
+
+    // The per-project cap limits automatic runs.
+    for run in &again {
+        scans::request_stop(&lab.pool, lab.project, *run)
+            .await
+            .unwrap();
+    }
+    let capped = SchedulerOptions {
+        per_project_runs_in_flight: 2,
+        ..options
+    };
+    let some = limes_pipeline::enqueue_due_scans(
+        &lab.pool,
+        now + Duration::from_secs(40 * 86_400),
+        &capped,
+    )
+    .await
+    .unwrap();
+    assert_eq!(some.len(), 2);
+    let _ = scan_repo::list_runs(&lab.pool, lab.project, i64::MAX, 100)
+        .await
+        .unwrap();
+}

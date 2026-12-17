@@ -120,6 +120,102 @@ async fn tier_for_hostname(
     Ok(if owned { "owned_host" } else { "candidate" })
 }
 
+/// A hostname a scanner reported, after the scope gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredHost {
+    pub asset_id: i64,
+    pub scope_tier: String,
+    /// False when the asset already existed (its tier is never changed here).
+    pub created: bool,
+}
+
+/// Records a hostname a scanner discovered, applying the scope gate: under an owned root of the project it becomes
+/// `owned_host`, anything else a `candidate` that a person has to accept. A candidate is never `active_authorized`,
+/// so discovery can never make something actively testable. An asset that already exists keeps its tier and only
+/// has `last_seen` refreshed (a missing or stale one is active again). Runs in the caller's transaction.
+pub async fn record_discovered_host(
+    connection: &mut PgConnection,
+    project_id: i64,
+    hostname: &str,
+) -> Result<DiscoveredHost, DbError> {
+    let value = asset::normalise_hostname(hostname).map_err(invalid)?;
+    let roots: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id, value FROM assets WHERE project_id = $1 AND kind = 'root_domain' AND scope_tier = 'owned_root'",
+    )
+    .bind(project_id)
+    .fetch_all(&mut *connection)
+    .await?;
+    // A scanner that lists the root domain itself reports the existing root asset, not a second hostname asset.
+    if let Some((root_id, _)) = roots.iter().find(|(_, root)| *root == value) {
+        let scope_tier: String = sqlx::query_scalar(
+            "UPDATE assets SET last_seen = now() WHERE project_id = $1 AND id = $2 RETURNING scope_tier",
+        )
+        .bind(project_id)
+        .bind(root_id)
+        .fetch_one(&mut *connection)
+        .await?;
+        return Ok(DiscoveredHost {
+            asset_id: *root_id,
+            scope_tier,
+            created: false,
+        });
+    }
+    let owning_root = roots
+        .iter()
+        .filter(|(_, root)| asset::is_within_root(&value, root))
+        .max_by_key(|(_, root)| root.len());
+    let (tier, parent_id) = match owning_root {
+        Some((root_id, _)) => ("owned_host", Some(*root_id)),
+        None => ("candidate", None),
+    };
+    let inserted: Option<(i64, String)> = sqlx::query_as(
+        "INSERT INTO assets (project_id, kind, value, parent_id, scope_tier, active_authorized)
+         VALUES ($1, 'hostname', $2, $3, $4, $5)
+         ON CONFLICT (project_id, kind, value) DO NOTHING
+         RETURNING id, scope_tier",
+    )
+    .bind(project_id)
+    .bind(&value)
+    .bind(parent_id)
+    .bind(tier)
+    .bind(tier == "owned_host")
+    .fetch_optional(&mut *connection)
+    .await?;
+    if let Some((asset_id, scope_tier)) = inserted {
+        sqlx::query(
+            "INSERT INTO change_events (project_id, kind, asset_id, title, detail)
+             VALUES ($1, 'asset_discovered', $2, $3, jsonb_build_object('scope_tier', $4::text))",
+        )
+        .bind(project_id)
+        .bind(asset_id)
+        .bind(&value)
+        .bind(&scope_tier)
+        .execute(&mut *connection)
+        .await?;
+        return Ok(DiscoveredHost {
+            asset_id,
+            scope_tier,
+            created: true,
+        });
+    }
+    let (asset_id, scope_tier): (i64, String) = sqlx::query_as(
+        "UPDATE assets SET last_seen = now(),
+                state = CASE WHEN state IN ('missing', 'stale') THEN 'active' ELSE state END,
+                missed_count = CASE WHEN state IN ('missing', 'stale') THEN 0 ELSE missed_count END
+         WHERE project_id = $1 AND kind = 'hostname' AND value = $2
+         RETURNING id, scope_tier",
+    )
+    .bind(project_id)
+    .bind(&value)
+    .fetch_one(connection)
+    .await?;
+    Ok(DiscoveredHost {
+        asset_id,
+        scope_tier,
+        created: false,
+    })
+}
+
 /// Pages of assets of one project, oldest first, after `after_id` (keyset paging, stable while rows change).
 pub async fn list(
     pool: &PgPool,

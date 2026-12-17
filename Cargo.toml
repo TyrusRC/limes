@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/limes-core", "crates/limes-crypto", "crates/limes-config", "crates/limes-net", "crates/limes-db", "crates/limes-jobs", "crates/limes-mcp", "crates/limes-web", "crates/limes-auth", "crates/limes-exec", "crates/limes-scoring", "crates/limes-scanners", "bins/limes"]
+members = ["crates/limes-core", "crates/limes-crypto", "crates/limes-config", "crates/limes-net", "crates/limes-db", "crates/limes-jobs", "crates/limes-mcp", "crates/limes-web", "crates/limes-auth", "crates/limes-exec", "crates/limes-scoring", "crates/limes-scanners", "crates/limes-pipeline", "bins/limes"]
 
 [workspace.package]
 edition = "2024"

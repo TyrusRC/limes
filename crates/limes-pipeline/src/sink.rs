@@ -1,0 +1,88 @@
+//! Collaborators the worker is handed rather than owns, so later branches can plug in without touching the runtime.
+
+use limes_scanners::Observation;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// What one DAST stage found, handed over once the stage has succeeded.
+#[derive(Debug)]
+pub struct FindingBatch {
+    pub project_id: i64,
+    pub run_id: i64,
+    pub scan_job_id: i64,
+    /// Only `Observation::Finding` values.
+    pub observations: Vec<Observation>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the finding sink refused the batch")]
+pub struct SinkError;
+
+/// Where findings go. The findings tables arrive with the findings milestone (M4); until then
+/// [`LoggingFindingSink`] is the only implementation, and findings are counted and dropped. The stage submits at
+/// most once per successful DAST job, never for a stopped or failed one, so a half-run scan cannot close findings.
+pub trait FindingSink: Send + Sync {
+    fn submit<'a>(&'a self, batch: FindingBatch) -> BoxFuture<'a, Result<(), SinkError>>;
+}
+
+/// Logs how many findings arrived and drops them.
+pub struct LoggingFindingSink;
+
+impl FindingSink for LoggingFindingSink {
+    fn submit<'a>(&'a self, batch: FindingBatch) -> BoxFuture<'a, Result<(), SinkError>> {
+        Box::pin(async move {
+            tracing::info!(
+                project_id = batch.project_id,
+                run_id = batch.run_id,
+                scan_job_id = batch.scan_job_id,
+                findings = batch.observations.len(),
+                "findings received and dropped: the findings store is not wired yet"
+            );
+            Ok(())
+        })
+    }
+}
+
+/// One request header of the project's scan identity. The value is a secret: `Debug` hides it.
+#[derive(Clone)]
+pub struct IdentityHeader {
+    pub name: String,
+    pub value: String,
+}
+
+impl fmt::Debug for IdentityHeader {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("IdentityHeader")
+            .field("name", &self.name)
+            .field("value", &"[redacted]")
+            .finish()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the scan identity could not be loaded")]
+pub struct IdentityError;
+
+/// Supplies the decrypted identity headers of a project at job start. The encrypted `scan_identity` table is not
+/// part of this milestone; [`NoIdentity`] is the default.
+pub trait IdentityProvider: Send + Sync {
+    fn headers<'a>(
+        &'a self,
+        project_id: i64,
+    ) -> BoxFuture<'a, Result<Vec<IdentityHeader>, IdentityError>>;
+}
+
+pub struct NoIdentity;
+
+impl IdentityProvider for NoIdentity {
+    fn headers<'a>(
+        &'a self,
+        _project_id: i64,
+    ) -> BoxFuture<'a, Result<Vec<IdentityHeader>, IdentityError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}

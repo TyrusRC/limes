@@ -1,0 +1,177 @@
+//! Scheduling and housekeeping: due scans from the asset cadence, and the reaper of expired leases.
+
+use crate::error::PipelineError;
+use crate::run::start_run;
+use limes_db::scans::{self, RunMode, RunTrigger};
+use sqlx::PgPool;
+use std::collections::{BTreeSet, HashMap};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const SECONDS_PER_DAY: i64 = 24 * 3600;
+const CROWN_JEWEL_INTERVAL_DAYS: i64 = 1;
+const STANDARD_INTERVAL_DAYS: i64 = 7;
+const INACTIVE_INTERVAL_DAYS: i64 = 30;
+
+#[derive(Debug, Clone, Copy)]
+pub struct SchedulerOptions {
+    /// Most runs one tick creates.
+    pub max_new_runs: i64,
+    /// A project with this many runs queued, running or stopping gets no new automatic run.
+    pub per_project_runs_in_flight: i64,
+    /// The `LIMES_CONTINUOUS_SCANS` kill switch: false makes every tick a no-op.
+    pub continuous_scans: bool,
+}
+
+impl Default for SchedulerOptions {
+    fn default() -> Self {
+        Self {
+            max_new_runs: 20,
+            per_project_runs_in_flight: 4,
+            continuous_scans: true,
+        }
+    }
+}
+
+/// Seconds between scans of a root, by cadence tier; `None` for `off`.
+fn interval_seconds(cadence_tier: &str) -> Option<i64> {
+    let days = match cadence_tier {
+        "crown_jewel" => CROWN_JEWEL_INTERVAL_DAYS,
+        "standard" => STANDARD_INTERVAL_DAYS,
+        "inactive" => INACTIVE_INTERVAL_DAYS,
+        _ => return None,
+    };
+    Some(days * SECONDS_PER_DAY)
+}
+
+fn epoch_seconds(time: SystemTime) -> f64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0.0, |elapsed| elapsed.as_secs_f64())
+}
+
+#[derive(sqlx::FromRow)]
+struct DueRoot {
+    project_id: i64,
+    id: i64,
+    cadence_tier: String,
+    in_flight: i64,
+}
+
+/// Creates an `asm` run for every owned root whose `next_scan_at` has passed (or was never set), oldest first,
+/// skipping roots with a run in flight and projects at their in-flight cap, and moves `next_scan_at` forward by
+/// the cadence tier. "Due" is measured from the start of the run, as in the old scheduler. Cadence runs use the
+/// lowest priority, so people and events go first. Returns the new run ids.
+pub async fn enqueue_due_scans(
+    pool: &PgPool,
+    now: SystemTime,
+    options: &SchedulerOptions,
+) -> Result<Vec<i64>, PipelineError> {
+    if !options.continuous_scans {
+        return Ok(Vec::new());
+    }
+    let now_seconds = epoch_seconds(now);
+    let mut transaction = pool.begin().await?;
+    let due: Vec<DueRoot> = sqlx::query_as(
+        "SELECT a.project_id, a.id, a.cadence_tier,
+                (SELECT count(*) FROM scan_runs r
+                 WHERE r.project_id = a.project_id AND r.status IN ('queued', 'running', 'cancelling')) AS in_flight
+         FROM assets a
+         WHERE a.kind = 'root_domain' AND a.scope_tier = 'owned_root' AND a.state = 'active'
+           AND a.cadence_tier <> 'off'
+           AND (a.next_scan_at IS NULL OR a.next_scan_at <= to_timestamp($1))
+           AND NOT EXISTS (SELECT 1 FROM scan_runs r
+                           WHERE r.root_asset_id = a.id AND r.status IN ('queued', 'running', 'cancelling'))
+         ORDER BY a.next_scan_at NULLS FIRST, a.id
+         LIMIT $2
+         FOR UPDATE OF a SKIP LOCKED",
+    )
+    .bind(now_seconds)
+    .bind(options.max_new_runs)
+    .fetch_all(&mut *transaction)
+    .await?;
+    let mut created_per_project: HashMap<i64, i64> = HashMap::new();
+    let mut run_ids = Vec::new();
+    for root in due {
+        let created = created_per_project.entry(root.project_id).or_default();
+        if root.in_flight + *created >= options.per_project_runs_in_flight {
+            continue;
+        }
+        let Some(interval) = interval_seconds(&root.cadence_tier) else {
+            continue;
+        };
+        let run_id = start_run(
+            &mut transaction,
+            root.project_id,
+            root.id,
+            RunMode::Asm,
+            RunTrigger::Cadence,
+            None,
+        )
+        .await?;
+        sqlx::query(
+            "UPDATE assets SET next_scan_at = to_timestamp($3) WHERE project_id = $1 AND id = $2",
+        )
+        .bind(root.project_id)
+        .bind(root.id)
+        .bind(now_seconds + interval as f64)
+        .execute(&mut *transaction)
+        .await?;
+        *created += 1;
+        run_ids.push(run_id);
+    }
+    transaction.commit().await?;
+    Ok(run_ids)
+}
+
+/// Returns jobs with an expired lease to the queue (or to `dead`), aligns their stage jobs and finishes runs that
+/// ended that way. Returns how many queue jobs the reaper moved.
+pub async fn reap_expired_leases(pool: &PgPool) -> Result<u64, PipelineError> {
+    let moved = limes_jobs::reap(pool).await?;
+    let mut transaction = pool.begin().await?;
+    let touched: BTreeSet<(i64, i64)> = scans::reconcile_scan_jobs(&mut transaction)
+        .await?
+        .into_iter()
+        .collect();
+    for (project_id, run_id) in touched {
+        scans::finish_run_if_done(&mut transaction, project_id, run_id).await?;
+    }
+    transaction.commit().await?;
+    Ok(moved)
+}
+
+/// Runs the reaper and the scheduler every `interval` until `shutdown` is cancelled.
+pub(crate) async fn housekeeping_loop(
+    pool: PgPool,
+    interval: Duration,
+    options: SchedulerOptions,
+    shutdown: tokio_util::sync::CancellationToken,
+) {
+    loop {
+        if let Err(error) = reap_expired_leases(&pool).await {
+            tracing::error!(%error, "reaping expired leases failed");
+        }
+        match enqueue_due_scans(&pool, SystemTime::now(), &options).await {
+            Ok(runs) if !runs.is_empty() => {
+                tracing::info!(runs = runs.len(), "started due scans");
+            }
+            Ok(_) => {}
+            Err(error) => tracing::error!(%error, "scheduling due scans failed"),
+        }
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            () = tokio::time::sleep(interval) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cadence_tiers_map_to_intervals() {
+        assert_eq!(interval_seconds("crown_jewel"), Some(86_400));
+        assert_eq!(interval_seconds("standard"), Some(7 * 86_400));
+        assert_eq!(interval_seconds("inactive"), Some(30 * 86_400));
+        assert_eq!(interval_seconds("off"), None);
+    }
+}

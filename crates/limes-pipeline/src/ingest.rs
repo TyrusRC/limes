@@ -1,0 +1,316 @@
+//! Turns parsed observations into inventory changes. One call is one batch and the caller owns the transaction,
+//! so a batch is applied completely or not at all.
+
+use crate::error::PipelineError;
+use limes_db::assets;
+use limes_scanners::{HttpService, Observation, Protocol};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::PgConnection;
+use std::collections::{BTreeSet, HashMap};
+use std::net::IpAddr;
+
+/// Observations per transaction.
+pub const BATCH_SIZE: usize = 500;
+const HTTPS_PORT: u16 = 443;
+const HTTP_PORT: u16 = 80;
+const URL_KEY_HEX_CHARS: usize = 32;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BatchStats {
+    pub assets_created: u64,
+    pub facts_new: u64,
+    pub facts_changed: u64,
+    pub facts_unchanged: u64,
+}
+
+/// What the batch needs to know besides the observations.
+pub struct IngestContext<'a> {
+    pub project_id: i64,
+    /// The tool that produced the batch; stored as the fact source.
+    pub source: &'static str,
+    /// For port scans of addresses: which hostnames resolved to each vetted address.
+    pub address_hosts: &'a HashMap<IpAddr, Vec<String>>,
+}
+
+pub async fn apply_batch(
+    connection: &mut PgConnection,
+    context: &IngestContext<'_>,
+    batch: &[Observation],
+) -> Result<BatchStats, PipelineError> {
+    let mut stats = BatchStats::default();
+    for observation in batch {
+        match observation {
+            Observation::Subdomain { name, .. } => {
+                host_asset(connection, context, name.as_str(), &mut stats).await?;
+            }
+            Observation::Resolution {
+                host,
+                addresses,
+                cnames,
+            } => {
+                let asset_id = host_asset(connection, context, host.as_str(), &mut stats).await?;
+                let value = json!({
+                    "addresses": sorted_unique(addresses.iter().map(ToString::to_string)),
+                    "cnames": sorted_unique(cnames.iter().map(ToString::to_string)),
+                });
+                fact(
+                    connection,
+                    context,
+                    asset_id,
+                    "dns",
+                    "resolution",
+                    &value,
+                    &mut stats,
+                )
+                .await?;
+            }
+            Observation::OpenPort {
+                host,
+                address,
+                port,
+                protocol,
+            } => {
+                let protocol = match protocol {
+                    Protocol::Tcp => "tcp",
+                    Protocol::Udp => "udp",
+                };
+                let key = format!("{protocol}:{port}");
+                let value = json!({ "address": address.to_string() });
+                for name in hosts_of_port(context, host, *address) {
+                    let asset_id = host_asset(connection, context, &name, &mut stats).await?;
+                    fact(
+                        connection, context, asset_id, "ports", &key, &value, &mut stats,
+                    )
+                    .await?;
+                }
+            }
+            Observation::HttpService(service) => {
+                let Some(parts) = UrlParts::parse(&service.url) else {
+                    continue;
+                };
+                if parts.host_is_address {
+                    continue;
+                }
+                let asset_id = host_asset(connection, context, &parts.host, &mut stats).await?;
+                let key = format!("{}:{}", parts.scheme, parts.port);
+                fact(
+                    connection,
+                    context,
+                    asset_id,
+                    "http",
+                    &key,
+                    &http_value(service),
+                    &mut stats,
+                )
+                .await?;
+                if let Some(tls) = tls_value(service) {
+                    fact(
+                        connection,
+                        context,
+                        asset_id,
+                        "tls",
+                        &parts.port.to_string(),
+                        &tls,
+                        &mut stats,
+                    )
+                    .await?;
+                }
+            }
+            Observation::DiscoveredUrl { url, source } => {
+                let Some(parts) = UrlParts::parse(url) else {
+                    continue;
+                };
+                if parts.host_is_address {
+                    continue;
+                }
+                let asset_id = host_asset(connection, context, &parts.host, &mut stats).await?;
+                let key = format!("url:{}", url_digest(url));
+                let value = json!({ "url": url, "source": source });
+                fact(
+                    connection, context, asset_id, "http", &key, &value, &mut stats,
+                )
+                .await?;
+            }
+            // Findings are not inventory; the DAST stage hands them to the `FindingSink`.
+            Observation::Finding { .. } => {}
+        }
+    }
+    Ok(stats)
+}
+
+fn hosts_of_port(context: &IngestContext<'_>, host: &str, address: IpAddr) -> Vec<String> {
+    if host.parse::<IpAddr>().is_ok() {
+        context
+            .address_hosts
+            .get(&address)
+            .cloned()
+            .unwrap_or_default()
+    } else {
+        vec![host.to_owned()]
+    }
+}
+
+async fn host_asset(
+    connection: &mut PgConnection,
+    context: &IngestContext<'_>,
+    hostname: &str,
+    stats: &mut BatchStats,
+) -> Result<i64, PipelineError> {
+    let found = assets::record_discovered_host(connection, context.project_id, hostname).await?;
+    if found.created {
+        stats.assets_created += 1;
+    }
+    Ok(found.asset_id)
+}
+
+async fn fact(
+    connection: &mut PgConnection,
+    context: &IngestContext<'_>,
+    asset_id: i64,
+    kind: &str,
+    key: &str,
+    value: &Value,
+    stats: &mut BatchStats,
+) -> Result<(), PipelineError> {
+    let change = assets::record_fact(
+        connection,
+        context.project_id,
+        asset_id,
+        kind,
+        key,
+        value,
+        context.source,
+    )
+    .await?;
+    match change {
+        assets::FactChange::New => stats.facts_new += 1,
+        assets::FactChange::Changed => stats.facts_changed += 1,
+        assets::FactChange::Unchanged => stats.facts_unchanged += 1,
+    }
+    Ok(())
+}
+
+fn sorted_unique(values: impl Iterator<Item = String>) -> Vec<String> {
+    values.collect::<BTreeSet<_>>().into_iter().collect()
+}
+
+fn http_value(service: &HttpService) -> Value {
+    let mut technologies = service.technologies.clone();
+    technologies.sort();
+    technologies.dedup();
+    json!({
+        "url": service.url,
+        "status": service.status,
+        "title": service.title,
+        "technologies": technologies,
+        "webserver": service.webserver,
+        "redirect_location": service.redirect_location,
+        "final_url": service.final_url,
+    })
+}
+
+fn tls_value(service: &HttpService) -> Option<Value> {
+    if service.tls_issuer_cn.is_none()
+        && service.tls_subject_cn.is_none()
+        && service.tls_not_after.is_none()
+    {
+        return None;
+    }
+    Some(json!({
+        "issuer_cn": service.tls_issuer_cn,
+        "subject_cn": service.tls_subject_cn,
+        "not_after": service.tls_not_after,
+    }))
+}
+
+/// A short stable key for a URL, so a long URL never hits the fact key length limit.
+fn url_digest(url: &str) -> String {
+    let digest = Sha256::digest(url.as_bytes());
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    hex.truncate(URL_KEY_HEX_CHARS);
+    hex
+}
+
+/// The scheme, lower-cased host and effective port of an `http(s)` URL. The scanners already validated the URL;
+/// this only splits it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct UrlParts {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub host_is_address: bool,
+}
+
+impl UrlParts {
+    pub(crate) fn parse(url: &str) -> Option<Self> {
+        let (scheme, rest) = url.split_once("://")?;
+        let scheme = scheme.to_ascii_lowercase();
+        let default_port = match scheme.as_str() {
+            "https" => HTTPS_PORT,
+            "http" => HTTP_PORT,
+            _ => return None,
+        };
+        let authority = rest.split(['/', '?', '#']).next()?;
+        let (host, port) = match authority.strip_prefix('[') {
+            Some(bracketed) => {
+                let (address, tail) = bracketed.split_once(']')?;
+                (address, tail.strip_prefix(':'))
+            }
+            None => match authority.rsplit_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            },
+        };
+        let port = match port {
+            Some(text) if !text.is_empty() => text.parse().ok()?,
+            _ => default_port,
+        };
+        if host.is_empty() {
+            return None;
+        }
+        Some(Self {
+            scheme,
+            host: host.to_ascii_lowercase(),
+            port,
+            host_is_address: host.parse::<IpAddr>().is_ok(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_parts_split_scheme_host_and_effective_port() {
+        let parts = UrlParts::parse("HTTPS://Www.Example.com/a?b=c").unwrap();
+        assert_eq!(
+            (parts.scheme.as_str(), parts.host.as_str(), parts.port),
+            ("https", "www.example.com", 443)
+        );
+        assert_eq!(
+            UrlParts::parse("http://a.example.com:8080/").unwrap().port,
+            8080
+        );
+        assert!(
+            UrlParts::parse("http://[2606:2800::1]:81/")
+                .unwrap()
+                .host_is_address
+        );
+        assert!(UrlParts::parse("ftp://a.example.com").is_none());
+        assert!(UrlParts::parse("http://").is_none());
+    }
+
+    #[test]
+    fn url_keys_are_short_and_stable() {
+        let long = format!("https://a.example.com/{}", "x".repeat(2000));
+        let key = url_digest(&long);
+        assert_eq!(key.len(), URL_KEY_HEX_CHARS);
+        assert_eq!(key, url_digest(&long));
+        assert_ne!(key, url_digest("https://a.example.com/"));
+    }
+}

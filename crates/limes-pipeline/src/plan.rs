@@ -1,0 +1,323 @@
+//! Builds the tool invocations of a stage from vetted targets. Only the validated newtypes of `limes-scanners`
+//! reach an argument vector; target lists and secrets go through `0600` files.
+
+use crate::config::Tool;
+use crate::error::PipelineError;
+use crate::ingest::UrlParts;
+use crate::scope::VettedTargets;
+use crate::sink::IdentityHeader;
+use crate::stage::Stage;
+use limes_db::scans::StageUrl;
+use limes_exec::SecretFiles;
+use limes_scanners::CrawlDepth;
+use limes_scanners::{
+    DnsxInput, FilePath, GauInput, Header, Headers, Hostname, HttpxInput, HttpxTargets,
+    InlineHeaders, KatanaInput, NaabuInput, Observation, ParseError, PortSelection, Scope,
+    SubfinderInput, Url, VigilInput, VigilProfile, build_dnsx_argv, build_gau_argv,
+    build_httpx_argv, build_katana_argv, build_naabu_argv, build_subfinder_argv, build_vigil_argv,
+    parse_dnsx_line, parse_gau_line, parse_httpx_line, parse_katana_line, parse_naabu_line,
+    parse_subfinder_line, redacted_httpx_argv,
+};
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::num::NonZeroU32;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+const FILE_MODE: u32 = 0o600;
+const DIR_MODE: u32 = 0o700;
+const SUBFINDER_TIMEOUT_SECONDS: u32 = 30;
+const NAABU_RATE_LIMIT: u32 = 1000;
+const HTTPX_THREADS: u32 = 25;
+const CRAWL_DEPTH: u8 = 2;
+const VIGIL_OUTPUT_DIR: &str = "vigil-out";
+const KATANA_HEADERS_FILE: &str = "katana-headers";
+const VIGIL_CONFIG_FILE: &str = "vigil-config";
+
+/// How a tool's stdout is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Parser {
+    Subfinder,
+    Dnsx,
+    Naabu,
+    Httpx,
+    Katana,
+    Gau,
+    /// One JSON report over the whole of stdout.
+    VigilReport,
+}
+
+impl Parser {
+    pub fn parse_line(self, line: &str, scope: &Scope) -> Result<Option<Observation>, ParseError> {
+        match self {
+            Self::Subfinder => parse_subfinder_line(line, scope),
+            Self::Dnsx => parse_dnsx_line(line, scope),
+            Self::Naabu => parse_naabu_line(line, scope),
+            Self::Httpx => parse_httpx_line(line, scope),
+            Self::Katana => parse_katana_line(line, scope),
+            Self::Gau => parse_gau_line(line, scope),
+            Self::VigilReport => Ok(None),
+        }
+    }
+}
+
+pub struct Invocation {
+    pub tool: Tool,
+    pub args: Vec<OsString>,
+    /// What to store in `command_logs` before the redactor runs over it.
+    pub stored_args: Vec<OsString>,
+    pub parser: Parser,
+    pub scope: Scope,
+}
+
+pub struct PlanInput<'a> {
+    pub stage: Stage,
+    pub targets: &'a VettedTargets,
+    pub job_dir: &'a Path,
+    pub headers: &'a [IdentityHeader],
+    pub secrets: &'a SecretFiles,
+    /// URLs recorded for the vetted hosts, for the crawl and DAST stages.
+    pub service_urls: &'a [StageUrl],
+    pub crawled_urls: &'a [StageUrl],
+}
+
+/// The invocations of a stage, in order; empty when there is nothing to do (for example no URLs to crawl).
+pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
+    let names = input.targets.names();
+    let addresses = input.targets.addresses();
+    let target_scope = Scope::new(names.clone(), addresses.clone());
+    match input.stage {
+        Stage::Discovery => {
+            let domain = Hostname::parse(&input.targets.root.value).map_err(invalid)?;
+            let argv = build_subfinder_argv(&SubfinderInput {
+                domain,
+                proxy: None,
+                timeout_seconds: NonZeroU32::new(SUBFINDER_TIMEOUT_SECONDS),
+                threads: None,
+            });
+            Ok(vec![plain(
+                Tool::Subfinder,
+                argv,
+                Parser::Subfinder,
+                Scope::any_name(),
+            )])
+        }
+        Stage::Resolve => {
+            let hosts_file = write_list(
+                input.job_dir,
+                "hosts.txt",
+                names.iter().map(ToString::to_string),
+            )?;
+            let argv = build_dnsx_argv(&DnsxInput { hosts_file });
+            Ok(vec![plain(
+                Tool::Dnsx,
+                argv,
+                Parser::Dnsx,
+                Scope::new(names, Vec::new()),
+            )])
+        }
+        Stage::Ports => {
+            let targets_file = write_list(
+                input.job_dir,
+                "addresses.txt",
+                addresses.iter().map(ToString::to_string),
+            )?;
+            let argv = build_naabu_argv(&NaabuInput {
+                targets_file,
+                ports: PortSelection::Top100,
+                exclude_ports: None,
+                threads: None,
+                rate_limit: NonZeroU32::new(NAABU_RATE_LIMIT),
+                timeout_seconds: None,
+                passive: false,
+            });
+            Ok(vec![plain(Tool::Naabu, argv, Parser::Naabu, target_scope)])
+        }
+        Stage::Probe => {
+            let hosts_file = write_list(
+                input.job_dir,
+                "hosts.txt",
+                names.iter().map(ToString::to_string),
+            )?;
+            let headers = inline_headers(input.headers)?;
+            let httpx = HttpxInput {
+                targets: HttpxTargets::List(hosts_file),
+                headers,
+                follow_redirects: true,
+                threads: NonZeroU32::new(HTTPX_THREADS),
+                proxy: None,
+            };
+            Ok(vec![Invocation {
+                tool: Tool::Httpx,
+                args: build_httpx_argv(&httpx),
+                stored_args: redacted_httpx_argv(&httpx),
+                parser: Parser::Httpx,
+                scope: target_scope,
+            }])
+        }
+        Stage::Crawl => {
+            let mut invocations = Vec::new();
+            let urls = vetted_urls(&names, input.service_urls);
+            if !urls.is_empty() {
+                let urls_file = write_list(
+                    input.job_dir,
+                    "urls.txt",
+                    urls.iter().map(ToString::to_string),
+                )?;
+                let headers = katana_headers(input)?;
+                let argv = build_katana_argv(&KatanaInput {
+                    urls_file,
+                    depth: CrawlDepth::new(CRAWL_DEPTH).map_err(invalid)?,
+                    headers,
+                    threads: None,
+                    proxy: None,
+                });
+                invocations.push(plain(
+                    Tool::Katana,
+                    argv,
+                    Parser::Katana,
+                    target_scope.clone(),
+                ));
+            }
+            let host = Hostname::parse(&input.targets.root.value).map_err(invalid)?;
+            let argv = build_gau_argv(&GauInput {
+                host,
+                threads: None,
+                proxy: None,
+            });
+            invocations.push(plain(Tool::Gau, argv, Parser::Gau, target_scope));
+            Ok(invocations)
+        }
+        Stage::Dast => {
+            let all: Vec<StageUrl> = input
+                .service_urls
+                .iter()
+                .chain(input.crawled_urls)
+                .cloned()
+                .collect();
+            let urls = vetted_urls(&names, &all);
+            if urls.is_empty() {
+                return Ok(Vec::new());
+            }
+            let targets_file = write_list(
+                input.job_dir,
+                "urls.txt",
+                urls.iter().map(ToString::to_string),
+            )?;
+            let config_file = vigil_config(input)?;
+            let output_dir = job_subdir(input.job_dir, VIGIL_OUTPUT_DIR)?;
+            let argv = build_vigil_argv(&VigilInput {
+                targets_file,
+                profile: VigilProfile::Normal,
+                config_file,
+                output_dir,
+                disabled_detectors: Vec::new(),
+            });
+            Ok(vec![plain(
+                Tool::Vigil,
+                argv,
+                Parser::VigilReport,
+                target_scope,
+            )])
+        }
+    }
+}
+
+fn plain(tool: Tool, args: Vec<OsString>, parser: Parser, scope: Scope) -> Invocation {
+    Invocation {
+        tool,
+        stored_args: args.clone(),
+        args,
+        parser,
+        scope,
+    }
+}
+
+fn invalid(_: limes_scanners::TargetError) -> PipelineError {
+    PipelineError::InvalidTarget
+}
+
+fn inline_headers(headers: &[IdentityHeader]) -> Result<InlineHeaders, PipelineError> {
+    if headers.is_empty() {
+        return Ok(InlineHeaders::None);
+    }
+    let parsed = headers
+        .iter()
+        .map(|header| Header::new(&header.name, &header.value).map_err(invalid))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(InlineHeaders::Secret(parsed))
+}
+
+fn katana_headers(input: &PlanInput<'_>) -> Result<Headers, PipelineError> {
+    if input.headers.is_empty() {
+        return Ok(Headers::None);
+    }
+    let mut content = String::new();
+    for header in input.headers {
+        // Validation first: a header with a control character must not reach a file either.
+        Header::new(&header.name, &header.value).map_err(invalid)?;
+        content.push_str(&format!("{}: {}\n", header.name, header.value));
+    }
+    let reference = input.secrets.add(KATANA_HEADERS_FILE, &content)?;
+    Ok(Headers::Secret(vec![secret_file_path(&reference)?]))
+}
+
+/// A YAML (JSON is YAML) config for vigil; it carries the identity headers, so it is a secret file.
+fn vigil_config(input: &PlanInput<'_>) -> Result<FilePath, PipelineError> {
+    let mut headers = serde_json::Map::new();
+    for header in input.headers {
+        Header::new(&header.name, &header.value).map_err(invalid)?;
+        headers.insert(
+            header.name.clone(),
+            serde_json::Value::from(header.value.clone()),
+        );
+    }
+    let document = serde_json::json!({ "headers": headers }).to_string();
+    let reference = input.secrets.add(VIGIL_CONFIG_FILE, &document)?;
+    secret_file_path(&reference)
+}
+
+fn secret_file_path(reference: &OsString) -> Result<FilePath, PipelineError> {
+    let text = reference.to_str().ok_or(PipelineError::InvalidTarget)?;
+    let path = text.strip_prefix('@').ok_or(PipelineError::InvalidTarget)?;
+    FilePath::parse(Path::new(path)).map_err(invalid)
+}
+
+/// URLs that parse and whose host is one of the vetted names, once each.
+fn vetted_urls(names: &[Hostname], urls: &[StageUrl]) -> Vec<Url> {
+    let allowed: HashSet<&str> = names.iter().map(Hostname::as_str).collect();
+    let mut seen = HashSet::new();
+    urls.iter()
+        .filter_map(|candidate| {
+            let url = Url::parse(&candidate.url).ok()?;
+            let parts = UrlParts::parse(url.as_str())?;
+            (allowed.contains(parts.host.as_str()) && seen.insert(url.as_str().to_owned()))
+                .then_some(url)
+        })
+        .collect()
+}
+
+fn write_list(
+    job_dir: &Path,
+    name: &str,
+    lines: impl Iterator<Item = String>,
+) -> Result<FilePath, PipelineError> {
+    let path = job_dir.join(name);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(FILE_MODE)
+        .open(&path)?;
+    for line in lines {
+        writeln!(file, "{line}")?;
+    }
+    FilePath::parse(&path).map_err(invalid)
+}
+
+fn job_subdir(job_dir: &Path, name: &str) -> Result<FilePath, PipelineError> {
+    let path: PathBuf = job_dir.join(name);
+    std::fs::DirBuilder::new().mode(DIR_MODE).create(&path)?;
+    FilePath::parse(&path).map_err(invalid)
+}

@@ -1,0 +1,28 @@
+[package]
+name = "limes-pipeline"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+limes-core = { version = "0.1.0", path = "../limes-core" }
+limes-db = { version = "0.1.0", path = "../limes-db" }
+limes-exec = { version = "0.1.0", path = "../limes-exec" }
+limes-jobs = { version = "0.1.0", path = "../limes-jobs" }
+limes-net = { version = "0.1.0", path = "../limes-net" }
+limes-scanners = { version = "0.1.0", path = "../limes-scanners" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "migrate", "macros", "json"] }
+thiserror.workspace = true
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "sync", "fs", "signal"] }
+tokio-util = "0.7"
+tracing = "0.1.45"
+
+[dev-dependencies]
+tempfile = "3"

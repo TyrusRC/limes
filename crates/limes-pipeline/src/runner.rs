@@ -1,0 +1,747 @@
+//! Runs one claimed stage job from start to finish: scope gate, tool invocations with streamed ingestion, command
+//! logs, and the single transaction that ends the job and enqueues its successor.
+
+use crate::config::{ToolPaths, WorkerConfig};
+use crate::error::PipelineError;
+use crate::ingest::IngestContext;
+use crate::plan::{self, Invocation, PlanInput};
+use crate::run::{StagePayload, enqueue_stage, priority_for};
+use crate::scope::{self, VettedTargets};
+use crate::sink::{FindingBatch, FindingSink, IdentityProvider};
+use crate::stage::{Stage, next_stage};
+use crate::stream::{self, StreamSettings, Streamed};
+use limes_db::scans::{self, CommandLog, JobStatus, RunMode, RunStatus};
+use limes_exec::{Limits, Outcome, Redactor, RunSpec, SecretFiles};
+use limes_jobs::{FailureKind, Job};
+use limes_net::Resolve;
+use limes_scanners::{Observation, parse_vigil_report};
+use sqlx::PgPool;
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::net::IpAddr;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+const LINE_CHANNEL_CAPACITY: usize = 1024;
+const JOB_DIR_MODE: u32 = 0o700;
+const TOOL_PATH_SYSTEM_DIRS: &str = "/usr/bin:/bin";
+
+/// Why a running job was told to stop.
+#[derive(Clone)]
+pub struct JobControl {
+    pub token: CancellationToken,
+    stop_requested: Arc<AtomicBool>,
+    lease_lost: Arc<AtomicBool>,
+}
+
+impl JobControl {
+    pub fn new(parent: &CancellationToken) -> Self {
+        Self {
+            token: parent.child_token(),
+            stop_requested: Arc::new(AtomicBool::new(false)),
+            lease_lost: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Stop was requested for the run: cancel the tool.
+    pub fn request_stop(&self) {
+        self.stop_requested.store(true, Ordering::SeqCst);
+        self.token.cancel();
+    }
+
+    /// The queue no longer considers this worker the owner: stop and write nothing more.
+    pub fn lose_lease(&self) {
+        self.lease_lost.store(true, Ordering::SeqCst);
+        self.token.cancel();
+    }
+
+    fn stop_was_requested(&self) -> bool {
+        self.stop_requested.load(Ordering::SeqCst)
+    }
+
+    fn lease_was_lost(&self) -> bool {
+        self.lease_lost.load(Ordering::SeqCst)
+    }
+}
+
+/// Everything a job needs from the worker.
+pub(crate) struct Env<R> {
+    pub pool: PgPool,
+    pub config: Arc<WorkerConfig>,
+    pub tools: ToolPaths,
+    pub resolver: Arc<R>,
+    pub identity: Arc<dyn IdentityProvider>,
+    pub findings: Arc<dyn FindingSink>,
+    pub worker_name: String,
+}
+
+struct JobInfo {
+    project_id: i64,
+    run_id: i64,
+    scan_job_id: i64,
+    asset_id: i64,
+    stage: Stage,
+    mode: RunMode,
+    attempt: i32,
+    queue_job_id: i64,
+}
+
+/// Observations parsed but not yet stored, with what is needed to store them.
+struct Pending {
+    source: &'static str,
+    address_hosts: HashMap<IpAddr, Vec<String>>,
+    observations: Vec<Observation>,
+}
+
+impl Pending {
+    fn empty() -> Self {
+        Self {
+            source: "worker",
+            address_hosts: HashMap::new(),
+            observations: Vec::new(),
+        }
+    }
+}
+
+enum Finish {
+    Succeeded {
+        pending: Pending,
+        findings: Vec<Observation>,
+    },
+    Cancelled {
+        pending: Pending,
+    },
+    Failed {
+        error: String,
+        kind: FailureKind,
+        pending: Pending,
+    },
+    LeaseLost,
+}
+
+impl Finish {
+    fn failed(error: impl Into<String>, kind: FailureKind) -> Self {
+        Self::Failed {
+            error: error.into(),
+            kind,
+            pending: Pending::empty(),
+        }
+    }
+}
+
+pub(crate) async fn process_job<R>(env: &Env<R>, job: Job, control: &JobControl)
+where
+    R: Resolve + Send + Sync + 'static,
+{
+    let info = match job_info(env, &job).await {
+        Ok(info) => info,
+        Err(error) => {
+            tracing::error!(job_id = job.id, %error, "refusing a job with an unusable payload");
+            let outcome = limes_jobs::fail(
+                &env.pool,
+                job.id,
+                &env.worker_name,
+                "invalid job payload",
+                FailureKind::Permanent,
+            )
+            .await;
+            if let Err(error) = outcome {
+                tracing::error!(job_id = job.id, %error, "could not fail the job");
+            }
+            return;
+        }
+    };
+    let finish = match run_stage(env, &info, control).await {
+        Ok(finish) => finish,
+        Err(error) => Finish::failed(error.to_string(), failure_kind(&error)),
+    };
+    if let Err(error) = finalize(env, &info, finish).await {
+        // The lease will expire and the reaper requeues the job; nothing was half-applied.
+        tracing::error!(job_id = job.id, %error, "could not record the end of a job");
+    }
+}
+
+fn failure_kind(error: &PipelineError) -> FailureKind {
+    match error {
+        PipelineError::ToolMissing(_)
+        | PipelineError::InvalidPayload
+        | PipelineError::InvalidTarget => FailureKind::Permanent,
+        _ => FailureKind::Transient,
+    }
+}
+
+async fn job_info<R>(env: &Env<R>, job: &Job) -> Result<JobInfo, PipelineError> {
+    let payload: StagePayload =
+        serde_json::from_value(job.payload.clone()).map_err(|_| PipelineError::InvalidPayload)?;
+    let stage = Stage::parse(&payload.stage).ok_or(PipelineError::InvalidPayload)?;
+    let run_id = job.run_id.ok_or(PipelineError::InvalidPayload)?;
+    let run = scans::find_run(&env.pool, job.project_id, run_id)
+        .await?
+        .ok_or(PipelineError::InvalidPayload)?;
+    let mode = RunMode::parse(&run.mode).ok_or(PipelineError::InvalidPayload)?;
+    Ok(JobInfo {
+        project_id: job.project_id,
+        run_id,
+        scan_job_id: payload.scan_job_id,
+        asset_id: payload.asset_id,
+        stage,
+        mode,
+        attempt: job.attempts,
+        queue_job_id: job.id,
+    })
+}
+
+async fn run_stage<R>(
+    env: &Env<R>,
+    info: &JobInfo,
+    control: &JobControl,
+) -> Result<Finish, PipelineError>
+where
+    R: Resolve + Send + Sync + 'static,
+{
+    if !mark_started(env, info).await? {
+        return Ok(Finish::Cancelled {
+            pending: Pending::empty(),
+        });
+    }
+    let targets = match scope::authorise(
+        &env.pool,
+        &env.resolver,
+        info.project_id,
+        info.asset_id,
+        info.stage,
+    )
+    .await
+    {
+        Ok(targets) => targets,
+        Err(refusal) => {
+            tracing::warn!(run_id = info.run_id, stage = info.stage.as_str(), %refusal, "job refused by the scope gate");
+            return Ok(Finish::failed(
+                format!("scope_refused: {refusal}"),
+                FailureKind::Permanent,
+            ));
+        }
+    };
+    let job_dir = prepare_job_dir(env, info).await?;
+    let headers = match env.identity.headers(info.project_id).await {
+        Ok(headers) => headers,
+        Err(error) => return Ok(Finish::failed(error.to_string(), FailureKind::Transient)),
+    };
+    let redactor = Arc::new(Redactor::new(
+        headers.iter().map(|header| header.value.as_str()),
+    )?);
+    let secrets = SecretFiles::new(&job_dir)?;
+    let (service_urls, crawled_urls) = load_urls(env, info, &targets).await?;
+    let invocations = plan::build(&PlanInput {
+        stage: info.stage,
+        targets: &targets,
+        job_dir: &job_dir,
+        headers: &headers,
+        secrets: &secrets,
+        service_urls: &service_urls,
+        crawled_urls: &crawled_urls,
+    })?;
+    // A missing binary fails the job before any tool of the stage has run.
+    let programs = invocations
+        .iter()
+        .map(|invocation| env.tools.resolve(invocation.tool))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut address_hosts: HashMap<IpAddr, Vec<String>> = HashMap::new();
+    for host in &targets.hosts {
+        for address in &host.addresses {
+            address_hosts
+                .entry(*address)
+                .or_default()
+                .push(host.name.to_string());
+        }
+    }
+    let mut findings = Vec::new();
+    let mut pending = Pending::empty();
+    pending.address_hosts = address_hosts;
+    let mut env_vars = tool_environment(env, &job_dir);
+    env_vars.shrink_to_fit();
+
+    for (invocation, program) in invocations.iter().zip(programs) {
+        if !pending.observations.is_empty() {
+            apply_pending(env, info, &mut pending).await?;
+        }
+        pending.source = invocation.tool.binary_name();
+        let step = run_invocation(
+            env,
+            info,
+            control,
+            &redactor,
+            invocation,
+            program,
+            &job_dir,
+            &env_vars,
+            &pending.address_hosts,
+        )
+        .await?;
+        match step {
+            Step::Done { streamed } => {
+                pending.observations = streamed.leftover;
+                if invocation.parser == plan::Parser::VigilReport {
+                    match parse_vigil_report(&streamed.document, &invocation.scope) {
+                        Ok(found) => findings.extend(found),
+                        Err(_) => {
+                            return Ok(Finish::Failed {
+                                error: "the scanner report could not be read".to_owned(),
+                                kind: FailureKind::Permanent,
+                                pending,
+                            });
+                        }
+                    }
+                }
+            }
+            Step::Ended { finish } => return Ok(finish),
+        }
+    }
+    Ok(Finish::Succeeded { pending, findings })
+}
+
+enum Step {
+    Done { streamed: Streamed },
+    Ended { finish: Finish },
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_invocation<R>(
+    env: &Env<R>,
+    info: &JobInfo,
+    control: &JobControl,
+    redactor: &Arc<Redactor>,
+    invocation: &Invocation,
+    program: PathBuf,
+    job_dir: &std::path::Path,
+    env_vars: &[(OsString, OsString)],
+    address_hosts: &HashMap<IpAddr, Vec<String>>,
+) -> Result<Step, PipelineError> {
+    let spec = RunSpec {
+        program,
+        args: invocation.args.clone(),
+        job_dir: job_dir.to_owned(),
+        env: env_vars.to_vec(),
+        limits: Limits::new(env.config.timeouts.for_stage(info.stage)),
+    };
+    let tool_cancel = control.token.child_token();
+    let (sender, receiver) = mpsc::channel(LINE_CHANNEL_CAPACITY);
+    let context = IngestContext {
+        project_id: info.project_id,
+        source: invocation.tool.binary_name(),
+        address_hosts,
+    };
+    let consume = stream::consume(
+        receiver,
+        StreamSettings {
+            pool: &env.pool,
+            context: &context,
+            parser: invocation.parser,
+            scope: &invocation.scope,
+            batch_interval: env.config.batch_interval,
+            abort_tool: &tool_cancel,
+        },
+    );
+    let started = Instant::now();
+    let (ran, consumed) = tokio::join!(
+        limes_exec::run(&spec, redactor.clone(), Some(sender), &tool_cancel),
+        consume
+    );
+    let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+
+    let result = match ran {
+        Ok(result) => result,
+        Err(error) => {
+            return Ok(Step::Ended {
+                finish: Finish::failed(
+                    format!("the tool could not be run: {error}"),
+                    FailureKind::Permanent,
+                ),
+            });
+        }
+    };
+    let log = CommandLog {
+        argv_redacted: redactor.redact_args(&invocation.stored_args),
+        exit_code: match result.outcome {
+            Outcome::Exited(code) => Some(code),
+            _ => None,
+        },
+        duration_ms,
+        timed_out: result.outcome == Outcome::TimedOut,
+        cancelled: result.outcome == Outcome::Cancelled,
+        tail: result.stderr_tail.clone(),
+    };
+    let mut connection = env.pool.acquire().await?;
+    scans::record_command_log(&mut connection, info.project_id, info.scan_job_id, &log).await?;
+    drop(connection);
+
+    let streamed = match consumed {
+        Ok(streamed) => streamed,
+        Err(error) => {
+            return Ok(Step::Ended {
+                finish: Finish::failed(
+                    format!("storing a batch failed: {error}"),
+                    FailureKind::Transient,
+                ),
+            });
+        }
+    };
+    if streamed.parse_errors > 0 {
+        tracing::warn!(
+            run_id = info.run_id,
+            tool = invocation.tool.binary_name(),
+            lines = streamed.parse_errors,
+            "tool output lines could not be parsed and were skipped"
+        );
+    }
+    let finish = match result.outcome {
+        Outcome::Exited(code) if invocation.tool.is_success_exit(code) => {
+            return Ok(Step::Done { streamed });
+        }
+        Outcome::Exited(code) => Finish::failed(
+            format!("{} exited with code {code}", invocation.tool.binary_name()),
+            FailureKind::Transient,
+        ),
+        Outcome::Signalled => Finish::failed(
+            format!("{} was killed by a signal", invocation.tool.binary_name()),
+            FailureKind::Transient,
+        ),
+        Outcome::TimedOut => Finish::failed(
+            format!("{} timed out", invocation.tool.binary_name()),
+            FailureKind::Transient,
+        ),
+        Outcome::Cancelled if control.lease_was_lost() => Finish::LeaseLost,
+        Outcome::Cancelled if control.stop_was_requested() => Finish::Cancelled {
+            pending: Pending::empty(),
+        },
+        Outcome::Cancelled => Finish::failed("the worker is shutting down", FailureKind::Transient),
+    };
+    let finish = match finish {
+        Finish::Failed { error, kind, .. } => Finish::Failed {
+            error,
+            kind,
+            pending: Pending {
+                source: invocation.tool.binary_name(),
+                address_hosts: address_hosts.clone(),
+                observations: streamed.leftover,
+            },
+        },
+        Finish::Cancelled { .. } => Finish::Cancelled {
+            pending: Pending {
+                source: invocation.tool.binary_name(),
+                address_hosts: address_hosts.clone(),
+                observations: streamed.leftover,
+            },
+        },
+        other => other,
+    };
+    Ok(Step::Ended { finish })
+}
+
+async fn apply_pending<R>(
+    env: &Env<R>,
+    info: &JobInfo,
+    pending: &mut Pending,
+) -> Result<(), PipelineError> {
+    let context = IngestContext {
+        project_id: info.project_id,
+        source: pending.source,
+        address_hosts: &pending.address_hosts,
+    };
+    stream::apply(&env.pool, &context, &pending.observations).await?;
+    pending.observations.clear();
+    Ok(())
+}
+
+/// Moves the run and the stage job to `running` under the run lock. `false` means Stop won the race (or the run
+/// is already over): the job must end cancelled without touching a target.
+async fn mark_started<R>(env: &Env<R>, info: &JobInfo) -> Result<bool, PipelineError> {
+    let mut transaction = env.pool.begin().await?;
+    let run = scans::lock_run(&mut transaction, info.project_id, info.run_id).await?;
+    match run.run_status() {
+        RunStatus::Queued => {
+            scans::set_run_status(
+                &mut transaction,
+                info.project_id,
+                info.run_id,
+                RunStatus::Running,
+                None,
+            )
+            .await?;
+        }
+        RunStatus::Running => {}
+        _ => return Ok(false),
+    }
+    scans::set_scan_job_status(
+        &mut transaction,
+        info.project_id,
+        info.scan_job_id,
+        JobStatus::Running,
+        Some(info.attempt),
+        None,
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(true)
+}
+
+async fn prepare_job_dir<R>(env: &Env<R>, info: &JobInfo) -> Result<PathBuf, PipelineError> {
+    let dir = env
+        .config
+        .work_dir
+        .join(info.project_id.to_string())
+        .join(info.run_id.to_string())
+        .join(format!("{}-{}", info.scan_job_id, info.attempt));
+    let to_create = dir.clone();
+    tokio::task::spawn_blocking(move || {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(JOB_DIR_MODE)
+            .create(&to_create)
+    })
+    .await
+    .map_err(|_| PipelineError::InvalidTarget)??;
+    let mut connection = env.pool.acquire().await?;
+    scans::set_scan_job_output_dir(
+        &mut connection,
+        info.project_id,
+        info.scan_job_id,
+        &dir.to_string_lossy(),
+    )
+    .await?;
+    Ok(dir)
+}
+
+fn tool_environment<R>(env: &Env<R>, job_dir: &std::path::Path) -> Vec<(OsString, OsString)> {
+    let path = format!(
+        "{}:{TOOL_PATH_SYSTEM_DIRS}",
+        env.tools.dir().to_string_lossy()
+    );
+    vec![
+        (OsString::from("PATH"), OsString::from(path)),
+        (OsString::from("HOME"), job_dir.as_os_str().to_owned()),
+    ]
+}
+
+/// Probed service URLs and crawled URLs of the vetted hosts, for the stages that take URLs.
+async fn load_urls<R>(
+    env: &Env<R>,
+    info: &JobInfo,
+    targets: &VettedTargets,
+) -> Result<(Vec<scans::StageUrl>, Vec<scans::StageUrl>), PipelineError> {
+    if !matches!(info.stage, Stage::Crawl | Stage::Dast) {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let asset_ids: Vec<i64> = targets.hosts.iter().map(|host| host.asset_id).collect();
+    let mut connection = env.pool.acquire().await?;
+    let all = scans::stage_urls(&mut connection, info.project_id, &asset_ids, true).await?;
+    let services = scans::stage_urls(&mut connection, info.project_id, &asset_ids, false).await?;
+    let service_keys: std::collections::HashSet<&str> =
+        services.iter().map(|found| found.url.as_str()).collect();
+    let crawled = all
+        .into_iter()
+        .filter(|found| !service_keys.contains(found.url.as_str()))
+        .collect();
+    Ok((services, crawled))
+}
+
+// ---- ending a job ------------------------------------------------------------------------------------------
+
+async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(), PipelineError> {
+    match finish {
+        Finish::LeaseLost => {
+            tracing::warn!(
+                job_id = info.queue_job_id,
+                "lease lost; leaving the job to its new owner"
+            );
+            Ok(())
+        }
+        Finish::Cancelled { pending } => end_job(env, info, &pending, End::Cancelled).await,
+        Finish::Failed {
+            error,
+            kind,
+            pending,
+        } => end_job(env, info, &pending, End::Failed { error, kind }).await,
+        Finish::Succeeded { pending, findings } => {
+            if info.stage == Stage::Dast {
+                let batch = FindingBatch {
+                    project_id: info.project_id,
+                    run_id: info.run_id,
+                    scan_job_id: info.scan_job_id,
+                    observations: findings,
+                };
+                if env.findings.submit(batch).await.is_err() {
+                    let end = End::Failed {
+                        error: "the findings sink failed".to_owned(),
+                        kind: FailureKind::Transient,
+                    };
+                    return end_job(env, info, &Pending::empty(), end).await;
+                }
+            }
+            if let Err(error) = complete_job(env, info, &pending).await {
+                tracing::error!(job_id = info.queue_job_id, %error, "the final batch failed");
+                let end = End::Failed {
+                    error: "storing the final batch failed".to_owned(),
+                    kind: FailureKind::Transient,
+                };
+                return end_job(env, info, &Pending::empty(), end).await;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The last batch, the job's completion, the successor job and the run's end, in one transaction.
+async fn complete_job<R>(
+    env: &Env<R>,
+    info: &JobInfo,
+    pending: &Pending,
+) -> Result<(), PipelineError> {
+    let mut transaction = env.pool.begin().await?;
+    let run = scans::lock_run(&mut transaction, info.project_id, info.run_id).await?;
+    let context = IngestContext {
+        project_id: info.project_id,
+        source: pending.source,
+        address_hosts: &pending.address_hosts,
+    };
+    crate::ingest::apply_batch(&mut transaction, &context, &pending.observations).await?;
+    if !limes_jobs::complete(&mut *transaction, info.queue_job_id, &env.worker_name).await? {
+        // Another worker owns the job now; keep none of this attempt's last batch.
+        return Ok(());
+    }
+    set_scan_job_final(&mut transaction, info, JobStatus::Succeeded, None).await?;
+    if run.run_status() != RunStatus::Cancelling
+        && let Some(next) = next_stage(info.mode, info.stage)
+    {
+        enqueue_stage(
+            &mut transaction,
+            info.project_id,
+            info.run_id,
+            info.asset_id,
+            next,
+            priority_for(&run.trigger),
+        )
+        .await?;
+    }
+    scans::finish_run_if_done(&mut transaction, info.project_id, info.run_id).await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+enum End {
+    Cancelled,
+    Failed { error: String, kind: FailureKind },
+}
+
+/// Ends the job as cancelled or failed. Output the stage keeps on a stop or failure is stored first (in a
+/// savepoint, so a bad batch cannot stop the job from ending). A failure on a run that is being stopped is a
+/// cancellation. A transient failure with attempts left puts the job back in the queue.
+async fn end_job<R>(
+    env: &Env<R>,
+    info: &JobInfo,
+    pending: &Pending,
+    end: End,
+) -> Result<(), PipelineError> {
+    let mut transaction = env.pool.begin().await?;
+    let run = scans::lock_run(&mut transaction, info.project_id, info.run_id).await?;
+    let end = if run.run_status() == RunStatus::Cancelling {
+        End::Cancelled
+    } else {
+        end
+    };
+    if info.stage.keeps_partial_output() && !pending.observations.is_empty() {
+        let context = IngestContext {
+            project_id: info.project_id,
+            source: pending.source,
+            address_hosts: &pending.address_hosts,
+        };
+        let mut savepoint = sqlx::Acquire::begin(&mut transaction).await?;
+        match crate::ingest::apply_batch(&mut savepoint, &context, &pending.observations).await {
+            Ok(_) => savepoint.commit().await?,
+            Err(error) => {
+                tracing::warn!(job_id = info.queue_job_id, %error, "dropping the unstored batch of an ended job");
+                savepoint.rollback().await?;
+            }
+        }
+    }
+    match end {
+        End::Cancelled => {
+            if !limes_jobs::mark_cancelled(&mut *transaction, info.queue_job_id, &env.worker_name)
+                .await?
+            {
+                return Ok(());
+            }
+            set_scan_job_final(&mut transaction, info, JobStatus::Cancelled, None).await?;
+        }
+        End::Failed { error, kind } => {
+            let owned = limes_jobs::fail(
+                &mut *transaction,
+                info.queue_job_id,
+                &env.worker_name,
+                &error,
+                kind,
+            )
+            .await?;
+            if !owned {
+                return Ok(());
+            }
+            let queue_status: String = sqlx::query_scalar("SELECT status FROM jobs WHERE id = $1")
+                .bind(info.queue_job_id)
+                .fetch_one(&mut *transaction)
+                .await?;
+            if queue_status == "queued" {
+                scans::set_scan_job_status(
+                    &mut transaction,
+                    info.project_id,
+                    info.scan_job_id,
+                    JobStatus::Queued,
+                    None,
+                    Some(&error),
+                )
+                .await?;
+            } else {
+                set_scan_job_final(&mut transaction, info, JobStatus::Failed, Some(&error)).await?;
+            }
+        }
+    }
+    scans::finish_run_if_done(&mut transaction, info.project_id, info.run_id).await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+/// Sets a final status unless a stop request already ended the stage job.
+async fn set_scan_job_final(
+    connection: &mut sqlx::PgConnection,
+    info: &JobInfo,
+    status: JobStatus,
+    error: Option<&str>,
+) -> Result<(), PipelineError> {
+    let current = scans::find_scan_job(connection, info.project_id, info.scan_job_id).await?;
+    let already_ended = current
+        .as_ref()
+        .and_then(|job| JobStatus::parse(&job.status))
+        .is_some_and(|status| {
+            matches!(
+                status,
+                JobStatus::Succeeded | JobStatus::Failed | JobStatus::Cancelled
+            )
+        });
+    if !already_ended {
+        scans::set_scan_job_status(
+            connection,
+            info.project_id,
+            info.scan_job_id,
+            status,
+            None,
+            error,
+        )
+        .await?;
+    }
+    Ok(())
+}
