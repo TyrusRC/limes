@@ -1,0 +1,4 @@
+https://www.example.com/
+https://www.example.com/static/app.js
+https://cdn.thirdparty.net/lib.js
+https://www.example.com/login?next=/home

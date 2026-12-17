@@ -1,0 +1,352 @@
+//! httpx: HTTP probing (status, title, technologies, TLS, redirects). Reads JSONL from stdout.
+//!
+//! httpx's `-H` is inline-only (no `@file` form), so identity headers, secret ones included, are passed as
+//! `-H "Name: value"`. Known, accepted exposure: the values are readable in the process table by the same OS user
+//! while the tool runs. Mitigation: `redacted_argv` is the only form to log or store, and the runner redacts
+//! stdout and stderr. With secrets, redirects are limited to the same host (`-fhr`).
+
+use std::ffi::OsString;
+use std::net::IpAddr;
+use std::num::NonZeroU32;
+
+use serde::Deserialize;
+
+use crate::argv::Argv;
+use crate::error::ParseError;
+use crate::header::InlineHeaders;
+use crate::json::decode_line;
+use crate::observation::{HttpService, Observation};
+use crate::sanitize::{
+    MAX_ITEMS_PER_FIELD, MAX_LABEL_CHARS, MAX_TITLE_CHARS, clean_list, clean_text,
+};
+use crate::scope::Scope;
+use crate::target::{FilePath, Url, url_host};
+
+#[derive(Debug, Clone)]
+pub enum HttpxTargets {
+    Single(Url),
+    List(FilePath),
+}
+
+#[derive(Debug, Clone)]
+pub struct HttpxInput {
+    pub targets: HttpxTargets,
+    /// Secret headers force `-fhr` (same-host redirects only) instead of `-fr`.
+    pub headers: InlineHeaders,
+    pub follow_redirects: bool,
+    pub threads: Option<NonZeroU32>,
+    pub proxy: Option<Url>,
+}
+
+/// The real argv, secret values included. Never log or store it; use `redacted_argv` for that.
+pub fn build_argv(input: &HttpxInput) -> Vec<OsString> {
+    argv(input, false)
+}
+
+/// The same argv with every secret header value replaced by `[redacted]`.
+pub fn redacted_argv(input: &HttpxInput) -> Vec<OsString> {
+    argv(input, true)
+}
+
+fn argv(input: &HttpxInput, redact: bool) -> Vec<OsString> {
+    let argv = Argv::new()
+        .flags(&[
+            "-cl",
+            "-ct",
+            "-rt",
+            "-location",
+            "-td",
+            "-websocket",
+            "-cname",
+            "-asn",
+            "-cdn",
+            "-probe",
+            "-tls-grab",
+        ])
+        .option_if_some("-t", input.threads)
+        .option_if_some("--http-proxy", input.proxy.as_ref())
+        .inline_headers(&input.headers, redact)
+        .flag("-json");
+    let argv = match &input.targets {
+        HttpxTargets::Single(url) => argv.option("-u", url),
+        HttpxTargets::List(file) => argv.option("-l", file),
+    };
+    let redirect_flag = if input.headers.has_secrets() {
+        "-fhr"
+    } else {
+        "-fr"
+    };
+    argv.flag("-silent")
+        .flag_if(input.follow_redirects, redirect_flag)
+        .build()
+}
+
+#[derive(Deserialize)]
+struct Tls {
+    issuer_cn: Option<String>,
+    subject_cn: Option<String>,
+    not_after: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Record {
+    url: Option<String>,
+    host_ip: Option<String>,
+    status_code: Option<u16>,
+    title: Option<String>,
+    #[serde(default)]
+    tech: Vec<String>,
+    webserver: Option<String>,
+    location: Option<String>,
+    final_url: Option<String>,
+    #[serde(default)]
+    failed: bool,
+    tls: Option<Tls>,
+}
+
+fn label(value: Option<String>, max_chars: usize) -> Option<String> {
+    value
+        .map(|text| clean_text(&text, max_chars))
+        .filter(|text| !text.is_empty())
+}
+
+pub fn parse_line(line: &str, scope: &Scope) -> Result<Option<Observation>, ParseError> {
+    let Some(record) = decode_line::<Record>(line)? else {
+        return Ok(None);
+    };
+    if record.failed {
+        return Ok(None);
+    }
+    let raw_url = record.url.ok_or(ParseError::InvalidValue("url"))?;
+    let Some(url) = scope.admit_url(&raw_url) else {
+        return Ok(None);
+    };
+    let host = url_host(&url)
+        .map(str::to_ascii_lowercase)
+        .ok_or(ParseError::InvalidValue("url"))?;
+    let address = record
+        .host_ip
+        .as_deref()
+        .and_then(|text| text.parse::<IpAddr>().ok());
+    let (tls_issuer_cn, tls_subject_cn, tls_not_after) = match record.tls {
+        Some(tls) => (
+            label(tls.issuer_cn, MAX_LABEL_CHARS),
+            label(tls.subject_cn, MAX_LABEL_CHARS),
+            label(tls.not_after, MAX_LABEL_CHARS),
+        ),
+        None => (None, None, None),
+    };
+    let mut technologies = clean_list(&record.tech, MAX_LABEL_CHARS);
+    technologies.truncate(MAX_ITEMS_PER_FIELD);
+    Ok(Some(Observation::HttpService(Box::new(HttpService {
+        url,
+        host,
+        address,
+        status: record.status_code,
+        title: label(record.title, MAX_TITLE_CHARS),
+        technologies,
+        webserver: label(record.webserver, MAX_LABEL_CHARS),
+        redirect_location: record
+            .location
+            .and_then(|location| scope.admit_url(&location)),
+        final_url: record
+            .final_url
+            .and_then(|final_url| scope.admit_url(&final_url)),
+        tls_issuer_cn,
+        tls_subject_cn,
+        tls_not_after,
+    }))))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::argv::argv_strings;
+    use crate::header::Header;
+    use crate::scope::tests::example_scope;
+
+    const BASE: [&str; 11] = [
+        "-cl",
+        "-ct",
+        "-rt",
+        "-location",
+        "-td",
+        "-websocket",
+        "-cname",
+        "-asn",
+        "-cdn",
+        "-probe",
+        "-tls-grab",
+    ];
+    const SECRET: &str = "s3cr3t-token";
+
+    fn secret_header() -> Header {
+        Header::new("Authorization", &format!("Bearer {SECRET}")).unwrap()
+    }
+
+    fn input(headers: InlineHeaders, follow_redirects: bool) -> HttpxInput {
+        HttpxInput {
+            targets: HttpxTargets::List(FilePath::parse(Path::new("/work/urls.txt")).unwrap()),
+            headers,
+            follow_redirects,
+            threads: None,
+            proxy: None,
+        }
+    }
+
+    #[test]
+    fn argv_without_headers_follows_redirects_normally() {
+        let argv = build_argv(&input(InlineHeaders::None, true));
+        let mut want = BASE.to_vec();
+        want.extend(["-json", "-l", "/work/urls.txt", "-silent", "-fr"]);
+        assert_eq!(argv_strings(&argv), want);
+    }
+
+    #[test]
+    fn secret_headers_are_inline_and_use_same_host_redirects() {
+        let built = input(InlineHeaders::Secret(vec![secret_header()]), true);
+        let mut want = BASE.to_vec();
+        want.extend([
+            "-H",
+            "Authorization: Bearer s3cr3t-token",
+            "-json",
+            "-l",
+            "/work/urls.txt",
+            "-silent",
+            "-fhr",
+        ]);
+        assert_eq!(argv_strings(&build_argv(&built)), want);
+        assert!(!argv_strings(&build_argv(&built)).contains(&"-fr"));
+    }
+
+    #[test]
+    fn redacted_argv_hides_secret_values_and_keeps_plain_ones() {
+        let plain = Header::new("User-Agent", "limes").unwrap();
+        let built = input(
+            InlineHeaders::Secret(vec![plain.clone(), secret_header()]),
+            true,
+        );
+        let redacted = redacted_argv(&built);
+        let strings = argv_strings(&redacted);
+        assert!(strings.contains(&"Authorization: [redacted]"));
+        assert!(!strings.iter().any(|argument| argument.contains(SECRET)));
+        assert!(strings.contains(&"User-Agent: [redacted]"));
+        let plain_only = input(InlineHeaders::Plain(vec![plain]), true);
+        assert_eq!(redacted_argv(&plain_only), build_argv(&plain_only));
+    }
+
+    #[test]
+    fn debug_of_the_input_never_contains_the_secret() {
+        let built = input(InlineHeaders::Secret(vec![secret_header()]), true);
+        assert!(!format!("{built:?}").contains(SECRET));
+    }
+
+    #[test]
+    fn redirects_off_adds_no_redirect_flag_even_with_secrets() {
+        for headers in [
+            InlineHeaders::None,
+            InlineHeaders::Secret(vec![secret_header()]),
+        ] {
+            let argv = build_argv(&input(headers, false));
+            let strings = argv_strings(&argv);
+            assert!(!strings.contains(&"-fr") && !strings.contains(&"-fhr"));
+        }
+    }
+
+    #[test]
+    fn single_url_with_options() {
+        let full = HttpxInput {
+            targets: HttpxTargets::Single(Url::parse("https://app.example.com").unwrap()),
+            headers: InlineHeaders::Plain(vec![Header::new("User-Agent", "limes").unwrap()]),
+            follow_redirects: true,
+            threads: NonZeroU32::new(5),
+            proxy: Some(Url::parse("http://127.0.0.1:8080").unwrap()),
+        };
+        let mut want = BASE.to_vec();
+        want.extend([
+            "-t",
+            "5",
+            "--http-proxy",
+            "http://127.0.0.1:8080",
+            "-H",
+            "User-Agent: limes",
+            "-json",
+            "-u",
+            "https://app.example.com",
+            "-silent",
+            "-fr",
+        ]);
+        assert_eq!(argv_strings(&build_argv(&full)), want);
+    }
+
+    const SAMPLE: &str = r#"{"timestamp":"2025-01-01T00:00:00Z","url":"https://App.Example.com","input":"app.example.com","title":"Welcome","scheme":"https","webserver":"nginx","content_type":"text/html","method":"GET","host_ip":"198.51.100.7","status_code":200,"tech":["Nginx","React"],"location":"https://app.example.com/login","final_url":"https://evil.com/x","tls":{"subject_cn":"app.example.com","issuer_cn":"R3","not_after":"2026-01-01T00:00:00Z","unknown":1},"extra":true}"#;
+
+    #[test]
+    fn http_service_is_parsed_and_out_of_scope_redirects_dropped() {
+        let Some(Observation::HttpService(service)) = parse_line(SAMPLE, &example_scope()).unwrap()
+        else {
+            panic!("expected an http service");
+        };
+        assert_eq!(service.url, "https://App.Example.com");
+        assert_eq!(service.host, "app.example.com");
+        assert_eq!(service.address, Some("198.51.100.7".parse().unwrap()));
+        assert_eq!(service.status, Some(200));
+        assert_eq!(service.title.as_deref(), Some("Welcome"));
+        assert_eq!(service.technologies, ["Nginx", "React"]);
+        assert_eq!(service.webserver.as_deref(), Some("nginx"));
+        assert_eq!(
+            service.redirect_location.as_deref(),
+            Some("https://app.example.com/login")
+        );
+        assert_eq!(service.final_url, None);
+        assert_eq!(service.tls_issuer_cn.as_deref(), Some("R3"));
+        assert_eq!(service.tls_subject_cn.as_deref(), Some("app.example.com"));
+    }
+
+    #[test]
+    fn hostile_title_is_sanitised_and_capped() {
+        let line = format!(
+            r#"{{"url":"https://a.example.com","title":"<b>x</b>\u202e\u0007{}"}}"#,
+            "t".repeat(100_000)
+        );
+        let Some(Observation::HttpService(service)) = parse_line(&line, &example_scope()).unwrap()
+        else {
+            panic!("expected an http service");
+        };
+        let title = service.title.unwrap();
+        assert_eq!(title.chars().count(), MAX_TITLE_CHARS);
+        assert!(!title.contains(['\u{202e}', '\u{7}']));
+    }
+
+    #[test]
+    fn failed_probes_and_out_of_scope_urls_are_dropped() {
+        let scope = example_scope();
+        assert_eq!(
+            parse_line(r#"{"url":"https://a.example.com","failed":true}"#, &scope).unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_line(r#"{"url":"https://evil-example.com"}"#, &scope).unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_line(r#"{"url":"https://example.com@evil.com"}"#, &scope).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn malformed_lines_error() {
+        let scope = example_scope();
+        for line in [
+            "<html>",
+            r#"{"title":"no url"}"#,
+            r#"{"url":"https://a.example.com","status_code":"200"}"#,
+            "[]",
+        ] {
+            assert!(parse_line(line, &scope).is_err(), "{line}");
+        }
+    }
+}

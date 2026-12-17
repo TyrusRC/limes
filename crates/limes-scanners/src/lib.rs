@@ -1,0 +1,46 @@
+//! Argument builders and output parsers for the external scanners. Pure functions: no I/O, no process
+//! spawning, no async. `limes-exec` runs the tools; this crate decides what to pass and how to read the output.
+
+mod argv;
+mod crawl;
+mod dnsx;
+mod error;
+mod header;
+mod httpx;
+mod json;
+mod naabu;
+mod nmap;
+mod observation;
+mod sanitize;
+mod scope;
+mod subfinder;
+mod target;
+mod vigil;
+
+pub use argv::{Headers, PortList};
+pub use error::{ParseError, TargetError};
+pub use header::{Header, InlineHeaders};
+pub use observation::{HttpService, Observation, Protocol, Severity};
+pub use scope::Scope;
+pub use target::{FilePath, Host, Hostname, IpAddress, Url};
+
+pub use crawl::{
+    CrawlDepth, GauInput, KatanaInput, build_gau_argv, build_katana_argv, parse_gau_line,
+    parse_katana_line,
+};
+pub use dnsx::{DnsxInput, build_argv as build_dnsx_argv, parse_line as parse_dnsx_line};
+pub use httpx::{
+    HttpxInput, HttpxTargets, build_argv as build_httpx_argv, parse_line as parse_httpx_line,
+    redacted_argv as redacted_httpx_argv,
+};
+pub use naabu::{
+    NaabuInput, PortSelection, build_argv as build_naabu_argv, parse_line as parse_naabu_line,
+};
+pub use nmap::{NmapInput, build_argv as build_nmap_argv, parse_xml as parse_nmap_xml};
+pub use subfinder::{
+    SubfinderInput, build_argv as build_subfinder_argv, parse_line as parse_subfinder_line,
+};
+pub use vigil::{
+    DetectorName, FORBIDDEN_FLAGS as VIGIL_FORBIDDEN_FLAGS, Profile as VigilProfile, VigilInput,
+    build_argv as build_vigil_argv, parse_report as parse_vigil_report,
+};
