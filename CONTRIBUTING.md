@@ -14,3 +14,17 @@
 
 ## Commit identity
 Use your GitHub noreply address (`<id>+<login>@users.noreply.github.com`), never a work or personal email.
+
+## Contribution license and sign-off
+Limes is released under AGPL-3.0-or-later and the maintainer also offers it under separate commercial terms (see
+`README.md`). To make that possible, every contribution needs both of the following:
+
+1. **Developer Certificate of Origin 1.1** (<https://developercertificate.org>): sign every commit off with
+   `git commit -s`, which adds `Signed-off-by: Name <noreply address>`. This certifies you wrote the change or have
+   the right to submit it.
+2. **License grant:** by opening a pull request you agree that your contribution is licensed to the project under
+   AGPL-3.0-or-later and that you also grant the maintainer a perpetual, worldwide, irrevocable, non-exclusive,
+   royalty-free license to use, modify, sublicense and relicense it, including under proprietary commercial terms.
+   You keep the copyright in your contribution.
+
+Pull requests with unsigned commits, or from people who do not agree to the grant, cannot be merged.

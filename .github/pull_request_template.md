@@ -1,6 +1,7 @@
 ## What and why
 
 ## Checklist
+- [ ] Every commit is signed off (`git commit -s`) and I agree to the contribution license in `CONTRIBUTING.md`
 - [ ] Conventional Commit title (`feat:`, `fix:`, `refactor:`, ...)
 - [ ] Tests added or updated (regression test first for a bug fix)
 - [ ] `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test` pass
