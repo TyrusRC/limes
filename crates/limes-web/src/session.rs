@@ -55,6 +55,14 @@ fn session_id_from_cookies(headers: &HeaderMap, is_secure: bool) -> Option<Sessi
         .and_then(|(_, value)| SessionId::parse(value))
 }
 
+/// Seconds since the Unix epoch, for the signed login tokens. A clock before 1970 counts as 0 (tokens then expire
+/// at once, which fails closed).
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
 /// A `Set-Cookie` header value for the given cookie text from `limes_auth::session`.
 pub fn cookie_header(cookie: &str) -> Result<HeaderValue, AppError> {
     HeaderValue::from_str(cookie).map_err(|_| AppError::Internal)

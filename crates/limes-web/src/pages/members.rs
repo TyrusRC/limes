@@ -2,8 +2,7 @@
 //! admin is refused by the database and shown as a message.
 
 use axum::{
-    Form,
-    extract::{Path, State},
+    extract::State,
     http::StatusCode,
     response::{IntoResponse, Redirect, Response},
 };
@@ -13,6 +12,7 @@ use serde::Deserialize;
 use crate::{
     AppState,
     error::AppError,
+    extract::{AppForm, AppPath},
     policy::{Principal, ProjectScope},
     validation::parse_role,
     views::{self, MemberRow, MembersPage},
@@ -91,7 +91,7 @@ pub async fn add(
     State(state): State<AppState>,
     principal: Principal,
     scope: ProjectScope,
-    Form(form): Form<AddMember>,
+    AppForm(form): AppForm<AddMember>,
 ) -> Result<Response, AppError> {
     let Some(role) = parse_role(&form.role) else {
         return refuse(
@@ -144,8 +144,8 @@ pub async fn change_role(
     State(state): State<AppState>,
     principal: Principal,
     scope: ProjectScope,
-    Path((_, user_id)): Path<(String, i64)>,
-    Form(form): Form<ChangeRole>,
+    AppPath((_, user_id)): AppPath<(String, i64)>,
+    AppForm(form): AppForm<ChangeRole>,
 ) -> Result<Response, AppError> {
     let project_id = scope.project().id;
     let Some(role) = parse_role(&form.role) else {
@@ -194,7 +194,7 @@ pub async fn remove(
     State(state): State<AppState>,
     principal: Principal,
     scope: ProjectScope,
-    Path((_, user_id)): Path<(String, i64)>,
+    AppPath((_, user_id)): AppPath<(String, i64)>,
 ) -> Result<Response, AppError> {
     let project_id = scope.project().id;
     match projects::remove_member(&state.pool, project_id, user_id).await {

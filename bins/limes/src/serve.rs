@@ -1,14 +1,19 @@
 //! `limes serve`: the web server.
 
-use std::net::SocketAddr;
-
 use limes_auth::client_ip::Cidr;
 use limes_config::Config;
 use limes_web::{AppState, WebConfig};
-use tokio::net::TcpListener;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use limes_db::sessions;
+use sqlx::PgPool;
+use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 
 /// Connections of the web server's pool.
 const WEB_POOL_CONNECTIONS: u32 = 10;
+/// How often expired sessions are deleted.
+const SESSION_PURGE_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 pub async fn run() -> Result<(), String> {
     let config = Config::from_env().map_err(|error| error.to_string())?;
@@ -22,6 +27,15 @@ pub async fn run() -> Result<(), String> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let pool = crate::connect_with(&config, WEB_POOL_CONNECTIONS).await?;
+    let login_tokens = config
+        .login_token_signer()
+        .map_err(|_| "the secret key cannot be used".to_owned())?;
+    let (stop_sender, stop_receiver) = watch::channel(false);
+    let purger = tokio::spawn(purge_expired_sessions(
+        pool.clone(),
+        SESSION_PURGE_INTERVAL,
+        stop_receiver,
+    ));
     let state = AppState::new(
         pool,
         WebConfig {
@@ -29,18 +43,51 @@ pub async fn run() -> Result<(), String> {
             cookie_secure: config.cookie_secure,
             trusted_proxies,
         },
+        login_tokens,
     );
     let listener = TcpListener::bind(config.bind)
         .await
         .map_err(|error| format!("cannot listen on {}: {error}", config.bind))?;
     tracing::info!(bind = %config.bind, secure_cookie = config.cookie_secure, "serving");
-    axum::serve(
+    let served = axum::serve(
         listener,
         limes_web::router(state).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
-    .await
-    .map_err(|error| format!("server error: {error}"))
+    .await;
+    stop_purger(stop_sender, purger).await;
+    served.map_err(|error| format!("server error: {error}"))
+}
+
+async fn stop_purger(stop: watch::Sender<bool>, purger: JoinHandle<()>) {
+    // The task may already be gone; either way there is nothing left to wait for.
+    let _ = stop.send(true);
+    let _ = purger.await;
+}
+
+/// Deletes expired and idle sessions every `period` until `stop` turns true. A failed purge is logged and retried
+/// at the next tick; it never stops the server.
+pub async fn purge_expired_sessions(
+    pool: PgPool,
+    period: Duration,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut ticker = tokio::time::interval(period);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => match sessions::purge_expired(&pool).await {
+                Ok(0) => {}
+                Ok(removed) => tracing::info!(removed, "purged expired sessions"),
+                Err(error) => tracing::error!(%error, "purging expired sessions failed"),
+            },
+            changed = stop.changed() => {
+                if changed.is_err() || *stop.borrow() {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 async fn shutdown_signal() {
@@ -57,4 +104,41 @@ async fn shutdown_signal() {
         () = terminate => {},
     }
     tracing::info!("shutting down");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+    async fn the_purge_task_removes_expired_sessions_and_stops_on_request(pool: PgPool) {
+        sessions::create(&pool, &[1u8; 32], None, "live")
+            .await
+            .unwrap();
+        sessions::create(&pool, &[2u8; 32], None, "expired")
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE sessions SET expires_at = now() - interval '1 minute' WHERE id_hash = $1",
+        )
+        .bind([2u8; 32].as_slice())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let (stop_sender, stop_receiver) = watch::channel(false);
+        let task = tokio::spawn(purge_expired_sessions(
+            pool.clone(),
+            Duration::from_millis(20),
+            stop_receiver,
+        ));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stop_purger(stop_sender, task).await;
+
+        let remaining: Vec<Vec<u8>> = sqlx::query_scalar("SELECT id_hash FROM sessions")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, vec![vec![1u8; 32]]);
+    }
 }

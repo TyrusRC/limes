@@ -17,7 +17,7 @@ rpassword = "7.5.5"
 secrecy = "0.10.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "migrate"] }
 thiserror.workspace = true
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "signal"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["json", "env-filter"] }
 

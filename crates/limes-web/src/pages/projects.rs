@@ -1,5 +1,4 @@
 use axum::{
-    Form,
     extract::State,
     http::StatusCode,
     response::{IntoResponse, Redirect, Response},
@@ -12,6 +11,7 @@ use super::home::render_home;
 use crate::{
     AppState,
     error::AppError,
+    extract::AppForm,
     policy::{Principal, ProjectScope},
     validation::{clean_project_name, is_valid_slug},
     views::{self, ProjectPage},
@@ -25,11 +25,11 @@ pub struct NewProject {
     slug: String,
 }
 
-/// Any active user may create a project and becomes its admin.
+/// Creating a project is a global-admin action (plan section 7, item 4); the creator becomes its first admin.
 pub async fn create(
     State(state): State<AppState>,
     principal: Principal,
-    Form(form): Form<NewProject>,
+    AppForm(form): AppForm<NewProject>,
 ) -> Result<Response, AppError> {
     let slug = form.slug.trim();
     let mut errors = Vec::new();

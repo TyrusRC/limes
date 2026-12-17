@@ -177,7 +177,7 @@ async fn unsafe_requests_need_the_csrf_token(pool: PgPool) {
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn the_form_field_token_is_accepted_and_the_body_still_reaches_the_handler(pool: PgPool) {
-    let id = user_without_password(&pool, "alice", false).await;
+    let id = user_without_password(&pool, "alice", true).await;
     let app = app(pool);
     let client = app.signed_in(id).await;
     let response = app
@@ -217,6 +217,10 @@ async fn cross_site_browsers_are_refused_even_with_a_valid_token(pool: PgPool) {
         ("sec-fetch-site", "same-site"),
         ("origin", "https://evil.example"),
         ("origin", "null"),
+        // Scheme and port must match too, not only the host name.
+        ("origin", "https://limes.example.com"),
+        ("origin", "http://limes.example.com:81"),
+        ("origin", "http://limes.example.com.evil.example"),
     ] {
         assert_eq!(
             app.send(post_with(name, value)).await.status(),
@@ -244,5 +248,48 @@ async fn a_malformed_session_cookie_is_ignored(pool: PgPool) {
         };
         let response = app.get(&client, "/").await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn extractor_rejections_show_a_generic_page_without_parser_detail(pool: PgPool) {
+    let id = user_without_password(&pool, "alice", true).await;
+    let app = app(pool);
+    let client = app.signed_in(id).await;
+    project(&app.pool, "alpha", "Alpha", id).await;
+
+    let missing_field = app
+        .post(&client, "/projects", &[("name", "only a name")])
+        .await;
+    let wrong_path = app
+        .post(
+            &client,
+            "/projects/alpha/members/not-a-number/role",
+            &[("role", "admin")],
+        )
+        .await;
+    let mut json = request(Method::POST, "/projects", &client, Some("{}".to_owned()));
+    json.headers_mut()
+        .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+    json.headers_mut().insert(
+        "x-csrf-token",
+        client.csrf.as_deref().unwrap().parse().unwrap(),
+    );
+    let wrong_type = app.send(json).await;
+
+    for response in [missing_field, wrong_path, wrong_type] {
+        assert!(response.status().is_client_error());
+        assert!(!response.status().is_success());
+        let html = text(response).await;
+        assert!(html.contains("Request not understood"));
+        for detail in [
+            "missing field",
+            "Failed to",
+            "Cannot parse",
+            "invalid digit",
+            "Content-Type",
+        ] {
+            assert!(!html.contains(detail), "{detail}");
+        }
     }
 }

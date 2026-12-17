@@ -62,9 +62,11 @@ enum Outcome {
 }
 
 /// What the plan says must happen, derived from the route's policy and `Role::allows`, not from the handlers.
-fn expected(policy: Policy, actor: Actor) -> Outcome {
+fn expected(policy: Policy, actor: Actor, method: &str) -> Outcome {
     match policy {
         Policy::Public => Outcome::Allowed,
+        // An anonymous browser has no session, so an unsafe request is refused by CSRF before the policy runs.
+        _ if matches!(actor, Actor::Anonymous) && method != "GET" => Outcome::Forbidden,
         _ if matches!(actor, Actor::Anonymous) => Outcome::NotSignedIn,
         Policy::Authenticated => Outcome::Allowed,
         Policy::GlobalAdmin if actor.is_global_admin() => Outcome::Allowed,
@@ -209,7 +211,11 @@ async fn access_matrix_over_role_route_and_method(pool: PgPool) {
         let policy = policies[&(spec.method, spec.template.to_owned())];
         for actor in ACTORS {
             // Matrix requests run with a fresh session each, because logout and removal are destructive.
-            let client = fixture.client(actor).await;
+            let mut client = fixture.client(actor).await;
+            if spec.template == "/login" && spec.method == "POST" {
+                // Sign-in is the one route that takes the signed form token instead of a session token.
+                client.csrf = Some(signer().issue(now()).unwrap());
+            }
             // The matrix rows are asserted through the real router, including CSRF: the token is always valid.
             let method: Method = spec.method.parse().unwrap();
             let response = if method == Method::GET {
@@ -226,7 +232,7 @@ async fn access_matrix_over_role_route_and_method(pool: PgPool) {
                 .map(str::to_owned);
             let status = response.status();
             let got = classify(status, location.as_deref());
-            let wanted = expected(policy, actor);
+            let wanted = expected(policy, actor, spec.method);
             // Public routes may answer 401/404 on their own terms (bad credentials), so only gate-level
             // answers are compared for the others.
             if policy == Policy::Public {
@@ -435,4 +441,48 @@ async fn an_inactive_user_is_refused_everywhere(pool: PgPool) {
             "{path}"
         );
     }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn only_global_admins_create_projects_and_only_they_see_the_form(pool: PgPool) {
+    let fixture = fixture(pool.clone()).await;
+    for actor in [
+        Actor::ReadOnly,
+        Actor::Standard,
+        Actor::Admin,
+        Actor::OtherProjectAdmin,
+    ] {
+        let client = fixture.client(actor).await;
+        let home = text(fixture.app.get(&client, "/").await).await;
+        assert!(
+            !home.contains("action=\"/projects\""),
+            "{actor:?} sees the create form"
+        );
+        let response = fixture
+            .app
+            .post(&client, "/projects", &[("name", "Mine"), ("slug", "mine")])
+            .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{actor:?}");
+    }
+    let created: i64 = sqlx::query_scalar("SELECT count(*) FROM projects WHERE slug = 'mine'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(created, 0);
+
+    let global = fixture.client(Actor::GlobalAdmin).await;
+    let home = text(fixture.app.get(&global, "/").await).await;
+    assert!(home.contains("action=\"/projects\""));
+    let response = fixture
+        .app
+        .post(&global, "/projects", &[("name", "Mine"), ("slug", "mine")])
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
 }

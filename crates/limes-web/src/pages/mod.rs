@@ -22,7 +22,7 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
         .post("/login", Policy::Public, login::submit)
         .post("/logout", Policy::Authenticated, login::logout)
         .get("/", Policy::Authenticated, home::index)
-        .post("/projects", Policy::Authenticated, projects::create)
+        .post("/projects", Policy::GlobalAdmin, projects::create)
         .get(
             "/projects/{slug}",
             Policy::ProjectRole(Role::ReadOnly),

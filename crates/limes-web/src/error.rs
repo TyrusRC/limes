@@ -15,6 +15,10 @@ pub enum AppError {
     Internal,
     /// The request was refused (CSRF token, cross-site request). Always the same page.
     Forbidden,
+    /// The request could not be parsed (form, query or path). The status is axum's; the body is generic.
+    BadRequest(StatusCode),
+    /// Too many requests from this address.
+    RateLimited,
     /// A handler ran for a route whose policy did not provide what it needs. A programming error; fails closed.
     MissingPolicy,
 }
@@ -53,6 +57,18 @@ impl IntoResponse for AppError {
                     "The request could not be completed.",
                 )
             }
+            Self::BadRequest(status) => views::message_page(
+                status,
+                Page::anonymous(),
+                "Request not understood",
+                "The request could not be processed.",
+            ),
+            Self::RateLimited => views::message_page(
+                StatusCode::TOO_MANY_REQUESTS,
+                Page::anonymous(),
+                "Too many requests",
+                "Wait a few minutes and try again.",
+            ),
             Self::Internal => views::message_page(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Page::anonymous(),

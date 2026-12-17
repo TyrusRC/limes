@@ -1,11 +1,13 @@
-//! Sign-in and sign-out. The login form lives in an anonymous session so it can carry a CSRF token; a successful
-//! login rotates that session's id, so an id seen before sign-in (a planted one, say) is dead afterwards.
+//! Sign-in and sign-out. The login form is shown before any session exists, so its CSRF token is a short-lived
+//! signed value rather than a session row (an anonymous visitor writes nothing to the database). The session is
+//! created, or the visitor's current one rotated, only after the credentials check out, so no id seen before
+//! sign-in is ever promoted.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use axum::{
-    Extension, Form,
-    extract::{ConnectInfo, Query, State},
+    Extension,
+    extract::{ConnectInfo, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
@@ -19,7 +21,8 @@ use serde::Deserialize;
 use crate::{
     AppState,
     error::AppError,
-    session::{SessionContext, cookie_header},
+    extract::{AppForm, AppQuery},
+    session::{SessionContext, cookie_header, unix_now},
     validation::safe_next,
     views::{self, LoginPage, Page},
 };
@@ -46,11 +49,47 @@ fn destination(next: Option<&str>) -> &str {
     next.and_then(safe_next).unwrap_or(HOME)
 }
 
+/// The address to rate-limit, and the check itself: both login endpoints share one per-address budget.
+fn admit(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<IpAddr, AppError> {
+    let real_ip = headers.get(X_REAL_IP).and_then(|value| value.to_str().ok());
+    let ip = client_ip(peer.ip(), real_ip, &state.config.trusted_proxies);
+    if state.login_limiter.allow(ip) {
+        Ok(ip)
+    } else {
+        Err(AppError::RateLimited)
+    }
+}
+
+fn form_page(state: &AppState, next: &str, errors: Vec<String>) -> Result<Response, AppError> {
+    let csrf_token = state
+        .login_tokens
+        .issue(unix_now())
+        .map_err(|_| AppError::Internal)?;
+    Ok(views::render(
+        if errors.is_empty() {
+            StatusCode::OK
+        } else {
+            StatusCode::UNAUTHORIZED
+        },
+        &LoginPage {
+            page: Page {
+                csrf_token,
+                username: None,
+            },
+            next: next.to_owned(),
+            errors,
+        },
+    ))
+}
+
 pub async fn form(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     session_context: Option<Extension<SessionContext>>,
-    Query(query): Query<NextParam>,
+    AppQuery(query): AppQuery<NextParam>,
 ) -> Result<Response, AppError> {
+    admit(&state, peer, &headers)?;
     let next = destination(query.next.as_deref());
     if session_context
         .as_ref()
@@ -58,30 +97,7 @@ pub async fn form(
     {
         return Ok(Redirect::to(next).into_response());
     }
-
-    let (csrf_token, new_cookie) = match session_context {
-        Some(Extension(context)) => (context.session.csrf_token, None),
-        None => {
-            let (id, fresh) = session::start(&state.pool, None).await?;
-            let cookie = cookie_header(&session::set_cookie(state.config.cookie_secure, &id))?;
-            (fresh.csrf_token, Some(cookie))
-        }
-    };
-    let mut response = views::render(
-        StatusCode::OK,
-        &LoginPage {
-            page: Page {
-                csrf_token,
-                username: None,
-            },
-            next: next.to_owned(),
-            errors: Vec::new(),
-        },
-    );
-    if let Some(cookie) = new_cookie {
-        response.headers_mut().append(header::SET_COOKIE, cookie);
-    }
-    Ok(response)
+    form_page(&state, next, Vec::new())
 }
 
 pub async fn submit(
@@ -89,14 +105,10 @@ pub async fn submit(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     session_context: Option<Extension<SessionContext>>,
-    Form(form): Form<LoginForm>,
+    AppForm(form): AppForm<LoginForm>,
 ) -> Result<Response, AppError> {
-    // The CSRF middleware already required a live session; without one there is nothing to rotate.
-    let Some(Extension(context)) = session_context else {
-        return Err(AppError::Forbidden);
-    };
-    let real_ip = headers.get(X_REAL_IP).and_then(|value| value.to_str().ok());
-    let ip = client_ip(peer.ip(), real_ip, &state.config.trusted_proxies);
+    let ip = admit(&state, peer, &headers)?;
+    let next = destination(form.next.as_deref()).to_owned();
 
     let user = match authenticate(
         &state.pool,
@@ -109,49 +121,25 @@ pub async fn submit(
     {
         Ok(user) => user,
         Err(LoginError::InvalidCredentials) => {
-            return Ok(login_failure(
-                &context,
-                form.next,
-                StatusCode::UNAUTHORIZED,
-                INVALID_CREDENTIALS_MESSAGE,
-            ));
+            return form_page(&state, &next, vec![INVALID_CREDENTIALS_MESSAGE.to_owned()]);
         }
         Err(LoginError::Throttled) => {
-            return Ok(login_failure(
-                &context,
-                form.next,
-                StatusCode::TOO_MANY_REQUESTS,
-                THROTTLED_MESSAGE,
-            ));
+            let mut response = form_page(&state, &next, vec![THROTTLED_MESSAGE.to_owned()])?;
+            *response.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+            return Ok(response);
         }
         Err(LoginError::Internal) => return Err(AppError::Internal),
     };
 
-    let (id, _) = session::establish_login(&state.pool, Some(&context.id), user.id).await?;
+    // An existing live session (a different user still signed in here) is rotated; otherwise a new one is made.
+    let current = session_context
+        .as_ref()
+        .map(|Extension(context)| &context.id);
+    let (id, _) = session::establish_login(&state.pool, current, user.id).await?;
     let cookie = cookie_header(&session::set_cookie(state.config.cookie_secure, &id))?;
-    let mut response = Redirect::to(destination(form.next.as_deref())).into_response();
+    let mut response = Redirect::to(&next).into_response();
     response.headers_mut().append(header::SET_COOKIE, cookie);
     Ok(response)
-}
-
-/// The form again with one generic message. The same text and status for every kind of wrong credentials.
-fn login_failure(
-    context: &SessionContext,
-    next: Option<String>,
-    status: StatusCode,
-    message: &str,
-) -> Response {
-    views::render(
-        status,
-        &LoginPage {
-            page: Page {
-                csrf_token: context.session.csrf_token.clone(),
-                username: None,
-            },
-            next: destination(next.as_deref()).to_owned(),
-            errors: vec![message.to_owned()],
-        },
-    )
 }
 
 pub async fn logout(

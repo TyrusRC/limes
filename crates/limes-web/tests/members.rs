@@ -11,7 +11,11 @@ use support::*;
 const XSS_NAME: &str = "<script>alert(1)</script>";
 
 async fn setup(pool: PgPool) -> (TestApp, Client, i64, i64) {
-    let admin = user_without_password(&pool, "admin", false).await;
+    setup_as(pool, false).await
+}
+
+async fn setup_as(pool: PgPool, admin_is_global: bool) -> (TestApp, Client, i64, i64) {
+    let admin = user_without_password(&pool, "admin", admin_is_global).await;
     let bob = user_without_password(&pool, "bob", false).await;
     let alpha = project(&pool, "alpha", "Alpha", admin).await;
     let app = app(pool);
@@ -28,8 +32,8 @@ async fn audit_count(pool: &PgPool, action: &str) -> i64 {
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
-async fn any_user_can_create_a_project_and_becomes_its_admin(pool: PgPool) {
-    let id = user_without_password(&pool, "alice", false).await;
+async fn a_global_admin_creates_a_project_and_becomes_its_admin(pool: PgPool) {
+    let id = user_without_password(&pool, "alice", true).await;
     let app = app(pool.clone());
     let client = app.signed_in(id).await;
 
@@ -56,7 +60,7 @@ async fn any_user_can_create_a_project_and_becomes_its_admin(pool: PgPool) {
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn invalid_and_duplicate_projects_show_an_error_summary(pool: PgPool) {
-    let (app, client, _, _) = setup(pool.clone()).await;
+    let (app, client, _, _) = setup_as(pool.clone(), true).await;
     for (name, slug) in [("", "ok"), ("Ok", "Bad Slug"), ("Ok", "-x"), ("Ok", "")] {
         let response = app
             .post(&client, "/projects", &[("name", name), ("slug", slug)])

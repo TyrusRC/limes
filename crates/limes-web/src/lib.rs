@@ -6,8 +6,10 @@
 
 mod csrf;
 mod error;
+mod extract;
 mod pages;
 pub mod policy;
+pub mod rate_limit;
 pub mod routing;
 mod security;
 mod session;
@@ -18,6 +20,7 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{Router, http::StatusCode, middleware};
 use limes_auth::{client_ip::Cidr, throttle::LoginThrottle};
+use limes_crypto::LoginTokenSigner;
 use sqlx::PgPool;
 use tower_http::{
     limit::RequestBodyLimitLayer,
@@ -41,7 +44,7 @@ pub struct WebConfig {
     /// Host names (no port, no wildcard) the server answers to; any other `Host` header is refused.
     pub allowed_hosts: Vec<String>,
     /// Whether the session cookie is `Secure` and `__Host-` prefixed (and HSTS is sent). Off only for plain-HTTP
-    /// localhost.
+    /// loopback use; plain HTTP must never face a network.
     pub cookie_secure: bool,
     /// Reverse proxies whose `X-Real-IP` is believed when rate-limiting logins.
     pub trusted_proxies: Vec<Cidr>,
@@ -53,14 +56,23 @@ pub struct AppState {
     pub pool: PgPool,
     pub throttle: Arc<LoginThrottle>,
     pub config: Arc<WebConfig>,
+    /// Signs the anonymous login form's CSRF tokens (no session row exists before login).
+    pub login_tokens: Arc<LoginTokenSigner>,
+    /// Per-address request limit for GET and POST `/login`.
+    pub login_limiter: Arc<rate_limit::RequestRateLimiter>,
 }
 
 impl AppState {
-    pub fn new(pool: PgPool, config: WebConfig) -> Self {
+    pub fn new(pool: PgPool, config: WebConfig, login_tokens: LoginTokenSigner) -> Self {
         Self {
             pool,
             throttle: Arc::new(LoginThrottle::default()),
             config: Arc::new(config),
+            login_tokens: Arc::new(login_tokens),
+            login_limiter: Arc::new(rate_limit::RequestRateLimiter::new(
+                rate_limit::LOGIN_REQUESTS_PER_WINDOW,
+                rate_limit::LOGIN_REQUEST_WINDOW,
+            )),
         }
     }
 }
@@ -83,7 +95,7 @@ pub fn build(state: AppState) -> App {
     let (routes_router, routes) = pages::routes(routing::PolicyRouter::new(state.clone())).finish();
     let router = routes_router
         .layer(middleware::from_fn_with_state(
-            csrf::CsrfGuard::new(allowed_hosts.clone()),
+            csrf::CsrfGuard::new(state.login_tokens.clone(), is_secure),
             csrf::require_csrf,
         ))
         .layer(middleware::from_fn_with_state(state, session::load_session))

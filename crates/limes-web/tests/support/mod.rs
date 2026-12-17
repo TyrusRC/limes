@@ -12,6 +12,7 @@ use axum::{
 use http_body_util::BodyExt;
 use limes_auth::{password::hash_password, session};
 use limes_core::role::Role;
+use limes_crypto::LoginTokenSigner;
 use limes_db::{projects, users};
 use limes_web::{App, AppState, WebConfig};
 use sqlx::PgPool;
@@ -39,8 +40,17 @@ pub fn app(pool: PgPool) -> TestApp {
     app_with(pool, config(false))
 }
 
+pub fn signer() -> LoginTokenSigner {
+    LoginTokenSigner::new(b"test master key of 32 bytes......")
+}
+
 pub fn app_with(pool: PgPool, config: WebConfig) -> TestApp {
-    let App { router, routes } = limes_web::build(AppState::new(pool.clone(), config));
+    app_with_state(AppState::new(pool, config, signer()))
+}
+
+pub fn app_with_state(state: AppState) -> TestApp {
+    let pool = state.pool.clone();
+    let App { router, routes } = limes_web::build(state);
     let peer: SocketAddr = "192.0.2.10:40000".parse().unwrap();
     TestApp {
         router: router.layer(MockConnectInfo(peer)),
@@ -81,13 +91,16 @@ impl TestApp {
             .await
     }
 
-    /// A browser with an anonymous session, as after opening the login page.
+    /// A browser that has opened the login page: no cookie, but the signed token of the form.
     pub async fn anonymous(&self) -> Client {
         let response = self.get(&Client::default(), "/login").await;
-        let cookie = session_cookie(&response).expect("login page sets a session cookie");
+        assert!(
+            session_cookie(&response).is_none(),
+            "the login page must not start a session"
+        );
         let html = text(response).await;
         Client {
-            cookie: Some(cookie),
+            cookie: None,
             csrf: Some(csrf_from(&html)),
         }
     }

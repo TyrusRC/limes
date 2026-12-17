@@ -4,7 +4,7 @@
 <h1>Projects</h1>
 {% include "_errors.html" %}
 {% if projects.is_empty() %}
-<p>You are not a member of any project yet. Create one below.</p>
+<p>You are not a member of any project yet. A global administrator can add you to one.</p>
 {% else %}
 {% if is_global_admin %}<p>As a global administrator you see every project.</p>{% endif %}
 <ul class="project-list">
@@ -14,6 +14,7 @@
 </ul>
 {% endif %}
 {% if is_global_admin %}<p><a href="/admin/users">Manage users</a></p>{% endif %}
+{% if is_global_admin %}
 <h2>Create a project</h2>
 <form method="post" action="/projects">
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
@@ -28,4 +29,5 @@
   </div>
   <button type="submit">Create project</button>
 </form>
+{% endif %}
 {% endblock %}
