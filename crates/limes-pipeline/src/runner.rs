@@ -386,6 +386,7 @@ async fn run_checks<R>(
     Ok(Finish::Succeeded {
         pending: Pending::empty(),
         findings: Vec::new(),
+        covered_asset_ids: Vec::new(),
     })
 }
 

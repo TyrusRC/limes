@@ -217,7 +217,7 @@ async fn the_database_sink_stores_findings_closes_only_covered_ones_and_scores_t
     let stored: Vec<(String, String, String, i16, i64)> = sqlx::query_as(
         "SELECT f.definition_id, f.location, f.status, f.severity,
                 (SELECT count(*) FROM finding_sightings s WHERE s.finding_id = f.id)
-         FROM findings f",
+         FROM findings f WHERE f.definition_id LIKE 'vigil:%'",
     )
     .fetch_all(&lab.pool)
     .await
