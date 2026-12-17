@@ -85,10 +85,7 @@ fn main() -> ExitCode {
         Command::Admin { command } => run_blocking(run_admin(command)),
         // Filled in by later milestones (see docs/ARCHITECTURE-PLAN.md).
         Command::Serve => run_blocking(serve::run()),
-        Command::Worker => {
-            tracing::error!("this subcommand is not implemented yet");
-            ExitCode::from(2)
-        }
+        Command::Worker => run_worker(),
     }
 }
 
@@ -109,6 +106,24 @@ fn run_blocking(command: impl std::future::Future<Output = Result<(), String>>) 
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_worker() -> ExitCode {
+    let outcome = limes_pipeline::WorkerConfig::from_env()
+        .map_err(|error| error.to_string())
+        .and_then(|config| {
+            let runtime = tokio::runtime::Runtime::new().map_err(|error| error.to_string())?;
+            runtime
+                .block_on(limes_pipeline::run_worker(config))
+                .map_err(|error| error.to_string())
+        });
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!(%error, "worker stopped");
             ExitCode::FAILURE
         }
     }

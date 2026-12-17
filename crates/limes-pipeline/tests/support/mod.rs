@@ -1,0 +1,300 @@
+//! Shared fixtures: a project with an owned root, fake scanner tools that print the fixtures of `limes-scanners`,
+//! and a resolver that answers from a table.
+
+#![allow(dead_code)]
+
+use limes_core::asset::AssetKind;
+use limes_db::scans::{RunMode, RunTrigger};
+use limes_db::users::{self, NewUser};
+use limes_db::{assets, projects};
+use limes_net::Resolve;
+use limes_pipeline::{
+    FindingBatch, FindingSink, IdentityError, IdentityHeader, IdentityProvider, LoggingFindingSink,
+    NoIdentity, SinkError, Worker, WorkerConfig, start_run,
+};
+use sqlx::PgPool;
+use std::collections::HashMap;
+use std::io;
+use std::net::IpAddr;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tempfile::TempDir;
+
+pub const FIXTURES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../limes-scanners/tests/fixtures"
+);
+pub const PUBLIC_IP: &str = "93.184.216.34";
+
+/// Answers from a table; any other name resolves to a public address.
+pub struct FakeResolver {
+    answers: HashMap<String, Vec<IpAddr>>,
+}
+
+impl FakeResolver {
+    pub fn public() -> Self {
+        Self {
+            answers: HashMap::new(),
+        }
+    }
+
+    pub fn with(mut self, host: &str, addresses: &[&str]) -> Self {
+        self.answers.insert(
+            host.to_owned(),
+            addresses.iter().map(|text| text.parse().unwrap()).collect(),
+        );
+        self
+    }
+}
+
+impl Resolve for FakeResolver {
+    async fn lookup(&self, host: &str) -> io::Result<Vec<IpAddr>> {
+        Ok(self
+            .answers
+            .get(host)
+            .cloned()
+            .unwrap_or_else(|| vec![PUBLIC_IP.parse().unwrap()]))
+    }
+}
+
+pub struct CollectingSink(pub Mutex<Vec<FindingBatch>>);
+
+impl FindingSink for CollectingSink {
+    fn submit<'a>(
+        &'a self,
+        batch: FindingBatch,
+    ) -> limes_pipeline::BoxFuture<'a, Result<(), SinkError>> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push(batch);
+            Ok(())
+        })
+    }
+}
+
+pub struct StaticIdentity(pub Vec<(String, String)>);
+
+impl IdentityProvider for StaticIdentity {
+    fn headers<'a>(
+        &'a self,
+        _project_id: i64,
+    ) -> limes_pipeline::BoxFuture<'a, Result<Vec<IdentityHeader>, IdentityError>> {
+        Box::pin(async move {
+            Ok(self
+                .0
+                .iter()
+                .map(|(name, value)| IdentityHeader {
+                    name: name.clone(),
+                    value: value.clone(),
+                })
+                .collect())
+        })
+    }
+}
+
+pub struct Lab {
+    pub dir: TempDir,
+    pub pool: PgPool,
+    pub project: i64,
+    pub user: i64,
+    pub root: i64,
+}
+
+impl Lab {
+    pub async fn new(pool: PgPool) -> Self {
+        let new_user = NewUser {
+            username: "alice",
+            email: None,
+            password_hash: None,
+            is_global_admin: false,
+        };
+        let user = users::create(&pool, &new_user).await.unwrap().id;
+        let project = projects::create(&pool, "alice", "alice", user)
+            .await
+            .unwrap()
+            .id;
+        let root = assets::add_manual(&pool, project, AssetKind::RootDomain, "example.com", user)
+            .await
+            .unwrap()
+            .id;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("tools")).unwrap();
+        Self {
+            dir,
+            pool,
+            project,
+            user,
+            root,
+        }
+    }
+
+    pub fn tools_dir(&self) -> PathBuf {
+        self.dir.path().join("tools")
+    }
+
+    pub fn work_dir(&self) -> PathBuf {
+        self.dir.path().join("work")
+    }
+
+    /// Installs a fake tool: a shell script at an absolute path in the tools directory.
+    pub fn tool(&self, name: &str, body: &str) {
+        let target = self.tools_dir().join(name);
+        let staging = self.tools_dir().join(format!(".{name}.new"));
+        std::fs::write(&staging, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&staging, &target).unwrap();
+    }
+
+    pub fn fixture_tool(&self, name: &str, fixture: &str) {
+        self.tool(name, &format!("cat '{FIXTURES}/{fixture}'"));
+    }
+
+    /// Every tool prints its fixture. vigil prints its report with the finding moved onto an in-scope URL.
+    pub fn install_fixture_tools(&self) {
+        self.fixture_tool("subfinder", "subfinder.jsonl");
+        self.fixture_tool("dnsx", "dnsx.jsonl");
+        self.fixture_tool("naabu", "naabu.jsonl");
+        self.fixture_tool("httpx", "httpx.jsonl");
+        self.fixture_tool("katana", "katana.txt");
+        self.fixture_tool("gau", "gau.txt");
+        self.tool(
+            "vigil",
+            &format!(
+                "sed 's#https://t.test#https://www.example.com#' '{FIXTURES}/vigil_report.json'"
+            ),
+        );
+    }
+
+    pub fn config(&self) -> WorkerConfig {
+        let mut config = WorkerConfig::new(String::new(), self.tools_dir(), self.work_dir());
+        config.heartbeat_interval = Duration::from_millis(50);
+        config.poll_interval = Duration::from_millis(100);
+        config.batch_interval = Duration::from_millis(100);
+        config.shutdown_grace = Duration::from_secs(5);
+        config.housekeeping_interval = Duration::from_secs(3600);
+        config.continuous_scans = false;
+        config.lease_seconds = 30;
+        config.worker_name = format!("test-worker-{}", self.project);
+        config
+    }
+
+    pub fn worker(&self, resolver: FakeResolver) -> Worker<FakeResolver> {
+        self.worker_with(
+            self.config(),
+            resolver,
+            Arc::new(NoIdentity),
+            Arc::new(LoggingFindingSink),
+        )
+    }
+
+    pub fn worker_with(
+        &self,
+        config: WorkerConfig,
+        resolver: FakeResolver,
+        identity: Arc<dyn IdentityProvider>,
+        findings: Arc<dyn FindingSink>,
+    ) -> Worker<FakeResolver> {
+        Worker::new(self.pool.clone(), config, resolver, identity, findings).unwrap()
+    }
+
+    pub async fn start(&self, mode: RunMode) -> i64 {
+        self.start_on(self.root, mode).await
+    }
+
+    pub async fn start_on(&self, asset_id: i64, mode: RunMode) -> i64 {
+        let mut transaction = self.pool.begin().await.unwrap();
+        let run = start_run(
+            &mut transaction,
+            self.project,
+            asset_id,
+            mode,
+            RunTrigger::Manual,
+            Some(self.user),
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
+        run
+    }
+
+    /// Processes jobs on this task until none is runnable.
+    pub async fn drain(&self, worker: &Worker<FakeResolver>) {
+        while worker.claim_and_process_one().await.unwrap() {}
+    }
+
+    pub async fn run_status(&self, run: i64) -> String {
+        sqlx::query_scalar("SELECT status FROM scan_runs WHERE id = $1")
+            .bind(run)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    pub async fn job_states(&self, run: i64) -> Vec<(String, String, Option<String>)> {
+        sqlx::query_as("SELECT stage, status, error FROM scan_jobs WHERE run_id = $1 ORDER BY id")
+            .bind(run)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    pub async fn asset_tier(&self, value: &str) -> Option<(String, bool)> {
+        sqlx::query_as(
+            "SELECT scope_tier, active_authorized FROM assets WHERE project_id = $1 AND value = $2",
+        )
+        .bind(self.project)
+        .bind(value)
+        .fetch_optional(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    pub async fn hostname_count(&self) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM assets WHERE project_id = $1 AND kind = 'hostname'",
+        )
+        .bind(self.project)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+}
+
+/// Polls until `check` returns true, failing the test after `seconds`.
+pub async fn wait_until<F, Fut>(seconds: u64, what: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    while !check().await {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A process is gone when `/proc` has no entry or it is a zombie awaiting its parent.
+pub fn is_alive(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Err(_) => false,
+        Ok(stat) => {
+            let state = stat
+                .rsplit(')')
+                .next()
+                .and_then(|tail| tail.trim().chars().next());
+            state != Some('Z')
+        }
+    }
+}
+
+pub fn read_pid(path: &Path) -> u32 {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}

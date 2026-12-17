@@ -1845,6 +1845,7 @@ dependencies = [
  "limes-config",
  "limes-core",
  "limes-db",
+ "limes-pipeline",
  "limes-web",
  "rpassword",
  "secrecy",
@@ -1919,6 +1920,7 @@ name = "limes-db"
 version = "0.1.0"
 dependencies = [
  "limes-core",
+ "limes-jobs",
  "limes-scoring",
  "serde_json",
  "sqlx",
@@ -1975,6 +1977,27 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "limes-pipeline"
+version = "0.1.0"
+dependencies = [
+ "limes-core",
+ "limes-db",
+ "limes-exec",
+ "limes-jobs",
+ "limes-net",
+ "limes-scanners",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

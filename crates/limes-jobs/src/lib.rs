@@ -7,7 +7,7 @@ mod queue;
 
 pub use queue::{
     ClaimOptions, FailureKind, Job, LeaseState, NewJob, Queue, WAKE_UP_CHANNEL, cancel_run, claim,
-    complete, enqueue, extend_lease, fail, listen, reap,
+    complete, enqueue, extend_lease, fail, listen, mark_cancelled, reap,
 };
 
 #[derive(Debug, thiserror::Error)]

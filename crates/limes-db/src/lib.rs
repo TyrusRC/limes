@@ -8,6 +8,7 @@ mod audit;
 mod error;
 pub mod findings;
 pub mod projects;
+pub mod scans;
 pub mod sessions;
 pub mod users;
 

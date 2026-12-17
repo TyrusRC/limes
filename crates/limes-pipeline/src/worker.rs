@@ -1,0 +1,257 @@
+//! The worker loop: registers itself, claims jobs within its slots, keeps leases alive and shuts down gracefully.
+
+use crate::config::{ToolPaths, WorkerConfig};
+use crate::error::PipelineError;
+use crate::runner::{Env, JobControl, process_job};
+use crate::scheduler::{SchedulerOptions, housekeeping_loop};
+use crate::sink::{FindingSink, IdentityProvider};
+use limes_db::scans;
+use limes_jobs::{ClaimOptions, Job, LeaseState, Queue};
+use limes_net::Resolve;
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+use tokio::time::sleep;
+use tokio_util::sync::CancellationToken;
+
+const WORKER_KIND_QUEUES: &[&str] = &["scan"];
+const BACKOFF_AFTER_ERROR: Duration = Duration::from_secs(2);
+
+pub struct Worker<R> {
+    env: Arc<Env<R>>,
+}
+
+impl<R> Worker<R>
+where
+    R: Resolve + Send + Sync + 'static,
+{
+    pub fn new(
+        pool: PgPool,
+        config: WorkerConfig,
+        resolver: R,
+        identity: Arc<dyn IdentityProvider>,
+        findings: Arc<dyn FindingSink>,
+    ) -> Result<Self, PipelineError> {
+        let tools = ToolPaths::new(&config.tools_dir)?;
+        let worker_name = config.worker_name.clone();
+        Ok(Self {
+            env: Arc::new(Env {
+                pool,
+                config: Arc::new(config),
+                tools,
+                resolver: Arc::new(resolver),
+                identity,
+                findings,
+                worker_name,
+            }),
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.env.worker_name
+    }
+
+    /// Upserts this worker's `workers` row.
+    pub async fn register(&self) -> Result<(), PipelineError> {
+        let queues: Vec<String> = WORKER_KIND_QUEUES
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        scans::register_worker(
+            &self.env.pool,
+            &self.env.worker_name,
+            &queues,
+            i32::try_from(self.env.config.slots).unwrap_or(i32::MAX),
+            env!("CARGO_PKG_VERSION"),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Claims one job (if any is runnable) and runs it to its end on this task. Used by tests and one-shot tools.
+    /// Returns whether a job was claimed.
+    pub async fn claim_and_process_one(&self) -> Result<bool, PipelineError> {
+        let jobs = claim(&self.env, 1).await?;
+        let Some(job) = jobs.into_iter().next() else {
+            return Ok(false);
+        };
+        run_claimed(Arc::clone(&self.env), job, CancellationToken::new()).await;
+        Ok(true)
+    }
+
+    /// Runs until `shutdown` is cancelled: stops claiming, gives running jobs `shutdown_grace` to finish, then
+    /// cancels them. A job cancelled that way goes back to the queue; a hard kill is covered by the lease.
+    pub async fn run(&self, shutdown: CancellationToken) -> Result<(), PipelineError> {
+        let env = &self.env;
+        self.register().await?;
+        let hard_stop = CancellationToken::new();
+        let slots = Arc::new(Semaphore::new(env.config.slots));
+        let mut running: JoinSet<()> = JoinSet::new();
+        let heartbeat = tokio::spawn(worker_heartbeat(
+            env.pool.clone(),
+            env.worker_name.clone(),
+            env.config.heartbeat_interval,
+            shutdown.clone(),
+        ));
+        let housekeeping = tokio::spawn(housekeeping_loop(
+            env.pool.clone(),
+            env.config.housekeeping_interval,
+            SchedulerOptions {
+                continuous_scans: env.config.continuous_scans,
+                ..SchedulerOptions::default()
+            },
+            shutdown.clone(),
+        ));
+        let mut listener = limes_jobs::listen(&env.pool).await.ok();
+        tracing::info!(worker = %env.worker_name, slots = env.config.slots, "worker started");
+
+        while !shutdown.is_cancelled() {
+            while running.try_join_next().is_some() {}
+            let free = slots.available_permits();
+            if free > 0 {
+                match claim(env, i64::try_from(free).unwrap_or(i64::MAX)).await {
+                    Ok(jobs) => {
+                        for job in jobs {
+                            let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
+                                break;
+                            };
+                            let env = Arc::clone(&self.env);
+                            let hard_stop = hard_stop.clone();
+                            running.spawn(async move {
+                                run_claimed(env, job, hard_stop).await;
+                                drop(permit);
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "claiming jobs failed");
+                        tokio::select! {
+                            () = shutdown.cancelled() => break,
+                            () = sleep(BACKOFF_AFTER_ERROR) => {}
+                        }
+                        continue;
+                    }
+                }
+            }
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                () = sleep(env.config.poll_interval) => {}
+                () = wake_up(&mut listener) => {}
+                () = job_finished(&mut running) => {}
+            }
+        }
+
+        tracing::info!(worker = %env.worker_name, "shutting down; waiting for running jobs");
+        let drained = tokio::time::timeout(env.config.shutdown_grace, async {
+            while running.join_next().await.is_some() {}
+        })
+        .await;
+        if drained.is_err() {
+            hard_stop.cancel();
+            while running.join_next().await.is_some() {}
+        }
+        heartbeat.abort();
+        let _ = housekeeping.await;
+        Ok(())
+    }
+}
+
+async fn claim<R>(env: &Env<R>, batch: i64) -> Result<Vec<Job>, PipelineError> {
+    Ok(limes_jobs::claim(
+        &env.pool,
+        Queue::Scan,
+        &ClaimOptions {
+            worker_id: env.worker_name.clone(),
+            batch,
+            lease_seconds: env.config.lease_seconds,
+            per_project_cap: env.config.per_project_cap,
+        },
+    )
+    .await?)
+}
+
+/// Runs a claimed job with its lease heartbeat.
+async fn run_claimed<R>(env: Arc<Env<R>>, job: Job, hard_stop: CancellationToken)
+where
+    R: Resolve + Send + Sync + 'static,
+{
+    let control = JobControl::new(&hard_stop);
+    // The guard also stops the heartbeat when this future is dropped, so a cancelled task cannot keep a lease alive.
+    let _heartbeat = AbortOnDrop(tokio::spawn(job_heartbeat(
+        env.pool.clone(),
+        job.id,
+        env.worker_name.clone(),
+        env.config.lease_seconds,
+        env.config.heartbeat_interval,
+        control.clone(),
+    )));
+    process_job(&env, job, &control).await;
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Extends the lease and reads Stop back from the queue row (so a missed notification costs one interval).
+async fn job_heartbeat(
+    pool: PgPool,
+    job_id: i64,
+    worker_name: String,
+    lease_seconds: i32,
+    interval: Duration,
+    control: JobControl,
+) {
+    loop {
+        sleep(interval).await;
+        match limes_jobs::extend_lease(&pool, job_id, &worker_name, lease_seconds).await {
+            Ok(LeaseState::Extended) => {}
+            Ok(LeaseState::CancelRequested) => control.request_stop(),
+            Ok(LeaseState::Lost) => {
+                control.lose_lease();
+                return;
+            }
+            Err(error) => tracing::warn!(job_id, %error, "extending the lease failed; will retry"),
+        }
+    }
+}
+
+async fn worker_heartbeat(
+    pool: PgPool,
+    worker_name: String,
+    interval: Duration,
+    shutdown: CancellationToken,
+) {
+    loop {
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            () = sleep(interval) => {}
+        }
+        if let Err(error) = scans::heartbeat_worker(&pool, &worker_name).await {
+            tracing::warn!(%error, "worker heartbeat failed");
+        }
+    }
+}
+
+async fn wake_up(listener: &mut Option<sqlx::postgres::PgListener>) {
+    match listener {
+        Some(listener) => {
+            if listener.recv().await.is_err() {
+                sleep(BACKOFF_AFTER_ERROR).await;
+            }
+        }
+        None => std::future::pending().await,
+    }
+}
+
+async fn job_finished(running: &mut JoinSet<()>) {
+    if running.is_empty() {
+        std::future::pending::<()>().await;
+    }
+    running.join_next().await;
+}

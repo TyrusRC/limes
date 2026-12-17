@@ -242,3 +242,92 @@ async fn deleting_a_project_removes_its_inventory(pool: PgPool) {
             .unwrap();
     assert_eq!(left.0, 0);
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn discovered_hosts_follow_the_scope_gate_and_never_become_active_testable(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let root = assets::add_manual(
+        &pool,
+        project_id,
+        AssetKind::RootDomain,
+        "example.com",
+        user,
+    )
+    .await
+    .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+
+    let owned = assets::record_discovered_host(&mut connection, project_id, "API.Example.com.")
+        .await
+        .unwrap();
+    assert!(owned.created);
+    assert_eq!(owned.scope_tier, "owned_host");
+    let foreign = assets::record_discovered_host(&mut connection, project_id, "evil-example.com")
+        .await
+        .unwrap();
+    assert_eq!(foreign.scope_tier, "candidate");
+    let lookalike =
+        assets::record_discovered_host(&mut connection, project_id, "example.com.evil.net")
+            .await
+            .unwrap();
+    assert_eq!(lookalike.scope_tier, "candidate");
+
+    let rows: Vec<(String, String, bool, Option<i64>)> = sqlx::query_as(
+        "SELECT value, scope_tier, active_authorized, parent_id FROM assets
+         WHERE project_id = $1 AND kind = 'hostname' ORDER BY value",
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 3);
+    for (value, tier, authorised, parent) in rows {
+        match tier.as_str() {
+            "owned_host" => assert_eq!((authorised, parent), (true, Some(root.id)), "{value}"),
+            _ => assert_eq!((authorised, parent), (false, None), "{value}"),
+        }
+    }
+
+    // Seeing a candidate again, or an owned host, keeps its tier; it is never promoted.
+    let again = assets::record_discovered_host(&mut connection, project_id, "evil-example.com")
+        .await
+        .unwrap();
+    assert_eq!(
+        (again.created, again.scope_tier.as_str()),
+        (false, "candidate")
+    );
+    // The root listed by a scanner is the root asset, not a duplicate hostname.
+    let root_again = assets::record_discovered_host(&mut connection, project_id, "example.com")
+        .await
+        .unwrap();
+    assert_eq!((root_again.asset_id, root_again.created), (root.id, false));
+    // Hostile values are refused.
+    for hostile in ["*.example.com", "a b.example.com", "", "1.2.3.4"] {
+        assert!(
+            assets::record_discovered_host(&mut connection, project_id, hostile)
+                .await
+                .is_err(),
+            "{hostile:?}"
+        );
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_discovered_name_under_another_projects_root_is_a_candidate(pool: PgPool) {
+    let (project_a, user_a) = project(&pool, "alice").await;
+    let (project_b, _) = project(&pool, "bob").await;
+    assets::add_manual(
+        &pool,
+        project_a,
+        AssetKind::RootDomain,
+        "example.com",
+        user_a,
+    )
+    .await
+    .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    let found = assets::record_discovered_host(&mut connection, project_b, "www.example.com")
+        .await
+        .unwrap();
+    assert_eq!(found.scope_tier, "candidate");
+}
