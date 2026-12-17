@@ -16,6 +16,7 @@
     {% if let Some(username) = page.username %}
     <form class="inline-form" method="post" action="/logout">
       <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+      <a href="/settings/tokens">API tokens</a>
       <span class="signed-in">Signed in as <strong>{{ username }}</strong></span>
       <button type="submit">Sign out</button>
     </form>

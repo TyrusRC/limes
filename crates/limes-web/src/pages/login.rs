@@ -30,11 +30,11 @@ use crate::{
 const X_REAL_IP: &str = "x-real-ip";
 const INVALID_CREDENTIALS_MESSAGE: &str = "The username or password is not correct.";
 const THROTTLED_MESSAGE: &str = "Too many sign-in attempts. Wait a few minutes and try again.";
-const HOME: &str = "/";
+pub(super) const HOME: &str = "/";
 
 #[derive(Deserialize)]
 pub struct NextParam {
-    next: Option<String>,
+    pub(super) next: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -45,12 +45,16 @@ pub struct LoginForm {
 }
 
 /// The same-site path to continue to, or the home page.
-fn destination(next: Option<&str>) -> &str {
+pub(super) fn destination(next: Option<&str>) -> &str {
     next.and_then(safe_next).unwrap_or(HOME)
 }
 
 /// The address to rate-limit, and the check itself: both login endpoints share one per-address budget.
-fn admit(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<IpAddr, AppError> {
+pub(super) fn admit(
+    state: &AppState,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+) -> Result<IpAddr, AppError> {
     let real_ip = headers.get(X_REAL_IP).and_then(|value| value.to_str().ok());
     let ip = client_ip(peer.ip(), real_ip, &state.config.trusted_proxies);
     if state.login_limiter.allow(ip) {
@@ -60,7 +64,11 @@ fn admit(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Result<IpAd
     }
 }
 
-fn form_page(state: &AppState, next: &str, errors: Vec<String>) -> Result<Response, AppError> {
+pub(super) fn form_page(
+    state: &AppState,
+    next: &str,
+    errors: Vec<String>,
+) -> Result<Response, AppError> {
     let csrf_token = state
         .login_tokens
         .issue(unix_now())
@@ -78,6 +86,8 @@ fn form_page(state: &AppState, next: &str, errors: Vec<String>) -> Result<Respon
             },
             next: next.to_owned(),
             errors,
+            sso_enabled: state.sso.is_some(),
+            local_login: state.sso.as_ref().is_none_or(|sso| sso.local_login),
         },
     ))
 }
@@ -108,6 +118,9 @@ pub async fn submit(
     AppForm(form): AppForm<LoginForm>,
 ) -> Result<Response, AppError> {
     let ip = admit(&state, peer, &headers)?;
+    if state.sso.as_ref().is_some_and(|sso| !sso.local_login) {
+        return Err(AppError::Forbidden);
+    }
     let next = destination(form.next.as_deref()).to_owned();
 
     let user = match authenticate(

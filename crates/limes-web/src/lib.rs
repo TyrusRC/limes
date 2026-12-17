@@ -19,7 +19,11 @@ mod views;
 use std::{sync::Arc, time::Duration};
 
 use axum::{Router, http::StatusCode, middleware};
-use limes_auth::{client_ip::Cidr, throttle::LoginThrottle};
+use limes_auth::{
+    client_ip::Cidr,
+    sso::{SsoFlow, SsoPolicy},
+    throttle::LoginThrottle,
+};
 use limes_crypto::LoginTokenSigner;
 use sqlx::PgPool;
 use tower_http::{
@@ -50,6 +54,16 @@ pub struct WebConfig {
     pub trusted_proxies: Vec<Cidr>,
 }
 
+/// OpenID Connect sign-in as the web layer uses it: the provider, who may sign in through it, and whether the
+/// password form stays available next to it.
+#[derive(Clone)]
+pub struct SsoSetup {
+    pub flow: Arc<dyn SsoFlow>,
+    pub policy: SsoPolicy,
+    /// False hides and refuses the password form (`LIMES_LOCAL_LOGIN=false`).
+    pub local_login: bool,
+}
+
 /// Everything the handlers share. Cheap to clone.
 #[derive(Clone)]
 pub struct AppState {
@@ -60,6 +74,8 @@ pub struct AppState {
     pub login_tokens: Arc<LoginTokenSigner>,
     /// Per-address request limit for GET and POST `/login`.
     pub login_limiter: Arc<rate_limit::RequestRateLimiter>,
+    /// `None` when single sign-on is not configured.
+    pub sso: Option<Arc<SsoSetup>>,
 }
 
 impl AppState {
@@ -73,7 +89,14 @@ impl AppState {
                 rate_limit::LOGIN_REQUESTS_PER_WINDOW,
                 rate_limit::LOGIN_REQUEST_WINDOW,
             )),
+            sso: None,
         }
+    }
+
+    /// Turns on single sign-on.
+    pub fn with_sso(mut self, sso: SsoSetup) -> Self {
+        self.sso = Some(Arc::new(sso));
+        self
     }
 }
 

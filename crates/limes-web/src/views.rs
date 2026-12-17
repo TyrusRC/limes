@@ -6,6 +6,7 @@ use axum::{
     http::StatusCode,
     response::{Html, IntoResponse, Response},
 };
+use limes_db::api_tokens::TokenSummary;
 use limes_db::projects::{Member, Project};
 use limes_db::users::User;
 
@@ -79,6 +80,10 @@ pub struct LoginPage {
     pub page: Page,
     pub next: String,
     pub errors: Vec<String>,
+    /// Show the single sign-on button.
+    pub sso_enabled: bool,
+    /// Show the password form.
+    pub local_login: bool,
 }
 
 pub struct ProjectLink {
@@ -164,4 +169,65 @@ impl From<User> for UserRow {
 pub struct AdminUsersPage {
     pub page: Page,
     pub users: Vec<UserRow>,
+}
+
+/// A token as listed: no secret and no hash, only what identifies and describes it.
+pub struct TokenRow {
+    pub id: i64,
+    pub public_id: String,
+    pub name: String,
+    pub scope: String,
+    pub expires: String,
+    pub last_used: String,
+    pub status: &'static str,
+    pub is_usable: bool,
+}
+
+/// `2026-12-17 10:00:00+00` shown as its date.
+fn date_of(timestamp: &str) -> String {
+    timestamp.chars().take(10).collect()
+}
+
+impl From<TokenSummary> for TokenRow {
+    fn from(token: TokenSummary) -> Self {
+        let status = if token.burned_at.is_some() {
+            "burned"
+        } else if token.revoked_at.is_some() {
+            "revoked"
+        } else if token.is_expired {
+            "expired"
+        } else {
+            "active"
+        };
+        Self {
+            id: token.id,
+            is_usable: token.is_usable(),
+            expires: token.expires_at.as_deref().map(date_of).unwrap_or_default(),
+            last_used: token
+                .last_used_at
+                .as_deref()
+                .map_or_else(|| "never".to_owned(), date_of),
+            public_id: token.public_id,
+            name: token.name,
+            scope: token.scope,
+            status,
+        }
+    }
+}
+
+/// The just-created token, shown once.
+pub struct NewTokenView {
+    pub name: String,
+    pub secret: String,
+}
+
+#[derive(Template)]
+#[template(path = "tokens.html")]
+pub struct TokensPage {
+    pub page: Page,
+    pub tokens: Vec<TokenRow>,
+    pub errors: Vec<String>,
+    pub new_token: Option<NewTokenView>,
+    pub scopes: [&'static str; 2],
+    pub lifetimes: [i64; 3],
 }
