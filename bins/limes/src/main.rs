@@ -1,5 +1,11 @@
+mod admin;
+mod migrate;
+
 use clap::{Parser, Subcommand};
 use limes_config::Config;
+use secrecy::ExposeSecret;
+use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
 
@@ -23,7 +29,32 @@ enum Command {
     Worker,
     /// Apply database migrations.
     Migrate,
+    /// Account management (the password is read from a prompt or stdin, never from arguments).
+    Admin {
+        #[command(subcommand)]
+        command: AdminCommand,
+    },
 }
+
+#[derive(Subcommand)]
+enum AdminCommand {
+    /// Create a local account.
+    CreateUser {
+        #[arg(long)]
+        username: String,
+        /// Make the account a global administrator.
+        #[arg(long)]
+        global_admin: bool,
+    },
+    /// Set a new password for an account and end its sessions.
+    ResetPassword {
+        #[arg(long)]
+        username: String,
+    },
+}
+
+/// Connections the command-line tools open; they run one task at a time.
+const CLI_POOL_CONNECTIONS: u32 = 2;
 
 /// Structured JSON logs on stderr. The filter comes from `LIMES_LOG`; request and header values are never logged.
 fn init_tracing() {
@@ -49,10 +80,81 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Command::Migrate => run_blocking(run_migrate()),
+        Command::Admin { command } => run_blocking(run_admin(command)),
         // Filled in by later milestones (see docs/ARCHITECTURE-PLAN.md).
-        Command::Serve | Command::Worker | Command::Migrate => {
+        Command::Serve | Command::Worker => {
             tracing::error!("this subcommand is not implemented yet");
             ExitCode::from(2)
         }
     }
+}
+
+/// Runs one async command to completion and turns its error message into an exit code. Messages are written to
+/// stderr as plain text and never contain secrets.
+fn run_blocking(command: impl std::future::Future<Output = Result<(), String>>) -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("error: cannot start the async runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn connect() -> Result<PgPool, String> {
+    let config = Config::from_env().map_err(|error| error.to_string())?;
+    PgPoolOptions::new()
+        .max_connections(CLI_POOL_CONNECTIONS)
+        .connect(config.database_url.expose_secret())
+        .await
+        .map_err(|_| "cannot connect to the database (check DATABASE_URL)".to_owned())
+}
+
+async fn run_migrate() -> Result<(), String> {
+    let pool = connect().await?;
+    let applied = migrate::apply(&pool)
+        .await
+        .map_err(|error| format!("migration failed: {error}"))?;
+    if applied.is_empty() {
+        println!("database is up to date");
+    }
+    for (version, description) in applied {
+        println!("applied migration {version}: {description}");
+    }
+    Ok(())
+}
+
+async fn run_admin(command: AdminCommand) -> Result<(), String> {
+    // Read the password first so a typo fails before any connection is made.
+    let password = admin::read_password().map_err(|error| error.to_string())?;
+    let pool = connect().await?;
+    match command {
+        AdminCommand::CreateUser {
+            username,
+            global_admin,
+        } => {
+            admin::create_user(&pool, &username, &password, global_admin)
+                .await
+                .map_err(|error| error.to_string())?;
+            println!("created user {username}");
+        }
+        AdminCommand::ResetPassword { username } => {
+            admin::reset_password(&pool, &username, &password)
+                .await
+                .map_err(|error| error.to_string())?;
+            println!("password reset for {username}; existing sessions were ended");
+        }
+    }
+    Ok(())
 }
