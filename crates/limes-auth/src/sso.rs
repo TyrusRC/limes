@@ -292,7 +292,7 @@ async fn link(
     if !user.is_active {
         return Err(SsoDenied::AccountInactive);
     }
-    if user.is_global_admin {
+    if user.is_global_admin || users::global_role(pool, user.id).await?.is_some() {
         return Err(SsoDenied::PrivilegedAccount);
     }
     if oidc_identities::has_link_for_issuer(pool, user.id, &identity.issuer).await? {

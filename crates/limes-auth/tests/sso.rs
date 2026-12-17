@@ -167,6 +167,23 @@ async fn global_admins_are_never_linked_and_one_account_links_one_identity_per_i
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn accounts_with_a_global_role_are_never_linked(pool: PgPool) {
+    let pentester = add_user(&pool, "pen", Some("pen@example.org"), false).await;
+    sqlx::query("UPDATE users SET global_role = 'pentester' WHERE id = $1")
+        .bind(pentester)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let result = resolve_account(
+        &pool,
+        &link_only(),
+        &identity("s1", Some("pen@example.org"), true),
+    )
+    .await;
+    assert_eq!(result.unwrap_err(), SsoDenied::PrivilegedAccount);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn a_deactivated_account_is_not_linked_by_email(pool: PgPool) {
     add_user(&pool, "alice", Some("alice@example.org"), false).await;
     sqlx::query("UPDATE users SET is_active = false")
