@@ -1,0 +1,86 @@
+//! The scan pipeline: the worker runtime that claims stage jobs, runs the scanner tools under `limes-exec`,
+//! streams their output into the inventory in transactional batches, and moves a run from stage to stage.
+//!
+//! - Stages: discovery (subfinder), resolve (dnsx), ports (naabu), probe (httpx), crawl (katana, gau) and dast
+//!   (vigil). `asm` = discovery, resolve, ports, probe; `full` = asm + crawl, dast; `check` = probe only.
+//! - Scope fails closed at claim time ([`scope`]): nothing active runs against an asset outside the scannable
+//!   tiers or a host with a non-public address, and any error refuses the job.
+//! - A job ends in one transaction that stores the last batch, completes the queue job, enqueues the next stage
+//!   and finishes the run when nothing is left. Stop (`limes_db::scans::request_stop`) cancels queued jobs; the
+//!   worker learns of it at the next lease heartbeat and `limes-exec` ends the tool's process group.
+//! - Findings leave through the [`FindingSink`] trait. The findings tables belong to a later milestone, so the
+//!   only implementation today is [`LoggingFindingSink`], which counts and drops them.
+
+mod config;
+mod error;
+mod ingest;
+mod plan;
+mod run;
+mod runner;
+mod scheduler;
+pub mod scope;
+mod sink;
+mod stage;
+mod stream;
+mod worker;
+
+pub use config::{ConfigError, StageTimeouts, Tool, ToolPaths, WorkerConfig};
+pub use error::PipelineError;
+pub use ingest::BATCH_SIZE;
+pub use run::{StagePayload, enqueue_stage, priority_for, start_run};
+pub use runner::JobControl;
+pub use scheduler::{SchedulerOptions, enqueue_due_scans, reap_expired_leases};
+pub use sink::{
+    BoxFuture, FindingBatch, FindingSink, IdentityError, IdentityHeader, IdentityProvider,
+    LoggingFindingSink, NoIdentity, SinkError,
+};
+pub use stage::{Stage, first_stage, next_stage, stages_for};
+pub use worker::Worker;
+
+use limes_net::SystemResolver;
+use sqlx::postgres::PgPoolOptions;
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+
+/// Connections beyond one per slot: the listener, the heartbeats and the housekeeping.
+const EXTRA_CONNECTIONS: u32 = 6;
+
+/// Runs a worker until SIGTERM or Ctrl-C, with the system resolver, no scan identity and the logging finding
+/// sink.
+pub async fn run_worker(config: WorkerConfig) -> Result<(), PipelineError> {
+    let connections = u32::try_from(config.slots)
+        .unwrap_or(u32::MAX)
+        .saturating_mul(2)
+        + EXTRA_CONNECTIONS;
+    let pool = PgPoolOptions::new()
+        .max_connections(connections)
+        .connect(&config.database_url)
+        .await?;
+    let worker = Worker::new(
+        pool,
+        config,
+        SystemResolver,
+        Arc::new(NoIdentity),
+        Arc::new(LoggingFindingSink),
+    )?;
+    let shutdown = CancellationToken::new();
+    tokio::spawn(cancel_on_signal(shutdown.clone()));
+    worker.run(shutdown).await
+}
+
+async fn cancel_on_signal(shutdown: CancellationToken) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let terminate = signal(SignalKind::terminate());
+    match terminate {
+        Ok(mut terminate) => {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+        }
+        Err(_) => {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+    shutdown.cancel();
+}
