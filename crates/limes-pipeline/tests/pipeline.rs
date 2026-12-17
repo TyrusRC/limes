@@ -5,7 +5,7 @@ mod support;
 
 use limes_db::scans::{self, RunMode};
 use limes_db::{assets, scans as scan_repo};
-use limes_pipeline::{LoggingFindingSink, NoIdentity, SchedulerOptions};
+use limes_pipeline::{DatabaseFindingSink, LoggingFindingSink, NoIdentity, SchedulerOptions};
 use sqlx::PgPool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -186,6 +186,113 @@ async fn a_full_run_crawls_and_hands_findings_to_the_sink(pool: PgPool) {
         .filter(|path| path.contains("/secrets"))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_database_sink_stores_findings_closes_only_covered_ones_and_scores_the_run(
+    pool: PgPool,
+) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let worker = lab.worker_with(
+        lab.config(),
+        FakeResolver::public(),
+        Arc::new(NoIdentity),
+        Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+    );
+    let run = lab.start(RunMode::Full).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+
+    let stored: Vec<(String, String, String, i16, i64)> = sqlx::query_as(
+        "SELECT f.definition_id, f.location, f.status, f.severity,
+                (SELECT count(*) FROM finding_sightings s WHERE s.finding_id = f.id)
+         FROM findings f",
+    )
+    .fetch_all(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        [(
+            "vigil:sql-injection".to_owned(),
+            "https://www.example.com/a?id".to_owned(),
+            "open".to_owned(),
+            3,
+            1
+        )]
+    );
+    let category: String = sqlx::query_scalar(
+        "SELECT category FROM finding_definitions WHERE id = 'vigil:sql-injection'",
+    )
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(category, "vulnerabilities");
+    let coverage: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM asset_category_coverage WHERE category IN ('vulnerabilities', 'leakage')",
+    )
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert!(coverage >= 2 && coverage % 2 == 0, "{coverage}");
+    let snapshot: (i32,) =
+        sqlx::query_as("SELECT open_issues FROM score_snapshots WHERE project_id = $1")
+            .bind(lab.project)
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+    assert_eq!(snapshot.0, 1);
+    let scored: i64 = sqlx::query_scalar("SELECT count(*) FROM asset_scores WHERE project_id = $1")
+        .bind(lab.project)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert!(scored >= 1);
+
+    // The next full run finds nothing: the covered finding is closed and the score follows.
+    lab.tool("vigil", "echo '{\"scan_result\":{\"findings\":[]}}'");
+    let second = lab.start(RunMode::Full).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(second).await, "succeeded");
+    let status: String = sqlx::query_scalar("SELECT status FROM findings")
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "fixed");
+    let open: i32 =
+        sqlx::query_scalar("SELECT open_issues FROM score_snapshots WHERE project_id = $1")
+            .bind(lab.project)
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+    assert_eq!(open, 0);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_failed_dast_stage_closes_nothing(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let sink = Arc::new(DatabaseFindingSink::new(lab.pool.clone()));
+    let worker = lab.worker_with(
+        lab.config(),
+        FakeResolver::public(),
+        Arc::new(NoIdentity),
+        sink,
+    );
+    let run = lab.start(RunMode::Full).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+
+    lab.tool("vigil", "exit 1");
+    let failing = lab.start(RunMode::Full).await;
+    lab.drain(&worker).await;
+    assert_ne!(lab.run_status(failing).await, "succeeded");
+    let status: String = sqlx::query_scalar("SELECT status FROM findings")
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "open");
 }
 
 fn walk(dir: &std::path::Path) -> Vec<String> {
