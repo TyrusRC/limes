@@ -194,6 +194,23 @@ pub async fn complete(
     Ok(result.rows_affected() == 1)
 }
 
+/// Marks a running job cancelled because Stop was requested. `false` means the worker no longer owned it.
+pub async fn mark_cancelled(
+    executor: impl PgExecutor<'_>,
+    job_id: i64,
+    worker_id: &str,
+) -> Result<bool, JobsError> {
+    let result = sqlx::query(
+        "UPDATE jobs SET status = 'cancelled', lease_until = NULL, finished_at = now()
+         WHERE id = $1 AND worker_id = $2 AND status = 'running'",
+    )
+    .bind(job_id)
+    .bind(worker_id)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureKind {
     /// Retried with exponential backoff and jitter until `max_attempts`, then `dead`.
