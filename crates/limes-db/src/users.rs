@@ -81,3 +81,17 @@ pub async fn record_login(executor: impl PgExecutor<'_>, id: i64) -> Result<(), 
         .await?;
     Ok(())
 }
+
+/// Replaces the stored password hash (for example with one made with newer parameters).
+pub async fn set_password_hash(
+    executor: impl PgExecutor<'_>,
+    id: i64,
+    password_hash: &str,
+) -> Result<(), DbError> {
+    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+        .bind(id)
+        .bind(password_hash)
+        .execute(executor)
+        .await?;
+    Ok(())
+}

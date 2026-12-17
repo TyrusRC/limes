@@ -30,10 +30,13 @@ impl std::fmt::Debug for Session {
     }
 }
 
-/// The row filter that keeps only live sessions. `$1` is the id hash.
+/// The row filter that keeps only live sessions: not idle, not past its lifetime, and not owned by a deactivated
+/// user. `$1` is the id hash, `$2` the idle timeout in seconds.
 macro_rules! live {
     () => {
-        "id_hash = $1 AND expires_at > now() AND last_seen_at > now() - make_interval(secs => $2)"
+        "id_hash = $1 AND expires_at > now() AND last_seen_at > now() - make_interval(secs => $2)
+         AND (user_id IS NULL
+              OR EXISTS (SELECT 1 FROM users WHERE users.id = sessions.user_id AND users.is_active))"
     };
 }
 
@@ -88,7 +91,8 @@ pub async fn touch(executor: impl PgExecutor<'_>, id_hash: &[u8]) -> Result<bool
 /// Replaces the id and csrf token of a live session and sets its user, in one statement: the old row is deleted
 /// and the new one inserted atomically. Used at login and on every privilege change, so an id an attacker planted
 /// or saw earlier stops working. The creation time and expiry carry over, so rotating cannot extend the absolute
-/// lifetime. Returns false (and changes nothing) when the old session is not live.
+/// lifetime. The session data is kept only when the user stays the same (a new user starts with none, so
+/// nothing a previous identity stored carries over). Returns false (and changes nothing) when the old session is not live.
 pub async fn rotate(
     executor: impl PgExecutor<'_>,
     old_id_hash: &[u8],
@@ -99,9 +103,12 @@ pub async fn rotate(
     let result = sqlx::query(concat!(
         "WITH old AS (DELETE FROM sessions WHERE ",
         live!(),
-        " RETURNING data, created_at, expires_at)
+        " RETURNING user_id, data, created_at, expires_at)
          INSERT INTO sessions (id_hash, user_id, csrf_token, data, created_at, expires_at)
-         SELECT $3, $4, $5, data, created_at, expires_at FROM old"
+         SELECT $3, $4::bigint, $5,
+                CASE WHEN user_id IS NOT DISTINCT FROM $4::bigint THEN data ELSE '{}'::jsonb END,
+                created_at, expires_at
+         FROM old"
     ))
     .bind(old_id_hash)
     .bind(IDLE_TIMEOUT_SECONDS as f64)

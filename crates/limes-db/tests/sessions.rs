@@ -76,7 +76,7 @@ async fn a_session_past_its_absolute_lifetime_is_dead_even_when_active(pool: PgP
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn rotating_replaces_the_id_and_csrf_token_and_keeps_the_data(pool: PgPool) {
     let user_id = user(&pool, "alice").await;
-    sessions::create(&pool, &HASH, None, "old-csrf")
+    sessions::create(&pool, &HASH, Some(user_id), "old-csrf")
         .await
         .unwrap();
     sqlx::query("UPDATE sessions SET data = '{\"next\": \"/x\"}'")
@@ -196,4 +196,72 @@ async fn purge_removes_only_dead_sessions(pool: PgPool) {
         .unwrap();
     assert_eq!(rows, 1);
     assert!(sessions::load(&pool, &OTHER_HASH).await.unwrap().is_some());
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn rotating_to_another_user_drops_the_session_data(pool: PgPool) {
+    let alice = user(&pool, "alice").await;
+    let bob = user(&pool, "bob").await;
+    sessions::create(&pool, &HASH, None, "csrf").await.unwrap();
+    sqlx::query("UPDATE sessions SET data = '{\"next\": \"/x\"}'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Anonymous to alice is a change of user.
+    sessions::rotate(&pool, &HASH, &OTHER_HASH, "csrf2", Some(alice))
+        .await
+        .unwrap();
+    let as_alice = sessions::load(&pool, &OTHER_HASH).await.unwrap().unwrap();
+    assert_eq!(as_alice.data.0, serde_json::json!({}));
+
+    sqlx::query("UPDATE sessions SET data = '{\"cart\": 1}'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sessions::rotate(&pool, &OTHER_HASH, &HASH, "csrf3", Some(alice))
+        .await
+        .unwrap();
+    assert_eq!(
+        sessions::load(&pool, &HASH).await.unwrap().unwrap().data.0["cart"],
+        1
+    );
+
+    sessions::rotate(&pool, &HASH, &OTHER_HASH, "csrf4", Some(bob))
+        .await
+        .unwrap();
+    let as_bob = sessions::load(&pool, &OTHER_HASH).await.unwrap().unwrap();
+    assert_eq!(as_bob.data.0, serde_json::json!({}));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn sessions_of_a_deactivated_user_stop_working(pool: PgPool) {
+    let alice = user(&pool, "alice").await;
+    sessions::create(&pool, &HASH, Some(alice), "csrf")
+        .await
+        .unwrap();
+    sessions::create(&pool, &OTHER_HASH, None, "anonymous")
+        .await
+        .unwrap();
+    assert!(sessions::load(&pool, &HASH).await.unwrap().is_some());
+
+    sqlx::query("UPDATE users SET is_active = false WHERE id = $1")
+        .bind(alice)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert!(sessions::load(&pool, &HASH).await.unwrap().is_none());
+    assert!(!sessions::touch(&pool, &HASH).await.unwrap());
+    assert!(
+        !sessions::rotate(&pool, &HASH, &[3; 32], "csrf2", Some(alice))
+            .await
+            .unwrap()
+    );
+    // Anonymous sessions have no user to deactivate.
+    assert!(sessions::load(&pool, &OTHER_HASH).await.unwrap().is_some());
+    assert_eq!(
+        sessions::delete_all_for_user(&pool, alice).await.unwrap(),
+        1
+    );
 }
