@@ -47,12 +47,12 @@ pub struct InFlight {
 
 impl Drop for InFlight {
     fn drop(&mut self) {
-        if let Ok(mut in_flight) = self.limits.in_flight.lock() {
-            if let Some(count) = in_flight.get_mut(&self.token) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    in_flight.remove(&self.token);
-                }
+        if let Ok(mut in_flight) = self.limits.in_flight.lock()
+            && let Some(count) = in_flight.get_mut(&self.token)
+        {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                in_flight.remove(&self.token);
             }
         }
     }
