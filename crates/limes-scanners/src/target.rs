@@ -10,8 +10,9 @@ const MAX_HOSTNAME_BYTES: usize = 253;
 const MAX_LABEL_BYTES: usize = 63;
 const MAX_URL_BYTES: usize = 2048;
 const MAX_PATH_BYTES: usize = 4096;
-/// Characters a shell would act on. Targets never reach a shell, but they are refused anyway (defence in depth).
-const URL_FORBIDDEN_CHARACTERS: &str = "`$;|&<>(){}'\"\\^*!";
+/// Characters refused in a URL on top of whitespace and controls. `&` and `;` are allowed: real query strings use
+/// them and argv never goes through a shell.
+const URL_FORBIDDEN_CHARACTERS: &str = "`<>|^{}'\"\\";
 
 /// Rejects empty, oversized, non-printable-ASCII (whitespace, controls, non-ASCII) and dash-leading values.
 fn check_plain(raw: &str, max_bytes: usize) -> Result<(), TargetError> {
@@ -106,8 +107,8 @@ impl fmt::Display for Host {
     }
 }
 
-/// An `http` or `https` URL without userinfo, whitespace, controls, backslashes or shell metacharacters.
-/// Callers must percent-encode a query that needs `&` or similar.
+/// An `http` or `https` URL without userinfo, whitespace, controls, backslashes, quotes, backticks, `<`, `>`,
+/// `|`, `^`, `{` or `}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Url(String);
 
@@ -255,6 +256,8 @@ mod tests {
         for value in [
             "https://example.com",
             "http://example.com:8080/a/b?x=1#f",
+            "https://example.com/a?x=1&y=2",
+            "https://example.com/a;jsessionid=1?x=1&y=2;z=3",
             "https://[2606:2800::1]:443/",
         ] {
             assert!(Url::parse(value).is_ok(), "rejected {value:?}");
@@ -276,10 +279,12 @@ mod tests {
             "https://example.com/\\x",
             "https://user:pw@example.com",
             "https://example.com@evil.com",
-            "https://example.com/;id",
-            "https://example.com/$(id)",
+            "https://example.com/'x",
+            "https://example.com/\"x",
             "https://example.com/`id`",
-            "https://example.com/?a=1&b=2",
+            "https://example.com/{x}",
+            "https://example.com/<x>",
+            "https://example.com/^x",
             "https://example.com/|x",
             "https://example.com/\u{202E}",
             "https://example.com:0/",

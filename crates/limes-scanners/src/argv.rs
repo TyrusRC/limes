@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::fmt::Display;
 
 use crate::error::TargetError;
+use crate::header::InlineHeaders;
 use crate::target::FilePath;
 
 /// Header files handed to a tool as `@file` references, never inline. `Secret` also switches the tool to its
@@ -93,6 +94,14 @@ impl Argv {
     pub fn headers(mut self, headers: &Headers) -> Self {
         for file in headers.files() {
             self = self.option("-H", format!("@{file}"));
+        }
+        self
+    }
+
+    /// Inline `-H "Name: value"`; secret values become `[redacted]` when `redact` is set.
+    pub fn inline_headers(mut self, headers: &InlineHeaders, redact: bool) -> Self {
+        for (header, is_secret) in headers.redactable() {
+            self = self.option("-H", header.line(redact && is_secret));
         }
         self
     }

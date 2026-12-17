@@ -5,6 +5,7 @@ mod argv;
 mod crawl;
 mod dnsx;
 mod error;
+mod header;
 mod httpx;
 mod json;
 mod naabu;
@@ -18,6 +19,7 @@ mod vigil;
 
 pub use argv::{Headers, PortList};
 pub use error::{ParseError, TargetError};
+pub use header::{Header, InlineHeaders};
 pub use observation::{HttpService, Observation, Protocol, Severity};
 pub use scope::Scope;
 pub use target::{FilePath, Host, Hostname, IpAddress, Url};
@@ -29,6 +31,7 @@ pub use crawl::{
 pub use dnsx::{DnsxInput, build_argv as build_dnsx_argv, parse_line as parse_dnsx_line};
 pub use httpx::{
     HttpxInput, HttpxTargets, build_argv as build_httpx_argv, parse_line as parse_httpx_line,
+    redacted_argv as redacted_httpx_argv,
 };
 pub use naabu::{
     NaabuInput, PortSelection, build_argv as build_naabu_argv, parse_line as parse_naabu_line,

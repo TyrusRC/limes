@@ -1,4 +1,9 @@
 //! httpx: HTTP probing (status, title, technologies, TLS, redirects). Reads JSONL from stdout.
+//!
+//! httpx's `-H` is inline-only (no `@file` form), so identity headers, secret ones included, are passed as
+//! `-H "Name: value"`. Known, accepted exposure: the values are readable in the process table by the same OS user
+//! while the tool runs. Mitigation: `redacted_argv` is the only form to log or store, and the runner redacts
+//! stdout and stderr. With secrets, redirects are limited to the same host (`-fhr`).
 
 use std::ffi::OsString;
 use std::net::IpAddr;
@@ -6,8 +11,9 @@ use std::num::NonZeroU32;
 
 use serde::Deserialize;
 
-use crate::argv::{Argv, Headers};
+use crate::argv::Argv;
 use crate::error::ParseError;
+use crate::header::InlineHeaders;
 use crate::json::decode_line;
 use crate::observation::{HttpService, Observation};
 use crate::sanitize::{
@@ -25,14 +31,24 @@ pub enum HttpxTargets {
 #[derive(Debug, Clone)]
 pub struct HttpxInput {
     pub targets: HttpxTargets,
-    /// Header files. Secret ones force `-fhr` (same-host redirects only) instead of `-fr`.
-    pub headers: Headers,
+    /// Secret headers force `-fhr` (same-host redirects only) instead of `-fr`.
+    pub headers: InlineHeaders,
     pub follow_redirects: bool,
     pub threads: Option<NonZeroU32>,
     pub proxy: Option<Url>,
 }
 
+/// The real argv, secret values included. Never log or store it; use `redacted_argv` for that.
 pub fn build_argv(input: &HttpxInput) -> Vec<OsString> {
+    argv(input, false)
+}
+
+/// The same argv with every secret header value replaced by `[redacted]`.
+pub fn redacted_argv(input: &HttpxInput) -> Vec<OsString> {
+    argv(input, true)
+}
+
+fn argv(input: &HttpxInput, redact: bool) -> Vec<OsString> {
     let argv = Argv::new()
         .flags(&[
             "-cl",
@@ -49,8 +65,7 @@ pub fn build_argv(input: &HttpxInput) -> Vec<OsString> {
         ])
         .option_if_some("-t", input.threads)
         .option_if_some("--http-proxy", input.proxy.as_ref())
-        // httpx has no inline-free header option other than `-H @file`; the file keeps values out of the argv.
-        .headers(&input.headers)
+        .inline_headers(&input.headers, redact)
         .flag("-json");
     let argv = match &input.targets {
         HttpxTargets::Single(url) => argv.option("-u", url),
@@ -149,6 +164,7 @@ mod tests {
 
     use super::*;
     use crate::argv::argv_strings;
+    use crate::header::Header;
     use crate::scope::tests::example_scope;
 
     const BASE: [&str; 11] = [
@@ -164,12 +180,13 @@ mod tests {
         "-probe",
         "-tls-grab",
     ];
+    const SECRET: &str = "s3cr3t-token";
 
-    fn header_file() -> FilePath {
-        FilePath::parse(Path::new("/work/secrets/h1")).unwrap()
+    fn secret_header() -> Header {
+        Header::new("Authorization", &format!("Bearer {SECRET}")).unwrap()
     }
 
-    fn input(headers: Headers, follow_redirects: bool) -> HttpxInput {
+    fn input(headers: InlineHeaders, follow_redirects: bool) -> HttpxInput {
         HttpxInput {
             targets: HttpxTargets::List(FilePath::parse(Path::new("/work/urls.txt")).unwrap()),
             headers,
@@ -181,32 +198,57 @@ mod tests {
 
     #[test]
     fn argv_without_headers_follows_redirects_normally() {
-        let argv = build_argv(&input(Headers::None, true));
+        let argv = build_argv(&input(InlineHeaders::None, true));
         let mut want = BASE.to_vec();
         want.extend(["-json", "-l", "/work/urls.txt", "-silent", "-fr"]);
         assert_eq!(argv_strings(&argv), want);
     }
 
     #[test]
-    fn secret_headers_use_same_host_redirects_and_file_references() {
-        let argv = build_argv(&input(Headers::Secret(vec![header_file()]), true));
+    fn secret_headers_are_inline_and_use_same_host_redirects() {
+        let built = input(InlineHeaders::Secret(vec![secret_header()]), true);
         let mut want = BASE.to_vec();
         want.extend([
             "-H",
-            "@/work/secrets/h1",
+            "Authorization: Bearer s3cr3t-token",
             "-json",
             "-l",
             "/work/urls.txt",
             "-silent",
             "-fhr",
         ]);
-        assert_eq!(argv_strings(&argv), want);
-        assert!(!argv_strings(&argv).contains(&"-fr"));
+        assert_eq!(argv_strings(&build_argv(&built)), want);
+        assert!(!argv_strings(&build_argv(&built)).contains(&"-fr"));
+    }
+
+    #[test]
+    fn redacted_argv_hides_secrets_but_not_plain_headers() {
+        let plain = Header::new("User-Agent", "limes").unwrap();
+        let built = input(
+            InlineHeaders::Secret(vec![plain.clone(), secret_header()]),
+            true,
+        );
+        let redacted = redacted_argv(&built);
+        let strings = argv_strings(&redacted);
+        assert!(strings.contains(&"Authorization: [redacted]"));
+        assert!(!strings.iter().any(|argument| argument.contains(SECRET)));
+        assert!(strings.contains(&"User-Agent: limes"));
+        let plain_only = input(InlineHeaders::Plain(vec![plain]), true);
+        assert_eq!(redacted_argv(&plain_only), build_argv(&plain_only));
+    }
+
+    #[test]
+    fn debug_of_the_input_never_contains_the_secret() {
+        let built = input(InlineHeaders::Secret(vec![secret_header()]), true);
+        assert!(!format!("{built:?}").contains(SECRET));
     }
 
     #[test]
     fn redirects_off_adds_no_redirect_flag_even_with_secrets() {
-        for headers in [Headers::None, Headers::Secret(vec![header_file()])] {
+        for headers in [
+            InlineHeaders::None,
+            InlineHeaders::Secret(vec![secret_header()]),
+        ] {
             let argv = build_argv(&input(headers, false));
             let strings = argv_strings(&argv);
             assert!(!strings.contains(&"-fr") && !strings.contains(&"-fhr"));
@@ -217,7 +259,7 @@ mod tests {
     fn single_url_with_options() {
         let full = HttpxInput {
             targets: HttpxTargets::Single(Url::parse("https://app.example.com").unwrap()),
-            headers: Headers::Plain(vec![header_file()]),
+            headers: InlineHeaders::Plain(vec![Header::new("User-Agent", "limes").unwrap()]),
             follow_redirects: true,
             threads: NonZeroU32::new(5),
             proxy: Some(Url::parse("http://127.0.0.1:8080").unwrap()),
@@ -229,7 +271,7 @@ mod tests {
             "--http-proxy",
             "http://127.0.0.1:8080",
             "-H",
-            "@/work/secrets/h1",
+            "User-Agent: limes",
             "-json",
             "-u",
             "https://app.example.com",
@@ -237,17 +279,6 @@ mod tests {
             "-fr",
         ]);
         assert_eq!(argv_strings(&build_argv(&full)), want);
-    }
-
-    #[test]
-    fn headers_are_never_inline() {
-        let argv = build_argv(&input(Headers::Secret(vec![header_file()]), true));
-        let strings = argv_strings(&argv);
-        for (index, argument) in strings.iter().enumerate() {
-            if *argument == "-H" {
-                assert!(strings[index + 1].starts_with('@'));
-            }
-        }
     }
 
     const SAMPLE: &str = r#"{"timestamp":"2025-01-01T00:00:00Z","url":"https://App.Example.com","input":"app.example.com","title":"Welcome","scheme":"https","webserver":"nginx","content_type":"text/html","method":"GET","host_ip":"198.51.100.7","status_code":200,"tech":["Nginx","React"],"location":"https://app.example.com/login","final_url":"https://evil.com/x","tls":{"subject_cn":"app.example.com","issuer_cn":"R3","not_after":"2026-01-01T00:00:00Z","unknown":1},"extra":true}"#;
