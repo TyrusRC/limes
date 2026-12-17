@@ -1,0 +1,21 @@
+[package]
+name = "limes-web"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+askama = "0.16.1"
+axum = "0.8.9"
+serde = { version = "1", features = ["derive"] }
+tracing = "0.1.45"
+tower-http = { version = "0.7.1", features = ["fs", "limit"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tokio = { version = "1.54.2", features = ["macros", "rt"] }
+tower = { version = "0.5.3", features = ["util"] }

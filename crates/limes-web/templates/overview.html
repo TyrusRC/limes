@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}Overview - Limes{% endblock %}
+{% block content %}
+<h1>Overview</h1>
+<p>Placeholder page for the M0 web spike.</p>
+<button type="button" hx-get="/fragments/greeting?name=Limes" hx-target="#greeting" hx-swap="innerHTML">Load greeting</button>
+<div id="greeting"></div>
+{% endblock %}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/limes-core", "crates/limes-crypto", "crates/limes-config", "crates/limes-net", "crates/limes-jobs", "crates/limes-mcp", "bins/limes"]
+members = ["crates/limes-core", "crates/limes-crypto", "crates/limes-config", "crates/limes-net", "crates/limes-jobs", "crates/limes-mcp", "crates/limes-web", "bins/limes"]
 
 [workspace.package]
 edition = "2024"
