@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}{{ finding.definition_title }} - Limes{% endblock %}
+{% block content %}
+<nav aria-label="Breadcrumb"><a href="{{ base }}/findings">Findings</a></nav>
+<h1>{{ finding.definition_title }}</h1>
+{% include "_errors.html" %}
+<dl>
+  <dt>Severity</dt><dd><span class="badge sev-{{ severity }}">{{ severity }}</span></dd>
+  <dt>Status</dt><dd>{{ finding.effective_status }}{% if finding.reopened_count > 0 %} (reopened {{ finding.reopened_count }} times){% endif %}</dd>
+  <dt>Category</dt><dd>{{ finding.category }}</dd>
+  <dt>Confidence</dt><dd>{{ finding.confidence }}</dd>
+  <dt>Asset</dt><dd><a href="{{ base }}/assets/{{ finding.asset_id }}">{{ finding.asset_value }}</a></dd>
+  <dt>Location</dt><dd><code>{{ finding.location }}</code></dd>
+  <dt>First seen</dt><dd>{{ finding.first_seen }}</dd>
+  <dt>Last seen</dt><dd>{{ finding.last_seen }}</dd>
+</dl>
+{% if let Some(text) = text %}
+{% if text.informational %}<p class="muted">Informational: this issue never changes the score.</p>{% endif %}
+{% if text.provisional %}<p class="muted">Provisional: this issue never changes the score.</p>{% endif %}
+{% if !text.description.is_empty() %}<h2>What was detected</h2><p>{{ text.description }}</p>{% endif %}
+{% if !text.why_it_matters.is_empty() %}<h2>Why it matters</h2><p>{{ text.why_it_matters }}</p>{% endif %}
+{% if !text.remediation.is_empty() %}<h2>How to fix it</h2><p>{{ text.remediation }}</p>{% endif %}
+{% endif %}
+
+<h2>Evidence</h2>
+{% if evidence.is_empty() %}
+<p>No evidence was stored.</p>
+{% else %}
+<dl>
+  {% for row in evidence %}<dt>{{ row.key }}</dt><dd><pre>{{ row.value }}</pre></dd>{% endfor %}
+</dl>
+{% endif %}
+
+<h2>Decisions</h2>
+{% if waivers.is_empty() %}
+<p>No decision covers this finding.</p>
+{% else %}
+<table>
+  <caption class="visually-hidden">Decisions that cover this finding</caption>
+  <thead><tr><th scope="col">Decision</th><th scope="col">Applies to</th><th scope="col">Justification</th><th scope="col">Expires</th></tr></thead>
+  <tbody>
+    {% for waiver in waivers %}
+    <tr><th scope="row">{{ waiver.kind }}</th><td>{{ waiver.scope }}</td><td>{{ waiver.justification }}</td><td>{{ waiver.expires_at }}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% if can_reopen %}
+<form method="post" action="{{ base }}/findings/{{ finding.id }}/reopen">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <button type="submit">Reopen this finding</button>
+</form>
+{% endif %}
+{% if can_waive %}
+<h2>Waive this finding</h2>
+<form method="post" action="{{ base }}/findings/{{ finding.id }}/waive">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="waiver-kind">Decision</label>
+    <select id="waiver-kind" name="kind"><option value="accepted_risk">Accepted risk</option><option value="false_positive">False positive</option></select>
+  </div>
+  <div class="field">
+    <label for="waiver-justification">Justification</label>
+    <textarea id="waiver-justification" name="justification" rows="4" maxlength="2000" required></textarea>
+  </div>
+  <div class="field">
+    <label for="waiver-expiry">Expires after</label>
+    <select id="waiver-expiry" name="expires_days">{% for days in expiry_choices %}<option value="{{ days }}">{{ days }} days</option>{% endfor %}</select>
+  </div>
+  <button type="submit">Save decision</button>
+</form>
+{% endif %}
+{% endblock %}

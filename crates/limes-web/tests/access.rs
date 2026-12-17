@@ -96,6 +96,7 @@ struct Fixture {
     app: TestApp,
     users: [i64; 5],
     target_id: i64,
+    ids: ProjectIds,
 }
 
 async fn fixture(pool: PgPool) -> Fixture {
@@ -110,11 +111,16 @@ async fn fixture(pool: PgPool) -> Fixture {
     member(&pool, alpha, reader, Role::ReadOnly).await;
     member(&pool, alpha, standard, Role::Standard).await;
     member(&pool, alpha, target, Role::Standard).await;
-    project(&pool, "beta", "Beta", other).await;
+    let beta = project(&pool, "beta", "Beta", other).await;
+    let ids = ProjectIds {
+        alpha: seed_project(&pool, alpha, admin).await,
+        beta: seed_project(&pool, beta, other).await,
+    };
     Fixture {
         app: app(pool),
         users: [reader, standard, admin, global, other],
         target_id: target,
+        ids,
     }
 }
 
@@ -134,6 +140,7 @@ impl Fixture {
     fn specs(&self) -> Vec<Spec> {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let target = self.target_id;
+        let ids = self.ids.alpha;
         let spec = |method, template, path: String, fields: Vec<(&'static str, String)>| Spec {
             method,
             template,
@@ -145,7 +152,10 @@ impl Fixture {
         let alpha = |method, template: &'static str, fields| {
             let path = template
                 .replace("{slug}", "alpha")
-                .replace("{user_id}", &target.to_string());
+                .replace("{user_id}", &target.to_string())
+                .replace("{asset_id}", &ids.candidate.to_string())
+                .replace("{run_id}", &ids.run.to_string())
+                .replace("{finding_id}", &ids.finding.to_string());
             spec(method, template, path, fields)
         };
         vec![
@@ -184,6 +194,44 @@ impl Fixture {
                 "/projects/{slug}/members/{user_id}/role",
                 vec![("role", "standard".into())],
             ),
+            alpha("GET", "/projects/{slug}/assets", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/assets",
+                vec![
+                    ("kind", "hostname".into()),
+                    ("value", "new.example.com".into()),
+                ],
+            ),
+            alpha("GET", "/projects/{slug}/assets/{asset_id}", vec![]),
+            alpha("POST", "/projects/{slug}/assets/{asset_id}/accept", vec![]),
+            alpha("POST", "/projects/{slug}/assets/{asset_id}/reject", vec![]),
+            alpha("GET", "/projects/{slug}/scans", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/scans",
+                vec![("asset_id", ids.root.to_string()), ("mode", "asm".into())],
+            ),
+            alpha("GET", "/projects/{slug}/scans/{run_id}", vec![]),
+            alpha("GET", "/projects/{slug}/scans/{run_id}/status", vec![]),
+            alpha("POST", "/projects/{slug}/scans/{run_id}/stop", vec![]),
+            alpha("GET", "/projects/{slug}/findings", vec![]),
+            alpha("GET", "/projects/{slug}/findings/{finding_id}", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/findings/{finding_id}/waive",
+                vec![
+                    ("kind", "accepted_risk".into()),
+                    ("justification", "known and tracked".into()),
+                    ("expires_days", "30".into()),
+                ],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/findings/{finding_id}/reopen",
+                vec![],
+            ),
+            alpha("GET", "/projects/{slug}/issues", vec![]),
             plain("POST", "/logout"),
             alpha("POST", "/projects/{slug}/members/{user_id}/remove", vec![]),
         ]

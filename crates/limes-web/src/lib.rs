@@ -7,6 +7,7 @@
 mod csrf;
 mod error;
 mod extract;
+mod flash;
 mod pages;
 pub mod policy;
 pub mod rate_limit;
