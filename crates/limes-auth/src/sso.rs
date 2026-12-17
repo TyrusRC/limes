@@ -59,6 +59,7 @@ pub struct OidcService<T> {
     transport: T,
     settings: OidcSettings,
     discovered: Mutex<Option<Discovered<T>>>,
+    refreshing: Mutex<()>,
 }
 
 impl<T: HttpTransport + Clone + Send + 'static> OidcService<T> {
@@ -67,30 +68,51 @@ impl<T: HttpTransport + Clone + Send + 'static> OidcService<T> {
             transport,
             settings,
             discovered: Mutex::new(None),
+            refreshing: Mutex::new(()),
         }
     }
 
+    async fn cached(&self) -> Option<(Arc<OidcProvider<T>>, bool)> {
+        let discovered = self.discovered.lock().await;
+        discovered.as_ref().map(|current| {
+            (
+                current.provider.clone(),
+                current.at.elapsed() < DISCOVERY_MAX_AGE,
+            )
+        })
+    }
+
+    /// The cache lock is only held to read or store the copy, never across the network, so a slow provider
+    /// cannot block sign-ins that a cached copy can serve. One refresh runs at a time.
     async fn provider(&self) -> Result<Arc<OidcProvider<T>>, OidcError> {
-        let mut discovered = self.discovered.lock().await;
-        if let Some(current) = discovered.as_ref()
-            && current.at.elapsed() < DISCOVERY_MAX_AGE
-        {
-            return Ok(current.provider.clone());
+        let stale = match self.cached().await {
+            Some((provider, true)) => return Ok(provider),
+            Some((provider, false)) => Some(provider),
+            None => None,
+        };
+        let refresh = match (&stale, self.refreshing.try_lock()) {
+            (_, Ok(guard)) => guard,
+            (Some(provider), Err(_)) => return Ok(provider.clone()),
+            (None, Err(_)) => self.refreshing.lock().await,
+        };
+        // Another caller may have finished the refresh while this one waited.
+        if let Some((provider, true)) = self.cached().await {
+            return Ok(provider);
         }
-        match OidcProvider::discover(self.transport.clone(), self.settings.clone()).await {
+        let result = OidcProvider::discover(self.transport.clone(), self.settings.clone()).await;
+        let outcome = match result {
             Ok(provider) => {
                 let provider = Arc::new(provider);
-                *discovered = Some(Discovered {
+                *self.discovered.lock().await = Some(Discovered {
                     at: Instant::now(),
                     provider: provider.clone(),
                 });
                 Ok(provider)
             }
-            Err(error) => match discovered.as_ref() {
-                Some(stale) => Ok(stale.provider.clone()),
-                None => Err(error),
-            },
-        }
+            Err(error) => stale.ok_or(error),
+        };
+        drop(refresh);
+        outcome
     }
 }
 
