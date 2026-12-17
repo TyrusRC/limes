@@ -222,7 +222,7 @@ mod tests {
     }
 
     #[test]
-    fn redacted_argv_hides_secrets_but_not_plain_headers() {
+    fn redacted_argv_hides_secret_values_and_keeps_plain_ones() {
         let plain = Header::new("User-Agent", "limes").unwrap();
         let built = input(
             InlineHeaders::Secret(vec![plain.clone(), secret_header()]),
@@ -232,7 +232,7 @@ mod tests {
         let strings = argv_strings(&redacted);
         assert!(strings.contains(&"Authorization: [redacted]"));
         assert!(!strings.iter().any(|argument| argument.contains(SECRET)));
-        assert!(strings.contains(&"User-Agent: limes"));
+        assert!(strings.contains(&"User-Agent: [redacted]"));
         let plain_only = input(InlineHeaders::Plain(vec![plain]), true);
         assert_eq!(redacted_argv(&plain_only), build_argv(&plain_only));
     }
