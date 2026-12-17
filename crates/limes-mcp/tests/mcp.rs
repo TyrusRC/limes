@@ -1,6 +1,20 @@
-use std::{net::SocketAddr, sync::Arc};
+//! The MCP server end to end: a real rmcp client over Streamable HTTP (and an in-memory stdio pipe) against the
+//! real router and a real Postgres. Covers authentication failures, token scope, project scoping, the write
+//! keys, rate limits, auditing and output redaction.
 
-use limes_mcp::{InMemoryVerifier, MAX_BODY_BYTES, Principal, Project, router};
+use std::net::SocketAddr;
+
+use limes_auth::api_tokens::{self, TokenScope};
+use limes_core::{
+    asset::AssetKind,
+    finding::{Category, Confidence, Severity, Source},
+};
+use limes_db::{
+    assets, findings, projects,
+    scans::{self, RunMode, RunTrigger},
+    users,
+};
+use limes_mcp::{LimitConfig, McpContext, router};
 use rmcp::{
     ServiceExt,
     model::{CallToolRequestParams, ClientConfig},
@@ -8,114 +22,988 @@ use rmcp::{
         StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
     },
 };
+use serde_json::{Value, json};
+use sqlx::PgPool;
 
-const TOKEN_A: &str = "token-for-project-1";
-const TOKEN_B: &str = "token-for-project-2";
+const HOST: &str = "127.0.0.1";
+const SECRET_IN_EVIDENCE: &str = "hunter2-evidence";
 
-async fn spawn_server() -> SocketAddr {
-    let verifier = InMemoryVerifier::default()
-        .with_token(
-            TOKEN_A,
-            Principal {
-                project_ids: vec![1],
-            },
-        )
-        .with_token(
-            TOKEN_B,
-            Principal {
-                project_ids: vec![2],
-            },
-        );
-    let projects = vec![
-        Project {
-            id: 1,
-            name: "alpha".into(),
-        },
-        Project {
-            id: 2,
-            name: "beta".into(),
-        },
-    ];
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let app = router(Arc::new(verifier), projects);
-    tokio::spawn(async move { axum::serve(listener, app).await });
-    addr
+struct World {
+    pool: PgPool,
+    addr: SocketAddr,
+    tokens: Tokens,
+    alpha: Ids,
+    beta: Ids,
 }
 
-async fn post_initialize(
-    addr: SocketAddr,
-    bearer: Option<&str>,
-    body: String,
-) -> reqwest::StatusCode {
+struct Tokens {
+    reader_rw: String,
+    standard_read: String,
+    standard_rw: String,
+    auditor_rw: String,
+    outsider_rw: String,
+    global_admin_rw: String,
+}
+
+#[derive(Clone, Copy)]
+struct Ids {
+    root_asset: i64,
+    candidate_asset: i64,
+    finding: i64,
+    run: i64,
+}
+
+struct Reply {
+    is_error: bool,
+    text: String,
+}
+
+impl Reply {
+    /// The `data` of a successful reply, after checking the envelope.
+    fn data(&self) -> Value {
+        assert!(!self.is_error, "tool failed: {}", self.text);
+        let body: Value = serde_json::from_str(&self.text).unwrap();
+        assert_eq!(body["untrusted_text"], true);
+        body["data"].clone()
+    }
+}
+
+async fn user(pool: &PgPool, name: &str, is_global_admin: bool) -> i64 {
+    users::create(
+        pool,
+        &users::NewUser {
+            username: name,
+            email: None,
+            password_hash: None,
+            is_global_admin,
+        },
+    )
+    .await
+    .unwrap()
+    .id
+}
+
+async fn token(pool: &PgPool, user_id: i64, scope: TokenScope) -> String {
+    api_tokens::create(pool, user_id, "test", scope, 30)
+        .await
+        .unwrap()
+        .secret
+}
+
+async fn seed_project(pool: &PgPool, slug: &str, admin: i64) -> (i64, Ids) {
+    let project = projects::create(pool, slug, slug, admin).await.unwrap().id;
+    let root = assets::add_manual(pool, project, AssetKind::RootDomain, "example.com", admin)
+        .await
+        .unwrap()
+        .id;
+    let candidate = assets::add_manual(pool, project, AssetKind::Hostname, "stranger.org", admin)
+        .await
+        .unwrap()
+        .id;
+    let mut connection = pool.acquire().await.unwrap();
+    let no_text: &[String] = &[];
+    findings::upsert_definition(
+        &mut connection,
+        &findings::NewDefinition {
+            id: "check:exposed_config",
+            source: Source::Check,
+            category: Category::Website,
+            labels: no_text,
+            title: "Exposed config, token=title-secret-value",
+            description: "The config file is public.",
+            why_it_matters: "It leaks settings.",
+            remediation: "Remove it.",
+            default_severity: Severity::High,
+            scored: true,
+            provisional: false,
+            informational: false,
+            cwe: no_text,
+            cve: no_text,
+            version: 1,
+        },
+    )
+    .await
+    .unwrap();
+    let evidence = json!({
+        "body": format!("DB_PASSWORD={SECRET_IN_EVIDENCE}\n{}", "x".repeat(5000)),
+        "headers": {"Authorization": "Bearer abcdefghijklmnop"},
+    });
+    let finding = findings::record_finding(
+        &mut connection,
+        project,
+        &findings::Observation {
+            asset_id: root,
+            definition_id: "check:exposed_config",
+            location: "/.env",
+            severity: Severity::High,
+            confidence: Confidence::Verified,
+            evidence: &evidence,
+            run_id: None,
+        },
+    )
+    .await
+    .unwrap()
+    .id;
+    let run = scans::create_run(
+        &mut connection,
+        project,
+        Some(root),
+        RunMode::Asm,
+        RunTrigger::Manual,
+        Some(admin),
+    )
+    .await
+    .unwrap();
+    (
+        project,
+        Ids {
+            root_asset: root,
+            candidate_asset: candidate,
+            finding,
+            run,
+        },
+    )
+}
+
+async fn world(pool: PgPool, writes_enabled: bool, limits: LimitConfig) -> World {
+    let owner = user(&pool, "owner", false).await;
+    let reader = user(&pool, "reader", false).await;
+    let standard = user(&pool, "standard", false).await;
+    let auditor = user(&pool, "auditor", false).await;
+    let outsider = user(&pool, "outsider", false).await;
+    let global_admin = user(&pool, "gadmin", true).await;
+    sqlx::query("UPDATE users SET global_role = 'auditor' WHERE id = $1")
+        .bind(auditor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (alpha_id, alpha) = seed_project(&pool, "alpha", owner).await;
+    let (_, beta) = seed_project(&pool, "beta", outsider).await;
+    for (member, role) in [
+        (reader, limes_core::role::Role::ReadOnly),
+        (standard, limes_core::role::Role::Standard),
+        (auditor, limes_core::role::Role::Standard),
+    ] {
+        projects::set_member_role(&pool, alpha_id, member, role)
+            .await
+            .unwrap();
+    }
+    let tokens = Tokens {
+        reader_rw: token(&pool, reader, TokenScope::ReadWrite).await,
+        standard_read: token(&pool, standard, TokenScope::Read).await,
+        standard_rw: token(&pool, standard, TokenScope::ReadWrite).await,
+        auditor_rw: token(&pool, auditor, TokenScope::ReadWrite).await,
+        outsider_rw: token(&pool, outsider, TokenScope::ReadWrite).await,
+        global_admin_rw: token(&pool, global_admin, TokenScope::ReadWrite).await,
+    };
+    let listener = tokio::net::TcpListener::bind((HOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = router(
+        McpContext::with_limits(pool.clone(), writes_enabled, limits),
+        vec![HOST.to_owned()],
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    World {
+        pool,
+        addr,
+        tokens,
+        alpha,
+        beta,
+    }
+}
+
+async fn default_world(pool: PgPool) -> World {
+    world(pool, true, LimitConfig::default()).await
+}
+
+fn reply_of(result: &rmcp::model::CallToolResult) -> Reply {
+    let value = serde_json::to_value(result).unwrap();
+    Reply {
+        is_error: value["isError"].as_bool().unwrap_or(false),
+        text: value["content"][0]["text"].as_str().unwrap().to_owned(),
+    }
+}
+
+fn arguments(value: Value) -> serde_json::Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+
+/// One client session; each `call` is one tool call.
+struct Session {
+    client: rmcp::service::RunningService<rmcp::RoleClient, ClientConfig>,
+}
+
+impl Session {
+    async fn open(addr: SocketAddr, token: &str) -> Self {
+        let transport = StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(format!("http://{addr}/mcp"))
+                .auth_header(token),
+        );
+        Self {
+            client: ClientConfig::default().serve(transport).await.unwrap(),
+        }
+    }
+
+    async fn call(&self, tool: &'static str, args: Value) -> Reply {
+        let result = self
+            .client
+            .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments(args)))
+            .await
+            .unwrap();
+        reply_of(&result)
+    }
+}
+
+async fn call_as(world: &World, token: &str, tool: &'static str, args: Value) -> Reply {
+    Session::open(world.addr, token)
+        .await
+        .call(tool, args)
+        .await
+}
+
+async fn post(addr: SocketAddr, headers: &[(&str, &str)], uri: &str) -> reqwest::StatusCode {
     let mut request = reqwest::Client::new()
-        .post(format!("http://{addr}/mcp"))
+        .post(format!("http://{addr}{uri}"))
         .header("content-type", "application/json")
         .header("accept", "application/json, text/event-stream")
-        .body(body);
-    if let Some(token) = bearer {
-        request = request.bearer_auth(token);
+        .body(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
     }
     request.send().await.unwrap().status()
 }
 
-fn initialize_body() -> String {
-    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#.into()
+async fn audit(pool: &PgPool, action: &str) -> Vec<String> {
+    sqlx::query_scalar("SELECT target FROM audit_events WHERE action = $1 ORDER BY id")
+        .bind(action)
+        .fetch_all(pool)
+        .await
+        .unwrap()
 }
 
-async fn visible_projects(addr: SocketAddr, token: &str) -> String {
-    let transport = StreamableHttpClientTransport::from_config(
-        StreamableHttpClientTransportConfig::with_uri(format!("http://{addr}/mcp"))
-            .auth_header(token),
-    );
-    let client = ClientConfig::default().serve(transport).await.unwrap();
-    let result = client
-        .call_tool(CallToolRequestParams::new("list_projects"))
+// ---- authentication -------------------------------------------------------------------------------------------
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn every_kind_of_bad_credential_is_the_same_401(pool: PgPool) {
+    let world = default_world(pool.clone()).await;
+    let good = world.tokens.standard_rw.clone();
+    let public_id = good[4..12].to_owned();
+    let forged = format!("lmk_{public_id}_{}", "A".repeat(43));
+    let other_user_token = world.tokens.outsider_rw.clone();
+
+    let revoked = api_tokens::create(&pool, 1, "r", TokenScope::Read, 30)
         .await
         .unwrap();
-    let _ = client.cancel().await;
-    serde_json::to_value(&result).unwrap()["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .to_owned()
-}
+    api_tokens::revoke(&pool, 1, revoked.summary.id)
+        .await
+        .unwrap();
+    let burned = api_tokens::create(&pool, 1, "b", TokenScope::Read, 30)
+        .await
+        .unwrap();
+    api_tokens::burn_if_leaked(&pool, &burned.secret)
+        .await
+        .unwrap();
+    let expired = api_tokens::create(&pool, 1, "e", TokenScope::Read, 30)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE api_tokens SET expires_at = now() - interval '1 second' WHERE id = $1")
+        .bind(expired.summary.id)
+        .execute(&pool)
+        .await
+        .unwrap();
 
-#[tokio::test]
-async fn missing_token_is_rejected() {
-    let addr = spawn_server().await;
-    assert_eq!(post_initialize(addr, None, initialize_body()).await, 401);
-}
-
-#[tokio::test]
-async fn wrong_token_is_rejected() {
-    let addr = spawn_server().await;
+    let bearer = |token: &str| format!("Bearer {token}");
+    let attempts: Vec<Vec<(&str, String)>> = vec![
+        vec![],
+        vec![("authorization", "Bearer".into())],
+        vec![("authorization", "Bearer nope".into())],
+        vec![("authorization", format!("Basic {good}"))],
+        vec![("authorization", good.clone())],
+        vec![("authorization", bearer(&forged))],
+        vec![("authorization", bearer(&revoked.secret))],
+        vec![("authorization", bearer(&burned.secret))],
+        vec![("authorization", bearer(&expired.secret))],
+    ];
+    for attempt in attempts {
+        let headers: Vec<(&str, &str)> = attempt.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        assert_eq!(post(world.addr, &headers, "/mcp").await, 401, "{attempt:?}");
+    }
+    // A token of a deactivated user stops working at once.
     assert_eq!(
-        post_initialize(addr, Some("nope"), initialize_body()).await,
+        post(
+            world.addr,
+            &[("authorization", &bearer(&other_user_token))],
+            "/mcp"
+        )
+        .await,
+        200
+    );
+    sqlx::query("UPDATE users SET is_active = false WHERE username = 'outsider'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        post(
+            world.addr,
+            &[("authorization", &bearer(&other_user_token))],
+            "/mcp"
+        )
+        .await,
         401
     );
-}
-
-#[tokio::test]
-async fn valid_token_initializes() {
-    let addr = spawn_server().await;
     assert_eq!(
-        post_initialize(addr, Some(TOKEN_A), initialize_body()).await,
+        post(world.addr, &[("authorization", &bearer(&good))], "/mcp").await,
         200
     );
 }
 
-#[tokio::test]
-async fn each_token_sees_only_its_own_project() {
-    let addr = spawn_server().await;
-    let for_a = visible_projects(addr, TOKEN_A).await;
-    let for_b = visible_projects(addr, TOKEN_B).await;
-    assert_eq!(for_a, r#"[{"id":1,"name":"alpha"}]"#);
-    assert_eq!(for_b, r#"[{"id":2,"name":"beta"}]"#);
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_token_in_the_url_is_burned_and_refused(pool: PgPool) {
+    let world = default_world(pool.clone()).await;
+    let leaked = world.tokens.standard_read.clone();
+    let bearer = format!("Bearer {leaked}");
+    assert_eq!(
+        post(world.addr, &[("authorization", &bearer)], "/mcp").await,
+        200
+    );
+
+    let status = post(world.addr, &[], &format!("/mcp?access_token={leaked}")).await;
+    assert_eq!(status, 401);
+    // Even with the proper header the burned token is dead now.
+    assert_eq!(
+        post(world.addr, &[("authorization", &bearer)], "/mcp").await,
+        401
+    );
+    assert_eq!(audit(&pool, "api_token_burned").await.len(), 1);
+    // The same token in the URL together with a header does not get through either.
+    let other = format!("Bearer {}", world.tokens.standard_rw);
+    assert_eq!(
+        post(
+            world.addr,
+            &[("authorization", &other)],
+            &format!("/mcp?token={}", world.tokens.standard_rw)
+        )
+        .await,
+        401
+    );
 }
 
-#[tokio::test]
-async fn oversized_body_is_rejected() {
-    let addr = spawn_server().await;
-    let body = " ".repeat(MAX_BODY_BYTES + 1);
-    assert_eq!(post_initialize(addr, Some(TOKEN_A), body).await, 413);
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn host_origin_upgrade_and_size_are_checked_first(pool: PgPool) {
+    let world = default_world(pool).await;
+    let bearer = format!("Bearer {}", world.tokens.standard_rw);
+    let auth = ("authorization", bearer.as_str());
+    assert_eq!(
+        post(world.addr, &[auth, ("host", "evil.example.com")], "/mcp").await,
+        421
+    );
+    assert_eq!(
+        post(
+            world.addr,
+            &[auth, ("origin", "https://evil.example.com")],
+            "/mcp"
+        )
+        .await,
+        403
+    );
+    assert_eq!(
+        post(
+            world.addr,
+            &[auth, ("upgrade", "websocket"), ("connection", "upgrade")],
+            "/mcp"
+        )
+        .await,
+        400
+    );
+    // Checked before authentication: a wrong host is refused even without a token.
+    assert_eq!(
+        post(world.addr, &[("host", "evil.example.com")], "/mcp").await,
+        421
+    );
+
+    let big = reqwest::Client::new()
+        .post(format!("http://{}/mcp", world.addr))
+        .header("authorization", &bearer)
+        .body(" ".repeat(limes_mcp::MAX_BODY_BYTES + 1))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(big.status(), 413);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_revoked_token_stops_working_inside_a_live_session(pool: PgPool) {
+    let world = default_world(pool.clone()).await;
+    let token_text = world.tokens.standard_read.clone();
+    let session = Session::open(world.addr, &token_text).await;
+    assert!(!session.call("list_projects", json!({})).await.is_error);
+
+    let id: i64 = sqlx::query_scalar("SELECT id FROM api_tokens WHERE public_id = $1")
+        .bind(&token_text[4..12])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let owner: i64 = sqlx::query_scalar("SELECT user_id FROM api_tokens WHERE id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    api_tokens::revoke(&pool, owner, id).await.unwrap();
+    let result = session
+        .client
+        .call_tool(CallToolRequestParams::new("list_projects"))
+        .await;
+    assert!(result.is_err(), "the revoked token must not be served");
+}
+
+// ---- scoping --------------------------------------------------------------------------------------------------
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn each_token_sees_only_the_projects_of_its_user(pool: PgPool) {
+    let world = default_world(pool).await;
+    let names = |data: Value| -> Vec<(String, String)> {
+        data["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                (
+                    p["slug"].as_str().unwrap().to_owned(),
+                    p["role"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let reader = call_as(&world, &world.tokens.reader_rw, "list_projects", json!({})).await;
+    assert_eq!(names(reader.data()), [("alpha".into(), "read_only".into())]);
+    let outsider = call_as(
+        &world,
+        &world.tokens.outsider_rw,
+        "list_projects",
+        json!({}),
+    )
+    .await;
+    assert_eq!(names(outsider.data()), [("beta".into(), "admin".into())]);
+    let global = call_as(
+        &world,
+        &world.tokens.global_admin_rw,
+        "list_projects",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        names(global.data()),
+        [
+            ("alpha".into(), "admin".into()),
+            ("beta".into(), "admin".into())
+        ]
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_project_you_are_not_in_looks_exactly_like_one_that_does_not_exist(pool: PgPool) {
+    let world = default_world(pool).await;
+    let session = Session::open(world.addr, &world.tokens.outsider_rw).await;
+    for (tool, extra) in [
+        ("get_score", json!({})),
+        ("list_assets", json!({})),
+        ("get_asset", json!({"asset_id": world.alpha.root_asset})),
+        ("list_findings", json!({})),
+        ("get_finding", json!({"finding_id": world.alpha.finding})),
+        ("list_scan_runs", json!({})),
+        ("start_scan", json!({"asset_id": world.alpha.root_asset})),
+        ("stop_scan", json!({"run_id": world.alpha.run})),
+    ] {
+        let mut real = extra.clone();
+        real["project"] = json!("alpha");
+        let mut missing = extra;
+        missing["project"] = json!("no-such-project");
+        let (real, missing) = (
+            session.call(tool, real).await,
+            session.call(tool, missing).await,
+        );
+        assert!(real.is_error && missing.is_error, "{tool}");
+        assert_eq!(real.text, missing.text, "{tool}");
+        assert_eq!(real.text, "not found");
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn ids_of_another_project_are_not_found_inside_your_own(pool: PgPool) {
+    let world = default_world(pool).await;
+    let session = Session::open(world.addr, &world.tokens.standard_rw).await;
+    for (tool, args) in [
+        (
+            "get_asset",
+            json!({"project": "alpha", "asset_id": world.beta.root_asset}),
+        ),
+        (
+            "get_finding",
+            json!({"project": "alpha", "finding_id": world.beta.finding}),
+        ),
+        (
+            "stop_scan",
+            json!({"project": "alpha", "run_id": world.beta.run}),
+        ),
+        (
+            "start_scan",
+            json!({"project": "alpha", "asset_id": world.beta.root_asset}),
+        ),
+    ] {
+        let reply = session.call(tool, args).await;
+        assert!(
+            reply.is_error && reply.text == "not found",
+            "{tool}: {}",
+            reply.text
+        );
+    }
+    let listed = session
+        .call(
+            "list_findings",
+            json!({"project": "alpha", "asset_id": world.beta.root_asset}),
+        )
+        .await
+        .data();
+    assert!(listed["findings"].as_array().unwrap().is_empty());
+    // The run of the other project is untouched.
+    let status: String = sqlx::query_scalar("SELECT status FROM scan_runs WHERE id = $1")
+        .bind(world.beta.run)
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "queued");
+}
+
+// ---- read tools and output ------------------------------------------------------------------------------------
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_read_tools_return_project_data_marked_untrusted(pool: PgPool) {
+    let world = default_world(pool).await;
+    let session = Session::open(world.addr, &world.tokens.reader_rw).await;
+
+    let assets = session
+        .call("list_assets", json!({"project": "alpha", "limit": 1}))
+        .await
+        .data();
+    assert_eq!(assets["assets"].as_array().unwrap().len(), 1);
+    assert_eq!(assets["next_after_id"], assets["assets"][0]["id"]);
+    let next = session
+        .call(
+            "list_assets",
+            json!({"project": "alpha", "after_id": assets["next_after_id"]}),
+        )
+        .await
+        .data();
+    assert_eq!(next["assets"][0]["value"], "stranger.org");
+
+    let asset = session
+        .call(
+            "get_asset",
+            json!({"project": "alpha", "asset_id": world.alpha.root_asset}),
+        )
+        .await
+        .data();
+    assert_eq!(asset["value"], "example.com");
+    assert!(asset["facts"].is_array());
+
+    let findings = session
+        .call(
+            "list_findings",
+            json!({"project": "alpha", "status": "open", "min_severity": "high"}),
+        )
+        .await
+        .data();
+    assert_eq!(findings["findings"][0]["id"], world.alpha.finding);
+    assert_eq!(findings["findings"][0]["severity"], "high");
+
+    let runs = session
+        .call("list_scan_runs", json!({"project": "alpha"}))
+        .await
+        .data();
+    assert_eq!(runs["runs"][0]["id"], world.alpha.run);
+
+    let score = session
+        .call("get_score", json!({"project": "alpha"}))
+        .await
+        .data();
+    assert!(score.get("score").is_some());
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn secrets_are_redacted_and_evidence_is_capped(pool: PgPool) {
+    let world = default_world(pool).await;
+    let session = Session::open(world.addr, &world.tokens.reader_rw).await;
+    let reply = session
+        .call(
+            "get_finding",
+            json!({"project": "alpha", "finding_id": world.alpha.finding}),
+        )
+        .await;
+    for hidden in [SECRET_IN_EVIDENCE, "title-secret-value", "abcdefghijklmnop"] {
+        assert!(
+            !reply.text.contains(hidden),
+            "{hidden} leaked: {}",
+            reply.text
+        );
+    }
+    let data = reply.data();
+    assert!(data["title"].as_str().unwrap().contains("[REDACTED]"));
+    let evidence = data["evidence"].to_string();
+    assert!(
+        evidence.len() < 2500,
+        "evidence was {} bytes",
+        evidence.len()
+    );
+    assert!(reply.text.len() < 8 * 1024);
+}
+
+// ---- input validation -----------------------------------------------------------------------------------------
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn parameters_are_validated_with_fixed_messages(pool: PgPool) {
+    let world = default_world(pool).await;
+    let session = Session::open(world.addr, &world.tokens.standard_rw).await;
+    let huge = "a".repeat(10_000);
+    for (tool, args) in [
+        ("list_assets", json!({"project": huge})),
+        ("list_assets", json!({"project": "Alpha"})),
+        ("list_assets", json!({"project": "alpha", "limit": 0})),
+        ("list_assets", json!({"project": "alpha", "limit": 101})),
+        ("list_assets", json!({"project": "alpha", "after_id": -1})),
+        ("get_asset", json!({"project": "alpha", "asset_id": 0})),
+        (
+            "list_findings",
+            json!({"project": "alpha", "status": "weird"}),
+        ),
+        (
+            "list_findings",
+            json!({"project": "alpha", "min_severity": "extreme"}),
+        ),
+        ("list_findings", json!({"project": "alpha", "after_id": 3})),
+        (
+            "list_findings",
+            json!({"project": "alpha", "after_severity": 9, "after_id": 3}),
+        ),
+        (
+            "start_scan",
+            json!({"project": "alpha", "asset_id": world.alpha.root_asset, "mode": "nuke"}),
+        ),
+    ] {
+        let reply = session.call(tool, args).await;
+        assert!(reply.is_error, "{tool}");
+        assert!(
+            reply.text.len() < 100 && !reply.text.contains("aaaa"),
+            "{}",
+            reply.text
+        );
+    }
+    // Unknown fields and wrong types are refused before the tool runs (as a protocol error or a tool error).
+    for args in [
+        json!({"project": "alpha", "surprise": 1}),
+        json!({"project": 5}),
+    ] {
+        let result = session
+            .client
+            .call_tool(CallToolRequestParams::new("list_assets").with_arguments(arguments(args)))
+            .await;
+        match result {
+            Err(_) => {}
+            Ok(result) => assert!(reply_of(&result).is_error),
+        }
+    }
+    let audited = audit(&world.pool, "mcp.list_assets").await;
+    assert_eq!(
+        audited.len(),
+        5,
+        "only the calls that reached the tool are audited"
+    );
+}
+
+// ---- writes ---------------------------------------------------------------------------------------------------
+
+async fn run_count(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM scan_runs WHERE trigger = 'mcp'")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_read_token_cannot_write_however_senior_its_user_is(pool: PgPool) {
+    let world = default_world(pool.clone()).await;
+    let args = json!({"project": "alpha", "asset_id": world.alpha.root_asset});
+    let reply = call_as(
+        &world,
+        &world.tokens.standard_read,
+        "start_scan",
+        args.clone(),
+    )
+    .await;
+    assert!(reply.is_error && reply.text == "not permitted");
+    // A read-only token of a global admin is no different.
+    let admin_read = {
+        let admin: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'gadmin'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        token(&pool, admin, TokenScope::Read).await
+    };
+    let reply = call_as(&world, &admin_read, "start_scan", args).await;
+    assert!(reply.is_error && reply.text == "not permitted");
+    let stop = call_as(
+        &world,
+        &world.tokens.standard_read,
+        "stop_scan",
+        json!({"project": "alpha", "run_id": world.alpha.run}),
+    )
+    .await;
+    assert!(stop.is_error && stop.text == "not permitted");
+    assert_eq!(run_count(&pool).await, 0);
+    let status: String = sqlx::query_scalar("SELECT status FROM scan_runs WHERE id = $1")
+        .bind(world.alpha.run)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "queued");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_instance_switch_must_be_on_for_any_write(pool: PgPool) {
+    let off = world(pool.clone(), false, LimitConfig::default()).await;
+    let start = json!({"project": "alpha", "asset_id": off.alpha.root_asset});
+    let reply = call_as(&off, &off.tokens.standard_rw, "start_scan", start).await;
+    assert!(reply.is_error && reply.text == "not permitted");
+    let stop = json!({"project": "alpha", "run_id": off.alpha.run});
+    let reply = call_as(&off, &off.tokens.global_admin_rw, "stop_scan", stop).await;
+    assert!(reply.is_error && reply.text == "not permitted");
+    assert_eq!(run_count(&pool).await, 0);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_project_role_and_the_global_role_must_allow_writes(pool: PgPool) {
+    let world = default_world(pool.clone()).await;
+    let start = json!({"project": "alpha", "asset_id": world.alpha.root_asset});
+    // Key 3: a read_only member with a read_write token.
+    let reply = call_as(&world, &world.tokens.reader_rw, "start_scan", start.clone()).await;
+    assert!(reply.is_error && reply.text == "not permitted");
+    // Key 4: auditor plus project standard still cannot.
+    let reply = call_as(
+        &world,
+        &world.tokens.auditor_rw,
+        "start_scan",
+        start.clone(),
+    )
+    .await;
+    assert!(reply.is_error && reply.text == "not permitted");
+    assert_eq!(run_count(&pool).await, 0);
+    // All four keys: standard member, read_write token, writes enabled, no auditor role.
+    let reply = call_as(&world, &world.tokens.standard_rw, "start_scan", start).await;
+    let data = reply.data();
+    assert_eq!(data["status"], "queued");
+    assert!(data["message"].as_str().unwrap().ends_with("(via MCP)"));
+    assert_eq!(run_count(&pool).await, 1);
+    let (initiated_by, queued_jobs): (Option<i64>, i64) = sqlx::query_as(
+        "SELECT r.initiated_by, (SELECT count(*) FROM scan_jobs j WHERE j.run_id = r.id)
+         FROM scan_runs r WHERE r.trigger = 'mcp'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(initiated_by.is_some());
+    assert_eq!(queued_jobs, 1);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn start_refuses_assets_that_may_not_be_scanned_and_stop_works(pool: PgPool) {
+    let world = default_world(pool.clone()).await;
+    let session = Session::open(world.addr, &world.tokens.standard_rw).await;
+    let candidate = session
+        .call(
+            "start_scan",
+            json!({"project": "alpha", "asset_id": world.alpha.candidate_asset}),
+        )
+        .await;
+    assert!(candidate.is_error && candidate.text.contains("may not be actively scanned"));
+    assert_eq!(run_count(&pool).await, 0);
+
+    let started = session
+        .call(
+            "start_scan",
+            json!({"project": "alpha", "asset_id": world.alpha.root_asset, "mode": "check"}),
+        )
+        .await
+        .data();
+    let run_id = started["run_id"].as_i64().unwrap();
+    let stopped = session
+        .call("stop_scan", json!({"project": "alpha", "run_id": run_id}))
+        .await
+        .data();
+    assert_eq!(stopped["status"], "cancelled");
+    assert!(stopped["message"].as_str().unwrap().ends_with("(via MCP)"));
+    let again = session
+        .call("stop_scan", json!({"project": "alpha", "run_id": run_id}))
+        .await;
+    assert!(again.is_error && again.text == "the run has already finished");
+}
+
+// ---- limits and audit -----------------------------------------------------------------------------------------
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn calls_are_limited_per_token(pool: PgPool) {
+    let world = world(
+        pool,
+        true,
+        LimitConfig {
+            calls_per_minute: 3,
+            writes_per_minute: 1,
+            max_in_flight: 4,
+        },
+    )
+    .await;
+    let session = Session::open(world.addr, &world.tokens.standard_rw).await;
+    for _ in 0..3 {
+        assert!(!session.call("list_projects", json!({})).await.is_error);
+    }
+    let limited = session.call("list_projects", json!({})).await;
+    assert!(limited.is_error && limited.text.starts_with("rate limit exceeded"));
+    // Another token has its own budget.
+    let other = Session::open(world.addr, &world.tokens.reader_rw).await;
+    assert!(!other.call("list_projects", json!({})).await.is_error);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn writes_have_a_tighter_limit_than_reads(pool: PgPool) {
+    let world = world(
+        pool.clone(),
+        true,
+        LimitConfig {
+            calls_per_minute: 50,
+            writes_per_minute: 1,
+            max_in_flight: 4,
+        },
+    )
+    .await;
+    let session = Session::open(world.addr, &world.tokens.standard_rw).await;
+    let start = json!({"project": "alpha", "asset_id": world.alpha.root_asset});
+    assert!(!session.call("start_scan", start.clone()).await.is_error);
+    let second = session.call("start_scan", start).await;
+    assert!(second.is_error && second.text.starts_with("rate limit exceeded"));
+    assert!(!session.call("list_projects", json!({})).await.is_error);
+    assert_eq!(run_count(&pool).await, 1);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn every_call_is_audited_with_its_outcome(pool: PgPool) {
+    let world = default_world(pool.clone()).await;
+    let token_text = world.tokens.reader_rw.clone();
+    let public_id = token_text[4..12].to_owned();
+    let session = Session::open(world.addr, &token_text).await;
+    session.call("list_projects", json!({})).await;
+    session.call("get_score", json!({"project": "alpha"})).await;
+    session
+        .call("get_score", json!({"project": "unknown"}))
+        .await;
+    session
+        .call(
+            "start_scan",
+            json!({"project": "alpha", "asset_id": world.alpha.root_asset}),
+        )
+        .await;
+    session
+        .call("list_assets", json!({"project": "alpha", "limit": 0}))
+        .await;
+
+    assert_eq!(
+        audit(&pool, "mcp.list_projects").await,
+        [format!("{public_id} ok")]
+    );
+    assert_eq!(
+        audit(&pool, "mcp.get_score").await,
+        [format!("{public_id} ok"), format!("{public_id} not_found")]
+    );
+    assert_eq!(
+        audit(&pool, "mcp.start_scan").await,
+        [format!("{public_id} forbidden")]
+    );
+    assert_eq!(
+        audit(&pool, "mcp.list_assets").await,
+        [format!("{public_id} invalid")]
+    );
+    let project_id: Option<i64> =
+        sqlx::query_scalar("SELECT project_id FROM audit_events WHERE action = 'mcp.start_scan'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(project_id.is_some());
+    // The audit rows never carry the token itself.
+    let leaked: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE target LIKE '%' || $1 || '%'")
+            .bind(&token_text[13..])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(leaked, 0);
+}
+
+// ---- stdio ----------------------------------------------------------------------------------------------------
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn stdio_runs_as_the_token_owner_and_rechecks_the_token_on_every_call(pool: PgPool) {
+    let world = default_world(pool.clone()).await;
+    let token_text = world.tokens.reader_rw.clone();
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let (server_read, server_write) = tokio::io::split(server_io);
+    let context = McpContext::new(pool.clone(), true);
+    let served = {
+        let token_text = token_text.clone();
+        tokio::spawn(async move {
+            limes_mcp::serve_io(context, &token_text, server_read, server_write).await
+        })
+    };
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let client = ClientConfig::default()
+        .serve((client_read, client_write))
+        .await
+        .unwrap();
+    let call = |tool: &'static str, args: Value| {
+        let client = &client;
+        async move {
+            reply_of(
+                &client
+                    .call_tool(CallToolRequestParams::new(tool).with_arguments(arguments(args)))
+                    .await
+                    .unwrap(),
+            )
+        }
+    };
+    let projects = call("list_projects", json!({})).await.data();
+    assert_eq!(projects["projects"][0]["slug"], "alpha");
+    assert!(call("get_score", json!({"project": "beta"})).await.is_error);
+    let write = call(
+        "start_scan",
+        json!({"project": "alpha", "asset_id": world.alpha.root_asset}),
+    )
+    .await;
+    assert!(write.is_error && write.text == "not permitted");
+
+    sqlx::query("UPDATE api_tokens SET revoked_at = now() WHERE public_id = $1")
+        .bind(&token_text[4..12])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let after = call("list_projects", json!({})).await;
+    assert!(after.is_error && after.text == "authentication failed");
+    let _ = client.cancel().await;
+    let _ = served.await;
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn stdio_refuses_a_bad_token_at_start_up(pool: PgPool) {
+    let world = default_world(pool.clone()).await;
+    let (_client_io, server_io) = tokio::io::duplex(1024);
+    let (read, write) = tokio::io::split(server_io);
+    let result =
+        limes_mcp::serve_io(McpContext::new(pool, true), "lmk_aaaaaaaa_x", read, write).await;
+    assert!(matches!(result, Err(limes_mcp::StdioError::Rejected)));
+    let _ = world;
 }

@@ -812,3 +812,79 @@ pub async fn write_score_snapshot(
     .await?;
     Ok(())
 }
+
+/// One finding with the text of its definition, for a detail view.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct FindingDetail {
+    pub id: i64,
+    pub asset_id: i64,
+    pub definition_id: String,
+    pub location: String,
+    pub severity: i16,
+    pub confidence: String,
+    pub status: String,
+    pub effective_status: String,
+    pub first_seen: String,
+    pub last_seen: String,
+    pub reopened_count: i32,
+    pub evidence: Value,
+    pub title: String,
+    pub category: String,
+    pub description: String,
+    pub why_it_matters: String,
+    pub remediation: String,
+}
+
+/// `None` when the finding does not exist in this project, whatever project it may belong to.
+pub async fn get_finding(
+    pool: &PgPool,
+    project_id: i64,
+    finding_id: i64,
+) -> Result<Option<FindingDetail>, DbError> {
+    let sql = format!(
+        "SELECT f.id, f.asset_id, f.definition_id, f.location, f.severity, f.confidence, f.status,
+                CASE WHEN f.status IN ('open', 'regressed') AND active_waiver.kind IS NOT NULL
+                     THEN CASE active_waiver.kind WHEN 'false_positive' THEN 'false_positive' ELSE 'waived' END
+                     ELSE f.status END AS effective_status,
+                f.first_seen::text AS first_seen, f.last_seen::text AS last_seen, f.reopened_count, f.evidence,
+                d.title, d.category, d.description, d.why_it_matters, d.remediation
+         FROM findings f
+         JOIN finding_definitions d ON d.id = f.definition_id
+         {lateral}
+         WHERE f.project_id = $1 AND f.id = $2",
+        lateral = waiver_lateral("now()")
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(finding_id)
+        .fetch_optional(pool)
+        .await?)
+}
+
+/// The newest stored score of a project.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ScoreSnapshot {
+    pub date: String,
+    pub model_version: String,
+    pub score: Option<i16>,
+    pub raw_score: Option<i16>,
+    pub grade: Option<String>,
+    pub coverage_permille: i16,
+    pub unscored_assets: i32,
+    pub open_issues: i32,
+    pub categories: Value,
+}
+
+pub async fn latest_score_snapshot(
+    pool: &PgPool,
+    project_id: i64,
+) -> Result<Option<ScoreSnapshot>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT date::text AS date, model_version, score, raw_score, grade, coverage_permille,
+                unscored_assets, open_issues, categories
+         FROM score_snapshots WHERE project_id = $1 ORDER BY date DESC LIMIT 1",
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?)
+}
