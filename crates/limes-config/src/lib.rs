@@ -3,7 +3,7 @@
 //! The process refuses to start on a missing or placeholder secret, a wildcard allowed host, or a malformed value
 //! (fail closed). Nothing secret is ever shown by `Debug`.
 
-use limes_crypto::{KEY_LEN, Key, SecretBoxError};
+use limes_crypto::{KEY_LEN, Key, LoginTokenSigner, SecretBoxError};
 use secrecy::{ExposeSecret, SecretString};
 use std::net::SocketAddr;
 
@@ -137,6 +137,15 @@ impl Config {
     }
 }
 
+impl Config {
+    /// Signer for the anonymous login form's CSRF tokens, keyed from the secret key by a separate derivation.
+    pub fn login_token_signer(&self) -> Result<LoginTokenSigner, SecretBoxError> {
+        let bytes = decode_key(self.secret_key.expose_secret())
+            .map_err(|_| SecretBoxError::InvalidKeyLength)?;
+        Ok(LoginTokenSigner::new(&bytes))
+    }
+}
+
 fn reject_placeholder(name: &'static str, value: &str) -> Result<(), ConfigError> {
     let lowered = value.to_ascii_lowercase();
     if PLACEHOLDERS
@@ -225,6 +234,7 @@ mod tests {
         assert_eq!(config.bind.to_string(), "127.0.0.1:8080");
         assert_eq!(config.allowed_hosts, ["limes.example.org", "localhost"]);
         assert!(config.secret_box_key().is_ok());
+        assert!(config.login_token_signer().is_ok());
     }
 
     #[test]
