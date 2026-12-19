@@ -27,14 +27,49 @@ What is built, and how it is protected.
   login throttling per address, username and network. Session ids are stored hashed; idle timeout 12 h, absolute
   7 days; a password reset ends the user's sessions. CSRF tokens on state-changing requests, Host allow-list, CSP
   and other hardening headers, `__Host-` Secure cookie off loopback.
+- **OIDC sign-in** (optional, `docs/configuration.md`). Authorization-code flow with PKCE (S256), a state and a nonce
+  kept server-side for the one login attempt; the session id is rotated at login. ID tokens are verified against the
+  provider's keys (RSA keys under 2048 bits are refused) with the exact issuer and the client id as audience. The
+  provider is contacted only through the guarded client of `limes-auth` (https, public addresses, pinned, no redirects,
+  size-capped). Account resolution order: an existing (issuer, subject) link, then link by verified email (opt-in,
+  never a global admin), then create (opt-in, domain allow-list). SSO never creates, links or promotes a global
+  admin, and a new account belongs to no project. The user sees a generic failure; the audit trail records
+  `sso_login_success`, `sso_login_failure`, `sso_account_linked` and `sso_account_provisioned`.
+- **API tokens and MCP** (`limes-auth`, `limes-mcp`). Tokens are `lmk_<id>_<secret>`; only the id and the SHA-256 of
+  the token are stored, comparison is constant-time, the secret is shown once, and the token, its user and role are
+  re-read on every call. Scope is `read` or `read_write`, lifetime 30, 90 or 365 days. A token that appears in a URL
+  is burned; only `Authorization: Bearer` is accepted. MCP is off unless `LIMES_MCP_ENABLED=true`. A project the
+  token's user cannot see is `not found`, the same as one that does not exist. A write tool needs the server switch
+  (`LIMES_MCP_WRITES_ENABLED`), a `read_write` token, at least the `standard` role and a non-auditor user. Per token:
+  60 calls a minute, 10 writes a minute, 4 in flight (and 300 requests a minute per address), all failing closed.
+  The `/mcp` route checks `Host` and `Origin`, refuses upgrades and caps bodies at 64 KiB. Every call is audited
+  before its data is returned, and the output is windowed, normalised, redacted, capped and marked `untrusted_text`.
+- **Findings, checks and the security graph.** Configuration checks (`limes-checks`: TLS, DNS and email, HTTP headers,
+  exposed risky ports) are pure functions over stored facts; a missing fact means "unknown", never a finding or a
+  pass. `limes-graph` derives edges from stored facts per project (composite foreign keys keep every edge inside one
+  project) and evaluates compiled-in combination rules (for example an exposed admin panel on a host with a
+  known-exploited CVE) with fixed parameterised SQL, depth and size bounded; combination findings are never scored
+  and never make a node a scan target. Waivers always expire, carry a justification, are audited, and rescore the project.
+- **Remediation and notes.** Requests, their findings, messages (at most 4000 characters) and notes reference their
+  project through composite foreign keys, so a finding, owner or parent from another project is refused by the
+  database. Status moves follow a transition table enforced in code and by a database trigger. Standard members create
+  and update requests; verifying or closing (won't fix) a request needs the project admin role. A request whose findings
+  are all fixed only shows "ready to verify"; a person still verifies. Every create, status change, owner change,
+  message and note is an audit event.
 - **Roles.** Per-project `read_only` < `standard` < `admin`, plus a global admin. Every route declares a policy and
   every project query is scoped by project; unauthorized access is denied by default.
 - **Audit.** `audit_events` is append-only (a database trigger refuses updates and deletes). Recorded: logins and
-  failures, user creation, password resets, asset changes, finding changes, membership changes.
+  failures (password and SSO), user creation, password resets, API token creation, revocation and burning, MCP calls,
+  asset and scan changes, finding waivers and reopening, remediation changes and notes, membership changes.
 - **Container.** Non-root, read-only root filesystem, all capabilities dropped, no-new-privileges, no Python or
   shell tooling beyond the base image, Postgres not published to the host, HTTP bound to loopback by default.
 
 ## Out of scope / not built
+There is no per-worker identity, no remote workers, no automatic data retention, and no WAF or header-read timeout
+(put a reverse proxy in front, see `docs/web-deployment.md`). The attack-path pages and graph explorer of the plan are
+not built: combination findings appear as ordinary findings. Scan targets are third-party systems: only scan assets
+you are authorised to test. The container isolates the scanners from the host but a compromised scanner can still reach
+the network the worker can reach; run the worker on a network without access to internal services.
 OIDC login and the MCP server are not enabled in the running server; there is no per-worker identity, no remote
 workers, no automatic data retention, and no WAF or header-read timeout (put a reverse proxy in front, see
 `docs/web-deployment.md`). Scan targets are third-party systems: only scan assets you are authorised to test.

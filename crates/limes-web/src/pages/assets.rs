@@ -12,10 +12,13 @@ use limes_db::{
     assets::{self, Asset, AssetFilter, CandidateDecision, FactVersion},
     findings::{self, FindingFilter, FindingRow},
     record_audit_event,
+    remediation::{self, MessageRow, NoteTarget},
 };
 use serde::Deserialize;
 
-use super::support::{PAGE_SIZE, base_url, choice, query_string, severity_label, shorten};
+use super::support::{
+    PAGE_SIZE, base_url, choice, clean_body, query_string, severity_label, shorten,
+};
 use crate::{
     AppState,
     error::AppError,
@@ -64,6 +67,11 @@ pub struct ActiveTestingForm {
     action: String,
     /// The checkbox: present (any value) when the person confirms they may authorise testing.
     confirm: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct NoteForm {
+    body: String,
 }
 
 #[derive(Deserialize)]
@@ -134,6 +142,7 @@ struct AssetPage {
     is_co_brand: bool,
     is_active_authorized: bool,
     cadence_tiers: &'static [&'static str],
+    notes: Vec<MessageRow>,
     errors: Vec<String>,
 }
 
@@ -345,6 +354,8 @@ async fn render_detail(
     };
     let open =
         findings::list_findings(&state.pool, project_id, &filter, None, MAX_FINDINGS_SHOWN).await?;
+    let notes =
+        remediation::list_notes(&state.pool, project_id, NoteTarget::Asset(asset_id)).await?;
     let version_row = |version: FactVersion| FactRow {
         value: fact_text(&version.value),
         kind: version.kind,
@@ -372,6 +383,7 @@ async fn render_detail(
                 })
                 .collect(),
             history: history.into_iter().map(version_row).collect(),
+            notes,
             findings: open.into_iter().map(asset_finding).collect(),
             asset,
             errors,
@@ -567,6 +579,46 @@ pub async fn cadence(
     Ok(flash::redirect(
         &format!("{}/assets/{asset_id}", base_url(&scope)),
         Flash::CadenceSaved,
+        state.config.cookie_secure,
+    ))
+}
+
+pub async fn add_note(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, asset_id)): AppPath<(String, i64)>,
+    AppForm(form): AppForm<NoteForm>,
+) -> Result<Response, AppError> {
+    let project_id = scope.project().id;
+    if assets::find(&state.pool, project_id, asset_id)
+        .await?
+        .is_none()
+    {
+        return Ok(views::not_found(principal.page()));
+    }
+    let Ok(body) = clean_body(&form.body) else {
+        return render_detail(
+            &state,
+            &principal,
+            &scope,
+            asset_id,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            vec!["Write a note of 1 to 4000 characters.".to_owned()],
+        )
+        .await;
+    };
+    remediation::add_note(
+        &state.pool,
+        project_id,
+        principal.user_id(),
+        NoteTarget::Asset(asset_id),
+        body,
+    )
+    .await?;
+    Ok(flash::redirect(
+        &format!("{}/assets/{asset_id}", base_url(&scope)),
+        Flash::NoteSaved,
         state.config.cookie_secure,
     ))
 }

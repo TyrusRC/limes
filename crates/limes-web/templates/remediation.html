@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Remediation - Limes{% endblock %}
+{% block content %}
+<h1>Remediation</h1>
+{% include "_errors.html" %}
+<p>Requests ask someone to fix a set of findings. Create one from the <a href="{{ base }}/findings">Findings</a> page by selecting findings.</p>
+<form class="filter-bar" method="get" action="{{ base }}/remediation">
+  <div class="field">
+    <label for="filter-status">Status</label>
+    <select id="filter-status" name="status"><option value="">Any</option>{% for option in statuses %}<option value="{{ option }}"{% if **option == status_filter %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
+  </div>
+  <button type="submit">Apply filters</button>
+</form>
+{% if rows.is_empty() %}
+<p>No remediation requests.</p>
+{% else %}
+<table>
+  <caption class="visually-hidden">Remediation requests, newest first</caption>
+  <thead><tr><th scope="col">Request</th><th scope="col">Status</th><th scope="col">Owner</th><th scope="col">Due</th><th scope="col">Findings fixed</th></tr></thead>
+  <tbody>
+    {% for row in rows %}
+    <tr{% if row.is_overdue %} class="overdue"{% endif %}>
+      <th scope="row"><a href="{{ base }}/remediation/{{ row.id }}">{{ row.title }}</a></th>
+      <td>{{ row.status }}{% if row.is_ready_to_verify() %} <span class="badge">ready to verify</span>{% endif %}</td>
+      <td>{{ row.owner }}</td>
+      <td>{{ row.due_date }}{% if row.is_overdue %} <span class="badge sev-high">overdue</span>{% endif %}</td>
+      <td>{{ row.fixed_count }} of {{ row.item_count }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% if let Some(next) = next_query %}<p class="pager"><a href="{{ base }}/remediation?{{ next }}">Next page</a></p>{% endif %}
+{% endblock %}

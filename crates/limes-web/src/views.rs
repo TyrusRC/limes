@@ -53,6 +53,7 @@ pub enum Section {
     Findings,
     Issues,
     Monitoring,
+    Remediation,
     Notifications,
     Reports,
     Integrations,
@@ -65,7 +66,7 @@ impl Section {
         matches!(self, Self::Members | Self::Integrations | Self::AlertRules)
     }
 
-    const ALL: [(Self, &'static str, &'static str); 12] = [
+    const ALL: [(Self, &'static str, &'static str); 13] = [
         (Self::Overview, "Overview", ""),
         (Self::Assets, "Assets", "/assets"),
         (Self::Review, "Review", "/review"),
@@ -73,6 +74,7 @@ impl Section {
         (Self::Findings, "Findings", "/findings"),
         (Self::Issues, "Issues", "/issues"),
         (Self::Monitoring, "Monitoring", "/monitoring"),
+        (Self::Remediation, "Remediation", "/remediation"),
         (Self::Notifications, "Notifications", "/notifications"),
         (Self::Reports, "Reports", "/reports"),
         (Self::Integrations, "Integrations", "/integrations"),

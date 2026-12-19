@@ -31,7 +31,7 @@ All settings are environment variables. Secrets can be given as files so they st
 
 ### Network scanning (groma, nmap)
 
-The `network` stage (asm and full runs) replaces the former naabu `ports` stage. It runs
+The `network` stage (asm and full runs) runs
 `groma scan --safe --offline -o <job_dir>/groma.json --ports <spec> <vetted public addresses>`, reads the JSON report
 after groma exits and stores the open ports as `ports` facts (`tcp:443`, `udp:53`) that carry `address` and, when groma
 identified them, `service`, `product` and `version`. The OS guess becomes a `tech` fact. A stage that fails, times out
@@ -47,6 +47,7 @@ carries no KEV or EPSS values.
 Run `groma`'s SYN scanner only with `CAP_NET_RAW`; the container drops all capabilities, so groma uses its TCP-connect
 scanner (slower on filtered hosts, same results).
 
+## Sign-in: local accounts and OIDC (`limes-config`, `limes-auth`; used by `serve`)
 ## Alerts and email (worker)
 
 The worker also delivers alerts (webhook, Slack, Jira, email) when it can read the instance secret key.
@@ -61,8 +62,53 @@ The worker also delivers alerts (webhook, Slack, Jira, email) when it can read t
 
 ## OIDC and MCP
 
-`limes-auth` contains an OIDC client and `limes-mcp` an MCP server spike, but neither is wired into `limes serve`
-or read from the environment yet, so no OIDC or MCP variables exist. Login is local accounts only.
+Local accounts always work unless you turn the password form off. OpenID Connect is off unless `LIMES_OIDC_ISSUER`
+is set; then `LIMES_OIDC_CLIENT_ID` and `LIMES_OIDC_REDIRECT_URL` are required too. `limes check-config` reports a
+bad combination.
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `LIMES_LOCAL_LOGIN` | no | `true` | `false` hides and refuses the password form. Refused unless OIDC is configured, so you cannot lock everyone out. |
+| `LIMES_OIDC_ISSUER` | turns OIDC on | none | `https` issuer URL of the provider (max 500 characters, no credentials). |
+| `LIMES_OIDC_CLIENT_ID` | with the issuer | none | Client id, at most 255 characters. |
+| `LIMES_OIDC_REDIRECT_URL` | with the issuer | none | Must end with `/login/oidc/callback` and be `https` (plain `http` only for `localhost` / `127.0.0.1`). Register the same URL at the provider. |
+| `LIMES_OIDC_CLIENT_SECRET_FILE` | no | none | Path of a file holding the client secret. Without any secret the client is public and uses PKCE only. |
+| `LIMES_OIDC_CLIENT_SECRET_ENV` | no | none | The *name* of another environment variable that holds the secret. Set this or the file, not both. |
+| `LIMES_OIDC_ALLOWED_EMAIL_DOMAINS` | no | empty (any) | Comma separated domains whose verified emails may sign in. |
+| `LIMES_OIDC_LINK_BY_EMAIL` | no | `false` | Link a sign-in to an existing local account with the same verified email (never to a global admin). |
+| `LIMES_OIDC_AUTO_PROVISION` | no | `false` | Create an account on first sign-in. A new account has no password, no global role and no project membership: it sees nothing until a project admin adds it. |
+
+The provider is reached only through the guarded HTTP client (https, public addresses, no redirects). Sign-in
+through OIDC never creates, links or promotes a global admin.
+
+## API tokens and the MCP server
+
+API tokens belong to a user and are created at `/settings/tokens` (Account menu, "API tokens"). A token looks like
+`lmk_<8-character id>_<43-character secret>`, is shown once, and only its hash is stored. Choose a scope (`read` or
+`read_write`) and a lifetime of 30, 90 or 365 days; a user may hold at most 20 usable tokens. A token sent in a URL
+query string is burned (made unusable) on sight; use the `Authorization: Bearer` header.
+
+The MCP server exposes the projects a token's user belongs to, with the user's role. It has two transports, both off
+until enabled:
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `LIMES_MCP_ENABLED` | no | `false` | `true` mounts `/mcp` (streamable HTTP) in `limes serve` and allows `limes mcp`. |
+| `LIMES_MCP_WRITES_ENABLED` | no | `false` | `true` lets tokens call the two write tools. Needs `LIMES_MCP_ENABLED=true`. |
+| `LIMES_MCP_TOKEN` | for `limes mcp` | none | The token the stdio server runs as. Read from the environment, never from an argument. |
+
+- **HTTP:** `POST /mcp` on the web server's address, `Authorization: Bearer <token>`. The `Host` must be in
+  `LIMES_ALLOWED_HOSTS`, a browser `Origin` must be one of those hosts, websocket upgrades are refused, request bodies
+  are limited to 64 KiB. No server-side session is kept.
+- **stdio:** `limes mcp` with `LIMES_MCP_ENABLED=true`, `LIMES_MCP_TOKEN` and the usual database settings, for
+  example as a client command `limes mcp` with those variables in its environment.
+- **Tools:** read tools `list_projects`, `get_score`, `list_assets`, `get_asset`, `list_findings`, `get_finding`,
+  `list_scan_runs`; write tools `start_scan` and `stop_scan`. A write needs all four: `LIMES_MCP_WRITES_ENABLED`, a
+  `read_write` token, at least the `standard` role in the project, and a user who is not a global-role auditor.
+- **Limits (per token):** 60 calls per minute, 10 write calls per minute, 4 calls in flight; in addition 300
+  requests per minute per client address on `/mcp`. Over a limit the call is refused. Every call writes an audit
+  event, and a call whose audit event cannot be written returns nothing. Output passes a fixed pipeline (window,
+  normalise, redact, cap) and is marked `untrusted_text`, because it contains data collected from the internet.
 
 ## Compose-only variables (`compose.yaml`, `.env`)
 
