@@ -45,9 +45,20 @@ pub enum Flash {
     NotCoBrand,
     CadenceSaved,
     ReviewSaved,
+    IntegrationSaved,
+    IntegrationDeleted,
+    TestQueued,
+    RuleSaved,
+    RuleChanged,
+    RuleDeleted,
+    NotificationsRead,
+    ReportQueued,
+    ScheduleSaved,
+    ScheduleDeleted,
+    TestRateLimited,
 }
 
-const ALL: [Flash; 16] = [
+const ALL: [Flash; 27] = [
     Flash::AssetSaved,
     Flash::AssetAccepted,
     Flash::AssetRejected,
@@ -64,6 +75,17 @@ const ALL: [Flash; 16] = [
     Flash::NotCoBrand,
     Flash::CadenceSaved,
     Flash::ReviewSaved,
+    Flash::IntegrationSaved,
+    Flash::IntegrationDeleted,
+    Flash::TestQueued,
+    Flash::RuleSaved,
+    Flash::RuleChanged,
+    Flash::RuleDeleted,
+    Flash::NotificationsRead,
+    Flash::ReportQueued,
+    Flash::ScheduleSaved,
+    Flash::ScheduleDeleted,
+    Flash::TestRateLimited,
 ];
 
 impl Flash {
@@ -85,6 +107,17 @@ impl Flash {
             Self::NotCoBrand => "not_co_brand",
             Self::CadenceSaved => "cadence_saved",
             Self::ReviewSaved => "review_saved",
+            Self::IntegrationSaved => "integration_saved",
+            Self::IntegrationDeleted => "integration_deleted",
+            Self::TestQueued => "test_queued",
+            Self::RuleSaved => "rule_saved",
+            Self::RuleChanged => "rule_changed",
+            Self::RuleDeleted => "rule_deleted",
+            Self::NotificationsRead => "notifications_read",
+            Self::ReportQueued => "report_queued",
+            Self::ScheduleSaved => "schedule_saved",
+            Self::ScheduleDeleted => "schedule_deleted",
+            Self::TestRateLimited => "test_rate_limited",
         }
     }
 
@@ -93,7 +126,8 @@ impl Flash {
             Self::AssetNotACandidate
             | Self::RunAlreadyFinished
             | Self::NothingToReopen
-            | Self::NotCoBrand => FlashKind::Problem,
+            | Self::NotCoBrand
+            | Self::TestRateLimited => FlashKind::Problem,
             _ => FlashKind::Success,
         }
     }
@@ -123,6 +157,22 @@ impl Flash {
                 "The decision was recorded for every asset with this issue, and the score was updated."
             }
             Self::FindingReopened => "The finding is open again.",
+            Self::IntegrationSaved => "The integration was saved.",
+            Self::IntegrationDeleted => "The integration and the rules that used it were deleted.",
+            Self::TestQueued => {
+                "A test message was queued. Its result shows next to the integration shortly."
+            }
+            Self::RuleSaved => "The alert rule was saved.",
+            Self::RuleChanged => "The alert rule was updated.",
+            Self::RuleDeleted => "The alert rule was deleted.",
+            Self::NotificationsRead => "Marked as read.",
+            Self::ReportQueued => "The report is being generated. Reload this page in a moment.",
+            Self::ScheduleSaved => "The report schedule was saved.",
+            Self::ScheduleDeleted => "The report schedule was deleted.",
+            Self::TestRateLimited => {
+                "Too many test messages for this integration. Try again later."
+            }
+
             Self::NothingToReopen => {
                 "Nothing was reopened: no decision names this finding on its own. A waiver that covers a whole issue is not changed here."
             }

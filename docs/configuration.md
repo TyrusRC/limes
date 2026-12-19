@@ -47,6 +47,18 @@ carries no KEV or EPSS values.
 Run `groma`'s SYN scanner only with `CAP_NET_RAW`; the container drops all capabilities, so groma uses its TCP-connect
 scanner (slower on filtered hosts, same results).
 
+## Alerts and email (worker)
+
+The worker also delivers alerts (webhook, Slack, Jira, email) when it can read the instance secret key.
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `LIMES_PUBLIC_URL` | no | none | Site address used for links in alert messages and report emails. Must be `https://`, except `http://` for localhost. Without a valid value messages carry no links. |
+| `LIMES_SMTP_HOST` | no | none | Mail relay host. Unset turns email off. TLS is always required (STARTTLS, or implicit TLS on port 465). |
+| `LIMES_SMTP_PORT` | no | `587` | Relay port. |
+| `LIMES_SMTP_USERNAME`, `LIMES_SMTP_PASSWORD` | no | none | Relay credentials. |
+| `LIMES_SMTP_FROM` | with host | none | Sender address. |
+
 ## OIDC and MCP
 
 `limes-auth` contains an OIDC client and `limes-mcp` an MCP server spike, but neither is wired into `limes serve`

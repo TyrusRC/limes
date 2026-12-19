@@ -1,0 +1,282 @@
+//! Reports: generated snapshots shown as a print-friendly page (browser print to PDF), CSV exports, and the
+//! weekly or monthly schedule. Generation runs as a job keyed by (project, period).
+
+use askama::Template;
+use axum::{
+    extract::State,
+    http::{HeaderValue, StatusCode, header},
+    response::{IntoResponse, Redirect, Response},
+};
+use limes_db::{
+    DbError, alerts,
+    reports::{self, ReportRunRow, Snapshot},
+};
+use serde::Deserialize;
+
+use super::support::{base_url, choice};
+use crate::{
+    AppState,
+    error::AppError,
+    extract::{AppForm, AppPath},
+    flash::{self, Flash},
+    policy::{Principal, ProjectScope},
+    views::{self, Page, Section},
+};
+
+const CADENCES: [&str; 2] = ["weekly", "monthly"];
+const SEVERITY_ORDER: [(usize, &str); 5] = [
+    (4, "critical"),
+    (3, "high"),
+    (2, "medium"),
+    (1, "low"),
+    (0, "info"),
+];
+
+pub struct ScheduleRow {
+    id: i64,
+    cadence: String,
+    target: String,
+    last_run: String,
+}
+
+pub struct EmailChoice {
+    id: i64,
+    name: String,
+}
+
+#[derive(Template)]
+#[template(path = "reports.html")]
+struct ReportsPage {
+    page: Page,
+    base: String,
+    runs: Vec<ReportRunRow>,
+    schedules: Vec<ScheduleRow>,
+    emails: Vec<EmailChoice>,
+    can_manage: bool,
+    can_generate: bool,
+    errors: Vec<String>,
+}
+
+async fn render_list(
+    state: &AppState,
+    principal: &Principal,
+    scope: &ProjectScope,
+    status: StatusCode,
+    errors: Vec<String>,
+) -> Result<Response, AppError> {
+    let project_id = scope.project().id;
+    let can_manage = scope.role().allows(limes_core::role::Role::Admin);
+    let integrations = if can_manage {
+        alerts::list_integrations(&state.pool, project_id).await?
+    } else {
+        Vec::new()
+    };
+    let schedules = reports::list_schedules(&state.pool, project_id)
+        .await?
+        .into_iter()
+        .map(|s| ScheduleRow {
+            target: integrations
+                .iter()
+                .find(|i| Some(i.id) == s.integration_id)
+                .map_or_else(|| "none".to_owned(), |i| i.name.clone()),
+            id: s.id,
+            cadence: s.cadence,
+            last_run: s.last_run_at.unwrap_or_else(|| "never".to_owned()),
+        })
+        .collect();
+    Ok(views::render(
+        status,
+        &ReportsPage {
+            page: principal.page_in(scope, Section::Reports),
+            base: base_url(scope),
+            runs: reports::list_runs(&state.pool, project_id).await?,
+            schedules,
+            emails: integrations
+                .into_iter()
+                .filter(|i| i.kind == "email")
+                .map(|i| EmailChoice {
+                    id: i.id,
+                    name: i.name,
+                })
+                .collect(),
+            can_manage,
+            can_generate: scope.role().allows(limes_core::role::Role::Standard),
+            errors,
+        },
+    ))
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+) -> Result<Response, AppError> {
+    render_list(&state, &principal, &scope, StatusCode::OK, Vec::new()).await
+}
+
+pub async fn generate(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+) -> Result<Response, AppError> {
+    let period = reports::today_key(&state.pool).await?;
+    let mut transaction = state.pool.begin().await.map_err(DbError::from)?;
+    reports::enqueue_generate(
+        &mut transaction,
+        scope.project().id,
+        &period,
+        Some(principal.user_id()),
+    )
+    .await?;
+    transaction.commit().await.map_err(DbError::from)?;
+    Ok(flash::redirect(
+        &format!("{}/reports", base_url(&scope)),
+        Flash::ReportQueued,
+        state.config.cookie_secure,
+    ))
+}
+
+pub struct SeverityRow {
+    label: &'static str,
+    count: i64,
+}
+
+#[derive(Template)]
+#[template(path = "report.html")]
+struct ReportPage {
+    page: Page,
+    base: String,
+    run: ReportRunRow,
+    snapshot: Snapshot,
+    severities: Vec<SeverityRow>,
+}
+
+pub async fn show(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, report_id)): AppPath<(String, i64)>,
+) -> Result<Response, AppError> {
+    let Some((run, snapshot)) =
+        reports::find_run(&state.pool, scope.project().id, report_id).await?
+    else {
+        return Ok(views::not_found(
+            principal.page_in(&scope, Section::Reports),
+        ));
+    };
+    let severities = SEVERITY_ORDER
+        .iter()
+        .map(|(index, label)| SeverityRow {
+            label,
+            count: snapshot.severity_counts[*index],
+        })
+        .collect();
+    Ok(views::render(
+        StatusCode::OK,
+        &ReportPage {
+            page: principal.page_in(&scope, Section::Reports),
+            base: base_url(&scope),
+            run,
+            snapshot,
+            severities,
+        },
+    ))
+}
+
+fn csv_response(file_name: &'static str, body: String) -> Response {
+    let mut response = (StatusCode::OK, body).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("attachment; filename=\"{file_name}\""))
+            .unwrap_or(HeaderValue::from_static("attachment")),
+    );
+    response
+}
+
+pub async fn findings_csv(
+    State(state): State<AppState>,
+    scope: ProjectScope,
+) -> Result<Response, AppError> {
+    Ok(csv_response(
+        "findings.csv",
+        reports::findings_csv(&state.pool, scope.project().id).await?,
+    ))
+}
+
+pub async fn assets_csv(
+    State(state): State<AppState>,
+    scope: ProjectScope,
+) -> Result<Response, AppError> {
+    Ok(csv_response(
+        "assets.csv",
+        reports::assets_csv(&state.pool, scope.project().id).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct ScheduleForm {
+    cadence: String,
+    #[serde(default)]
+    integration_id: String,
+}
+
+pub async fn save_schedule(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppForm(form): AppForm<ScheduleForm>,
+) -> Result<Response, AppError> {
+    let refuse = |message: &str| {
+        render_list(
+            &state,
+            &principal,
+            &scope,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            vec![message.to_owned()],
+        )
+    };
+    let Ok(Some(cadence)) = choice(Some(form.cadence.as_str()), &CADENCES) else {
+        return refuse("Choose weekly or monthly.").await;
+    };
+    let integration_id = match form.integration_id.trim() {
+        "" => None,
+        text => match text.parse::<i64>() {
+            Ok(id) => Some(id),
+            Err(_) => return refuse("Choose an email integration from the list.").await,
+        },
+    };
+    match reports::upsert_schedule(&state.pool, scope.project().id, cadence, integration_id).await {
+        Ok(_) => {}
+        Err(DbError::Invalid) => {
+            return refuse("The link can only be sent to an email integration of this project.")
+                .await;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(flash::redirect(
+        &format!("{}/reports", base_url(&scope)),
+        Flash::ScheduleSaved,
+        state.config.cookie_secure,
+    ))
+}
+
+pub async fn delete_schedule(
+    State(state): State<AppState>,
+    scope: ProjectScope,
+    AppPath((_, schedule_id)): AppPath<(String, i64)>,
+) -> Result<Response, AppError> {
+    let target = format!("{}/reports", base_url(&scope));
+    if reports::delete_schedule(&state.pool, scope.project().id, schedule_id).await? {
+        return Ok(flash::redirect(
+            &target,
+            Flash::ScheduleDeleted,
+            state.config.cookie_secure,
+        ));
+    }
+    Ok(Redirect::to(&target).into_response())
+}
