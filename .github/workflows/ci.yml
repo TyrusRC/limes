@@ -78,4 +78,4 @@ jobs:
       - name: Compose file is valid
         run: |
           mkdir -p secrets && touch secrets/secret_key secrets/postgres_password secrets/database_url
-          docker compose config --quiet
+          LIMES_DOMAIN=limes.example.com docker compose --profile tls config --quiet
