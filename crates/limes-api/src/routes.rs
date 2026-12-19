@@ -109,6 +109,9 @@ macro_rules! project_only {
     };
 }
 
+/// The parameter schema and the runner of a route.
+type Handling = (Option<fn() -> Value>, Option<Runner>);
+
 fn route(
     method: Method,
     path: &'static str,
@@ -116,7 +119,7 @@ fn route(
     summary: &'static str,
     kind: Kind,
     id_field: Option<&'static str>,
-    (schema, run): (Option<fn() -> Value>, Option<Runner>),
+    (schema, run): Handling,
 ) -> Route {
     Route {
         method,
