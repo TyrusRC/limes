@@ -96,6 +96,7 @@ pub struct PlanInput<'a> {
     pub service_urls: &'a [StageUrl],
     pub crawled_urls: &'a [StageUrl],
     pub groma_ports: &'a PortSpec,
+    pub groma_cache_dir: Option<&'a Path>,
     /// Open TCP ports of the vetted hosts that no scanner has identified yet, for the nmap fallback.
     pub unidentified_ports: &'a [UnidentifiedPort],
 }
@@ -152,6 +153,11 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
             let argv = build_groma_argv(&GromaInput {
                 output_file: FilePath::parse(&report_path).map_err(invalid)?,
                 ports: input.groma_ports.clone(),
+                intel_cache_dir: input
+                    .groma_cache_dir
+                    .map(FilePath::parse)
+                    .transpose()
+                    .map_err(invalid)?,
                 targets,
             })
             .map_err(invalid)?;

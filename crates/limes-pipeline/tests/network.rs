@@ -424,3 +424,31 @@ async fn a_cve_only_named_in_the_nuclei_metadata_merges_with_groma_s_finding(poo
             .unwrap();
     assert_eq!(vigil_definitions, 0);
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_configured_intel_cache_is_handed_to_groma_while_it_stays_offline(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.groma_tool("groma_report.json");
+    let cache = lab.dir.path().join("intel");
+    std::fs::create_dir(&cache).unwrap();
+    let mut config = lab.config();
+    config.groma_cache_dir = Some(cache.clone());
+    let worker = lab.worker_with(
+        config,
+        FakeResolver::public(),
+        Arc::new(NoIdentity),
+        Arc::new(limes_pipeline::LoggingFindingSink),
+    );
+    let run = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+    let argv = std::fs::read_to_string(lab.tools_dir().join("groma.argv")).unwrap();
+    let argv: Vec<&str> = argv.lines().collect();
+    assert_eq!(&argv[..3], ["scan", "--safe", "--offline"]);
+    let position = argv
+        .iter()
+        .position(|flag| *flag == "--intel-cache")
+        .unwrap();
+    assert_eq!(argv[position + 1], cache.to_str().unwrap());
+}

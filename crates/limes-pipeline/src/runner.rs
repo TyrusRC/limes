@@ -342,6 +342,7 @@ where
         service_urls: &service_urls,
         crawled_urls: &crawled_urls,
         groma_ports: &env.config.groma_ports,
+        groma_cache_dir: env.config.groma_cache_dir.as_deref(),
         unidentified_ports: &unidentified_ports,
     })?;
     // A missing binary fails the job before any tool of the stage has run.
