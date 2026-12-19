@@ -217,6 +217,8 @@ async fn a_full_run_crawls_and_hands_findings_to_the_sink(pool: PgPool) {
         .filter(|path| path.contains("/secrets"))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
+    // A finished job leaves no directory at all.
+    assert!(walk(&lab.work_dir()).is_empty());
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
@@ -478,6 +480,27 @@ async fn a_failing_tool_is_retried_with_backoff_and_then_dies(pool: PgPool) {
         .unwrap();
     assert_eq!(tails.len(), 3);
     assert!(tails.iter().all(|tail| tail.contains("broken")));
+    assert!(
+        walk(&lab.work_dir()).is_empty(),
+        "failed jobs leave no directory by default"
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_failed_job_dir_is_kept_only_when_the_flag_is_set(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.tool("httpx", "echo broken >&2; exit 1");
+    let mut config = lab.config();
+    config.keep_failed_jobs = true;
+    let worker = lab.worker_with(
+        config,
+        FakeResolver::public(),
+        Arc::new(NoIdentity),
+        Arc::new(LoggingFindingSink),
+    );
+    lab.start(RunMode::Check).await;
+    assert!(worker.claim_and_process_one().await.unwrap());
+    assert!(!walk(&lab.work_dir()).is_empty());
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
@@ -535,6 +558,10 @@ async fn stop_cancels_a_running_stage_and_leaves_no_orphan_processes(pool: PgPoo
         .await
         .unwrap();
     assert_eq!(queue, ["cancelled"]);
+    assert!(
+        walk(&lab.work_dir()).is_empty(),
+        "a cancelled job leaves no directory"
+    );
     // What discovery had already printed is kept.
     assert!(lab.asset_tier("api.example.com").await.is_some());
     let cancelled: bool = sqlx::query_scalar("SELECT cancelled FROM command_logs")

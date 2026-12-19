@@ -28,7 +28,8 @@ services:
     secrets: [postgres_password]
     volumes:
       - postgres_data:/var/lib/postgresql
-    networks: [backend]
+    # Reachable from web (backend) and from the worker (scan); web and worker share no network.
+    networks: [backend, scan]
     # No `ports:`: the database is reachable only from this compose network.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U limes -d limes"]
@@ -71,6 +72,8 @@ services:
   worker:
     <<: *limes
     command: ["worker"]
+    # The worker only needs postgres, so it is kept off the network the web service is on.
+    networks: [scan]
     environment:
       <<: *limes-env
       LIMES_SCAN_SLOTS: ${LIMES_SCAN_SLOTS:-2}
@@ -107,6 +110,7 @@ services:
 
 networks:
   backend:
+  scan:
 
 volumes:
   postgres_data:

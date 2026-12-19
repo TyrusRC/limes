@@ -29,6 +29,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 const LINE_CHANNEL_CAPACITY: usize = 1024;
+use crate::job_dirs::{job_dir_path, remove_job_dir};
+
 const JOB_DIR_MODE: u32 = 0o700;
 /// Largest report file read back from a tool (the same bound as a streamed document).
 const MAX_REPORT_BYTES: u64 = 16 * 1024 * 1024;
@@ -174,10 +176,37 @@ where
         Ok(finish) => finish,
         Err(error) => Finish::failed(error.to_string(), failure_kind(&error)),
     };
+    let keep_job_dir = env.config.keep_failed_jobs && matches!(finish, Finish::Failed { .. });
     if let Err(error) = finalize(env, &info, finish).await {
         // The lease will expire and the reaper requeues the job; nothing was half-applied.
         tracing::error!(job_id = job.id, %error, "could not record the end of a job");
     }
+    if !keep_job_dir {
+        remove_finished_job_dir(env, &info).await;
+    }
+}
+
+/// The scratch directory (up to a stdout capture and the tool's own output) is useless once the job ended.
+async fn remove_finished_job_dir<R>(env: &Env<R>, info: &JobInfo) {
+    let dir = job_dir_for(env, info);
+    if tokio::task::spawn_blocking(move || remove_job_dir(&dir))
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            job_id = info.queue_job_id,
+            "job directory removal did not finish"
+        );
+    }
+}
+
+fn job_dir_for<R>(env: &Env<R>, info: &JobInfo) -> PathBuf {
+    job_dir_path(
+        &env.config.work_dir,
+        info.project_id,
+        info.run_id,
+        &format!("{}-{}", info.scan_job_id, info.attempt),
+    )
 }
 
 /// Edge derivation and combination rules for the assets a stage touched. A failure is transient: the next
@@ -270,6 +299,22 @@ where
                 FailureKind::Permanent,
             ));
         }
+    };
+    let targets = if info.stage == Stage::Network {
+        let cdn_asset_ids = load_cdn_asset_ids(env, info, &targets).await?;
+        let without_edge = without_cdn_addresses(targets, &cdn_asset_ids);
+        if without_edge.hosts.is_empty() {
+            // Shared edge infrastructure is never port-scanned; with nothing else left the stage is done.
+            return Ok(Finish::Succeeded {
+                pending: Pending::empty(),
+                findings: Vec::new(),
+                covered_asset_ids: Vec::new(),
+                started_epoch: database_epoch(&env.pool).await?,
+            });
+        }
+        without_edge
+    } else {
+        targets
     };
     if info.stage == Stage::Dns {
         return run_dns(env, info, &targets, control).await;
@@ -708,12 +753,7 @@ async fn mark_started<R>(env: &Env<R>, info: &JobInfo) -> Result<bool, PipelineE
 }
 
 async fn prepare_job_dir<R>(env: &Env<R>, info: &JobInfo) -> Result<PathBuf, PipelineError> {
-    let dir = env
-        .config
-        .work_dir
-        .join(info.project_id.to_string())
-        .join(info.run_id.to_string())
-        .join(format!("{}-{}", info.scan_job_id, info.attempt));
+    let dir = job_dir_for(env, info);
     let to_create = dir.clone();
     tokio::task::spawn_blocking(move || {
         std::fs::DirBuilder::new()
@@ -746,6 +786,43 @@ fn tool_environment<R>(env: &Env<R>, job_dir: &std::path::Path) -> Vec<(OsString
 }
 
 /// Open TCP ports of the vetted hosts that no scanner identified, for the nmap fallback stage only.
+async fn load_cdn_asset_ids<R>(
+    env: &Env<R>,
+    info: &JobInfo,
+    targets: &VettedTargets,
+) -> Result<HashSet<i64>, PipelineError> {
+    let asset_ids: Vec<i64> = targets.hosts.iter().map(|host| host.asset_id).collect();
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT asset_id FROM asset_facts
+         WHERE project_id = $1 AND asset_id = ANY($2) AND kind = 'cdn'",
+    )
+    .bind(info.project_id)
+    .bind(&asset_ids)
+    .fetch_all(&env.pool)
+    .await?;
+    Ok(ids.into_iter().collect())
+}
+
+/// Drops every address that belongs to a host fronted by a CDN (even when another host shares it), then the
+/// hosts left without an address.
+fn without_cdn_addresses(
+    mut targets: VettedTargets,
+    cdn_asset_ids: &HashSet<i64>,
+) -> VettedTargets {
+    let edge_addresses: HashSet<IpAddr> = targets
+        .hosts
+        .iter()
+        .filter(|host| cdn_asset_ids.contains(&host.asset_id))
+        .flat_map(|host| host.addresses.iter().copied())
+        .collect();
+    for host in &mut targets.hosts {
+        host.addresses
+            .retain(|address| !edge_addresses.contains(address));
+    }
+    targets.hosts.retain(|host| !host.addresses.is_empty());
+    targets
+}
+
 async fn load_unidentified_ports<R>(
     env: &Env<R>,
     info: &JobInfo,

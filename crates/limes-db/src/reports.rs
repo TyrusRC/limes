@@ -423,10 +423,12 @@ pub async fn enqueue_report_links(
     Ok(())
 }
 
-/// A CSV cell safe to open in a spreadsheet: a leading `=`, `+`, `-`, `@`, tab or carriage return would start a
-/// formula, so the cell gets an apostrophe in front; quoting follows RFC 4180.
+/// A CSV cell safe to open in a spreadsheet: a leading `=`, `+`, `-`, `@`, tab or carriage return (also after
+/// leading whitespace, which spreadsheets skip) would start a formula, so the cell gets an apostrophe in front; quoting follows RFC 4180.
 pub fn csv_cell(text: &str) -> String {
-    let needs_guard = text.starts_with(['=', '+', '-', '@', '\t', '\r']);
+    let needs_guard = text
+        .trim_start()
+        .starts_with(['=', '+', '-', '@', '\t', '\r']);
     let guarded = if needs_guard {
         format!("'{text}")
     } else {
@@ -546,6 +548,10 @@ mod tests {
         assert_eq!(csv_cell("a,b"), "\"a,b\"");
         assert_eq!(csv_cell("say \"hi\""), "\"say \"\"hi\"\"\"");
         assert_eq!(csv_cell("=a,b"), "\"'=a,b\"");
+        assert_eq!(csv_cell(" =1+1"), "' =1+1");
+        assert_eq!(csv_cell("  \u{a0}@SUM(A1)"), "'  \u{a0}@SUM(A1)");
+        assert_eq!(csv_cell(" - 2"), "' - 2");
+        assert_eq!(csv_cell(" plain"), " plain");
         assert_eq!(csv_cell("plain"), "plain");
     }
 }

@@ -928,7 +928,7 @@ Rust test, written **before** the code it covers (§8).
     - Tests: `test_scope.py`, `test_stage_scope.py`, `test_stage4_targets.py`.
 15. **Secret identity headers.**
     - Encrypted at rest. Passed to tools only through 0600 `@file`s that are deleted on every path, and redacted everywhere.
-    - **They never follow a redirect:** httpx `-fhr` when secret headers exist; katana `-dr`. (The curl artifact download is gone with the code-audit stage.)
+    - **Redirects never leave the vetted host:** httpx always `-fhr` (same host only, never `-fr`), with or without secret headers; katana always `-dr`. (The curl artifact download is gone with the code-audit stage.)
     - Tests: `test_http_identity.py`, redaction tests, and the no-redirect intent of `test_sec_artifact_redirect.py` applied to the httpx and katana argv.
 16. **Outbound alert channels.**
     - The URL is https, at most 500 characters, with no credentials, whitespace or backslash, and not internal. It is re-vetted and pinned at send time, and redirects are not followed.

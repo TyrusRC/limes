@@ -18,7 +18,7 @@ jobs:
     # A throwaway database for the sqlx tests; it is only reachable from this runner.
     services:
       postgres:
-        image: postgres:18
+        image: postgres:18@sha256:ee424c089b6914364967a22e5a14775073126c4ac9e6b4b2e377d48dfea46f4f
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:

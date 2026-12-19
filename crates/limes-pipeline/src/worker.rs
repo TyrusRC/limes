@@ -2,6 +2,7 @@
 
 use crate::config::{ToolPaths, WorkerConfig};
 use crate::error::PipelineError;
+use crate::job_dirs::{STALE_JOB_DIR_AGE, sweep_stale_job_dirs};
 use crate::runner::{Env, JobControl, process_job};
 use crate::scheduler::{SchedulerOptions, housekeeping_loop};
 use crate::sink::{FindingSink, IdentityProvider};
@@ -70,6 +71,18 @@ where
         Ok(())
     }
 
+    /// Removes job directories a crashed worker left behind.
+    async fn sweep_stale_job_dirs(&self) {
+        let work_dir = self.env.config.work_dir.clone();
+        let swept =
+            tokio::task::spawn_blocking(move || sweep_stale_job_dirs(&work_dir, STALE_JOB_DIR_AGE))
+                .await
+                .unwrap_or(0);
+        if swept > 0 {
+            tracing::info!(swept, "removed stale job directories");
+        }
+    }
+
     /// Claims one job (if any is runnable) and runs it to its end on this task. Used by tests and one-shot tools.
     /// Returns whether a job was claimed.
     pub async fn claim_and_process_one(&self) -> Result<bool, PipelineError> {
@@ -86,6 +99,7 @@ where
     pub async fn run(&self, shutdown: CancellationToken) -> Result<(), PipelineError> {
         let env = &self.env;
         self.register().await?;
+        self.sweep_stale_job_dirs().await;
         let hard_stop = CancellationToken::new();
         let slots = Arc::new(Semaphore::new(env.config.slots));
         let mut running: JoinSet<()> = JoinSet::new();

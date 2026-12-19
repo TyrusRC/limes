@@ -32,7 +32,6 @@ impl CrawlDepth {
 pub struct KatanaInput {
     pub urls_file: FilePath,
     pub depth: CrawlDepth,
-    /// Secret headers add `-dr`: katana forwards custom headers to whatever host a redirect names.
     pub headers: Headers,
     pub threads: Option<NonZeroU32>,
     pub proxy: Option<Url>,
@@ -45,7 +44,7 @@ pub fn build_katana_argv(input: &KatanaInput) -> Vec<OsString> {
         .option("-kf", "all")
         .option("-d", input.depth.0)
         .option("-fs", "fqdn")
-        .flag_if(input.headers.has_secrets(), "-dr")
+        .flag("-dr")
         .option_if_some("-proxy", input.proxy.as_ref())
         .option_if_some("-c", input.threads)
         .headers(&input.headers)
@@ -127,7 +126,8 @@ mod tests {
                 "-d",
                 "3",
                 "-fs",
-                "fqdn"
+                "fqdn",
+                "-dr"
             ]
         );
     }
@@ -163,10 +163,12 @@ mod tests {
     }
 
     #[test]
-    fn katana_plain_headers_do_not_add_dr() {
+    fn katana_always_disables_redirects() {
         let plain = FilePath::parse(Path::new("/work/h")).unwrap();
         let argv = build_katana_argv(&katana_input(Headers::Plain(vec![plain])));
-        assert!(!argv_strings(&argv).contains(&"-dr"));
+        assert!(argv_strings(&argv).contains(&"-dr"));
+        let argv = build_katana_argv(&katana_input(Headers::None));
+        assert!(argv_strings(&argv).contains(&"-dr"));
     }
 
     #[test]
