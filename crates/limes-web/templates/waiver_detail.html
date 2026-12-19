@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Decision: {{ waiver.definition_title }} - Limes{% endblock %}
+{% block content %}
+<nav aria-label="Breadcrumb"><a href="{{ base }}/issues">Issues</a></nav>
+<h1>Decision: {{ waiver.definition_title }}</h1>
+{% include "_errors.html" %}
+<dl>
+  <dt>Decision</dt><dd>{{ waiver.kind }}</dd>
+  <dt>State</dt><dd>{{ waiver.state }}</dd>
+  <dt>Applies to</dt><dd>{{ waiver.scope }}{% if let Some(finding_id) = waiver.finding_id %} (<a href="{{ base }}/findings/{{ finding_id }}">finding {{ finding_id }}</a>){% endif %}</dd>
+  <dt>Requested by</dt><dd>{{ waiver.requested_by }}</dd>
+  <dt>Created</dt><dd>{{ waiver.created_at }}</dd>
+  <dt>Expires</dt><dd>{% if let Some(expires_at) = waiver.expires_at %}{{ expires_at }}{% else %}Never{% endif %}</dd>
+  <dt>Justification</dt><dd>{{ waiver.justification }}</dd>
+</dl>
+
+<h2>Notes</h2>
+{% if notes.is_empty() %}
+<p>No notes yet.</p>
+{% else %}
+<ul class="notes">
+  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at }}</span><br>{{ note.body }}</li>{% endfor %}
+</ul>
+{% endif %}
+{% if can_note %}
+<form method="post" action="{{ base }}/waivers/{{ waiver.id }}/notes">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="note-body">Add a note</label>
+    <textarea id="note-body" name="body" rows="3" maxlength="4000" required></textarea>
+  </div>
+  <button type="submit">Save note</button>
+</form>
+{% endif %}
+{% endblock %}

@@ -240,6 +240,17 @@ async fn rules_create_notifications_that_each_member_reads_separately_and_titles
             .await
             .contains("1 unread")
     );
+    // The navigation of every page of the project carries the caller's own unread count, and nobody else's.
+    let nav = |html: &str| html.contains("nav-badge");
+    assert!(!nav(&text(
+        s.app.get(&s.reader, "/projects/alpha/assets").await
+    )
+    .await));
+    let admin_page = text(s.app.get(&s.admin, "/projects/alpha/assets").await).await;
+    assert!(
+        admin_page.contains(r#"<span class="badge nav-badge" title="Unread notifications">1<span"#),
+        "{admin_page}"
+    );
     // Outsiders get the not-found page.
     assert_eq!(
         s.app
@@ -356,4 +367,36 @@ async fn jira_and_slack_secrets_show_no_tail_and_test_messages_are_rate_limited(
         .await
         .unwrap();
     assert_eq!(tests, 5);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_nav_badge_caps_its_count_and_pages_without_unread_show_none(pool: PgPool) {
+    let s = setup(pool.clone()).await;
+    let project_id: i64 = sqlx::query_scalar("SELECT id FROM projects WHERE slug = 'alpha'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let home = text(s.app.get(&s.admin, "/projects/alpha").await).await;
+    assert!(!home.contains("nav-badge"));
+    sqlx::query(
+        "WITH events AS (
+             INSERT INTO change_events (project_id, kind, severity, title)
+             SELECT $1, 'finding.new', 1, 'n' || g FROM generate_series(1, 150) AS g
+             RETURNING id, title
+         )
+         INSERT INTO in_app_notifications (project_id, event_id, title, severity)
+         SELECT $1, id, title, 1 FROM events",
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let home = text(s.app.get(&s.admin, "/projects/alpha").await).await;
+    assert!(
+        home.contains(r#"title="Unread notifications">99+<span"#),
+        "{home}"
+    );
+    // The other project's members see nothing of it.
+    let beta = text(s.app.get(&s.other_admin, "/projects/beta").await).await;
+    assert!(!beta.contains("nav-badge"));
 }

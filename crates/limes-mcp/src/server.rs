@@ -329,19 +329,20 @@ impl McpServer {
     }
 
     #[tool(
-        description = "The open issues of a project grouped by finding definition, worst first."
+        description = "The open issues of a project grouped by finding definition, worst first, in pages."
     )]
     async fn list_issues(
         &self,
         request: RequestContext<RoleServer>,
-        Parameters(params): Parameters<read::ProjectParams>,
+        Parameters(params): Parameters<feeds::ListIssuesParams>,
     ) -> CallToolResult {
+        let project = params.project.clone();
         self.call(
             &request,
             "list_issues",
             Kind::Read,
-            Some(&params.project),
-            |scope| async move { feeds::list_issues(&scope).await },
+            Some(&project),
+            |scope| async move { feeds::list_issues(&scope, &params).await },
         )
         .await
     }

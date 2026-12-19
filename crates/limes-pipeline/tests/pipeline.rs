@@ -166,11 +166,19 @@ async fn history_is_written_only_when_a_fact_changes(pool: PgPool) {
     );
     lab.start(RunMode::Asm).await;
     lab.drain(&worker).await;
-    let history: Vec<(String, String)> = sqlx::query_as("SELECT kind, key FROM asset_fact_history")
-        .fetch_all(&lab.pool)
-        .await
-        .unwrap();
-    assert_eq!(history, [("dns".to_owned(), "resolution".to_owned())]);
+    // The dns stage reuses the new answer for the host's `addresses` fact, so that one changes with it.
+    let history: Vec<(String, String)> =
+        sqlx::query_as("SELECT kind, key FROM asset_fact_history ORDER BY key")
+            .fetch_all(&lab.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        history,
+        [
+            ("dns".to_owned(), "addresses".to_owned()),
+            ("dns".to_owned(), "resolution".to_owned())
+        ]
+    );
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]

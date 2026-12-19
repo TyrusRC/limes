@@ -37,8 +37,16 @@ const MAX_CVSS: f64 = 10.0;
 
 /// The only flags this module can put in an argv. `--safe` and `--offline` are always present: `--safe` skips default
 /// credential checks, SNMP community guessing, UDP probes, active YAML probes and the other intrusive modules;
-/// `--offline` forbids NVD lookups and automatic check updates.
-pub const ALLOWED_FLAGS: [&str; 5] = ["scan", "--safe", "--offline", "-o", "--ports"];
+/// `--offline` forbids NVD lookups and automatic check updates. `--intel-cache` only names the directory the offline
+/// run reads KEV and EPSS data from; with `--offline` groma never writes to it.
+pub const ALLOWED_FLAGS: [&str; 6] = [
+    "scan",
+    "--safe",
+    "--offline",
+    "-o",
+    "--ports",
+    "--intel-cache",
+];
 /// Flags that groma documents and that must never be built: credentialed audits, compliance audits, webhooks and
 /// anything that turns the intrusive modules back on.
 pub const FORBIDDEN_FLAGS: [&str; 9] = [
@@ -95,10 +103,14 @@ pub struct GromaInput {
     /// Where groma writes its JSON report (`-o`; the format follows the `.json` extension).
     pub output_file: FilePath,
     pub ports: PortSpec,
+    /// An operator-provided directory with groma's KEV/EPSS cache (`--intel-cache`). Without it the offline run has
+    /// no exploit intelligence at all.
+    pub intel_cache_dir: Option<FilePath>,
     pub targets: Vec<Host>,
 }
 
-/// `groma scan --safe --offline -o <file> --ports <spec> <targets...>`. Nothing else can be built.
+/// `groma scan --safe --offline -o <file> --ports <spec> [--intel-cache <dir>] <targets...>`. Nothing else can be
+/// built.
 pub fn build_argv(input: &GromaInput) -> Result<Vec<OsString>, TargetError> {
     if input.targets.is_empty() {
         return Err(TargetError::Empty);
@@ -108,6 +120,9 @@ pub fn build_argv(input: &GromaInput) -> Result<Vec<OsString>, TargetError> {
         .flags(&["--safe", "--offline"])
         .option("-o", &input.output_file)
         .option("--ports", &input.ports);
+    if let Some(directory) = &input.intel_cache_dir {
+        argv = argv.option("--intel-cache", directory);
+    }
     for target in &input.targets {
         argv = argv.positional(target);
     }
@@ -379,6 +394,7 @@ fn finding_of(
         url: location,
         evidence,
         references: clean_list(&finding.references.unwrap_or_default(), MAX_URL_CHARS),
+        cves: Vec::new(),
         network: Some(Box::new(detail)),
     }
 }
@@ -396,6 +412,7 @@ mod tests {
         GromaInput {
             output_file: FilePath::parse(Path::new("/work/groma.json")).unwrap(),
             ports: PortSpec::parse("22,80,8000-8100").unwrap(),
+            intel_cache_dir: None,
             targets: vec![
                 Host::Address(IpAddress::parse("198.51.100.7").unwrap()),
                 Host::Address(IpAddress::parse("2001:db8::1").unwrap()),
@@ -420,6 +437,23 @@ mod tests {
                 "2001:db8::1"
             ]
         );
+    }
+
+    #[test]
+    fn the_intel_cache_directory_is_passed_only_when_configured() {
+        let mut with_cache = input();
+        with_cache.intel_cache_dir =
+            Some(FilePath::parse(std::path::Path::new("/var/cache/groma-intel")).unwrap());
+        let argv = argv_strings(&build_argv(&with_cache).unwrap()).join(" ");
+        assert!(
+            argv.contains(
+                "--ports 22,80,8000-8100 --intel-cache /var/cache/groma-intel 198.51.100.7"
+            ),
+            "{argv}"
+        );
+        assert!(!argv_strings(&build_argv(&input()).unwrap()).contains(&"--intel-cache"));
+        // The offline and safe flags stay, with or without the cache.
+        assert!(argv.contains("--safe --offline"));
     }
 
     #[test]

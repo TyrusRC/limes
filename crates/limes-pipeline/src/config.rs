@@ -3,7 +3,7 @@
 use crate::error::PipelineError;
 use crate::monitor::MonitorConfig;
 use crate::stage::Stage;
-use limes_scanners::PortSpec;
+use limes_scanners::{FilePath, PortSpec};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -86,6 +86,9 @@ pub struct WorkerConfig {
     pub nmap_fallback: bool,
     /// What groma scans (`LIMES_GROMA_PORTS`, nmap syntax).
     pub groma_ports: PortSpec,
+    /// Directory with groma's KEV/EPSS cache, passed as `--intel-cache` (`LIMES_GROMA_CACHE_DIR`). groma runs offline
+    /// and only reads it; `None` leaves the scans without exploit intelligence.
+    pub groma_cache_dir: Option<PathBuf>,
     /// Keep the directory of a failed job for debugging (`LIMES_KEEP_FAILED_JOBS=1`, default off).
     pub keep_failed_jobs: bool,
     /// Intervals, caps and the Cert Spotter settings of the monitor jobs.
@@ -125,6 +128,7 @@ impl WorkerConfig {
             timeouts: StageTimeouts::default(),
             nmap_fallback: false,
             groma_ports: default_groma_ports(),
+            groma_cache_dir: None,
             keep_failed_jobs: false,
             monitor: MonitorConfig::default(),
         }
@@ -202,6 +206,20 @@ impl WorkerConfig {
                     "expected nmap-style ports such as 1-1024,8080",
                 )
             })?;
+        }
+        if let Some(text) = lookup("LIMES_GROMA_CACHE_DIR").filter(|text| !text.trim().is_empty()) {
+            let directory = absolute("LIMES_GROMA_CACHE_DIR", text.trim().to_owned())?;
+            if !directory.is_dir() {
+                return Err(ConfigError::Invalid(
+                    "LIMES_GROMA_CACHE_DIR",
+                    "expected an existing directory",
+                ));
+            }
+            // The same character rules as every other path that reaches an argv.
+            FilePath::parse(&directory).map_err(|_| {
+                ConfigError::Invalid("LIMES_GROMA_CACHE_DIR", "expected a plain absolute path")
+            })?;
+            config.groma_cache_dir = Some(directory);
         }
         config.keep_failed_jobs = lookup("LIMES_KEEP_FAILED_JOBS")
             .is_some_and(|value| matches!(value.trim(), "1" | "true"));
@@ -434,9 +452,22 @@ mod tests {
         .unwrap();
         assert!(custom.nmap_fallback);
         assert_eq!(custom.groma_ports.to_string(), "22,8000-8100");
+        assert_eq!(defaults.groma_cache_dir, None);
+        let cache = std::env::temp_dir();
+        let cache_text: &'static str =
+            Box::leak(cache.to_string_lossy().into_owned().into_boxed_str());
+        let cached = WorkerConfig::load(lookup(Box::leak(Box::new([(
+            "LIMES_GROMA_CACHE_DIR",
+            cache_text,
+        )]))))
+        .unwrap();
+        assert_eq!(cached.groma_cache_dir, Some(cache));
         for bad in [
             ("LIMES_NMAP_FALLBACK", "yes"),
             ("LIMES_GROMA_PORTS", "80;ls"),
+            ("LIMES_GROMA_CACHE_DIR", "relative/cache"),
+            ("LIMES_GROMA_CACHE_DIR", "/nonexistent/limes-groma-cache"),
+            ("LIMES_GROMA_CACHE_DIR", "/tmp/a b"),
         ] {
             let bad: &'static [(&'static str, &'static str)] = Box::leak(Box::new([bad]));
             assert!(WorkerConfig::load(lookup(bad)).is_err());

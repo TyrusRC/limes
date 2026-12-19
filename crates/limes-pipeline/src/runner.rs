@@ -350,6 +350,7 @@ where
         service_urls: &service_urls,
         crawled_urls: &crawled_urls,
         groma_ports: &env.config.groma_ports,
+        groma_cache_dir: env.config.groma_cache_dir.as_deref(),
         unidentified_ports: &unidentified_ports,
     })?;
     // Tool output that may quote the identity headers goes when the stage ends, on every path including a panic.
@@ -477,7 +478,14 @@ where
             pending: Pending::empty(),
         });
     }
-    crate::dns_stage::run(&env.pool, &env.resolver, info.project_id, targets).await?;
+    crate::dns_stage::run(
+        &env.pool,
+        &env.resolver,
+        info.project_id,
+        info.run_id,
+        targets,
+    )
+    .await?;
     Ok(Finish::Succeeded {
         pending: Pending::empty(),
         findings: Vec::new(),

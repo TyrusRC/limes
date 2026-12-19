@@ -22,6 +22,7 @@ mod scans;
 mod sso;
 mod support;
 mod tokens;
+mod waivers;
 
 use limes_core::role::Role;
 
@@ -113,6 +114,21 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/projects/{slug}/findings/{finding_id}/notes",
             standard,
             findings::add_note,
+        )
+        .get(
+            "/projects/{slug}/waivers/{waiver_id}",
+            read_only,
+            waivers::show,
+        )
+        .post(
+            "/projects/{slug}/waivers/{waiver_id}/notes",
+            standard,
+            waivers::add_note,
+        )
+        .post(
+            "/projects/{slug}/remediation/{request_id}/notes",
+            standard,
+            remediation::add_note,
         )
         .post(
             "/projects/{slug}/assets/{asset_id}/notes",

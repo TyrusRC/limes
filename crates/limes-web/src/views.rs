@@ -41,6 +41,18 @@ pub struct NavItem {
     pub label: &'static str,
     pub href: String,
     pub is_current: bool,
+    /// An unread count shown next to the label, already capped (`99+`); `None` when there is nothing to show.
+    pub badge: Option<String>,
+}
+
+const MAX_BADGE_COUNT: i64 = 99;
+
+fn badge_text(count: i64) -> Option<String> {
+    match count {
+        i64::MIN..=0 => None,
+        1..=MAX_BADGE_COUNT => Some(count.to_string()),
+        _ => Some(format!("{MAX_BADGE_COUNT}+")),
+    }
 }
 
 /// The sections of a project, in navigation order.
@@ -88,7 +100,13 @@ impl Section {
     ];
 
     /// The links for `slug`; the members page is only offered to admins.
-    pub fn nav(self, name: &str, slug: &str, can_manage: bool) -> ProjectNav {
+    pub fn nav(
+        self,
+        name: &str,
+        slug: &str,
+        can_manage: bool,
+        unread_notifications: i64,
+    ) -> ProjectNav {
         let items = Self::ALL
             .iter()
             .filter(|(section, _, _)| can_manage || !section.is_admin_only())
@@ -96,6 +114,11 @@ impl Section {
                 label,
                 href: format!("/projects/{slug}{path}"),
                 is_current: *section == self,
+                badge: if *section == Self::Notifications {
+                    badge_text(unread_notifications)
+                } else {
+                    None
+                },
             })
             .collect();
         ProjectNav {

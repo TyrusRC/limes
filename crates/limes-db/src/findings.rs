@@ -725,6 +725,48 @@ pub struct ActiveWaiver {
     pub expires_at: Option<String>,
 }
 
+/// One waiver of a project with the text a detail page shows.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct WaiverDetail {
+    pub id: i64,
+    pub kind: String,
+    pub scope: String,
+    pub definition_id: String,
+    pub definition_title: String,
+    pub finding_id: Option<i64>,
+    pub justification: String,
+    pub requested_by: String,
+    pub created_at: String,
+    pub expires_at: Option<String>,
+    /// `active`, `pending`, `expired` or `revoked`.
+    pub state: String,
+}
+
+/// One waiver of this project; `None` when it does not exist here, whatever other projects hold.
+pub async fn find_waiver(
+    pool: &PgPool,
+    project_id: i64,
+    waiver_id: i64,
+) -> Result<Option<WaiverDetail>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT w.id, w.kind, w.scope, w.definition_id, d.title AS definition_title, w.finding_id,
+                w.justification, COALESCE(u.username::text, 'deleted user') AS requested_by,
+                w.created_at::text AS created_at, w.expires_at::text AS expires_at,
+                CASE WHEN w.revoked_at IS NOT NULL THEN 'revoked'
+                     WHEN w.approved_at IS NULL THEN 'pending'
+                     WHEN w.expires_at IS NOT NULL AND w.expires_at <= now() THEN 'expired'
+                     ELSE 'active' END AS state
+         FROM waivers w
+         JOIN finding_definitions d ON d.id = w.definition_id
+         LEFT JOIN users u ON u.id = w.requested_by
+         WHERE w.project_id = $1 AND w.id = $2",
+    )
+    .bind(project_id)
+    .bind(waiver_id)
+    .fetch_optional(pool)
+    .await?)
+}
+
 /// The active waivers that cover this finding, strongest first (empty when the finding is not in this project).
 pub async fn active_waivers_for_finding(
     pool: &PgPool,
@@ -801,8 +843,37 @@ pub struct IssueGroup {
 
 const MAX_ISSUE_GROUPS: i64 = 500;
 
+/// Where a page of issue groups ended: the sort key of its last group. The next page holds the groups after it in
+/// the order worst severity, most findings, definition id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueCursor {
+    pub severity: i16,
+    pub finding_count: i64,
+    pub definition_id: String,
+}
+
+impl IssueGroup {
+    pub fn cursor(&self) -> IssueCursor {
+        IssueCursor {
+            severity: self.worst_severity,
+            finding_count: self.finding_count,
+            definition_id: self.definition_id.clone(),
+        }
+    }
+}
+
 /// The project's open or regressed findings that no active waiver covers, grouped by definition, worst first.
 pub async fn list_issue_groups(pool: &PgPool, project_id: i64) -> Result<Vec<IssueGroup>, DbError> {
+    list_issue_groups_page(pool, project_id, None, MAX_ISSUE_GROUPS).await
+}
+
+/// One keyset page of [`list_issue_groups`]: the groups after `after` (all of them when `None`), at most `limit`.
+pub async fn list_issue_groups_page(
+    pool: &PgPool,
+    project_id: i64,
+    after: Option<&IssueCursor>,
+    limit: i64,
+) -> Result<Vec<IssueGroup>, DbError> {
     let sql = format!(
         "SELECT d.id AS definition_id, d.title, d.category, d.informational, d.provisional,
                 max(f.severity) AS worst_severity, count(*) AS finding_count,
@@ -812,13 +883,19 @@ pub async fn list_issue_groups(pool: &PgPool, project_id: i64) -> Result<Vec<Iss
          {lateral}
          WHERE f.project_id = $1 AND f.status IN ('open', 'regressed') AND active_waiver.kind IS NULL
          GROUP BY d.id
+         HAVING $3::smallint IS NULL
+             OR max(f.severity) < $3
+             OR (max(f.severity) = $3 AND (count(*) < $4 OR (count(*) = $4 AND d.id > $5)))
          ORDER BY max(f.severity) DESC, count(*) DESC, d.id
          LIMIT $2",
         lateral = waiver_lateral("now()")
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(project_id)
-        .bind(MAX_ISSUE_GROUPS)
+        .bind(limit.min(MAX_ISSUE_GROUPS))
+        .bind(after.map(|cursor| cursor.severity))
+        .bind(after.map(|cursor| cursor.finding_count))
+        .bind(after.map(|cursor| cursor.definition_id.as_str()))
         .fetch_all(pool)
         .await?)
 }

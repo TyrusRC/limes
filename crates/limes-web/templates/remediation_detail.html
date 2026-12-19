@@ -80,4 +80,23 @@
   <button type="submit">Post message</button>
 </form>
 {% endif %}
+
+<h2>Notes</h2>
+{% if notes.is_empty() %}
+<p>No notes yet.</p>
+{% else %}
+<ul class="notes">
+  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at }}</span><br>{{ note.body }}</li>{% endfor %}
+</ul>
+{% endif %}
+{% if can_act %}
+<form method="post" action="{{ base }}/remediation/{{ request.id }}/notes">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="note-body">Add a note</label>
+    <textarea id="note-body" name="body" rows="3" maxlength="4000" required></textarea>
+  </div>
+  <button type="submit">Save note</button>
+</form>
+{% endif %}
 {% endblock %}
