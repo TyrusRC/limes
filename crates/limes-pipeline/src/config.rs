@@ -85,6 +85,8 @@ pub struct WorkerConfig {
     pub nmap_fallback: bool,
     /// What groma scans (`LIMES_GROMA_PORTS`, nmap syntax).
     pub groma_ports: PortSpec,
+    /// Keep the directory of a failed job for debugging (`LIMES_KEEP_FAILED_JOBS=1`, default off).
+    pub keep_failed_jobs: bool,
 }
 
 impl fmt::Debug for WorkerConfig {
@@ -120,6 +122,7 @@ impl WorkerConfig {
             timeouts: StageTimeouts::default(),
             nmap_fallback: false,
             groma_ports: default_groma_ports(),
+            keep_failed_jobs: false,
         }
     }
 
@@ -196,6 +199,8 @@ impl WorkerConfig {
                 )
             })?;
         }
+        config.keep_failed_jobs = lookup("LIMES_KEEP_FAILED_JOBS")
+            .is_some_and(|value| matches!(value.trim(), "1" | "true"));
         config.continuous_scans = lookup("LIMES_CONTINUOUS_SCANS")
             .is_none_or(|value| !value.trim().eq_ignore_ascii_case("false"));
         Ok(config)

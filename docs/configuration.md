@@ -26,6 +26,7 @@ All settings are environment variables. Secrets can be given as files so they st
 | `LIMES_SCAN_SLOTS` | no | `2` | Jobs run at once, 1 to 256. |
 | `LIMES_GROMA_PORTS` | no | `1-1024` plus common service ports | What the `network` stage scans, in nmap syntax (`22,80,8000-8100`). Validated: digits, commas and ranges only. Every TCP port (`1-65535`) is possible but a full sweep takes groma up to 15 minutes per host. |
 | `LIMES_NMAP_FALLBACK` | no | `false` | `true` adds an `nmap_fallback` stage after `network`: nmap `-sV` (no scripts) runs only on open TCP ports that groma left without a service name and product, and fills in what it learns. Off by default; the image ships nmap either way. |
+| `LIMES_KEEP_FAILED_JOBS` | no | `false` | `1` keeps the scratch directory of a failed job for debugging. Every other job directory is deleted when the job ends, and directories older than 24 h are swept when the worker starts. |
 | `LIMES_CONTINUOUS_SCANS` | no | `true` | `false` stops all automatic (scheduled) scans; manual scans still run. |
 | `HOSTNAME` | no | `local` | Only used to name the worker row. |
 

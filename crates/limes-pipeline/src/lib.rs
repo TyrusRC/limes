@@ -18,6 +18,7 @@ mod dns_stage;
 mod error;
 mod findings_sink;
 mod ingest;
+mod job_dirs;
 mod plan;
 mod run;
 mod runner;
