@@ -62,7 +62,47 @@ pub struct HttpService {
     pub cdn_name: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a scanner learned about the service behind an open port. Every field is optional: a scanner that could not
+/// identify the service reports none of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PortService {
+    pub name: Option<String>,
+    pub product: Option<String>,
+    pub version: Option<String>,
+}
+
+impl PortService {
+    /// True when the scanner named the service or the product behind the port.
+    pub fn is_identified(&self) -> bool {
+        self.name.is_some() || self.product.is_some()
+    }
+}
+
+/// Where a network scanner found something and the exploit intelligence it attached. Scores are range-checked by the
+/// parser; `None` means "not reported", never "zero".
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetworkDetail {
+    /// The scanned address or name, as the scanner reported it.
+    pub host: String,
+    pub port: Option<u16>,
+    pub protocol: Protocol,
+    pub service: Option<String>,
+    pub product: Option<String>,
+    pub version: Option<String>,
+    /// A CVE identifier (`CVE-YYYY-NNNN...`) when the finding is a version-matched vulnerability.
+    pub cve: Option<String>,
+    pub cvss: Option<f32>,
+    pub cvss_vector: Option<String>,
+    pub kev: bool,
+    /// `YYYY-MM-DD`.
+    pub kev_due_date: Option<String>,
+    pub epss: Option<f32>,
+    pub epss_percentile: Option<f32>,
+    /// The match rests on a version string alone (a distro may have backported the fix).
+    pub version_unconfirmed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Observation {
     Subdomain {
         name: Hostname,
@@ -79,6 +119,16 @@ pub enum Observation {
         address: IpAddr,
         port: u16,
         protocol: Protocol,
+        /// `None` when the scanner reports only that the port is open (nmap without `-sV` data).
+        service: Option<PortService>,
+    },
+    /// A best-effort operating-system guess for a scanned host.
+    OsGuess {
+        host: String,
+        address: IpAddr,
+        name: String,
+        /// 0 to 100 when the scanner states one.
+        confidence: Option<u8>,
     },
     HttpService(Box<HttpService>),
     /// A URL found by a crawler or an archive, to be fed to the DAST scanner.
@@ -95,5 +145,7 @@ pub enum Observation {
         url: String,
         evidence: String,
         references: Vec<String>,
+        /// Set by network scanners; `None` for web findings, whose location is the URL.
+        network: Option<Box<NetworkDetail>>,
     },
 }

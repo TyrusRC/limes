@@ -90,6 +90,7 @@ text_enum!(
     /// Who produced a definition. Coverage of a stage is expressed per source.
     Source, "source", {
         Check => "check", Nuclei => "nuclei", Vigil => "vigil", Nmap => "nmap", Graph => "graph",
+        Groma => "groma",
     }
 );
 
@@ -121,7 +122,7 @@ text_enum!(
 );
 
 /// Normalises a location for a source: URL-shaped for `vigil` and `nuclei`, a port or record name for checks and
-/// `nmap`, the rule id for graph combinations. `parameter` only applies to URL-shaped sources.
+/// `nmap` and `groma`, the rule id for graph combinations. `parameter` only applies to URL-shaped sources.
 pub fn normalise_location(
     source: Source,
     raw: &str,
@@ -129,7 +130,7 @@ pub fn normalise_location(
 ) -> Result<String, FindingError> {
     match source {
         Source::Vigil | Source::Nuclei => web_location(raw, parameter),
-        Source::Check | Source::Nmap | Source::Graph => simple_location(raw),
+        Source::Check | Source::Nmap | Source::Graph | Source::Groma => simple_location(raw),
     }
 }
 

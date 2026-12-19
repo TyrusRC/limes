@@ -1,8 +1,8 @@
 //! The scan pipeline: the worker runtime that claims stage jobs, runs the scanner tools under `limes-exec`,
 //! streams their output into the inventory in transactional batches, and moves a run from stage to stage.
 //!
-//! - Stages: discovery (subfinder), resolve (dnsx), ports (naabu), probe (httpx), checks (pure checks over the
-//!   stored facts, no tool), crawl (katana, gau) and dast (vigil). `asm` = discovery, resolve, dns, ports, probe, checks;
+//! - Stages: discovery (subfinder), resolve (dnsx), network (groma, then optionally nmap for the services groma could not identify), probe (httpx), checks (pure checks over the
+//!   stored facts, no tool), crawl (katana, gau) and dast (vigil). `asm` = discovery, resolve, dns, network, probe, checks;
 //!   `full` = asm + crawl, dast; `check` = probe, checks.
 //! - Scope fails closed at claim time ([`scope`]): nothing active runs against an asset outside the scannable
 //!   tiers or a host with a non-public address, and any error refuses the job.
@@ -42,7 +42,7 @@ pub use sink::{
     BoxFuture, FindingBatch, FindingSink, IdentityError, IdentityHeader, IdentityProvider,
     LoggingFindingSink, NoIdentity, SinkError,
 };
-pub use stage::{Stage, first_stage, next_stage, stages_for};
+pub use stage::{Stage, first_stage, next_stage, next_stage_after, stages_for};
 pub use worker::Worker;
 
 use limes_net::SystemResolver;

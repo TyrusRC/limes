@@ -1,12 +1,13 @@
 //! The finding sink that stores vigil findings through `limes_db::findings` and recomputes scores when a run ends.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::net::IpAddr;
 
 use limes_core::finding::{self, Category, Confidence, CoverageStatus, Severity, Source};
 use limes_db::DbError;
 use limes_db::findings::{self, NewDefinition, Observation as FindingObservation};
-use limes_scanners::{Observation, Severity as ScannerSeverity};
-use serde_json::json;
+use limes_scanners::{NetworkDetail, Observation, Severity as ScannerSeverity};
+use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
 
 use crate::sink::{BoxFuture, FindingBatch, FindingSink, SinkError};
@@ -25,6 +26,10 @@ const EXPOSURE_CLASS_MARKERS: [&str; 6] = [
 const MAX_CLASS_CHARS: usize = 120;
 const UNKNOWN_CLASS: &str = "unknown";
 const DEFINITION_VERSION: i32 = 1;
+const VIGIL: &str = "vigil";
+const GROMA: &str = "groma";
+const HTTPS_PORT: u16 = 443;
+const HTTP_PORT: u16 = 80;
 
 /// Stores findings in the database and recomputes asset and project scores after a run.
 pub struct DatabaseFindingSink {
@@ -114,16 +119,6 @@ fn severity_of(severity: ScannerSeverity) -> Severity {
     }
 }
 
-/// The host of a normalised `scheme://host[:port]/...` location (brackets kept off IPv6 literals).
-fn host_of_location(location: &str) -> Option<&str> {
-    let authority = location.split_once("://")?.1.split(['/', '?']).next()?;
-    let host = match authority.strip_prefix('[') {
-        Some(rest) => rest.split_once(']')?.0,
-        None => authority.split(':').next()?,
-    };
-    (!host.is_empty()).then_some(host)
-}
-
 async fn covered_assets_by_value(
     connection: &mut PgConnection,
     project_id: i64,
@@ -139,7 +134,20 @@ async fn covered_assets_by_value(
     Ok(rows.into_iter().collect())
 }
 
-/// One transaction: definitions, findings and sightings, then closure and coverage of the covered assets.
+/// A finding that arrived in a batch, reduced to what storing needs.
+struct Incoming<'a> {
+    id: &'a str,
+    class: &'a str,
+    severity: Severity,
+    title: &'a str,
+    url: &'a str,
+    evidence: &'a str,
+    references: &'a [String],
+    network: Option<&'a NetworkDetail>,
+}
+
+/// One transaction: definitions, findings and sightings, then closure and coverage of the covered assets. The tool
+/// that ran (`batch.tool`) decides which findings it may close.
 async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError> {
     let mut transaction = pool.begin().await?;
     let assets =
@@ -148,6 +156,7 @@ async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError>
     let mut seen: Vec<[u8; 32]> = Vec::new();
     for observation in &batch.observations {
         let Observation::Finding {
+            tool,
             id,
             class,
             severity,
@@ -155,99 +164,499 @@ async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError>
             url,
             evidence,
             references,
-            ..
+            network,
         } = observation
         else {
             continue;
         };
-        let Ok(location) = finding::normalise_location(Source::Vigil, url, None) else {
-            tracing::warn!("dropping a vigil finding with an unusable URL");
-            continue;
+        let incoming = Incoming {
+            id,
+            class,
+            severity: severity_of(*severity),
+            title,
+            url,
+            evidence,
+            references,
+            network: network.as_deref(),
         };
-        let Some(asset_id) = host_of_location(&location).and_then(|host| assets.get(host)) else {
-            tracing::warn!("dropping a vigil finding for a host that was not tested");
-            continue;
-        };
-        let slug = class_slug(class);
-        let definition_id = format!("vigil:{slug}");
-        let severity = severity_of(*severity);
-        let class_title = title_of(&slug);
-        findings::upsert_definition(
-            &mut transaction,
-            &NewDefinition {
-                id: &definition_id,
-                source: Source::Vigil,
-                category: category_of(&slug),
-                labels: &[],
-                title: &class_title,
-                description: "",
-                why_it_matters: "",
-                remediation: "",
-                default_severity: severity,
-                scored: true,
-                provisional: false,
-                informational: false,
-                cwe: &[],
-                cve: &[],
-                version: DEFINITION_VERSION,
-            },
-        )
-        .await?;
-        let evidence = json!({
-            "tool": "vigil",
-            "id": id,
-            "title": title,
-            "url": url,
-            "evidence": evidence,
-            "references": references,
-        });
-        let recorded = findings::record_finding(
-            &mut transaction,
-            batch.project_id,
-            &FindingObservation {
-                asset_id: *asset_id,
-                definition_id: &definition_id,
-                location: &location,
-                severity,
-                confidence: Confidence::Likely,
-                evidence: &evidence,
-                run_id: Some(batch.run_id),
-            },
-        )
-        .await?;
-        findings::record_sighting(
-            &mut transaction,
-            batch.project_id,
-            recorded.id,
-            batch.run_id,
-        )
-        .await?;
-        seen.push(recorded.fingerprint);
+        match *tool {
+            VIGIL => store_vigil(&mut transaction, batch, &assets, &incoming, &mut seen).await?,
+            GROMA => store_groma(&mut transaction, batch, &assets, &incoming, &mut seen).await?,
+            _ => tracing::warn!("dropping a finding from an unknown tool"),
+        }
     }
+    let covered_sources: &[Source] = match batch.tool {
+        VIGIL => &[Source::Vigil],
+        GROMA => &[Source::Groma],
+        _ => &[],
+    };
     for asset_id in &batch.covered_asset_ids {
         findings::mark_fixed_if_covered(
             &mut transaction,
             batch.project_id,
             *asset_id,
-            &[Source::Vigil],
+            covered_sources,
             batch.run_id,
             &seen,
         )
         .await?;
-        for category in VIGIL_COVERED_CATEGORIES {
-            findings::upsert_coverage(
-                &mut transaction,
-                batch.project_id,
-                *asset_id,
-                category,
-                CoverageStatus::Assessed,
-                Some(batch.scan_job_id),
-            )
-            .await?;
+        findings::withdraw_attestations(
+            &mut transaction,
+            batch.project_id,
+            *asset_id,
+            batch.tool,
+            &seen,
+        )
+        .await?;
+        // The network category is assessed by the port stage itself; groma claims no vulnerability coverage.
+        if batch.tool == VIGIL {
+            for category in VIGIL_COVERED_CATEGORIES {
+                findings::upsert_coverage(
+                    &mut transaction,
+                    batch.project_id,
+                    *asset_id,
+                    category,
+                    CoverageStatus::Assessed,
+                    Some(batch.scan_job_id),
+                )
+                .await?;
+            }
         }
     }
     transaction.commit().await?;
     Ok(())
+}
+
+async fn store_vigil(
+    transaction: &mut PgConnection,
+    batch: &FindingBatch,
+    assets: &HashMap<String, i64>,
+    incoming: &Incoming<'_>,
+    seen: &mut Vec<[u8; 32]>,
+) -> Result<(), DbError> {
+    let Ok(location) = finding::normalise_location(Source::Vigil, incoming.url, None) else {
+        tracing::warn!("dropping a vigil finding with an unusable URL");
+        return Ok(());
+    };
+    let Some((host, port)) = host_and_port_of_location(&location) else {
+        tracing::warn!("dropping a vigil finding with an unusable URL");
+        return Ok(());
+    };
+    let Some(asset_id) = assets.get(host) else {
+        tracing::warn!("dropping a vigil finding for a host that was not tested");
+        return Ok(());
+    };
+    // A nuclei template for a CVE is the same finding as groma's version match of that CVE on the same port.
+    if let Some(cve) = cve_identifier(incoming.id).or_else(|| cve_identifier(incoming.class)) {
+        let evidence = json!({
+            "id": incoming.id,
+            "title": incoming.title,
+            "url": incoming.url,
+            "evidence": incoming.evidence,
+            "references": incoming.references,
+        });
+        let fingerprint = record_cve_finding(
+            transaction,
+            batch,
+            CveSighting {
+                asset_id: *asset_id,
+                host,
+                port: Some(port),
+                cve: &cve,
+                tool: VIGIL,
+                severity: incoming.severity,
+                confidence: Confidence::Likely,
+                title: incoming.title,
+                evidence,
+                detail: None,
+            },
+        )
+        .await?;
+        seen.push(fingerprint);
+        return Ok(());
+    }
+    let slug = class_slug(incoming.class);
+    let definition_id = format!("vigil:{slug}");
+    findings::upsert_definition(
+        transaction,
+        &NewDefinition {
+            id: &definition_id,
+            source: Source::Vigil,
+            category: category_of(&slug),
+            labels: &[],
+            title: &title_of(&slug),
+            description: "",
+            why_it_matters: "",
+            remediation: "",
+            default_severity: incoming.severity,
+            scored: true,
+            provisional: false,
+            informational: false,
+            cwe: &[],
+            cve: &[],
+            version: DEFINITION_VERSION,
+        },
+    )
+    .await?;
+    let evidence = json!({
+        "tool": "vigil",
+        "id": incoming.id,
+        "title": incoming.title,
+        "url": incoming.url,
+        "evidence": incoming.evidence,
+        "references": incoming.references,
+    });
+    let recorded = findings::record_finding(
+        transaction,
+        batch.project_id,
+        &FindingObservation {
+            asset_id: *asset_id,
+            definition_id: &definition_id,
+            location: &location,
+            severity: incoming.severity,
+            confidence: Confidence::Likely,
+            evidence: &evidence,
+            run_id: Some(batch.run_id),
+        },
+    )
+    .await?;
+    findings::record_sighting(transaction, batch.project_id, recorded.id, batch.run_id).await?;
+    seen.push(recorded.fingerprint);
+    Ok(())
+}
+
+async fn store_groma(
+    transaction: &mut PgConnection,
+    batch: &FindingBatch,
+    assets: &HashMap<String, i64>,
+    incoming: &Incoming<'_>,
+    seen: &mut Vec<[u8; 32]>,
+) -> Result<(), DbError> {
+    let Some(detail) = incoming.network else {
+        tracing::warn!("dropping a groma finding without a location");
+        return Ok(());
+    };
+    // groma scans addresses: the finding belongs to every covered hostname that resolved to the address.
+    let names = detail
+        .host
+        .parse::<IpAddr>()
+        .ok()
+        .and_then(|address| batch.address_hosts.get(&address))
+        .into_iter()
+        .flatten();
+    let mut stored = false;
+    for name in names {
+        let Some(asset_id) = assets.get(name) else {
+            continue;
+        };
+        stored = true;
+        let evidence = json!({
+            "id": incoming.id,
+            "title": incoming.title,
+            "address": detail.host,
+            "port": detail.port,
+            "protocol": protocol_label(detail),
+            "service": detail.service,
+            "product": detail.product,
+            "version": detail.version,
+            "cvss": detail.cvss,
+            "cvss_vector": detail.cvss_vector,
+            "kev": detail.kev,
+            "kev_due_date": detail.kev_due_date,
+            "epss": detail.epss,
+            "evidence": incoming.evidence,
+            "references": incoming.references,
+        });
+        let fingerprint = match &detail.cve {
+            Some(cve) => {
+                let confidence = if detail.version_unconfirmed {
+                    Confidence::Unverified
+                } else {
+                    Confidence::Likely
+                };
+                record_cve_finding(
+                    transaction,
+                    batch,
+                    CveSighting {
+                        asset_id: *asset_id,
+                        host: name,
+                        port: detail.port,
+                        cve,
+                        tool: GROMA,
+                        severity: incoming.severity,
+                        confidence,
+                        title: incoming.title,
+                        evidence,
+                        detail: Some(detail),
+                    },
+                )
+                .await?
+            }
+            None => {
+                store_groma_weakness(transaction, batch, *asset_id, incoming, detail, evidence)
+                    .await?
+            }
+        };
+        seen.push(fingerprint);
+    }
+    if !stored {
+        tracing::warn!("dropping a groma finding for an address that was not tested");
+    }
+    Ok(())
+}
+
+fn protocol_label(detail: &NetworkDetail) -> &'static str {
+    match detail.protocol {
+        limes_scanners::Protocol::Tcp => "tcp",
+        limes_scanners::Protocol::Udp => "udp",
+    }
+}
+
+/// A groma finding that is not a CVE (an exposed service, a weak configuration): `groma:<type>` at `<proto>:<port>`.
+async fn store_groma_weakness(
+    transaction: &mut PgConnection,
+    batch: &FindingBatch,
+    asset_id: i64,
+    incoming: &Incoming<'_>,
+    detail: &NetworkDetail,
+    evidence: Value,
+) -> Result<[u8; 32], DbError> {
+    let slug = class_slug(incoming.class);
+    let definition_id = format!("{GROMA}:{slug}");
+    let location = match detail.port {
+        Some(port) => format!("{}:{port}", protocol_label(detail)),
+        None => "host".to_owned(),
+    };
+    let location = finding::normalise_location(Source::Groma, &location, None)
+        .map_err(|_| DbError::Invalid)?;
+    findings::upsert_definition(
+        transaction,
+        &NewDefinition {
+            id: &definition_id,
+            source: Source::Groma,
+            category: Category::Network,
+            labels: &[],
+            title: &title_of(&slug),
+            description: "",
+            why_it_matters: "",
+            remediation: "",
+            default_severity: incoming.severity,
+            scored: true,
+            provisional: false,
+            informational: incoming.severity == Severity::Info,
+            cwe: &[],
+            cve: &[],
+            version: DEFINITION_VERSION,
+        },
+    )
+    .await?;
+    let recorded = findings::record_finding(
+        transaction,
+        batch.project_id,
+        &FindingObservation {
+            asset_id,
+            definition_id: &definition_id,
+            location: &location,
+            severity: incoming.severity,
+            confidence: Confidence::Likely,
+            evidence: &evidence,
+            run_id: Some(batch.run_id),
+        },
+    )
+    .await?;
+    findings::record_sighting(transaction, batch.project_id, recorded.id, batch.run_id).await?;
+    Ok(recorded.fingerprint)
+}
+
+/// One tool's report of one CVE on one asset.
+struct CveSighting<'a> {
+    asset_id: i64,
+    /// The asset's own name: the location is `<name>:<port>`, whichever tool reported it.
+    host: &'a str,
+    port: Option<u16>,
+    cve: &'a str,
+    tool: &'static str,
+    severity: Severity,
+    confidence: Confidence,
+    title: &'a str,
+    evidence: Value,
+    detail: Option<&'a NetworkDetail>,
+}
+
+/// Records a CVE finding so that every tool that reports the same CVE on the same asset and port lands on ONE
+/// finding (`cve:<CVE>` at `<host>:<port>`). The finding keeps what each tool saw (`evidence.tools`), the tools that
+/// currently attest it (`evidence.attested_by`, used to close it only when none does) and the worst severity and
+/// best confidence any of them reported.
+async fn record_cve_finding(
+    transaction: &mut PgConnection,
+    batch: &FindingBatch,
+    sighting: CveSighting<'_>,
+) -> Result<[u8; 32], DbError> {
+    let definition_id = format!("cve:{}", sighting.cve);
+    let location = match sighting.port {
+        Some(port) => format!("{}:{port}", sighting.host),
+        None => sighting.host.to_owned(),
+    };
+    let location = finding::normalise_location(Source::Groma, &location, None)
+        .map_err(|_| DbError::Invalid)?;
+    let source = if sighting.tool == GROMA {
+        Source::Groma
+    } else {
+        Source::Vigil
+    };
+    findings::insert_definition_if_absent(
+        transaction,
+        &NewDefinition {
+            id: &definition_id,
+            source,
+            category: Category::Vulnerabilities,
+            labels: &[],
+            title: sighting.cve,
+            description: "",
+            why_it_matters: "",
+            remediation: "",
+            default_severity: sighting.severity,
+            scored: true,
+            provisional: false,
+            informational: false,
+            cwe: &[],
+            cve: &[sighting.cve.to_owned()],
+            version: DEFINITION_VERSION,
+        },
+    )
+    .await?;
+    let fingerprint = finding::fingerprint(sighting.asset_id, &definition_id, &location);
+    let previous =
+        findings::evidence_by_fingerprint(transaction, batch.project_id, &fingerprint).await?;
+    let (evidence, severity, confidence) = merge_tool_report(previous.as_ref(), &sighting);
+    let recorded = findings::record_finding(
+        transaction,
+        batch.project_id,
+        &FindingObservation {
+            asset_id: sighting.asset_id,
+            definition_id: &definition_id,
+            location: &location,
+            severity,
+            confidence,
+            evidence: &evidence,
+            run_id: Some(batch.run_id),
+        },
+    )
+    .await?;
+    findings::record_sighting(transaction, batch.project_id, recorded.id, batch.run_id).await?;
+    findings::record_finding_cve(transaction, batch.project_id, recorded.id, sighting.cve).await?;
+    if let Some(detail) = sighting.detail {
+        findings::merge_cve_intel(
+            transaction,
+            sighting.cve,
+            detail.cvss,
+            detail.epss,
+            detail.epss_percentile,
+            detail.kev,
+        )
+        .await?;
+    }
+    Ok(recorded.fingerprint)
+}
+
+/// The evidence of a CVE finding after `sighting` joined the tools that already reported it, with the worst severity
+/// and the best confidence over the tools that still attest it.
+fn merge_tool_report(
+    previous: Option<&Value>,
+    sighting: &CveSighting<'_>,
+) -> (Value, Severity, Confidence) {
+    let mut tools: Map<String, Value> = previous
+        .and_then(|value| value.get("tools"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut attested: BTreeSet<String> = previous
+        .and_then(|value| value.get("attested_by"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool.as_str().map(str::to_owned))
+        .collect();
+    attested.insert(sighting.tool.to_owned());
+    tools.insert(
+        sighting.tool.to_owned(),
+        json!({
+            "severity": sighting.severity.as_str(),
+            "confidence": sighting.confidence.as_str(),
+            "report": sighting.evidence,
+        }),
+    );
+    let mut severity = sighting.severity;
+    let mut confidence = sighting.confidence;
+    for tool in &attested {
+        let Some(entry) = tools.get(tool) else {
+            continue;
+        };
+        if let Some(other) = entry
+            .get("severity")
+            .and_then(Value::as_str)
+            .and_then(|text| text.parse::<Severity>().ok())
+        {
+            severity = severity.max(other);
+        }
+        if let Some(other) = entry
+            .get("confidence")
+            .and_then(Value::as_str)
+            .and_then(|text| text.parse::<Confidence>().ok())
+        {
+            // `Confidence` is ordered from the most to the least certain.
+            confidence = confidence.min(other);
+        }
+    }
+    let evidence = json!({
+        "cve": sighting.cve,
+        "title": sighting.title,
+        "attested_by": attested,
+        "tools": tools,
+    });
+    (evidence, severity, confidence)
+}
+
+/// `CVE-YYYY-N{4,}` in upper case, or `None`.
+fn cve_identifier(text: &str) -> Option<String> {
+    let upper = text.trim().to_ascii_uppercase();
+    let mut parts = upper.split('-');
+    let is_cve = parts.next() == Some("CVE")
+        && parts
+            .next()
+            .is_some_and(|year| year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit()))
+        && parts.next().is_some_and(|number| {
+            number.len() >= 4 && number.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        && parts.next().is_none();
+    is_cve.then_some(upper)
+}
+
+/// The host and effective port of a normalised `scheme://host[:port]/...` location (default ports were dropped by
+/// the normaliser, so they come back from the scheme).
+fn host_and_port_of_location(location: &str) -> Option<(&str, u16)> {
+    let (scheme, rest) = location.split_once("://")?;
+    let authority = rest.split(['/', '?']).next()?;
+    let default_port = if scheme == "https" {
+        HTTPS_PORT
+    } else {
+        HTTP_PORT
+    };
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(bracketed) => {
+            let (address, tail) = bracketed.split_once(']')?;
+            (address, tail.strip_prefix(':'))
+        }
+        None => match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        },
+    };
+    let port = match port {
+        Some(text) => text.parse().ok()?,
+        None => default_port,
+    };
+    (!host.is_empty()).then_some((host, port))
 }
 
 #[cfg(test)]
@@ -264,19 +673,77 @@ mod tests {
     }
 
     #[test]
-    fn the_host_is_read_from_a_normalised_location() {
+    fn host_and_port_are_read_from_a_normalised_location() {
         assert_eq!(
-            host_of_location("https://a.example.com/x?y"),
-            Some("a.example.com")
+            host_and_port_of_location("https://a.example.com/x?y"),
+            Some(("a.example.com", 443))
         );
         assert_eq!(
-            host_of_location("http://a.example.com:8080/"),
-            Some("a.example.com")
+            host_and_port_of_location("http://a.example.com/"),
+            Some(("a.example.com", 80))
         );
         assert_eq!(
-            host_of_location("https://[2001:db8::1]:8443/"),
-            Some("2001:db8::1")
+            host_and_port_of_location("http://a.example.com:8080/"),
+            Some(("a.example.com", 8080))
         );
-        assert_eq!(host_of_location("nonsense"), None);
+        assert_eq!(
+            host_and_port_of_location("https://[2001:db8::1]:8443/"),
+            Some(("2001:db8::1", 8443))
+        );
+        assert_eq!(host_and_port_of_location("nonsense"), None);
+    }
+
+    #[test]
+    fn cve_identifiers_are_strict() {
+        assert_eq!(
+            cve_identifier(" cve-2021-44228 ").as_deref(),
+            Some("CVE-2021-44228")
+        );
+        for bad in [
+            "CVE-21-1",
+            "CVE-2021-123",
+            "CVE-2021-1234-x",
+            "sql-injection",
+            "",
+            "XCVE-2021-1234",
+        ] {
+            assert_eq!(cve_identifier(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn two_tools_on_one_cve_merge_into_one_report() {
+        let sighting =
+            |tool: &'static str, severity: Severity, confidence: Confidence| CveSighting {
+                asset_id: 1,
+                host: "a.example.com",
+                port: Some(443),
+                cve: "CVE-2021-44228",
+                tool,
+                severity,
+                confidence,
+                title: "t",
+                evidence: json!({ "from": tool }),
+                detail: None,
+            };
+        let (first, severity, confidence) = merge_tool_report(
+            None,
+            &sighting("groma", Severity::High, Confidence::Unverified),
+        );
+        assert_eq!(
+            (severity, confidence),
+            (Severity::High, Confidence::Unverified)
+        );
+        let (second, severity, confidence) = merge_tool_report(
+            Some(&first),
+            &sighting("vigil", Severity::Critical, Confidence::Likely),
+        );
+        assert_eq!(
+            (severity, confidence),
+            (Severity::Critical, Confidence::Likely)
+        );
+        assert_eq!(second["attested_by"], json!(["groma", "vigil"]));
+        assert_eq!(second["tools"]["groma"]["report"]["from"], "groma");
+        assert_eq!(second["tools"]["vigil"]["report"]["from"], "vigil");
     }
 }

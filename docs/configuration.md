@@ -21,11 +21,31 @@ All settings are environment variables. Secrets can be given as files so they st
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
 | `DATABASE_URL` / `DATABASE_URL_FILE` | yes | none | As above. |
-| `LIMES_TOOLS_DIR` | yes | `/opt/limes/tools` in the image | Absolute directory holding `subfinder`, `dnsx`, `naabu`, `httpx`, `katana`, `gau`, `vigil`. Tools run by absolute path, never via `PATH` lookup of user input. |
+| `LIMES_TOOLS_DIR` | yes | `/opt/limes/tools` in the image | Absolute directory holding `subfinder`, `dnsx`, `groma`, `httpx`, `katana`, `gau`, `vigil` and, only when `LIMES_NMAP_FALLBACK=true`, `nmap`. Tools run by absolute path, never via `PATH` lookup of user input. |
 | `LIMES_WORK_DIR` | no | `/work` in the image, else `<tmp>/limes-work` | Absolute directory for per-job output. |
 | `LIMES_SCAN_SLOTS` | no | `2` | Jobs run at once, 1 to 256. |
+| `LIMES_GROMA_PORTS` | no | `1-1024` plus common service ports | What the `network` stage scans, in nmap syntax (`22,80,8000-8100`). Validated: digits, commas and ranges only. Every TCP port (`1-65535`) is possible but a full sweep takes groma up to 15 minutes per host. |
+| `LIMES_NMAP_FALLBACK` | no | `false` | `true` adds an `nmap_fallback` stage after `network`: nmap `-sV` (no scripts) runs only on open TCP ports that groma left without a service name and product, and fills in what it learns. Off by default; the image ships nmap either way. |
 | `LIMES_CONTINUOUS_SCANS` | no | `true` | `false` stops all automatic (scheduled) scans; manual scans still run. |
 | `HOSTNAME` | no | `local` | Only used to name the worker row. |
+
+### Network scanning (groma, nmap)
+
+The `network` stage (asm and full runs) replaces the former naabu `ports` stage. It runs
+`groma scan --safe --offline -o <job_dir>/groma.json --ports <spec> <vetted public addresses>`, reads the JSON report
+after groma exits and stores the open ports as `ports` facts (`tcp:443`, `udp:53`) that carry `address` and, when groma
+identified them, `service`, `product` and `version`. The OS guess becomes a `tech` fact. A stage that fails, times out
+or produces an unreadable report removes nothing; hosts for which groma reports coverage gaps keep their facts too.
+
+Findings: groma's CVE matches and other findings reach the finding sink. A CVE reported by groma and by vigil/nuclei for
+the same asset and port is one finding, `cve:CVE-YYYY-NNNN` at `<hostname>:<port>`, closed only when no tool reports it
+any more. groma's KEV flag, CVSS and EPSS are merged into `cve_intel`; KEV is only ever set, never cleared, because a
+scan without the catalogue cannot say a CVE is not exploited. groma's KEV/EPSS data comes from its on-disk cache; the
+worker runs it with `--offline` and `HOME` set to the empty job directory, so unless a cache is provided the report
+carries no KEV or EPSS values.
+
+Run `groma`'s SYN scanner only with `CAP_NET_RAW`; the container drops all capabilities, so groma uses its TCP-connect
+scanner (slower on filtered hosts, same results).
 
 ## OIDC and MCP
 

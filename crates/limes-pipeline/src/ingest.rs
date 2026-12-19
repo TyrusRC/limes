@@ -3,7 +3,7 @@
 
 use crate::error::PipelineError;
 use limes_db::assets;
-use limes_scanners::{HttpService, Observation, Protocol};
+use limes_scanners::{HttpService, Observation, PortService, Protocol};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
@@ -15,6 +15,7 @@ pub const BATCH_SIZE: usize = 500;
 const HTTPS_PORT: u16 = 443;
 const HTTP_PORT: u16 = 80;
 const URL_KEY_HEX_CHARS: usize = 32;
+const OS_KEY_MAX_CHARS: usize = 60;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BatchStats {
@@ -70,17 +71,41 @@ pub async fn apply_batch(
                 address,
                 port,
                 protocol,
+                service,
             } => {
                 let protocol = match protocol {
                     Protocol::Tcp => "tcp",
                     Protocol::Udp => "udp",
                 };
                 let key = format!("{protocol}:{port}");
-                let value = json!({ "address": address.to_string() });
+                let value = port_value(*address, service.as_ref());
                 for name in hosts_of_port(context, host, *address) {
                     let asset_id = host_asset(connection, context, &name, &mut stats).await?;
                     fact(
                         connection, context, asset_id, "ports", &key, &value, &mut stats,
+                    )
+                    .await?;
+                }
+            }
+            Observation::OsGuess {
+                host,
+                address,
+                name,
+                confidence,
+            } => {
+                let Some(key) = os_key(name) else {
+                    continue;
+                };
+                let value = json!({
+                    "kind": "os",
+                    "name": name,
+                    "confidence": confidence,
+                    "address": address.to_string(),
+                });
+                for asset_name in hosts_of_port(context, host, *address) {
+                    let asset_id = host_asset(connection, context, &asset_name, &mut stats).await?;
+                    fact(
+                        connection, context, asset_id, "tech", &key, &value, &mut stats,
                     )
                     .await?;
                 }
@@ -154,7 +179,7 @@ pub struct Removal {
 }
 
 /// "Gone only when proven": after a stage succeeded, the facts it is responsible for that it did not report this
-/// time are removed (history row and `fact_removed` event). A port stage that found nothing also records that the
+/// time are removed (history row and `fact_removed` event). A network stage that found nothing also records that the
 /// network category was assessed, so the findings it closes can close on the next evaluation.
 pub(crate) async fn remove_unreported(
     connection: &mut PgConnection,
@@ -164,7 +189,7 @@ pub(crate) async fn remove_unreported(
 ) -> Result<u64, PipelineError> {
     use crate::stage::Stage;
     let kinds: &[&str] = match stage {
-        Stage::Ports => &["ports"],
+        Stage::Network => &["ports"],
         Stage::Probe => &["http", "tls", "cdn"],
         _ => return Ok(0),
     };
@@ -179,7 +204,7 @@ pub(crate) async fn remove_unreported(
         removal.started_epoch,
     )
     .await?;
-    if stage == Stage::Ports {
+    if stage == Stage::Network {
         for asset_id in &removal.asset_ids {
             limes_db::findings::upsert_coverage(
                 connection,
@@ -193,6 +218,41 @@ pub(crate) async fn remove_unreported(
         }
     }
     Ok(removed)
+}
+
+/// The `ports` fact value: the address, plus the service name, product and version when the scanner identified it.
+fn port_value(address: IpAddr, service: Option<&PortService>) -> Value {
+    let mut value = json!({ "address": address.to_string() });
+    if let (Some(service), Some(object)) = (service, value.as_object_mut()) {
+        for (field, text) in [
+            ("service", &service.name),
+            ("product", &service.product),
+            ("version", &service.version),
+        ] {
+            if let Some(text) = text {
+                object.insert(field.to_owned(), json!(text));
+            }
+        }
+    }
+    value
+}
+
+/// The `tech` fact key of an OS guess: lowercase letters, digits, dots and dashes of its name.
+fn os_key(name: &str) -> Option<String> {
+    let key: String = name
+        .to_ascii_lowercase()
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '.' {
+                character
+            } else {
+                '-'
+            }
+        })
+        .take(OS_KEY_MAX_CHARS)
+        .collect();
+    let key = key.trim_matches('-').to_owned();
+    (!key.is_empty()).then_some(key)
 }
 
 fn hosts_of_port(context: &IngestContext<'_>, host: &str, address: IpAddr) -> Vec<String> {
@@ -384,6 +444,33 @@ mod tests {
         );
         assert!(UrlParts::parse("ftp://a.example.com").is_none());
         assert!(UrlParts::parse("http://").is_none());
+    }
+
+    #[test]
+    fn port_facts_carry_the_service_only_when_it_is_known() {
+        let address: IpAddr = "198.51.100.7".parse().unwrap();
+        assert_eq!(
+            port_value(address, None),
+            json!({ "address": "198.51.100.7" })
+        );
+        let service = PortService {
+            name: Some("http".into()),
+            product: None,
+            version: Some("1.2".into()),
+        };
+        assert_eq!(
+            port_value(address, Some(&service)),
+            json!({ "address": "198.51.100.7", "service": "http", "version": "1.2" })
+        );
+    }
+
+    #[test]
+    fn os_guess_keys_are_safe() {
+        assert_eq!(
+            os_key("Linux 5.x (Ubuntu)").as_deref(),
+            Some("linux-5.x--ubuntu")
+        );
+        assert_eq!(os_key(" -- "), None);
     }
 
     #[test]

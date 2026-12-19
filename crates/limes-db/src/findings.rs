@@ -95,6 +95,40 @@ pub async fn upsert_definition(
     Ok(())
 }
 
+/// Creates the definition when it does not exist yet and leaves an existing one untouched. For definitions that
+/// several scanners report (`cve:` ids): whichever reports first names the definition and later reports from another
+/// source never flip its `source`.
+pub async fn insert_definition_if_absent(
+    connection: &mut PgConnection,
+    definition: &NewDefinition<'_>,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO finding_definitions
+            (id, source, category, labels, title, description, why_it_matters, remediation, default_severity,
+             scored, provisional, informational, cwe, cve, version)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(definition.id)
+    .bind(definition.source.as_str())
+    .bind(definition.category.as_str())
+    .bind(definition.labels)
+    .bind(definition.title)
+    .bind(definition.description)
+    .bind(definition.why_it_matters)
+    .bind(definition.remediation)
+    .bind(definition.default_severity.as_i16())
+    .bind(definition.scored)
+    .bind(definition.provisional)
+    .bind(definition.informational)
+    .bind(definition.cwe)
+    .bind(definition.cve)
+    .bind(definition.version)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
 /// One observation of an issue. `location` must already be normalised (`limes_core::finding`).
 #[derive(Debug, Clone)]
 pub struct Observation<'a> {
@@ -182,6 +216,69 @@ pub async fn record_finding(
     })
 }
 
+/// The stored evidence of the finding with this fingerprint, for merging in what another tool reports.
+pub async fn evidence_by_fingerprint(
+    connection: &mut PgConnection,
+    project_id: i64,
+    fingerprint: &[u8; 32],
+) -> Result<Option<Value>, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT evidence FROM findings WHERE project_id = $1 AND fingerprint = $2",
+    )
+    .bind(project_id)
+    .bind(fingerprint.as_slice())
+    .fetch_optional(connection)
+    .await?)
+}
+
+/// Links a finding to a CVE (idempotent).
+pub async fn record_finding_cve(
+    connection: &mut PgConnection,
+    project_id: i64,
+    finding_id: i64,
+    cve: &str,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO finding_cves (project_id, finding_id, cve) VALUES ($1, $2, $3)
+         ON CONFLICT (finding_id, cve) DO NOTHING",
+    )
+    .bind(project_id)
+    .bind(finding_id)
+    .bind(cve)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+/// Merges what a scanner reported about a CVE into the global intelligence row. A scanner can only add: `kev` is
+/// never cleared (a scan without the catalog cannot say "not exploited") and a missing score keeps the stored one.
+pub async fn merge_cve_intel(
+    connection: &mut PgConnection,
+    cve: &str,
+    cvss: Option<f32>,
+    epss: Option<f32>,
+    epss_percentile: Option<f32>,
+    kev: bool,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO cve_intel (cve, cvss, epss, epss_pct, kev) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (cve) DO UPDATE SET
+            cvss = COALESCE(excluded.cvss, cve_intel.cvss),
+            epss = COALESCE(excluded.epss, cve_intel.epss),
+            epss_pct = COALESCE(excluded.epss_pct, cve_intel.epss_pct),
+            kev = cve_intel.kev OR excluded.kev,
+            updated_at = now()",
+    )
+    .bind(cve)
+    .bind(cvss)
+    .bind(epss)
+    .bind(epss_percentile)
+    .bind(kev)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
 /// Notes that a finding of this project was seen again in a run. Idempotent per (finding, run); `false` when the
 /// sighting already existed or the finding is not in this project.
 pub async fn record_sighting(
@@ -232,7 +329,7 @@ pub async fn mark_fixed_if_covered(
         "UPDATE findings f SET status = 'fixed', fixed_at = now()
          FROM finding_definitions d
          WHERE f.project_id = $1 AND f.asset_id = $2 AND d.id = f.definition_id
-           AND d.source = ANY($3) AND f.status IN ('open', 'regressed')
+           AND d.source = ANY($3) AND f.status IN ('open', 'regressed') AND d.id NOT LIKE 'cve:%'
            AND f.last_run_id IS DISTINCT FROM $4 AND NOT (f.fingerprint = ANY($5))",
     )
     .bind(project_id)
@@ -243,6 +340,43 @@ pub async fn mark_fixed_if_covered(
     .execute(connection)
     .await?;
     Ok(result.rows_affected())
+}
+
+/// "Fixed only when proven" for findings that several scanners can report (`cve:` definitions). Each finding lists the
+/// tools that currently attest it in `evidence.attested_by`. A successful stage of `tool` that covered the asset
+/// and did not see the finding withdraws that tool's attestation; the finding is closed only when no tool attests it
+/// any more, so a vulnerability another scanner still reports does not flap. Returns the number of findings closed.
+pub async fn withdraw_attestations(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+    tool: &str,
+    seen_fingerprints: &[[u8; 32]],
+) -> Result<u64, DbError> {
+    let seen: Vec<&[u8]> = seen_fingerprints
+        .iter()
+        .map(|print| print.as_slice())
+        .collect();
+    let rows: Vec<(bool,)> = sqlx::query_as(
+        "UPDATE findings f SET
+            evidence = jsonb_set(
+                jsonb_set(f.evidence, '{attested_by}', COALESCE(f.evidence -> 'attested_by', '[]'::jsonb) - $3::text),
+                '{tools}', COALESCE(f.evidence -> 'tools', '{}'::jsonb) - $3::text),
+            status = CASE WHEN (f.evidence -> 'attested_by') - $3::text = '[]'::jsonb THEN 'fixed' ELSE f.status END,
+            fixed_at = CASE WHEN (f.evidence -> 'attested_by') - $3::text = '[]'::jsonb THEN now() ELSE f.fixed_at END
+         FROM finding_definitions d
+         WHERE f.project_id = $1 AND f.asset_id = $2 AND d.id = f.definition_id AND d.id LIKE 'cve:%'
+           AND f.status IN ('open', 'regressed') AND (f.evidence -> 'attested_by') ? $3::text
+           AND NOT (f.fingerprint = ANY($4))
+         RETURNING ((f.evidence -> 'attested_by') - $3::text = '[]'::jsonb)",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(tool)
+    .bind(&seen)
+    .fetch_all(connection)
+    .await?;
+    Ok(rows.into_iter().filter(|(closed,)| *closed).count() as u64)
 }
 
 /// "Fixed only when proven", per category: closes the open or regressed findings of an asset whose definition is of

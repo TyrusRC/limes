@@ -231,9 +231,8 @@ async fn a_port_that_is_no_longer_reported_is_removed_and_its_finding_closes(poo
     use limes_db::scans::RunMode;
     let lab = Lab::new(pool).await;
     lab.install_fixture_tools();
-    lab.tool(
-        "naabu",
-        r#"echo '{"host":"example.com","ip":"93.184.216.34","port":6379,"protocol":"tcp"}'"#,
+    lab.groma_report(
+        r#"{"findings":[{"type":"open_port","severity":"info","host":"93.184.216.34","port":6379,"protocol":"tcp"}]}"#,
     );
     lab.tool("httpx", "true");
     let worker = lab.worker(support::FakeResolver::public());
@@ -246,7 +245,7 @@ async fn a_port_that_is_no_longer_reported_is_removed_and_its_finding_closes(poo
     );
 
     // A failed port stage removes nothing.
-    lab.tool("naabu", "exit 3");
+    lab.tool("groma", "exit 3");
     let failing = lab.start(RunMode::Asm).await;
     lab.drain(&worker).await;
     assert_eq!(port_facts(&lab).await, 1);
@@ -257,7 +256,7 @@ async fn a_port_that_is_no_longer_reported_is_removed_and_its_finding_closes(poo
         .await
         .unwrap();
 
-    lab.tool("naabu", "true");
+    lab.groma_report(r#"{"findings":[]}"#);
     lab.start(RunMode::Asm).await;
     lab.drain(&worker).await;
     assert_eq!(port_facts(&lab).await, 0);

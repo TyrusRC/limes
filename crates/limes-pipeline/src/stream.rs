@@ -37,7 +37,7 @@ pub(crate) async fn consume(
     mut lines: mpsc::Receiver<String>,
     settings: StreamSettings<'_>,
 ) -> Result<Streamed, PipelineError> {
-    let collect_document = settings.parser == Parser::VigilReport;
+    let collect_document = settings.parser.reads_stdout_document();
     let mut batch: Vec<Observation> = Vec::new();
     let mut document = String::new();
     let mut parse_errors = 0u64;

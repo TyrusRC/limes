@@ -1,5 +1,5 @@
-//! nmap: service detection on already-discovered ports. Only the open-port list is taken from the XML report;
-//! no NSE scripts are run.
+//! nmap: service detection (`-sV`) on ports another scanner found open but could not identify. The open ports and
+//! the `<service>` name, product and version are taken from the XML report; no NSE scripts are run.
 
 use std::ffi::OsString;
 use std::net::IpAddr;
@@ -11,7 +11,8 @@ use quick_xml::{Reader, XmlVersion};
 use crate::argv::{Argv, PortList};
 use crate::error::ParseError;
 use crate::json::check_document_size;
-use crate::observation::{Observation, Protocol};
+use crate::observation::{Observation, PortService, Protocol};
+use crate::sanitize::{MAX_LABEL_CHARS, clean_text};
 use crate::scope::Scope;
 use crate::target::Host;
 
@@ -22,10 +23,11 @@ pub struct NmapInput {
     pub max_rate: Option<NonZeroU32>,
 }
 
-/// XML goes to stdout (`-oX -`). `-Pn` because discovery already proved the host is up.
+/// XML goes to stdout (`-oX -`). `-Pn` because discovery already proved the host is up; `-n` so nmap does no reverse
+/// DNS and the report names the address it was given.
 pub fn build_argv(input: &NmapInput) -> Vec<OsString> {
     Argv::new()
-        .flags(&["-Pn", "-sV"])
+        .flags(&["-n", "-Pn", "-sV"])
         .option("-oX", "-")
         .option("-p", &input.ports)
         .option_if_some("--max-rate", input.max_rate)
@@ -50,12 +52,14 @@ fn attribute(element: &BytesStart<'_>, name: &str) -> Result<Option<String>, Par
 struct HostReport {
     address: Option<IpAddr>,
     hostname: Option<String>,
-    ports: Vec<(u16, Protocol)>,
+    ports: Vec<(u16, Protocol, Option<PortService>)>,
 }
 
 struct PendingPort {
     number: u16,
     protocol: Option<Protocol>,
+    /// The `<state>` said open, so the port is in the host's list and a later `<service>` belongs to it.
+    is_open: bool,
 }
 
 fn protocol_of(label: Option<String>) -> Option<Protocol> {
@@ -77,11 +81,12 @@ fn observations_of(report: HostReport, scope: &Scope) -> Result<Vec<Observation>
     Ok(report
         .ports
         .into_iter()
-        .map(|(port, protocol)| Observation::OpenPort {
+        .map(|(port, protocol, service)| Observation::OpenPort {
             host: host.clone(),
             address,
             port,
             protocol,
+            service,
         })
         .collect())
 }
@@ -118,15 +123,35 @@ pub fn parse_xml(document: &str, scope: &Scope) -> Result<Vec<Observation>, Pars
                         let number =
                             attribute(element, "portid")?.and_then(|text| text.parse().ok());
                         let protocol = protocol_of(attribute(element, "protocol")?);
-                        port = number.map(|number| PendingPort { number, protocol });
+                        port = number.map(|number| PendingPort {
+                            number,
+                            protocol,
+                            is_open: false,
+                        });
                     }
                     ("state", Some(report)) => {
                         let is_open =
                             attribute(element, "state")?.is_some_and(|state| state == "open");
-                        if let (true, Some(pending)) = (is_open, port.as_ref())
+                        if let (true, Some(pending)) = (is_open, port.as_mut())
                             && let Some(protocol) = pending.protocol
                         {
-                            report.ports.push((pending.number, protocol));
+                            report.ports.push((pending.number, protocol, None));
+                            pending.is_open = true;
+                        }
+                    }
+                    ("service", Some(report)) if port.as_ref().is_some_and(|port| port.is_open) => {
+                        let field = |name| -> Result<Option<String>, ParseError> {
+                            Ok(attribute(element, name)?
+                                .map(|value| clean_text(&value, MAX_LABEL_CHARS))
+                                .filter(|value| !value.is_empty() && value != "unknown"))
+                        };
+                        let service = PortService {
+                            name: field("name")?,
+                            product: field("product")?,
+                            version: field("version")?,
+                        };
+                        if let Some(last) = report.ports.last_mut() {
+                            last.2 = Some(service);
                         }
                     }
                     _ => {}
@@ -164,6 +189,7 @@ mod tests {
         assert_eq!(
             argv_strings(&build_argv(&input)),
             [
+                "-n",
                 "-Pn",
                 "-sV",
                 "-oX",
