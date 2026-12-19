@@ -1112,7 +1112,7 @@ The open questions of revision 1, answered by the user on 2026-12-17.
 
 Decisions since (as built): one `worker` service and one `web` service (no separate scheduler or io worker yet);
 the TLS profile is Caddy; secrets come from files (`LIMES_SECRET_KEY_FILE`, `DATABASE_URL_FILE`); the IP guard
-treats NAT64 (`64:ff9b::/96`) as non-public; OIDC and MCP crates exist but are not wired into `limes serve`.
+treats NAT64 (`64:ff9b::/96`) as non-public; OIDC, the JSON API (`/api/v1`) and MCP (`/mcp`, `limes mcp`) are wired into `limes serve` and switched by configuration (see `docs/MVP-STATUS.md` for what is still open).
 Operator docs: `docs/configuration.md`, `docs/operations.md`, `docs/security-model.md`.
 
 Remaining open questions (none blocks M0):

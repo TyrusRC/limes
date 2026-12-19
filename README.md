@@ -1,24 +1,42 @@
 # Limes
 
-Attack-surface management platform, written in Rust.
+Limes is an attack-surface management platform written in Rust. You give it the root domains you own; it discovers
+hostnames, addresses and services, scans them, turns the results into scored findings and tracks their fix.
 
-Status: early development. See `docs/` for the architecture plan.
+**Status: MVP.** The core flows work and are tested. Some planned items are not built yet (for example tags, an attack
+path page, a live feed, XLSX export); `docs/MVP-STATUS.md` lists exactly what is done, partial and missing.
 
-## What it does today
+## Features
 - **Inventory:** projects with per-project roles (`read_only`, `standard`, `admin`), root domains, hostnames, IPs and
-  networks, a review queue for discovered candidates, and per-asset facts with history.
-- **Scans:** a worker pipeline of discovery (subfinder), DNS resolution and records, a network stage (groma: port
-  sweep, service fingerprinting, version-matched CVEs, with an optional nmap `-sV` fallback for services groma cannot
-  identify), web probing (httpx), crawling (katana, gau) and a web vulnerability scan (vigil), in three modes
-  (`asm`, `full`, `check`). Every active stage re-checks that the target is in scope and public.
-- **Findings:** configuration checks (TLS, DNS and email, HTTP headers, exposed risky ports), scanner findings and
-  security-graph combination rules end up as one finding model with a lifecycle, a score, waivers (accepted risk,
-  false positive, always expiring) and an Issues view grouped by definition.
-- **Remediation:** requests built from selected findings, with an owner, due date, status, messages and notes.
-- **Access:** local accounts, optional OpenID Connect sign-in, API tokens, and an MCP server (stdio and `/mcp`,
-  off by default) for read access and, when enabled, starting and stopping scans.
+  networks, a review queue for discovered candidates, per-asset facts with history and notes.
+- **Scans** (`asm`, `full`, `check`): subfinder discovery, DNS (dnsx), a network stage with groma (port sweep, service
+  fingerprints, version-matched CVEs, KEV and EPSS when cached), an optional nmap `-sV` fallback for services groma
+  cannot name, httpx probing, katana and gau crawling, and a vigil web vulnerability scan. Every active stage re-checks
+  that the target is in scope and public.
+- **Findings:** configuration checks (TLS, DNS and email, HTTP headers, risky ports), scanner findings and
+  security-graph combination rules share one lifecycle, a score (`limes-score-v2`), waivers that always expire, and an
+  Issues view grouped by definition.
+- **Monitoring:** certificate-transparency watch (Cert Spotter) and DNS change watch per root domain.
+- **Workflow:** remediation requests, alerts (webhook, Slack, Jira, email), in-app notifications, printable reports,
+  CSV exports and scheduled reports.
+- **Access:** local accounts, optional OpenID Connect, per-user API tokens, a JSON API (`/api/v1`) and an MCP server
+  (`/mcp` and stdio), all off by default.
 
-A short walk-through is in `docs/user-guide.md`.
+## Architecture
+A Cargo workspace: `bins/limes` is the single binary (`serve`, `worker`, `migrate`, `admin`, `check-config`, `mcp`).
+- Web, API and tools: `limes-web` (server-rendered pages, strict CSP, policy router), `limes-api`, `limes-mcp`,
+  `limes-query` (the read and write code shared by API and MCP).
+- Identity and security: `limes-auth`, `limes-crypto`, `limes-net` (SSRF-safe outbound client), `limes-config`.
+- Data: `limes-core`, `limes-db` (Postgres, migrations), `limes-jobs` (queue), `limes-graph`, `limes-scoring`.
+- Scanning: `limes-pipeline` (worker, stages, scheduler, monitors), `limes-scanners` (argv builders and parsers),
+  `limes-exec` (supervised subprocesses), `limes-checks`.
+- Delivery: `limes-notify`.
+
+Scan pipeline: `discovery (subfinder) -> resolve and DNS records (dnsx) -> network (groma) -> [nmap fallback] -> probe
+(httpx) -> checks`, and for `full` runs `-> crawl (katana, gau) -> web scan (vigil)`. The nmap fallback runs only when
+`LIMES_NMAP_FALLBACK=true`, and only on open ports groma could not identify. Results are ingested in batches, findings
+are closed only where the scan covered them, and the score is recomputed. The design is in
+`docs/ARCHITECTURE-PLAN.md`.
 
 ## Quickstart (Docker Compose)
 ```
@@ -28,30 +46,67 @@ mkdir -p secrets && umask 077
 openssl rand -base64 32 > secrets/secret_key          # 32 random bytes, base64
 openssl rand -hex 24 > secrets/postgres_password
 printf 'postgres://limes:%s@postgres:5432/limes' "$(cat secrets/postgres_password)" > secrets/database_url
-docker compose up -d --build
-docker compose run --rm web admin create-user --username admin --global-admin   # prompts for a password
+docker compose up -d --build                          # builds the image, migrates, starts web and worker
+docker compose run --rm web admin create-user --username admin --global-admin
 ```
-Open <http://127.0.0.1:8080>, sign in, create a project, add a root domain under Assets (kind `root_domain`),
-then start a scan from Scans and watch the run. The server listens on loopback only; for HTTPS see
-`docs/web-deployment.md` and the `tls` profile. Only scan assets you are authorised to test.
+The last command asks for a password twice (at least 12 characters). Then:
+1. Open <http://127.0.0.1:8080> (loopback only) and sign in.
+2. **Projects:** create a project.
+3. **Assets:** add a root domain (kind `root_domain`) that you are authorised to test.
+4. **Scans:** pick the root and a mode, start the scan and watch the run page.
+5. Read **Findings** and **Issues**; waive or request remediation as needed.
 
-More: `docs/user-guide.md`, `docs/configuration.md`, `docs/operations.md`, `docs/security-model.md`.
+For HTTPS set `LIMES_DOMAIN`, `LIMES_ALLOWED_HOSTS`, `LIMES_COOKIE_SECURE=true` and `LIMES_TRUSTED_PROXIES` in `.env`
+and run `docker compose --profile tls up -d` (Caddy); see `docs/web-deployment.md`. Scanner tools are downloaded and
+checksum-verified during the image build (`scripts/fetch-tools.sh`); there is nothing to install by hand.
+`docker compose run --rm web check-config` validates the web settings.
+
+### Connect Claude (MCP) and the API
+Set `LIMES_MCP_ENABLED=true` and `LIMES_API_ENABLED=true` in `.env` (add `LIMES_MCP_WRITES_ENABLED` or
+`LIMES_API_WRITES_ENABLED` only if tokens may start scans), then `docker compose up -d`. Create a token under Account
+menu, "API tokens". The page shows these once, with your token filled in:
+```
+claude mcp add --transport http limes https://<host>/mcp --header "Authorization: Bearer <token>"
+claude mcp add limes --env LIMES_MCP_TOKEN=<token> -- limes mcp
+curl -H "Authorization: Bearer <token>" https://<host>/api/v1/projects
+```
+Everything the tools return is internet-collected text, marked `untrusted_text`. See `docs/mcp.md` and `docs/api.md`.
+
+## Configuration
+All settings are environment variables; secrets come from files. Every variable, its default and the compose
+pass-through are in `docs/configuration.md`. Run `limes check-config` to validate.
+
+## Security
+Fail-closed scope and SSRF checks, a policy on every route, project-scoped data, encrypted stored secrets, signed
+alerts, redacted tool output and a strict CSP. Details: `docs/security-model.md`. Report vulnerabilities privately as
+described in `SECURITY.md`. Only scan assets you are authorised to test.
 
 ## Develop
 ```
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked        # needs a Postgres reachable through DATABASE_URL
 ```
-See `CONTRIBUTING.md` and `SECURITY.md`.
+See `CONTRIBUTING.md` (Conventional Commits, DCO sign-off with `git commit -s`).
 
 ## License
 Limes is dual-licensed.
-
 - **Open source:** AGPL-3.0-or-later (see `LICENSE`). If you modify Limes and let other people use it over a network,
   you must offer them the source of your modified version.
-- **Commercial:** if you want to use or modify Limes without the AGPL obligations (for example a private fork run as a
-  service for customers), a commercial license is available. Open a GitHub issue titled "Commercial license" on this
-  repository and the maintainer will get in touch.
+- **Commercial:** to use or modify Limes without the AGPL obligations (for example a private fork run as a service
+  for customers), open a GitHub issue titled "Commercial license" on this repository and the maintainer will get in
+  touch.
 
-Contributions are accepted under the terms in `CONTRIBUTING.md`.
+Contributions need a DCO sign-off and the license grant in `CONTRIBUTING.md`.
+
+## Documentation
+- `docs/user-guide.md`: a tour of projects, assets, scans, findings, remediation and tokens
+- `docs/configuration.md`: every environment variable
+- `docs/operations.md`: logs, backup and restore, upgrades, pinned versions, retention
+- `docs/web-deployment.md`: reverse proxy and TLS notes
+- `docs/security-model.md`: the protections and how they work
+- `docs/api.md` and `docs/mcp.md`: the JSON API and the MCP server
+- `docs/MVP-STATUS.md`: audit of the plan against the code (done, partial, missing)
+- `docs/ARCHITECTURE-PLAN.md`: the design, invariants and roadmap
+- `docs/spikes/`: decision records (`jobs.md`, `mcp.md`, `oidc.md`, `web.md`)
+- `CONTRIBUTING.md`, `SECURITY.md`

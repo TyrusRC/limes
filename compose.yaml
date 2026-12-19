@@ -62,6 +62,15 @@ services:
       # cookie profile is off unless the tls profile fronts it (set LIMES_COOKIE_SECURE=true in .env then).
       LIMES_COOKIE_SECURE: ${LIMES_COOKIE_SECURE:-false}
       LIMES_TRUSTED_PROXIES: ${LIMES_TRUSTED_PROXIES:-}
+      # Optional surfaces, all off by default (docs/configuration.md). Only the variables listed here reach the container.
+      LIMES_API_ENABLED: ${LIMES_API_ENABLED:-false}
+      LIMES_API_WRITES_ENABLED: ${LIMES_API_WRITES_ENABLED:-false}
+      LIMES_MCP_ENABLED: ${LIMES_MCP_ENABLED:-false}
+      LIMES_MCP_WRITES_ENABLED: ${LIMES_MCP_WRITES_ENABLED:-false}
+      LIMES_LOCAL_LOGIN: ${LIMES_LOCAL_LOGIN:-true}
+      LIMES_OIDC_ISSUER: ${LIMES_OIDC_ISSUER:-}
+      LIMES_OIDC_CLIENT_ID: ${LIMES_OIDC_CLIENT_ID:-}
+      LIMES_OIDC_REDIRECT_URL: ${LIMES_OIDC_REDIRECT_URL:-}
     ports:
       - "127.0.0.1:${LIMES_HTTP_PORT:-8080}:8080"
     depends_on:
@@ -78,6 +87,9 @@ services:
       <<: *limes-env
       LIMES_SCAN_SLOTS: ${LIMES_SCAN_SLOTS:-2}
       LIMES_CONTINUOUS_SCANS: ${LIMES_CONTINUOUS_SCANS:-true}
+      LIMES_NMAP_FALLBACK: ${LIMES_NMAP_FALLBACK:-false}
+      LIMES_GROMA_PORTS: ${LIMES_GROMA_PORTS:-}
+      LIMES_PUBLIC_URL: ${LIMES_PUBLIC_URL:-}
     # Job directories: scratch space for scanner output, owned by the unprivileged user.
     tmpfs:
       - /work:uid=10001,gid=10001,mode=0700,size=${WORK_TMPFS_SIZE:-2g}
