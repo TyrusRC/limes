@@ -95,6 +95,8 @@ until enabled:
 |---|---|---|---|
 | `LIMES_MCP_ENABLED` | no | `false` | `true` mounts `/mcp` (streamable HTTP) in `limes serve` and allows `limes mcp`. |
 | `LIMES_MCP_WRITES_ENABLED` | no | `false` | `true` lets tokens call the two write tools. Needs `LIMES_MCP_ENABLED=true`. |
+| `LIMES_API_ENABLED` | no | `false` | `true` mounts the JSON API at `/api/v1` (see `docs/api.md`). |
+| `LIMES_API_WRITES_ENABLED` | no | `false` | `true` lets `read_write` tokens start and stop scans through the API. Needs `LIMES_API_ENABLED=true`. |
 | `LIMES_MCP_TOKEN` | for `limes mcp` | none | The token the stdio server runs as. Read from the environment, never from an argument. |
 
 - **HTTP:** `POST /mcp` on the web server's address, `Authorization: Bearer <token>`. The `Host` must be in
