@@ -42,7 +42,7 @@ macro_rules! exposed_service {
 }
 
 use Label::{DatabaseService, ManagementService};
-use Severity::{Critical, High, Low, Medium};
+use Severity::{Critical, High, Info, Low, Medium};
 
 pub static DEFINITIONS: &[Definition] = &[
     Definition {
@@ -224,6 +224,27 @@ pub static DEFINITIONS: &[Definition] = &[
         why_it_matters: "Browsers may guess a content type and run an uploaded file as a script.",
         remediation: "Send X-Content-Type-Options: nosniff on all responses.",
         default_severity: Low,
+    },
+    Definition {
+        id: "web.admin_panel",
+        category: Category::Website,
+        labels: &[Label::AdminPanel],
+        title: "An administration interface is reachable from the internet",
+        description: "The page reached on this service is an administration panel, judged from its address and title.",
+        why_it_matters: "Admin interfaces are high-value targets for password guessing and for exploits of the \
+            software behind them, and they rarely need to be public.",
+        remediation: "Restrict the interface by network or VPN, or put it behind single sign-on with multi-factor authentication.",
+        default_severity: Low,
+    },
+    Definition {
+        id: "web.login_surface",
+        category: Category::Website,
+        labels: &[Label::LoginSurface],
+        title: "A login page is exposed",
+        description: "The page reached on this service is a login form, judged from its address and title.",
+        why_it_matters: "A login page is where credentials are entered; on its own it is expected, but it makes any weakness of the host more serious.",
+        remediation: "Nothing to fix by itself; keep the page on a valid certificate and protect it against password guessing.",
+        default_severity: Info,
     },
     exposed_service!("ftp", ManagementService, Medium, "FTP"),
     exposed_service!("telnet", ManagementService, High, "Telnet"),

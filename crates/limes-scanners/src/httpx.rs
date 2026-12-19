@@ -60,6 +60,7 @@ fn argv(input: &HttpxInput, redact: bool) -> Vec<OsString> {
             "-cname",
             "-asn",
             "-cdn",
+            "-irh",
             "-probe",
             "-tls-grab",
         ])
@@ -86,6 +87,56 @@ struct Tls {
     issuer_cn: Option<String>,
     subject_cn: Option<String>,
     not_after: Option<String>,
+    not_before: Option<String>,
+    #[serde(default)]
+    subject_an: Vec<String>,
+    self_signed: Option<bool>,
+    version: Option<String>,
+    cipher: Option<String>,
+}
+
+/// Response headers worth keeping: the ones the security-header checks read plus a few that identify software.
+const KEPT_HEADERS: &[&str] = &[
+    "strict-transport-security",
+    "content-security-policy",
+    "x-frame-options",
+    "x-content-type-options",
+    "referrer-policy",
+    "permissions-policy",
+    "server",
+    "x-powered-by",
+    "via",
+    "cf-ray",
+    "x-served-by",
+    "x-amz-cf-id",
+];
+const MAX_HEADER_VALUE_CHARS: usize = 512;
+const MAX_SANS: usize = 100;
+
+/// httpx names headers with underscores (`strict_transport_security`); only allowlisted names are kept, each
+/// value cleaned and capped.
+fn kept_headers(
+    raw: Option<std::collections::HashMap<String, serde_json::Value>>,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    let raw = raw?;
+    let mut kept = std::collections::BTreeMap::new();
+    for (name, value) in raw {
+        let name = name.to_ascii_lowercase().replace('_', "-");
+        if !KEPT_HEADERS.contains(&name.as_str()) {
+            continue;
+        }
+        let text = match &value {
+            serde_json::Value::String(text) => text.clone(),
+            serde_json::Value::Array(items) => items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => continue,
+        };
+        kept.insert(name, clean_text(&text, MAX_HEADER_VALUE_CHARS));
+    }
+    Some(kept)
 }
 
 #[derive(Deserialize)]
@@ -102,6 +153,8 @@ struct Record {
     #[serde(default)]
     failed: bool,
     tls: Option<Tls>,
+    header: Option<std::collections::HashMap<String, serde_json::Value>>,
+    cdn_name: Option<String>,
 }
 
 fn label(value: Option<String>, max_chars: usize) -> Option<String> {
@@ -128,14 +181,18 @@ pub fn parse_line(line: &str, scope: &Scope) -> Result<Option<Observation>, Pars
         .host_ip
         .as_deref()
         .and_then(|text| text.parse::<IpAddr>().ok());
-    let (tls_issuer_cn, tls_subject_cn, tls_not_after) = match record.tls {
-        Some(tls) => (
-            label(tls.issuer_cn, MAX_LABEL_CHARS),
-            label(tls.subject_cn, MAX_LABEL_CHARS),
-            label(tls.not_after, MAX_LABEL_CHARS),
-        ),
-        None => (None, None, None),
-    };
+    let tls = record.tls.unwrap_or(Tls {
+        issuer_cn: None,
+        subject_cn: None,
+        not_after: None,
+        not_before: None,
+        subject_an: Vec::new(),
+        self_signed: None,
+        version: None,
+        cipher: None,
+    });
+    let mut tls_sans = clean_list(&tls.subject_an, MAX_LABEL_CHARS);
+    tls_sans.truncate(MAX_SANS);
     let mut technologies = clean_list(&record.tech, MAX_LABEL_CHARS);
     technologies.truncate(MAX_ITEMS_PER_FIELD);
     Ok(Some(Observation::HttpService(Box::new(HttpService {
@@ -152,9 +209,16 @@ pub fn parse_line(line: &str, scope: &Scope) -> Result<Option<Observation>, Pars
         final_url: record
             .final_url
             .and_then(|final_url| scope.admit_url(&final_url)),
-        tls_issuer_cn,
-        tls_subject_cn,
-        tls_not_after,
+        tls_issuer_cn: label(tls.issuer_cn, MAX_LABEL_CHARS),
+        tls_subject_cn: label(tls.subject_cn, MAX_LABEL_CHARS),
+        tls_not_after: label(tls.not_after, MAX_LABEL_CHARS),
+        tls_not_before: label(tls.not_before, MAX_LABEL_CHARS),
+        tls_sans,
+        tls_self_signed: tls.self_signed,
+        tls_protocol: label(tls.version, MAX_LABEL_CHARS),
+        tls_cipher: label(tls.cipher, MAX_LABEL_CHARS),
+        headers: kept_headers(record.header),
+        cdn_name: label(record.cdn_name, MAX_LABEL_CHARS),
     }))))
 }
 
@@ -167,7 +231,7 @@ mod tests {
     use crate::header::Header;
     use crate::scope::tests::example_scope;
 
-    const BASE: [&str; 11] = [
+    const BASE: [&str; 12] = [
         "-cl",
         "-ct",
         "-rt",
@@ -177,6 +241,7 @@ mod tests {
         "-cname",
         "-asn",
         "-cdn",
+        "-irh",
         "-probe",
         "-tls-grab",
     ];
@@ -303,6 +368,28 @@ mod tests {
         assert_eq!(service.final_url, None);
         assert_eq!(service.tls_issuer_cn.as_deref(), Some("R3"));
         assert_eq!(service.tls_subject_cn.as_deref(), Some("app.example.com"));
+    }
+
+    #[test]
+    fn security_headers_tls_details_and_cdn_are_parsed_with_an_allowlist() {
+        let line = r#"{"url":"https://a.example.com","status_code":200,"cdn_name":"cloudflare","header":{"strict_transport_security":"max-age=1","set_cookie":"sid=secret","x_frame_options":"DENY","server":["a","b"]},"tls":{"version":"tls10","cipher":"AES","self_signed":true,"subject_an":["a.example.com"],"not_before":"2025-01-01T00:00:00Z"}}"#;
+        let Some(Observation::HttpService(service)) = parse_line(line, &example_scope()).unwrap()
+        else {
+            panic!("expected an http service");
+        };
+        let headers = service.headers.unwrap();
+        assert_eq!(headers.len(), 3);
+        assert!(!headers.contains_key("set-cookie"));
+        assert_eq!(headers["server"], "a, b");
+        assert_eq!(service.tls_protocol.as_deref(), Some("tls10"));
+        assert_eq!(service.tls_self_signed, Some(true));
+        assert_eq!(service.tls_sans, ["a.example.com"]);
+        assert_eq!(service.cdn_name.as_deref(), Some("cloudflare"));
+        let bare = parse_line(r#"{"url":"https://a.example.com"}"#, &example_scope()).unwrap();
+        let Some(Observation::HttpService(bare)) = bare else {
+            panic!()
+        };
+        assert!(bare.headers.is_none());
     }
 
     #[test]

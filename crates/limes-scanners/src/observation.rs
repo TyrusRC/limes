@@ -50,6 +50,16 @@ pub struct HttpService {
     pub tls_issuer_cn: Option<String>,
     pub tls_subject_cn: Option<String>,
     pub tls_not_after: Option<String>,
+    pub tls_not_before: Option<String>,
+    pub tls_sans: Vec<String>,
+    pub tls_self_signed: Option<bool>,
+    pub tls_protocol: Option<String>,
+    pub tls_cipher: Option<String>,
+    /// Allowlisted response headers (names lowercase with dashes). `None` when httpx reported no header block at
+    /// all, so "not collected" is never mistaken for "no security headers".
+    pub headers: Option<std::collections::BTreeMap<String, String>>,
+    /// The CDN httpx recognised, if any.
+    pub cdn_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

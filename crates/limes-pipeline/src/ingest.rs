@@ -104,6 +104,14 @@ pub async fn apply_batch(
                     &mut stats,
                 )
                 .await?;
+                if let Some(name) = &service.cdn_name {
+                    let value = json!({ "name": name });
+                    let key = name.to_ascii_lowercase();
+                    fact(
+                        connection, context, asset_id, "cdn", &key, &value, &mut stats,
+                    )
+                    .await?;
+                }
                 if let Some(tls) = tls_value(service) {
                     fact(
                         connection,
@@ -199,7 +207,7 @@ fn http_value(service: &HttpService) -> Value {
     let mut technologies = service.technologies.clone();
     technologies.sort();
     technologies.dedup();
-    json!({
+    let mut value = json!({
         "url": service.url,
         "status": service.status,
         "title": service.title,
@@ -207,13 +215,18 @@ fn http_value(service: &HttpService) -> Value {
         "webserver": service.webserver,
         "redirect_location": service.redirect_location,
         "final_url": service.final_url,
-    })
+    });
+    if let (Some(headers), Some(object)) = (&service.headers, value.as_object_mut()) {
+        object.insert("headers".to_owned(), json!(headers));
+    }
+    value
 }
 
 fn tls_value(service: &HttpService) -> Option<Value> {
     if service.tls_issuer_cn.is_none()
         && service.tls_subject_cn.is_none()
         && service.tls_not_after.is_none()
+        && service.tls_sans.is_empty()
     {
         return None;
     }
@@ -221,6 +234,11 @@ fn tls_value(service: &HttpService) -> Option<Value> {
         "issuer_cn": service.tls_issuer_cn,
         "subject_cn": service.tls_subject_cn,
         "not_after": service.tls_not_after,
+        "not_before": service.tls_not_before,
+        "sans": service.tls_sans,
+        "self_signed": service.tls_self_signed,
+        "protocol": service.tls_protocol,
+        "cipher": service.tls_cipher,
     }))
 }
 

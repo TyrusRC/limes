@@ -165,3 +165,53 @@ async fn an_asset_of_another_project_is_refused(pool: PgPool) {
     let result = evaluate_checks(&lab.pool, other, lab.root, CheckContext::default()).await;
     assert!(matches!(result, Err(PipelineError::Db(DbError::Invalid))));
 }
+
+/// httpx output goes through the real parser, the ingest producers and the real checks, end to end.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn httpx_observations_produce_the_facts_the_checks_and_labels_read(pool: PgPool) {
+    use limes_db::scans::RunMode;
+    let lab = Lab::new(pool).await;
+    lab.fixture_tool("httpx", "httpx_rich.jsonl");
+    let worker = lab.worker(support::FakeResolver::public());
+    let run = lab.start(RunMode::Check).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+
+    let facts: Vec<(String, String)> =
+        sqlx::query_as("SELECT kind, key FROM asset_facts WHERE asset_id = $1 ORDER BY kind, key")
+            .bind(lab.root)
+            .fetch_all(&lab.pool)
+            .await
+            .unwrap();
+    for wanted in [("cdn", "cloudflare"), ("tls", "443"), ("http", "https:443")] {
+        assert!(
+            facts.contains(&(wanted.0.to_owned(), wanted.1.to_owned())),
+            "{wanted:?} in {facts:?}"
+        );
+    }
+    let open = open_definitions(&lab, lab.root).await;
+    for wanted in [
+        "tls.weak_protocol",
+        "tls.self_signed_cert",
+        "tls.expired_cert",
+        "web.hsts_missing",
+        "web.csp_missing",
+        "web.frame_options_missing",
+        "web.http_no_redirect",
+        "web.login_surface",
+    ] {
+        assert!(open.contains(&wanted.to_owned()), "{wanted} in {open:?}");
+    }
+    // Present header, and a certificate that does cover the name: nothing to report.
+    assert!(!open.contains(&"web.content_type_options_missing".to_owned()));
+    assert!(!open.contains(&"tls.hostname_mismatch".to_owned()));
+    // The set-cookie header was not kept.
+    let stored: String = sqlx::query_scalar(
+        "SELECT value::text FROM asset_facts WHERE asset_id = $1 AND kind = 'http' AND key = 'https:443'",
+    )
+    .bind(lab.root)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert!(!stored.contains("sid=abc"));
+}
