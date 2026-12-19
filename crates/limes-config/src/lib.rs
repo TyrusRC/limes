@@ -235,9 +235,11 @@ fn parse_allowed_hosts(text: &str) -> Result<Vec<String>, ConfigError> {
         .split(',')
         .map(|host| host.trim().to_ascii_lowercase())
         .collect();
+    // A port never belongs here (the Host check compares the name only); `:` is allowed solely inside `[v6]`.
     let is_valid = |host: &String| {
         !host.is_empty()
             && !host.contains('*')
+            && (host.starts_with('[') || !host.contains(':'))
             && host
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'))
@@ -392,11 +394,20 @@ mod tests {
             "a b",
             "http://a.example.org",
             "a.example.org,,b.example.org",
+            "127.0.0.1:18080",
+            "limes.example.org:8443",
         ] {
             let mut pairs = good();
             pairs[1] = ("LIMES_ALLOWED_HOSTS", hosts);
             assert!(load(&pairs, GOOD_KEY).is_err(), "{hosts:?}");
         }
+    }
+
+    #[test]
+    fn an_ipv6_literal_in_brackets_is_still_accepted() {
+        let mut pairs = good();
+        pairs[1] = ("LIMES_ALLOWED_HOSTS", "[::1], localhost");
+        assert!(load(&pairs, GOOD_KEY).is_ok());
     }
 
     #[test]
