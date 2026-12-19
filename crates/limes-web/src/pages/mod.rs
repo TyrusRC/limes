@@ -10,6 +10,7 @@ mod home;
 mod issues;
 mod login;
 mod members;
+mod monitoring;
 mod notifications;
 mod overview;
 mod projects;
@@ -101,6 +102,12 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
         )
         .get("/projects/{slug}/issues", read_only, issues::list)
         .post("/projects/{slug}/issues/waive", standard, issues::waive)
+        .get("/projects/{slug}/monitoring", read_only, monitoring::show)
+        .post(
+            "/projects/{slug}/monitoring/{asset_id}",
+            standard,
+            monitoring::toggle,
+        )
         .post(
             "/projects/{slug}/findings/{finding_id}/notes",
             standard,

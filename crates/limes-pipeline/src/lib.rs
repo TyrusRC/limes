@@ -18,6 +18,7 @@ mod dns_stage;
 mod error;
 mod findings_sink;
 mod ingest;
+pub mod monitor;
 mod plan;
 mod run;
 mod runner;
@@ -37,7 +38,9 @@ pub use findings_sink::DatabaseFindingSink;
 pub use ingest::BATCH_SIZE;
 pub use run::{StagePayload, enqueue_stage, priority_for, start_run};
 pub use runner::JobControl;
-pub use scheduler::{SchedulerOptions, enqueue_due_scans, reap_expired_leases};
+pub use scheduler::{
+    SchedulerOptions, enqueue_due_monitoring, enqueue_due_scans, reap_expired_leases,
+};
 pub use sink::{
     BoxFuture, FindingBatch, FindingSink, IdentityError, IdentityHeader, IdentityProvider,
     LoggingFindingSink, NoIdentity, SinkError,

@@ -45,6 +45,7 @@ pub enum Flash {
     NotCoBrand,
     CadenceSaved,
     ReviewSaved,
+    MonitoringSaved,
     RemediationCreated,
     RemediationUpdated,
     RemediationStatusChanged,
@@ -63,7 +64,7 @@ pub enum Flash {
     TestRateLimited,
 }
 
-const ALL: [Flash; 32] = [
+const ALL: [Flash; 33] = [
     Flash::AssetSaved,
     Flash::AssetAccepted,
     Flash::AssetRejected,
@@ -80,6 +81,7 @@ const ALL: [Flash; 32] = [
     Flash::NotCoBrand,
     Flash::CadenceSaved,
     Flash::ReviewSaved,
+    Flash::MonitoringSaved,
     Flash::RemediationCreated,
     Flash::RemediationUpdated,
     Flash::RemediationStatusChanged,
@@ -117,6 +119,7 @@ impl Flash {
             Self::NotCoBrand => "not_co_brand",
             Self::CadenceSaved => "cadence_saved",
             Self::ReviewSaved => "review_saved",
+            Self::MonitoringSaved => "monitoring_saved",
             Self::RemediationCreated => "remediation_created",
             Self::RemediationUpdated => "remediation_updated",
             Self::RemediationStatusChanged => "remediation_status_changed",
@@ -168,6 +171,7 @@ impl Flash {
             }
             Self::CadenceSaved => "The scan cadence was saved.",
             Self::ReviewSaved => "The decisions were recorded.",
+            Self::MonitoringSaved => "The monitoring setting was saved.",
             Self::IssueWaived => {
                 "The decision was recorded for every asset with this issue, and the score was updated."
             }

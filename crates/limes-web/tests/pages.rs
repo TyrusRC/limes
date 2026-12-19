@@ -1460,3 +1460,107 @@ async fn notes_on_findings_and_assets_are_validated_audited_and_shown(pool: PgPo
         2
     );
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn monitoring_page_lists_events_and_the_toggle_is_confirmed_audited_and_project_scoped(
+    pool: PgPool,
+) {
+    let lab = lab(pool).await;
+    let root = lab.ids.root;
+    let (project,): (i64,) = sqlx::query_as("SELECT project_id FROM assets WHERE id = $1")
+        .bind(root)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    let mut connection = lab.pool.acquire().await.unwrap();
+    let names = vec!["<script>x</script>.example.com".to_owned()];
+    limes_db::monitoring::insert_sighting(
+        &mut connection,
+        project,
+        &limes_db::monitoring::NewSighting {
+            asset_id: root,
+            tbs_sha256: &[7; 32],
+            cert_sha256: None,
+            names: &names,
+            other_names: 2,
+            wildcard: true,
+            issuer: Some("Test CA"),
+            not_before_epoch: None,
+            not_after_epoch: None,
+            source: "certspotter",
+        },
+    )
+    .await
+    .unwrap();
+    limes_db::monitoring::record_event(
+        &mut connection,
+        project,
+        "dns_changed",
+        root,
+        1,
+        "CNAME changed",
+        &serde_json::json!({}),
+    )
+    .await
+    .unwrap();
+    drop(connection);
+
+    let page = text(lab.app.get(&lab.reader, "/projects/alpha/monitoring").await).await;
+    assert!(page.contains("&#60;script&#62;") || page.contains("&lt;script&gt;"));
+    assert!(!page.contains("<script>x"));
+    assert!(page.contains("CNAME changed") && page.contains("Test CA"));
+    assert!(
+        !page.contains("Turn off"),
+        "read-only members cannot change it"
+    );
+    let standard = text(
+        lab.app
+            .get(&lab.standard, "/projects/alpha/monitoring")
+            .await,
+    )
+    .await;
+    assert!(standard.contains("Turn off"));
+
+    let path = format!("/projects/alpha/monitoring/{root}");
+    assert_eq!(
+        lab.app
+            .post(&lab.standard, &path, &[("enabled", "maybe")])
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let saved = lab
+        .app
+        .post(&lab.standard, &path, &[("enabled", "off")])
+        .await;
+    assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+    let enabled: bool =
+        sqlx::query_scalar("SELECT bool_and(enabled) FROM schedules WHERE asset_id = $1")
+            .bind(root)
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+    assert!(!enabled);
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'monitoring_disabled'"
+        )
+        .await,
+        1
+    );
+
+    // Another project's root, and a non-root asset of this project, are 404 and unchanged.
+    for asset in [lab.other.root, lab.ids.candidate] {
+        let response = lab
+            .app
+            .post(
+                &lab.admin,
+                &format!("/projects/alpha/monitoring/{asset}"),
+                &[("enabled", "off")],
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{asset}");
+    }
+    assert_eq!(count(&lab.pool, "SELECT count(*) FROM schedules").await, 2);
+}
