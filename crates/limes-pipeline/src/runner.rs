@@ -144,6 +144,10 @@ pub(crate) async fn process_job<R>(env: &Env<R>, job: Job, control: &JobControl)
 where
     R: Resolve + Send + Sync + 'static,
 {
+    if crate::monitor::is_monitor_kind(&job.kind) {
+        crate::monitor::run_monitor_job(env, &job).await;
+        return;
+    }
     if job.kind == limes_graph::EVALUATE_JOB_KIND {
         run_graph_job(env, &job).await;
         return;
@@ -205,11 +209,12 @@ async fn run_graph_job<R>(env: &Env<R>, job: &Job) {
     }
 }
 
-fn failure_kind(error: &PipelineError) -> FailureKind {
+pub(crate) fn failure_kind(error: &PipelineError) -> FailureKind {
     match error {
         PipelineError::ToolMissing(_)
         | PipelineError::InvalidPayload
-        | PipelineError::InvalidTarget => FailureKind::Permanent,
+        | PipelineError::InvalidTarget
+        | PipelineError::ProviderRejected => FailureKind::Permanent,
         _ => FailureKind::Transient,
     }
 }

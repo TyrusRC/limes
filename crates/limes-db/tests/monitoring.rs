@@ -28,11 +28,15 @@ async fn schedules_are_created_once_and_a_switched_off_root_stays_off(pool: PgPo
     let (project, root) = project_with_root(&pool, "alice").await;
     let mut connection = pool.acquire().await.unwrap();
     assert_eq!(
-        monitoring::ensure_schedules(&mut connection).await.unwrap(),
+        monitoring::ensure_schedules(&mut connection, 1.0)
+            .await
+            .unwrap(),
         2
     );
     assert_eq!(
-        monitoring::ensure_schedules(&mut connection).await.unwrap(),
+        monitoring::ensure_schedules(&mut connection, 1.0)
+            .await
+            .unwrap(),
         0
     );
     assert!(
@@ -40,7 +44,9 @@ async fn schedules_are_created_once_and_a_switched_off_root_stays_off(pool: PgPo
             .await
             .unwrap()
     );
-    monitoring::ensure_schedules(&mut connection).await.unwrap();
+    monitoring::ensure_schedules(&mut connection, 1.0)
+        .await
+        .unwrap();
     assert!(
         !monitoring::is_enabled(&pool, project, root, "monitor.ct")
             .await

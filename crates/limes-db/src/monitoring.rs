@@ -16,6 +16,7 @@ const BASE_BACKOFF_SECONDS: i64 = 60;
 /// Failures after which the backoff stops growing (60 s * 2^10 is already past the cap).
 const MAX_BACKOFF_EXPONENT: i32 = 10;
 const MAX_STATUS_CHARS: usize = 100;
+const MAX_TITLE_CHARS: usize = 300;
 
 /// A schedule row that is due, with how many monitor jobs its project already has queued or running.
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -27,17 +28,21 @@ pub struct DueSchedule {
     pub in_flight: i64,
 }
 
-/// Creates the missing schedule rows (enabled) of every active owned root. Existing rows, including ones a person
+/// Creates the missing schedule rows (enabled, due at `now_epoch`) of every active owned root. Existing rows, including ones a person
 /// switched off, are left alone. Returns how many rows were created.
-pub async fn ensure_schedules(connection: &mut PgConnection) -> Result<u64, DbError> {
+pub async fn ensure_schedules(
+    connection: &mut PgConnection,
+    now_epoch: f64,
+) -> Result<u64, DbError> {
     let result = sqlx::query(
-        "INSERT INTO schedules (project_id, asset_id, kind)
-         SELECT a.project_id, a.id, k.kind
+        "INSERT INTO schedules (project_id, asset_id, kind, next_run_at)
+         SELECT a.project_id, a.id, k.kind, to_timestamp($2)
          FROM assets a CROSS JOIN unnest($1::text[]) AS k(kind)
          WHERE a.kind = 'root_domain' AND a.scope_tier = 'owned_root' AND a.state = 'active'
          ON CONFLICT (project_id, asset_id, kind) DO NOTHING",
     )
     .bind(MONITOR_KINDS.as_slice())
+    .bind(now_epoch)
     .execute(connection)
     .await?;
     Ok(result.rows_affected())
@@ -377,4 +382,31 @@ pub async fn recent_dns_changes(
     .bind(limit)
     .fetch_all(pool)
     .await?)
+}
+
+/// Writes a monitoring change event (`ct_new_name`, `dns_changed`, `dns_dangling_cname`). The alerts work reads
+/// these rows. `title` is cut to the column's limit.
+pub async fn record_event(
+    connection: &mut PgConnection,
+    project_id: i64,
+    kind: &str,
+    asset_id: i64,
+    severity: i16,
+    title: &str,
+    detail: &Value,
+) -> Result<(), DbError> {
+    let title: String = title.chars().take(MAX_TITLE_CHARS).collect();
+    sqlx::query(
+        "INSERT INTO change_events (project_id, kind, asset_id, severity, title, detail)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(project_id)
+    .bind(kind)
+    .bind(asset_id)
+    .bind(severity)
+    .bind(title)
+    .bind(detail)
+    .execute(connection)
+    .await?;
+    Ok(())
 }

@@ -2,7 +2,9 @@
 
 use crate::error::PipelineError;
 use crate::run::start_run;
+use limes_db::monitoring::{self, CT_KIND};
 use limes_db::scans::{self, RunMode, RunTrigger};
+use limes_jobs::{NewJob, Queue};
 use sqlx::PgPool;
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -20,6 +22,12 @@ pub struct SchedulerOptions {
     pub per_project_runs_in_flight: i64,
     /// The `LIMES_CONTINUOUS_SCANS` kill switch: false makes every tick a no-op.
     pub continuous_scans: bool,
+    /// Most monitor jobs one tick enqueues.
+    pub max_monitor_jobs: i64,
+    /// A project with this many monitor jobs queued or running gets no new one.
+    pub monitor_jobs_per_project: i64,
+    pub ct_interval: Duration,
+    pub dns_interval: Duration,
 }
 
 impl Default for SchedulerOptions {
@@ -28,6 +36,10 @@ impl Default for SchedulerOptions {
             max_new_runs: 20,
             per_project_runs_in_flight: 4,
             continuous_scans: true,
+            max_monitor_jobs: 50,
+            monitor_jobs_per_project: 2,
+            ct_interval: Duration::from_secs(6 * 3600),
+            dns_interval: Duration::from_secs(24 * 3600),
         }
     }
 }
@@ -42,6 +54,10 @@ fn interval_seconds(cadence_tier: &str) -> Option<i64> {
     };
     Some(days * SECONDS_PER_DAY)
 }
+
+/// Monitor jobs are cadence work: they use the `io` queue and the lowest priority.
+const MONITOR_JOB_PRIORITY: i16 = 0;
+const MONITOR_MAX_ATTEMPTS: i32 = 5;
 
 fn epoch_seconds(time: SystemTime) -> f64 {
     time.duration_since(UNIX_EPOCH)
@@ -122,6 +138,55 @@ pub async fn enqueue_due_scans(
     Ok(run_ids)
 }
 
+/// Enqueues the recurring monitor jobs (`monitor.ct`, `monitor.dns`) that are due, one per owned root and kind,
+/// and moves each schedule forward by its configured interval. A job per root and kind is idempotent through its
+/// dedupe key; a project at its cap keeps its due schedules for the next tick. Returns the new job ids.
+pub async fn enqueue_due_monitoring(
+    pool: &PgPool,
+    now: SystemTime,
+    options: &SchedulerOptions,
+) -> Result<Vec<i64>, PipelineError> {
+    if !options.continuous_scans {
+        return Ok(Vec::new());
+    }
+    let now_seconds = epoch_seconds(now);
+    let mut transaction = pool.begin().await?;
+    monitoring::ensure_schedules(&mut transaction, now_seconds).await?;
+    let due =
+        monitoring::claim_due(&mut transaction, now_seconds, options.max_monitor_jobs).await?;
+    let mut created_per_project: HashMap<i64, i64> = HashMap::new();
+    let mut job_ids = Vec::new();
+    for schedule in due {
+        let created = created_per_project.entry(schedule.project_id).or_default();
+        if schedule.in_flight + *created >= options.monitor_jobs_per_project {
+            continue;
+        }
+        let interval = if schedule.kind == CT_KIND {
+            options.ct_interval
+        } else {
+            options.dns_interval
+        };
+        let mut job = NewJob::new(Queue::Io, &schedule.kind, schedule.project_id);
+        job.priority = MONITOR_JOB_PRIORITY;
+        job.max_attempts = MONITOR_MAX_ATTEMPTS;
+        job.payload = serde_json::json!({ "asset_id": schedule.asset_id });
+        job.dedupe_key = Some(format!("{}:{}", schedule.kind, schedule.asset_id));
+        if let Some(job_id) = limes_jobs::enqueue(&mut *transaction, &job).await? {
+            *created += 1;
+            job_ids.push(job_id);
+        }
+        monitoring::advance(
+            &mut transaction,
+            schedule.id,
+            now_seconds,
+            now_seconds + interval.as_secs_f64(),
+        )
+        .await?;
+    }
+    transaction.commit().await?;
+    Ok(job_ids)
+}
+
 /// Returns jobs with an expired lease to the queue (or to `dead`), aligns their stage jobs and finishes runs that
 /// ended that way. Returns how many queue jobs the reaper moved.
 pub async fn reap_expired_leases(pool: &PgPool) -> Result<u64, PipelineError> {
@@ -168,6 +233,13 @@ pub(crate) async fn housekeeping_loop(
             }
             Ok(_) => {}
             Err(error) => tracing::error!(%error, "scheduling due scans failed"),
+        }
+        match enqueue_due_monitoring(&pool, SystemTime::now(), &options).await {
+            Ok(jobs) if !jobs.is_empty() => {
+                tracing::info!(jobs = jobs.len(), "queued due monitor jobs");
+            }
+            Ok(_) => {}
+            Err(error) => tracing::error!(%error, "scheduling monitor jobs failed"),
         }
         tokio::select! {
             () = shutdown.cancelled() => return,
