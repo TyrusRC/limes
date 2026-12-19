@@ -66,8 +66,7 @@ impl fmt::Display for Header {
 
 /// Headers for httpx, passed inline (`-H "Name: value"`) because httpx has no `@file` form. `Secret` values are
 /// visible in the process table to the same OS user while the tool runs: a known, accepted exposure, mitigated by
-/// redaction of the stored argv (`redacted_argv`), stdout and stderr. `Secret` also makes httpx refuse
-/// cross-host redirects (`-fhr`).
+/// redaction of the stored argv (`redacted_argv`), stdout and stderr.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum InlineHeaders {
     #[default]
