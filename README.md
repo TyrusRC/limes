@@ -3,8 +3,8 @@
 Limes is an attack-surface management platform written in Rust. You give it the root domains you own; it discovers
 hostnames, addresses and services, scans them, turns the results into scored findings and tracks their fix.
 
-**Status: MVP.** The core flows work and are tested. Some planned items are not built yet (for example tags, an attack
-path page, a live feed, XLSX export); `docs/MVP-STATUS.md` lists exactly what is done, partial and missing.
+**Status: MVP.** The core flows work and are tested. Some planned items are not built yet (for example subsidiaries and
+portfolios, a live feed, XLSX export); `docs/MVP-STATUS.md` lists exactly what is done, partial and missing.
 
 ## Features
 - **Inventory:** projects with per-project roles (`read_only`, `standard`, `admin`), root domains, hostnames, IPs and

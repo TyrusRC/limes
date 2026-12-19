@@ -18,6 +18,7 @@ pub mod remediation;
 pub mod reports;
 pub mod scans;
 pub mod sessions;
+pub mod tags;
 pub mod users;
 
 pub use audit::record_audit_event;

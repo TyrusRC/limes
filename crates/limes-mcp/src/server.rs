@@ -479,6 +479,25 @@ impl McpServer {
     }
 
     #[tool(
+        description = "Add up to 50 assets (kind root_domain, hostname, ip or cidr) as candidates for a person to accept in the review queue. Each item gets its own result: created, exists or rejected with a reason. Needs a read_write token, the standard role in the project and writes enabled on the server."
+    )]
+    async fn add_assets(
+        &self,
+        request: RequestContext<RoleServer>,
+        Parameters(params): Parameters<write::AddAssetsParams>,
+    ) -> CallToolResult {
+        let project = params.project.clone();
+        self.call(
+            &request,
+            "add_assets",
+            Kind::Write,
+            Some(&project),
+            |scope| async move { write::add_assets(&scope, &params, Surface::Mcp).await },
+        )
+        .await
+    }
+
+    #[tool(
         description = "Stop a running scan. Needs a read_write token, the standard role in the project and writes enabled on the server."
     )]
     async fn stop_scan(

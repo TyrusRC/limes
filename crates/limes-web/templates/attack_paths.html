@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Attack paths - Limes{% endblock %}
+{% block content %}
+<h1>Attack paths</h1>
+<p>Each row is a combination of findings that together make one bigger problem. Attack paths rank the work; they do not change the score.</p>
+{% if rows.is_empty() %}
+<p>There are no open attack paths.</p>
+{% else %}
+{% for item in rows %}
+<section id="finding-{{ item.row.finding_id }}">
+  <h2><span class="badge sev-{{ item.severity }}">{{ item.severity }}</span> <a href="{{ base }}/findings/{{ item.row.finding_id }}">{{ item.row.title }}</a></h2>
+  <p>Rule <code>{{ item.row.rule_id }}</code> on <a href="{{ base }}/assets/{{ item.row.asset_id }}">{{ item.row.asset_value }}</a>, status {{ item.row.status }}, evaluated {{ item.row.evaluated_at }}.</p>
+  {% if !item.row.why_it_matters.is_empty() %}<p>{{ item.row.why_it_matters }}</p>{% endif %}
+  {% if let Some(view) = item.view %}
+  {% if view.edges.is_empty() %}
+  <p class="muted">The path has no edges; the rule matched on the asset itself.</p>
+  {% else %}
+  <ol class="path">
+    {% for edge in view.edges %}<li><code>{{ edge.from }}</code> &rarr; <strong>{{ edge.kind }}</strong> &rarr; <code>{{ edge.to }}</code></li>{% endfor %}
+  </ol>
+  {% endif %}
+  {% if !view.contributing.is_empty() %}
+  <p>Findings behind it:</p>
+  <ul>
+    {% for finding in view.contributing %}<li><a href="{{ base }}/findings/{{ finding.id }}">{{ finding.title }}</a> on <code>{{ finding.asset_value }}</code> ({{ finding.status }})</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% endif %}
+  {% if !item.row.remediation.is_empty() %}<p><strong>How to fix it:</strong> {{ item.row.remediation }}</p>{% endif %}
+</section>
+{% endfor %}
+{% if let Some(next) = next_query %}<p><a href="{{ base }}/attack-paths?{{ next }}">Next page</a></p>{% endif %}
+{% endif %}
+
+<h2>Blast radius</h2>
+<p>What a compromise of one asset could reach, following links such as DNS, services and certificates.</p>
+<form method="get" action="{{ base }}/attack-paths">
+  <div class="field">
+    <label for="radius-asset">Asset</label>
+    <select id="radius-asset" name="asset">
+      <option value="">Choose an asset</option>
+      {% for asset in picker %}<option value="{{ asset.id }}"{% if asset.id == selected_asset %} selected{% endif %}>{{ asset.value }}</option>{% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label for="radius-depth">Depth</label>
+    <select id="radius-depth" name="depth">{% for depth in depths %}<option value="{{ depth }}"{% if **depth == selected_depth %} selected{% endif %}>{{ depth }}</option>{% endfor %}</select>
+  </div>
+  <button type="submit">Show blast radius</button>
+</form>
+{% if let Some(radius) = radius %}
+<h3>Reached from <code>{{ radius.asset_value }}</code> within {{ radius.depth }} hops</h3>
+{% if radius.truncated %}<p class="muted">The result was cut at the safety limit.</p>{% endif %}
+{% if radius.rows.is_empty() %}
+<p>Nothing else is linked to this asset yet.</p>
+{% else %}
+<table>
+  <caption class="visually-hidden">Assets and values reached, by number of hops</caption>
+  <thead><tr><th scope="col">Hops</th><th scope="col">Reached</th><th scope="col">Kind</th><th scope="col">Through</th><th scope="col">Open findings</th><th scope="col">Worst</th></tr></thead>
+  <tbody>
+    {% for row in radius.rows %}
+    <tr>
+      <td>{{ row.hop }}</td>
+      <th scope="row">{% if let Some(id) = row.asset_id %}<a href="{{ base }}/assets/{{ id }}">{{ row.label }}</a>{% else %}{{ row.label }}{% endif %}</th>
+      <td>{{ row.kind }}</td>
+      <td>{{ row.via }}</td>
+      <td>{{ row.open_findings }}</td>
+      <td>{% if !row.severity.is_empty() %}<span class="badge sev-{{ row.severity }}">{{ row.severity }}</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% elif selected_asset > 0 %}
+<p>That asset was not found in this project.</p>
+{% endif %}
+{% endblock %}

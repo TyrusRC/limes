@@ -939,6 +939,248 @@ async fn start_refuses_assets_that_may_not_be_scanned_and_stop_works(pool: PgPoo
     assert!(again.is_error && again.text == "the run has already finished");
 }
 
+async fn asset_count(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM assets")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn add_assets_needs_all_four_keys(pool: PgPool) {
+    let world = default_world(pool.clone()).await;
+    let before = asset_count(&pool).await;
+    let args =
+        json!({"project": "alpha", "assets": [{"kind": "hostname", "value": "new.example.org"}]});
+    for (name, token) in [
+        ("read token", &world.tokens.standard_read),
+        ("read-only role", &world.tokens.reader_rw),
+        ("auditor", &world.tokens.auditor_rw),
+    ] {
+        let reply = call_as(&world, token, "add_assets", args.clone()).await;
+        assert!(reply.is_error && reply.text == "not permitted", "{name}");
+    }
+    assert_eq!(asset_count(&pool).await, before, "nothing was stored");
+    let outsider = call_as(
+        &world,
+        &world.tokens.outsider_rw,
+        "add_assets",
+        args.clone(),
+    )
+    .await;
+    assert!(outsider.is_error && outsider.text == "not found");
+    let ok = call_as(&world, &world.tokens.standard_rw, "add_assets", args).await;
+    assert_eq!(ok.data()["created"], 1);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn add_assets_needs_the_instance_switch(pool: PgPool) {
+    let off = world(pool.clone(), false, LimitConfig::default()).await;
+    let args =
+        json!({"project": "alpha", "assets": [{"kind": "hostname", "value": "new.example.org"}]});
+    let reply = call_as(&off, &off.tokens.global_admin_rw, "add_assets", args).await;
+    assert!(reply.is_error && reply.text == "not permitted");
+    let stored: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM assets WHERE value = 'new.example.org'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, 0);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn add_assets_reports_each_item_stores_candidates_and_audits(pool: PgPool) {
+    let world = default_world(pool.clone()).await;
+    let session = Session::open(world.addr, &world.tokens.standard_rw).await;
+    let reply = session
+        .call(
+            "add_assets",
+            json!({"project": "alpha", "assets": [
+                {"kind": "hostname", "value": "WWW.Example.COM"},
+                {"kind": "hostname", "value": "stranger.org"},
+                {"kind": "hostname", "value": "*.example.com"},
+                {"kind": "hostname", "value": "bad\u{0000}name.example.com"},
+                {"kind": "ip", "value": "10.0.0.1"},
+                {"kind": "ip", "value": "93.184.216.34"},
+                {"kind": "cidr", "value": "93.184.216.0/24"},
+                {"kind": "nonsense", "value": "x.example.com"},
+                {"kind": "hostname", "value": "www.example.com"},
+            ]}),
+        )
+        .await
+        .data();
+    assert_eq!(
+        (
+            reply["created"].as_i64(),
+            reply["exists"].as_i64(),
+            reply["rejected"].as_i64()
+        ),
+        (Some(3), Some(2), Some(4))
+    );
+    let results = reply["results"].as_array().unwrap();
+    let status: Vec<&str> = results
+        .iter()
+        .map(|r| r["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        status,
+        [
+            "created", "exists", "rejected", "rejected", "rejected", "created", "created",
+            "rejected", "exists"
+        ]
+    );
+    assert_eq!(results[0]["value"], "www.example.com");
+    assert_eq!(results[0]["scope_tier"], "candidate");
+    assert!(results[2]["reason"].as_str().unwrap().contains("wildcard"));
+    assert!(reply["message"].as_str().unwrap().ends_with("(via MCP)"));
+
+    // Every created asset is a candidate that may not be actively tested; the existing ones were not changed.
+    let created: Vec<(String, String, bool)> = sqlx::query_as(
+        "SELECT value, scope_tier, active_authorized FROM assets WHERE added_by IS NOT NULL AND value IN ('www.example.com', '93.184.216.34', '93.184.216.0/24') ORDER BY value",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(created.len(), 3);
+    assert!(
+        created
+            .iter()
+            .all(|(_, tier, active)| tier == "candidate" && !active)
+    );
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE action = 'asset_added' AND project_id IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(audited >= 3);
+    assert_eq!(audit(&pool, "mcp.add_assets").await.len(), 1);
+
+    // None of this touched the other project.
+    let beta: i64 = sqlx::query_scalar("SELECT count(*) FROM assets a JOIN projects p ON p.id = a.project_id WHERE p.slug = 'beta'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(beta, 2);
+
+    // Size limits and shape.
+    let fifty_one: Vec<Value> = (0..51)
+        .map(|n| json!({"kind": "hostname", "value": format!("h{n}.example.com")}))
+        .collect();
+    let too_many = session
+        .call(
+            "add_assets",
+            json!({"project": "alpha", "assets": fifty_one}),
+        )
+        .await;
+    assert!(too_many.is_error && too_many.text == "assets must hold 1 to 50 items");
+    let none = session
+        .call("add_assets", json!({"project": "alpha", "assets": []}))
+        .await;
+    assert!(none.is_error);
+    let extra = session
+        .call("add_assets", json!({"project": "alpha", "assets": [{"kind": "hostname", "value": "a.example.com", "scope_tier": "owned_root"}]}))
+        .await;
+    assert!(extra.is_error);
+    let fifty: Vec<Value> = (0..50)
+        .map(|n| json!({"kind": "hostname", "value": format!("h{n}.example.com")}))
+        .collect();
+    let full = session
+        .call("add_assets", json!({"project": "alpha", "assets": fifty}))
+        .await
+        .data();
+    assert_eq!(full["created"], 50);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn add_assets_counts_as_a_write_for_the_rate_limit(pool: PgPool) {
+    let world = world(
+        pool.clone(),
+        true,
+        LimitConfig {
+            calls_per_minute: 50,
+            writes_per_minute: 1,
+            max_in_flight: 4,
+        },
+    )
+    .await;
+    let session = Session::open(world.addr, &world.tokens.standard_rw).await;
+    let args =
+        json!({"project": "alpha", "assets": [{"kind": "hostname", "value": "one.example.org"}]});
+    assert!(!session.call("add_assets", args.clone()).await.is_error);
+    let second = session.call("add_assets", args).await;
+    assert!(second.is_error && second.text.starts_with("rate limit exceeded"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn assets_carry_their_tags_and_can_be_filtered_by_tag(pool: PgPool) {
+    let world = default_world(pool.clone()).await;
+    let alpha: i64 = sqlx::query_scalar("SELECT id FROM projects WHERE slug = 'alpha'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let tag = limes_db::tags::create(&pool, alpha, "production", None)
+        .await
+        .unwrap()
+        .tag;
+    limes_db::tags::assign(&pool, alpha, world.alpha.root_asset, tag.id, None)
+        .await
+        .unwrap();
+    let session = Session::open(world.addr, &world.tokens.reader_rw).await;
+    let all = session
+        .call("list_assets", json!({"project": "alpha"}))
+        .await
+        .data();
+    let tagged = all["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == world.alpha.root_asset)
+        .unwrap();
+    assert_eq!(tagged["tags"], json!(["production"]));
+    let other = all["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == world.alpha.candidate_asset)
+        .unwrap();
+    assert_eq!(other["tags"], json!([]));
+    let filtered = session
+        .call(
+            "list_assets",
+            json!({"project": "alpha", "tag": "Production"}),
+        )
+        .await
+        .data();
+    assert_eq!(filtered["assets"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["assets"][0]["id"], world.alpha.root_asset);
+    let beta = session
+        .call("list_assets", json!({"project": "alpha", "tag": "nothing"}))
+        .await
+        .data();
+    assert!(beta["assets"].as_array().unwrap().is_empty());
+    let bad = session
+        .call("list_assets", json!({"project": "alpha", "tag": "<b>"}))
+        .await;
+    assert!(bad.is_error && bad.text == "tag is not a valid tag name");
+    let asset = session
+        .call(
+            "get_asset",
+            json!({"project": "alpha", "asset_id": world.alpha.root_asset}),
+        )
+        .await
+        .data();
+    assert_eq!(asset["tags"], json!(["production"]));
+    let context = session
+        .call(
+            "get_asset_context",
+            json!({"project": "alpha", "asset_id": world.alpha.root_asset}),
+        )
+        .await
+        .data();
+    assert_eq!(context["asset"]["tags"], json!(["production"]));
+}
+
 // ---- limits and audit -----------------------------------------------------------------------------------------
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]

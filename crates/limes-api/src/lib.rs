@@ -40,8 +40,8 @@ use crate::{
     routes::{ID_PARAM, Input, Method, Route, SLUG_PARAM, route_table},
 };
 
-/// Largest request body (only the start-scan route has one).
-pub const MAX_BODY_BYTES: usize = 4 * 1024;
+/// Largest request body: enough for 50 assets of the longest value.
+pub const MAX_BODY_BYTES: usize = 16 * 1024;
 /// Longest query string accepted.
 const MAX_QUERY_BYTES: usize = 2048;
 const X_REAL_IP: &str = "x-real-ip";
@@ -370,7 +370,7 @@ async fn run_route(
         )
         .await?;
     let (fitted, truncated) = output::fit_to_budget(&data, output::MAX_RESPONSE_BYTES);
-    let status = if is_post && route.operation == "start_scan" {
+    let status = if is_post && matches!(route.operation, "start_scan" | "add_assets") {
         StatusCode::CREATED
     } else {
         StatusCode::OK
