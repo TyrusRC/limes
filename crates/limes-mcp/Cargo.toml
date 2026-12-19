@@ -15,7 +15,7 @@ limes-auth = { version = "0.1.0", path = "../limes-auth" }
 limes-core = { version = "0.1.0", path = "../limes-core" }
 limes-crypto = { version = "0.1.0", path = "../limes-crypto" }
 limes-db = { version = "0.1.0", path = "../limes-db" }
-limes-pipeline = { version = "0.1.0", path = "../limes-pipeline" }
+limes-query = { version = "0.1.0", path = "../limes-query" }
 rmcp = { version = "3.15.0", features = ["server", "macros", "transport-streamable-http-server", "transport-io"] }
 schemars = "1.0"
 serde = { version = "1", features = ["derive"] }

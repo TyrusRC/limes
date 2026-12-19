@@ -1,0 +1,136 @@
+//! One call, whichever interface it came from: admit it through the per-token limits, resolve the project (not a
+//! member means not found), check the four write keys for write operations, run the body and write the audit
+//! event. A call whose audit event cannot be written returns nothing.
+
+use std::{future::Future, sync::Arc};
+
+use limes_core::role::Role;
+use limes_db::record_audit_event;
+use serde_json::Value;
+use sqlx::PgPool;
+
+use crate::{
+    Caller,
+    failure::ToolFailure,
+    limits::{LimitConfig, Limits},
+    scope::{ProjectAccess, Scope, resolve_project},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Read,
+    Write,
+}
+
+#[derive(Clone)]
+pub struct Engine {
+    pool: PgPool,
+    limits: Arc<Limits>,
+    writes_enabled: bool,
+}
+
+impl Engine {
+    /// `writes_enabled` is the instance switch: without it no token can use a write operation.
+    pub fn new(pool: PgPool, writes_enabled: bool, limits: LimitConfig) -> Self {
+        Self {
+            pool,
+            limits: Limits::new(limits),
+            writes_enabled,
+        }
+    }
+
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// The four keys of plan item 19: the instance switch, a `read_write` token, a project role of at least
+    /// standard, and a global role that is not auditor.
+    fn check_write(&self, caller: &Caller, access: &ProjectAccess) -> Result<(), ToolFailure> {
+        let is_auditor =
+            !caller.is_global_admin && caller.global_role.as_deref() == Some("auditor");
+        let allowed = self.writes_enabled
+            && caller.scope.allows_writes()
+            && access.role.allows(Role::Standard)
+            && !is_auditor;
+        if allowed {
+            Ok(())
+        } else {
+            Err(ToolFailure::Forbidden)
+        }
+    }
+
+    /// Runs `body` for `caller`. `surface` ("mcp" or "api") and `operation` name the audit action.
+    pub async fn call<F, Fut>(
+        &self,
+        caller: &Caller,
+        surface: &str,
+        operation: &str,
+        kind: Kind,
+        project: Option<&str>,
+        body: F,
+    ) -> Result<Value, ToolFailure>
+    where
+        F: FnOnce(Scope) -> Fut,
+        Fut: Future<Output = Result<Value, ToolFailure>>,
+    {
+        let Some(_slot) = self.limits.admit(&caller.public_id, kind == Kind::Write) else {
+            tracing::warn!(operation, token = %caller.public_id, surface, "rate limit reached");
+            return Err(ToolFailure::RateLimited);
+        };
+        let (project_id, outcome) = self.execute(caller, kind, project, body).await;
+        let code = outcome
+            .as_ref()
+            .err()
+            .map_or("ok", |failure| failure.code());
+        let audited = record_audit_event(
+            &self.pool,
+            Some(caller.user_id),
+            project_id,
+            &format!("{surface}.{operation}"),
+            &format!("{} {code}", caller.public_id),
+        )
+        .await;
+        if let Err(error) = audited {
+            tracing::error!(%error, operation, "call could not be audited, so it returns nothing");
+            return Err(ToolFailure::Internal);
+        }
+        outcome
+    }
+
+    async fn execute<F, Fut>(
+        &self,
+        caller: &Caller,
+        kind: Kind,
+        project: Option<&str>,
+        body: F,
+    ) -> (Option<i64>, Result<Value, ToolFailure>)
+    where
+        F: FnOnce(Scope) -> Fut,
+        Fut: Future<Output = Result<Value, ToolFailure>>,
+    {
+        let access = match project {
+            Some(slug) => match resolve_project(&self.pool, caller, slug).await {
+                Ok(access) => Some(access),
+                Err(failure) => return (None, Err(failure)),
+            },
+            None => None,
+        };
+        let project_id = access.as_ref().map(|access| access.project.id);
+        if kind == Kind::Write {
+            let checked = match access.as_ref() {
+                Some(access) => self.check_write(caller, access),
+                None => Err(ToolFailure::Internal),
+            };
+            if let Err(failure) = checked {
+                tracing::info!(token = %caller.public_id, "write refused");
+                return (project_id, Err(failure));
+            }
+        }
+        let scope = Scope {
+            pool: self.pool.clone(),
+            caller: caller.clone(),
+            project: access,
+        };
+        (project_id, body(scope).await)
+    }
+}

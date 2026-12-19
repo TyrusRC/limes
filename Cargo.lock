@@ -2170,7 +2170,7 @@ dependencies = [
  "limes-core",
  "limes-crypto",
  "limes-db",
- "limes-pipeline",
+ "limes-query",
  "reqwest",
  "rmcp",
  "schemars 1.2.3",
@@ -2235,6 +2235,24 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "limes-query"
+version = "0.1.0"
+dependencies = [
+ "limes-auth",
+ "limes-core",
+ "limes-crypto",
+ "limes-db",
+ "limes-graph",
+ "limes-pipeline",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
