@@ -16,6 +16,7 @@ mod key_limiter;
 pub mod login;
 mod oidc;
 pub mod password;
+pub mod request_guard;
 pub mod session;
 pub mod sso;
 pub mod throttle;

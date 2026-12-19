@@ -8,6 +8,8 @@ use sqlx::{PgConnection, PgPool};
 
 /// Largest page a caller may ask for.
 pub const MAX_PAGE_SIZE: i64 = 200;
+/// Most current facts returned for one asset; a crawled site can have far more `url:` facts than anyone reads.
+pub const MAX_FACT_ROWS: i64 = 2000;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Asset {
@@ -437,14 +439,15 @@ async fn write_event(
     Ok(())
 }
 
-/// Current facts of an asset of this project.
+/// Current facts of an asset of this project, at most [`MAX_FACT_ROWS`].
 pub async fn facts(pool: &PgPool, project_id: i64, asset_id: i64) -> Result<Vec<Fact>, DbError> {
     Ok(sqlx::query_as(
         "SELECT kind, key, value, source FROM asset_facts
-         WHERE project_id = $1 AND asset_id = $2 ORDER BY kind, key",
+         WHERE project_id = $1 AND asset_id = $2 ORDER BY kind, key LIMIT $3",
     )
     .bind(project_id)
     .bind(asset_id)
+    .bind(MAX_FACT_ROWS)
     .fetch_all(pool)
     .await?)
 }

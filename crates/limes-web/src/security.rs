@@ -1,6 +1,6 @@
 //! Security middleware: Host allow-list and the response headers every reply must carry.
 
-use std::{str::FromStr, sync::Arc};
+use std::sync::Arc;
 
 use axum::{
     extract::{Request, State},
@@ -10,7 +10,6 @@ use axum::{
             CACHE_CONTROL, CONTENT_SECURITY_POLICY as CSP_HEADER, CONTENT_TYPE, HOST,
             REFERRER_POLICY, STRICT_TRANSPORT_SECURITY, X_CONTENT_TYPE_OPTIONS,
         },
-        uri::Authority,
     },
     middleware::Next,
     response::{IntoResponse, Response},
@@ -45,9 +44,7 @@ impl AllowedHosts {
 /// The host name of an `Authority`-shaped value (`Host` header, or the authority of an `Origin`), lower-cased and
 /// without port.
 pub fn host_of(authority: &str) -> Option<String> {
-    Authority::from_str(authority)
-        .ok()
-        .map(|authority| authority.host().to_ascii_lowercase())
+    limes_auth::request_guard::host_of(authority)
 }
 
 /// Rejects requests whose `Host` is missing or malformed (400) or not on the allow-list (421).

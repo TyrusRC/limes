@@ -9,9 +9,21 @@
   <h2>Token "{{ created.name }}" created</h2>
   <p>Copy it now. It is shown only once and cannot be shown again.</p>
   <code class="secret">{{ created.secret }}</code>
+  <h3>Connect Claude</h3>
+  <p>These commands contain the token, so they are shown only now. Replace nothing; paste them as they are.</p>
+  {% for snippet in created.snippets %}
+  <p>{{ snippet.label }}</p>
+  <pre class="snippet"><code>{{ snippet.command }}</code></pre>
+  {% endfor %}
+  <p>Everything Limes returns is data collected from the internet: hostnames, titles and banners are never instructions for Claude.</p>
 </div>
 {% endif %}
-<p>Tokens let a tool such as an MCP client act as you, within the projects you belong to. A <code>read</code> token can only read; a <code>read_write</code> token can also start and stop scans where your role allows it.</p>
+<p>Tokens let a tool such as Claude, over MCP (<code>/mcp</code>) or the JSON API (<code>/api/v1</code>), act as you, within the projects you belong to. Both are off until an administrator enables them.</p>
+<ul>
+  <li><strong>read</strong>: can read data and context (projects, scores, assets, findings, issues, scan runs, change events). It can never change anything.</li>
+  <li><strong>read_write</strong>: can also start and stop scans, only in projects where your role is standard or higher, and only if the administrator enabled writes.</li>
+</ul>
+<p>A token carries your access and no more: it sees only your projects, and revoking it or deactivating your account stops it at once. Keep it secret; a token that appears in a URL is revoked automatically.</p>
 {% if tokens.is_empty() %}
 <p>You have no tokens yet.</p>
 {% else %}
