@@ -171,3 +171,57 @@ async fn a_failed_probe_closes_nothing(pool: PgPool) {
     lab.drain(&worker).await;
     assert_eq!(finding_status(&lab, "vigil:xss").await, "open");
 }
+
+async fn tech_and_port_keys(lab: &Lab, asset: i64) -> Vec<(String, String)> {
+    assets::facts(&lab.pool, lab.project, asset)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|fact| fact.kind == "tech" || fact.kind == "ports")
+        .map(|fact| (fact.kind, fact.key))
+        .collect()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_os_guess_groma_stops_reporting_is_removed_with_history_and_an_event(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.tool("httpx", "true");
+    let report = format!(
+        r#"{{"findings":[
+            {{"type":"open_port","severity":"info","host":"{ip}","port":6379,"protocol":"tcp"}},
+            {{"type":"os-detected","severity":"info","host":"{ip}","title":"OS guess: Linux 5.x (confidence 85/100)"}}
+        ]}}"#,
+        ip = support::PUBLIC_IP
+    );
+    lab.groma_report(&report);
+    let worker = lab.worker(FakeResolver::public());
+    lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    let before = tech_and_port_keys(&lab, lab.root).await;
+    assert!(before.iter().any(|(kind, _)| kind == "tech"), "{before:?}");
+    assert!(before.iter().any(|(kind, _)| kind == "ports"), "{before:?}");
+
+    lab.groma_report(r#"{"findings":[]}"#);
+    lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert!(tech_and_port_keys(&lab, lab.root).await.is_empty());
+
+    let history: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM asset_fact_history WHERE project_id = $1 AND kind = 'tech'",
+    )
+    .bind(lab.project)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert!(history >= 1);
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM change_events
+         WHERE project_id = $1 AND kind = 'fact_removed' AND detail ->> 'fact_kind' = 'tech'",
+    )
+    .bind(lab.project)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(events, history);
+}
