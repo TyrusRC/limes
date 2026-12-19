@@ -3,6 +3,7 @@
 //! Repositories take a pool or an open transaction and never build SQL from caller text: every value is a bound
 //! parameter.
 
+pub mod alerts;
 pub mod assets;
 mod audit;
 mod error;
