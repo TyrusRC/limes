@@ -232,12 +232,13 @@ impl TokenVerifier {
     ) -> Result<VerifiedToken, VerifyError> {
         let public_id =
             parse_api_token(presented).ok_or(VerifyError::Rejected(Rejection::Malformed))?;
-        if !self.limiter.allow(public_id) {
-            return Err(VerifyError::Throttled);
-        }
         let stored = api_tokens::find_by_public_id(pool, public_id)
             .await?
             .ok_or(VerifyError::Rejected(Rejection::Unknown))?;
+        // Only ids that exist enter the limiter, so random ids cannot fill its table or throttle a real token.
+        if !self.limiter.allow(public_id) {
+            return Err(VerifyError::Throttled);
+        }
         if !api_token_matches(presented, &stored.sha256) {
             return Err(VerifyError::Rejected(Rejection::Mismatch));
         }

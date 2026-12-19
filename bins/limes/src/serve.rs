@@ -49,7 +49,7 @@ pub async fn run() -> Result<(), String> {
         WebConfig {
             allowed_hosts: config.allowed_hosts.clone(),
             cookie_secure: config.cookie_secure,
-            trusted_proxies,
+            trusted_proxies: trusted_proxies.clone(),
         },
         login_tokens,
     );
@@ -77,7 +77,11 @@ pub async fn run() -> Result<(), String> {
     let mut app = limes_web::router(state);
     if config.mcp_enabled {
         let context = McpContext::new(mcp_pool, config.mcp_writes_enabled);
-        app = app.merge(limes_mcp::router(context, config.allowed_hosts.clone()));
+        app = app.merge(limes_mcp::router(
+            context,
+            config.allowed_hosts.clone(),
+            trusted_proxies,
+        ));
     }
     let listener = TcpListener::bind(config.bind)
         .await

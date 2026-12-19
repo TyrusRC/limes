@@ -193,3 +193,20 @@ async fn a_user_cannot_revoke_another_users_token(pool: PgPool) {
         .await
         .unwrap();
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn unknown_ids_never_throttle_a_real_token(pool: PgPool) {
+    let alice = add_user(&pool, "alice").await;
+    let token = api_tokens::create(&pool, alice, "ci", TokenScope::Read, 30)
+        .await
+        .unwrap();
+    let verifier = TokenVerifier::default();
+    for _ in 0..700 {
+        let unknown = new_api_token().unwrap();
+        assert!(matches!(
+            verifier.verify(&pool, &unknown.token).await,
+            Err(VerifyError::Rejected(Rejection::Unknown))
+        ));
+    }
+    assert!(verifier.verify(&pool, &token.secret).await.is_ok());
+}
