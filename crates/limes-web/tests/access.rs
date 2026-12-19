@@ -292,6 +292,7 @@ impl Fixture {
                 "/projects/{slug}/members/{user_id}/role",
                 vec![("role", "standard".into())],
             ),
+            alpha("GET", "/projects/{slug}/attack-paths", vec![]),
             alpha("GET", "/projects/{slug}/assets", vec![]),
             alpha(
                 "POST",

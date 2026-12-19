@@ -30,6 +30,13 @@ impl From<DbError> for AppError {
     }
 }
 
+impl From<limes_graph::GraphError> for AppError {
+    fn from(error: limes_graph::GraphError) -> Self {
+        tracing::error!(%error, "graph error while handling a request");
+        Self::Internal
+    }
+}
+
 impl From<SessionError> for AppError {
     fn from(error: SessionError) -> Self {
         tracing::error!(%error, "session error while handling a request");

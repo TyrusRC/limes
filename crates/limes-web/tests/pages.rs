@@ -14,6 +14,8 @@ struct Lab {
     app: TestApp,
     pool: PgPool,
     project: i64,
+    other_project: i64,
+    other_admin: i64,
     ids: SeededIds,
     other: SeededIds,
     admin: Client,
@@ -40,6 +42,8 @@ async fn lab(pool: PgPool) -> Lab {
         app,
         pool,
         project: alpha,
+        other_project: beta,
+        other_admin,
         ids,
         other,
     }
@@ -1563,4 +1567,151 @@ async fn monitoring_page_lists_events_and_the_toggle_is_confirmed_audited_and_pr
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{asset}");
     }
     assert_eq!(count(&lab.pool, "SELECT count(*) FROM schedules").await, 2);
+}
+
+/// Two nodes joined by a `cname` edge and an attack path over them, stored on `finding`.
+async fn seed_path(pool: &PgPool, project: i64, finding: i64, from: i64, to: i64) {
+    let mut nodes = Vec::new();
+    for asset in [from, to] {
+        let node: i64 = sqlx::query_scalar(
+            "INSERT INTO graph_nodes (project_id, kind, asset_id) VALUES ($1, 'asset', $2) RETURNING id",
+        )
+        .bind(project)
+        .bind(asset)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        nodes.push(node);
+    }
+    let edge: i64 = sqlx::query_scalar(
+        "INSERT INTO graph_edges (project_id, src_node_id, dst_node_id, kind, source)
+         VALUES ($1, $2, $3, 'cname', 'test') RETURNING id",
+    )
+    .bind(project)
+    .bind(nodes[0])
+    .bind(nodes[1])
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO attack_paths (project_id, finding_id, rule_id, rule_version, node_ids, edge_ids, contributing_finding_ids)
+         VALUES ($1, $2, 'combo.test', 1, $3, $4, $5)",
+    )
+    .bind(project)
+    .bind(finding)
+    .bind(&nodes)
+    .bind(vec![edge])
+    .bind(vec![finding])
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_attack_paths_page_shows_chains_and_blast_radius_escaped_and_scoped(pool: PgPool) {
+    let lab = lab(pool).await;
+    seed_path(
+        &lab.pool,
+        lab.project,
+        lab.ids.finding,
+        lab.ids.root,
+        lab.ids.candidate,
+    )
+    .await;
+    // A path of the other project must never show up.
+    seed_path(
+        &lab.pool,
+        lab.other_project,
+        lab.other.finding,
+        lab.other.root,
+        lab.other.candidate,
+    )
+    .await;
+    sqlx::query("UPDATE assets SET value = $2 WHERE id = $1")
+        .bind(lab.ids.candidate)
+        .bind(HOSTILE)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE finding_definitions SET title = $1")
+        .bind(HOSTILE_IMG)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+
+    let uri = format!(
+        "/projects/alpha/attack-paths?asset={}&depth=2",
+        lab.ids.root
+    );
+    let response = lab.app.get(&lab.reader, &uri).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = text(response).await;
+    assert!(html.contains("combo.test") && html.contains("example.com"));
+    assert!(html.contains("cname"), "the edge kind is shown");
+    assert!(html.contains("Reached from"), "the blast radius is shown");
+    assert!(
+        html.contains("&#60;script&#62;"),
+        "hostile node label is escaped"
+    );
+    assert!(!html.contains(HOSTILE) && !html.contains(HOSTILE_IMG));
+    assert!(!html.contains("<img src=x"));
+
+    // The detail pages link to it.
+    let finding = text(
+        lab.app
+            .get(
+                &lab.reader,
+                &format!("/projects/alpha/findings/{}", lab.ids.finding),
+            )
+            .await,
+    )
+    .await;
+    assert!(finding.contains("/projects/alpha/attack-paths#finding-"));
+    let asset = text(
+        lab.app
+            .get(
+                &lab.reader,
+                &format!("/projects/alpha/assets/{}", lab.ids.root),
+            )
+            .await,
+    )
+    .await;
+    assert!(asset.contains(&format!(
+        "/projects/alpha/attack-paths?asset={}",
+        lab.ids.root
+    )));
+
+    // An asset of another project shows nothing, and a bad depth is refused.
+    let foreign = text(
+        lab.app
+            .get(
+                &lab.reader,
+                &format!("/projects/alpha/attack-paths?asset={}", lab.other.root),
+            )
+            .await,
+    )
+    .await;
+    assert!(foreign.contains("not found in this project") && !foreign.contains("Reached from"));
+    let bad = lab
+        .app
+        .get(&lab.reader, "/projects/alpha/attack-paths?depth=9")
+        .await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+    // The other project's page lists only its own path, and an outsider sees a 404 for alpha's.
+    let beta_admin = lab.app.signed_in(lab.other_admin).await;
+    let beta = text(
+        lab.app
+            .get(&beta_admin, "/projects/beta/attack-paths")
+            .await,
+    )
+    .await;
+    assert!(beta.contains("combo.test") && beta.contains("cname"));
+    assert_eq!(
+        lab.app
+            .get(&beta_admin, "/projects/alpha/attack-paths")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
 }

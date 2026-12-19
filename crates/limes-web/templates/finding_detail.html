@@ -29,6 +29,7 @@
   <dt>Category</dt><dd>{{ finding.category }}</dd>
   <dt>Confidence</dt><dd>{{ finding.confidence }}</dd>
   <dt>Asset</dt><dd><a href="{{ base }}/assets/{{ finding.asset_id }}">{{ finding.asset_value }}</a></dd>
+  {% if has_attack_path %}<dt>Attack path</dt><dd><a href="{{ base }}/attack-paths#finding-{{ finding.id }}">See the path behind this finding</a></dd>{% endif %}
   <dt>Location</dt><dd><code>{{ finding.location }}</code></dd>
   <dt>First seen</dt><dd>{{ finding.first_seen }}</dd>
   <dt>Last seen</dt><dd>{{ finding.last_seen }}</dd>

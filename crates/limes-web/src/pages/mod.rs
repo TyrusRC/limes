@@ -4,6 +4,7 @@
 mod admin;
 mod alerts;
 mod assets;
+mod attack_paths;
 mod findings;
 mod health;
 mod home;
@@ -99,6 +100,11 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/projects/{slug}/findings/{finding_id}/reopen",
             standard,
             findings::reopen,
+        )
+        .get(
+            "/projects/{slug}/attack-paths",
+            read_only,
+            attack_paths::list,
         )
         .get("/projects/{slug}/issues", read_only, issues::list)
         .post("/projects/{slug}/issues/waive", standard, issues::waive)

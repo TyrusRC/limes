@@ -132,6 +132,7 @@ struct FindingPage {
     expiry_choices: &'static [u32],
     notes: Vec<MessageRow>,
     can_note: bool,
+    has_attack_path: bool,
     errors: Vec<String>,
 }
 
@@ -317,6 +318,14 @@ async fn render_detail(
         NoteTarget::Finding(finding_id),
     )
     .await?;
+    let has_attack_path = limes_graph::attack_path_view(
+        &state.pool,
+        scope.project().id,
+        finding_id,
+        finding.asset_id,
+    )
+    .await?
+    .is_some();
     let is_unresolved = matches!(finding.effective_status.as_str(), "open" | "regressed");
     Ok(views::render(
         status,
@@ -331,6 +340,7 @@ async fn render_detail(
             expiry_choices: &EXPIRY_CHOICES_DAYS,
             notes,
             can_note: can_act,
+            has_attack_path,
             text,
             finding,
             errors,

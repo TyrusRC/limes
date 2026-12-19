@@ -171,6 +171,29 @@ pub const BLAST_ASSET_VALUES: &str =
 pub const ASSET_NODE_ID: &str =
     "SELECT id FROM graph_nodes WHERE project_id = $1 AND kind = 'asset' AND asset_id = $2";
 
+pub const PATH_ROW: &str = "SELECT node_ids, edge_ids, contributing_finding_ids FROM attack_paths
+     WHERE project_id = $1 AND finding_id = $2";
+
+/// A node with the text to show for it: an asset's value, a service's fact key on its asset, or the stored value.
+pub const PATH_NODES: &str =
+    "SELECT n.id, n.kind, n.value, a.id AS asset_id, a.value AS asset_value, f.key AS fact_key,
+            fa.id AS fact_asset_id, fa.value AS fact_asset_value
+     FROM graph_nodes n
+     LEFT JOIN assets a ON a.project_id = n.project_id AND a.id = n.asset_id
+     LEFT JOIN asset_facts f ON f.project_id = n.project_id AND f.id = n.fact_id
+     LEFT JOIN assets fa ON fa.project_id = f.project_id AND fa.id = f.asset_id
+     WHERE n.project_id = $1 AND n.id = ANY($2) ORDER BY n.id";
+
+pub const PATH_EDGES: &str =
+    "SELECT id, src_node_id, dst_node_id, kind, confidence FROM graph_edges
+     WHERE project_id = $1 AND id = ANY($2) ORDER BY id";
+
+pub const PATH_FINDINGS: &str = "SELECT f.id, d.title, f.severity, f.status, a.value
+     FROM findings f
+     JOIN finding_definitions d ON d.id = f.definition_id
+     JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
+     WHERE f.project_id = $1 AND f.id = ANY($2) ORDER BY f.id";
+
 /// Every statement, for the scoping test.
 pub const ALL: &[&str] = &[
     UPSERT_ASSET_NODE,
@@ -196,6 +219,10 @@ pub const ALL: &[&str] = &[
     BLAST_FINDINGS,
     BLAST_ASSET_VALUES,
     ASSET_NODE_ID,
+    PATH_ROW,
+    PATH_NODES,
+    PATH_EDGES,
+    PATH_FINDINGS,
 ];
 
 #[cfg(test)]

@@ -31,6 +31,7 @@
   <dt>First seen</dt><dd>{{ asset.first_seen }}</dd>
   <dt>Last seen</dt><dd>{{ asset.last_seen }}</dd>
 </dl>
+<p><a href="{{ base }}/attack-paths?asset={{ asset.id }}">Blast radius and attack paths</a></p>
 {% if can_decide %}
 <h2>Decision</h2>
 <p>This asset was discovered outside your owned domains. Accepting keeps it in the inventory and monitors it, but it is not actively tested until someone authorises that.</p>
