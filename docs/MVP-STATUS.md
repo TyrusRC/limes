@@ -83,4 +83,5 @@ Code defects and omissions that were not fixed here (documentation errors were f
 3. `bins/limes/src/main.rs` (`run_admin`): a too-short password is refused only after it is typed twice; the prompt does not say the minimum (12). Suggested fix: print the minimum in the prompt text.
 4. `crates/limes-graph/src/blast.rs`: attack paths and blast radius have no web page (M4 scope); only the API and MCP expose them.
 5. Missing M2 to M6 scope listed in the milestone table: tags, subsidiaries, portfolios; System and Workers pages; intel providers, lookalikes, HIBP, real-time feed; XLSX; identity-header configuration; MCP `add_assets`; retention jobs; `docs/TESTMAP.md`.
-6. Tracked elsewhere: dependency upgrades, findings and coverage fixes, dns, vigil CVE handling, issues cursor, unread badge, notes UI, groma cache, nmap pin.
+6. Fixed during the audit: `compose.yaml` passed none of the API, MCP, OIDC, nmap-fallback, port-range or public-URL variables into the containers, so those features could not be switched on with Compose. The common ones are now passed through (default off). SMTP, the OIDC client secret and monitor intervals still need an override file.
+7. Tracked elsewhere: dependency upgrades, findings and coverage fixes, dns, vigil CVE handling, issues cursor, unread badge, notes UI, groma cache, nmap pin.

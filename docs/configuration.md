@@ -125,6 +125,12 @@ until enabled:
 
 ## Compose-only variables (`compose.yaml`, `.env`)
 
+Compose passes into the containers only the variables written in `compose.yaml`: the web settings above, the API, MCP
+and OIDC switches (`LIMES_API_ENABLED`, `LIMES_API_WRITES_ENABLED`, `LIMES_MCP_ENABLED`, `LIMES_MCP_WRITES_ENABLED`,
+`LIMES_LOCAL_LOGIN`, `LIMES_OIDC_ISSUER`, `LIMES_OIDC_CLIENT_ID`, `LIMES_OIDC_REDIRECT_URL`) and, for the worker, scan
+slots, continuous scans, `LIMES_NMAP_FALLBACK`, `LIMES_GROMA_PORTS` and `LIMES_PUBLIC_URL`. Anything else (SMTP,
+OIDC secrets and domain lists, monitor intervals) needs an `environment:` entry or a secret in your own override file.
+
 `LIMES_IMAGE`, `LIMES_HTTP_PORT`, `LIMES_DOMAIN` and `LIMES_TLS_BIND` (tls profile), `WEB_MEM`, `WORKER_MEM`,
 `POSTGRES_MEM`, `WORK_TMPFS_SIZE`, plus the variables above. Secret files live in `./secrets/`:
 `secret_key`, `postgres_password`, `database_url`.
