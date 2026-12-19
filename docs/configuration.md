@@ -1,0 +1,39 @@
+# Configuration
+
+All settings are environment variables. Secrets can be given as files so they stay out of the process environment.
+`limes check-config` validates the web settings and exits non-zero on any problem (secrets are never printed).
+
+## Web and shared (`limes-config`; used by `serve`, `migrate`, `admin`, `check-config`)
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `DATABASE_URL` | yes, unless `DATABASE_URL_FILE` | none | Postgres URL. Placeholder values such as `change-me` are refused. |
+| `DATABASE_URL_FILE` | alternative | none | Path of a file holding the URL (container secret). Used when `DATABASE_URL` is empty. |
+| `LIMES_SECRET_KEY_FILE` | yes | none | Path of a file with 32 random bytes, base64 encoded. Weak, uniform or placeholder keys are refused. |
+| `LIMES_ALLOWED_HOSTS` | yes | none | Comma separated plain host names accepted in `Host`; no wildcards. |
+| `LIMES_BIND` | no | `127.0.0.1:8080` | Listen address (`host:port`). |
+| `LIMES_COOKIE_SECURE` | no | true unless `LIMES_BIND` is loopback | `true` or `false`. Secure uses the `__Host-` cookie and HSTS. |
+| `LIMES_TRUSTED_PROXIES` | no | none | Comma separated addresses/CIDRs whose `X-Real-IP` is believed for login rate limiting. |
+| `LIMES_LOG` | no | `info` | `tracing` env-filter, for example `info,limes_pipeline=debug`. Read by every subcommand. |
+
+## Worker (`limes-pipeline`; `limes worker`)
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `DATABASE_URL` / `DATABASE_URL_FILE` | yes | none | As above. |
+| `LIMES_TOOLS_DIR` | yes | `/opt/limes/tools` in the image | Absolute directory holding `subfinder`, `dnsx`, `naabu`, `httpx`, `katana`, `gau`, `vigil`. Tools run by absolute path, never via `PATH` lookup of user input. |
+| `LIMES_WORK_DIR` | no | `/work` in the image, else `<tmp>/limes-work` | Absolute directory for per-job output. |
+| `LIMES_SCAN_SLOTS` | no | `2` | Jobs run at once, 1 to 256. |
+| `LIMES_CONTINUOUS_SCANS` | no | `true` | `false` stops all automatic (scheduled) scans; manual scans still run. |
+| `HOSTNAME` | no | `local` | Only used to name the worker row. |
+
+## OIDC and MCP
+
+`limes-auth` contains an OIDC client and `limes-mcp` an MCP server spike, but neither is wired into `limes serve`
+or read from the environment yet, so no OIDC or MCP variables exist. Login is local accounts only.
+
+## Compose-only variables (`compose.yaml`, `.env`)
+
+`LIMES_IMAGE`, `LIMES_HTTP_PORT`, `LIMES_DOMAIN` and `LIMES_TLS_BIND` (tls profile), `WEB_MEM`, `WORKER_MEM`,
+`POSTGRES_MEM`, `WORK_TMPFS_SIZE`, plus the variables above. Secret files live in `./secrets/`:
+`secret_key`, `postgres_password`, `database_url`.
