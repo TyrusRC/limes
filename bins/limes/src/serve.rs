@@ -44,6 +44,7 @@ pub async fn run() -> Result<(), String> {
         stop_receiver,
     ));
     let mcp_pool = pool.clone();
+    let api_pool = pool.clone();
     let mut state = AppState::new(
         pool,
         WebConfig {
@@ -84,6 +85,14 @@ pub async fn run() -> Result<(), String> {
     if config.mcp_enabled {
         let context = McpContext::new(mcp_pool, config.mcp_writes_enabled);
         app = app.merge(limes_mcp::router(
+            context,
+            config.allowed_hosts.clone(),
+            trusted_proxies.clone(),
+        ));
+    }
+    if config.api_enabled {
+        let context = limes_api::ApiContext::new(api_pool, config.api_writes_enabled);
+        app = app.merge(limes_api::router(
             context,
             config.allowed_hosts.clone(),
             trusted_proxies,

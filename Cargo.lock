@@ -2018,6 +2018,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "clap",
+ "limes-api",
  "limes-auth",
  "limes-config",
  "limes-core",
@@ -2035,6 +2036,26 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "limes-api"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "limes-auth",
+ "limes-core",
+ "limes-crypto",
+ "limes-db",
+ "limes-query",
+ "reqwest",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sqlx",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

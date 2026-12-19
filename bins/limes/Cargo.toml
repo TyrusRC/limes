@@ -10,6 +10,7 @@ clap.workspace = true
 limes-config = { version = "0.1.0", path = "../../crates/limes-config" }
 limes-core = { path = "../../crates/limes-core" }
 limes-auth = { version = "0.1.0", path = "../../crates/limes-auth" }
+limes-api = { version = "0.1.0", path = "../../crates/limes-api" }
 limes-mcp = { version = "0.1.0", path = "../../crates/limes-mcp" }
 limes-web = { version = "0.1.0", path = "../../crates/limes-web" }
 limes-db = { version = "0.1.0", path = "../../crates/limes-db" }

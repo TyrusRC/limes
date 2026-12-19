@@ -53,6 +53,11 @@ pub struct Config {
     pub mcp_enabled: bool,
     /// Whether `read_write` tokens may call the MCP write tools (`LIMES_MCP_WRITES_ENABLED`, default false).
     pub mcp_writes_enabled: bool,
+    /// Whether `limes serve` mounts the JSON API at `/api/v1` (`LIMES_API_ENABLED`, default false).
+    pub api_enabled: bool,
+    /// Whether `read_write` tokens may start and stop scans through the API (`LIMES_API_WRITES_ENABLED`, default
+    /// false).
+    pub api_writes_enabled: bool,
     secret_key: SecretString,
 }
 
@@ -69,6 +74,8 @@ impl std::fmt::Debug for Config {
             .field("local_login", &self.local_login)
             .field("mcp_enabled", &self.mcp_enabled)
             .field("mcp_writes_enabled", &self.mcp_writes_enabled)
+            .field("api_enabled", &self.api_enabled)
+            .field("api_writes_enabled", &self.api_writes_enabled)
             .field("secret_key", &"[redacted]")
             .finish()
     }
@@ -159,6 +166,18 @@ impl Config {
                 "needs LIMES_MCP_ENABLED=true",
             ));
         }
+        let api_enabled = sso::parse_bool("LIMES_API_ENABLED", lookup("LIMES_API_ENABLED"), false)?;
+        let api_writes_enabled = sso::parse_bool(
+            "LIMES_API_WRITES_ENABLED",
+            lookup("LIMES_API_WRITES_ENABLED"),
+            false,
+        )?;
+        if api_writes_enabled && !api_enabled {
+            return Err(ConfigError::Invalid(
+                "LIMES_API_WRITES_ENABLED",
+                "needs LIMES_API_ENABLED=true",
+            ));
+        }
 
         let key_path = required("LIMES_SECRET_KEY_FILE")?;
         let key_text = read_file(&key_path).ok_or(ConfigError::Invalid(
@@ -179,6 +198,8 @@ impl Config {
             local_login,
             mcp_enabled,
             mcp_writes_enabled,
+            api_enabled,
+            api_writes_enabled,
             secret_key: SecretString::from(secret_key),
         })
     }
@@ -446,6 +467,7 @@ mod tests {
         let config = load(&good(), GOOD_KEY).unwrap();
         assert!(config.oidc.is_none() && config.local_login);
         assert!(!config.mcp_enabled && !config.mcp_writes_enabled);
+        assert!(!config.api_enabled && !config.api_writes_enabled);
         let mut locked_out = good();
         locked_out.push(("LIMES_LOCAL_LOGIN", "false"));
         assert!(load(&locked_out, GOOD_KEY).is_err());
@@ -571,5 +593,15 @@ mod tests {
         pairs.push(("LIMES_MCP_ENABLED", "true"));
         let config = load(&pairs, GOOD_KEY).unwrap();
         assert!(config.mcp_enabled && config.mcp_writes_enabled);
+    }
+
+    #[test]
+    fn api_writes_need_the_api() {
+        let mut pairs = good();
+        pairs.push(("LIMES_API_WRITES_ENABLED", "true"));
+        assert!(load(&pairs, GOOD_KEY).is_err());
+        pairs.push(("LIMES_API_ENABLED", "true"));
+        let config = load(&pairs, GOOD_KEY).unwrap();
+        assert!(config.api_enabled && config.api_writes_enabled);
     }
 }
