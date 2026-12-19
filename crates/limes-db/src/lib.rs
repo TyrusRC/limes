@@ -7,6 +7,7 @@ pub mod alerts;
 pub mod api_tokens;
 pub mod assets;
 mod audit;
+pub mod briefing;
 mod error;
 pub mod findings;
 pub mod monitoring;

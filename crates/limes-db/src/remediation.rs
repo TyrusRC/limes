@@ -229,6 +229,23 @@ pub async fn list_requests(
         .await?)
 }
 
+/// Active requests past their due date, the most overdue first.
+pub async fn list_overdue(
+    pool: &PgPool,
+    project_id: i64,
+    limit: i64,
+) -> Result<Vec<RequestRow>, DbError> {
+    let sql = select_with(
+        "WHERE r.project_id = $1 AND r.status IN ('open', 'in_progress') AND r.due_date IS NOT NULL
+           AND r.due_date < current_date ORDER BY r.due_date, r.id LIMIT $2",
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(limit.clamp(1, MAX_PAGE_SIZE))
+        .fetch_all(pool)
+        .await?)
+}
+
 pub async fn find_request(
     pool: &PgPool,
     project_id: i64,
