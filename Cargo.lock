@@ -2065,7 +2065,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "base64 0.23.1",
- "hmac 0.12.1",
+ "hmac 0.13.0",
  "http",
  "limes-crypto",
  "limes-db",
