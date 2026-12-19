@@ -48,7 +48,18 @@ carries no KEV or EPSS values.
 Run `groma`'s SYN scanner only with `CAP_NET_RAW`; the container drops all capabilities, so groma uses its TCP-connect
 scanner (slower on filtered hosts, same results).
 
-## Sign-in: local accounts and OIDC (`limes-config`, `limes-auth`; used by `serve`)
+### Monitoring (worker)
+
+Certificate-transparency and DNS watches run on a schedule for every root domain whose monitoring is switched on.
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `LIMES_MONITOR_CT_INTERVAL_SECONDS` | no | `21600` (6 h) | How often each root's CT feed is polled, 300 to 2592000 (30 days). |
+| `LIMES_MONITOR_DNS_INTERVAL_SECONDS` | no | `86400` (24 h) | How often each root's DNS records are compared, same range. |
+| `LIMES_MONITOR_JOBS_PER_PROJECT` | no | `2` | Monitor jobs one project may have queued or running, 1 to 20. |
+| `LIMES_CERTSPOTTER_KEY_FILE` | no | none | Absolute path of a file with an optional Cert Spotter API key. |
+| `LIMES_CERTSPOTTER_REQUESTS_PER_HOUR` | no | `7` | Cert Spotter request budget per hour across all workers, 1 to 10000. |
+
 ## Alerts and email (worker)
 
 The worker also delivers alerts (webhook, Slack, Jira, email) when it can read the instance secret key.
@@ -105,8 +116,7 @@ until enabled:
   are limited to 64 KiB. No server-side session is kept.
 - **stdio:** `limes mcp` with `LIMES_MCP_ENABLED=true`, `LIMES_MCP_TOKEN` and the usual database settings, for
   example as a client command `limes mcp` with those variables in its environment.
-- **Tools:** read tools `list_projects`, `get_score`, `list_assets`, `get_asset`, `list_findings`, `get_finding`,
-  `list_scan_runs`; write tools `start_scan` and `stop_scan`. A write needs all four: `LIMES_MCP_WRITES_ENABLED`, a
+- **Tools:** the full list is in `docs/mcp.md` (read tools plus the write tools `start_scan` and `stop_scan`). A write needs all four: `LIMES_MCP_WRITES_ENABLED`, a
   `read_write` token, at least the `standard` role in the project, and a user who is not a global-role auditor.
 - **Limits (per token):** 60 calls per minute, 10 write calls per minute, 4 calls in flight; in addition 300
   requests per minute per client address on `/mcp`. Over a limit the call is refused. Every call writes an audit

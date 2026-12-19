@@ -71,7 +71,7 @@ days). The token is shown once; copy it then. Revoke it from the same page when 
 you, with your roles, and never reaches projects you are not in.
 
 If an admin has set `LIMES_MCP_ENABLED=true`, an MCP client can use the token either over HTTP at `/mcp` with an
-`Authorization: Bearer <token>` header, or by running `limes mcp` with `LIMES_MCP_TOKEN` set. The tools list projects,
-scores, assets, findings and scan runs; with `LIMES_MCP_WRITES_ENABLED=true`, a `read_write` token and the `standard`
+`Authorization: Bearer <token>` header, or by running `limes mcp` with `LIMES_MCP_TOKEN` set. The tools cover projects,
+scores, assets, findings, issues, scan runs, attack paths, remediation and search (see `docs/mcp.md`); with `LIMES_MCP_WRITES_ENABLED=true`, a `read_write` token and the `standard`
 role it can also start and stop scans. Never put a token in a URL: it is burned if you do. Details and limits are in
-`docs/configuration.md`.
+`docs/mcp.md`, `docs/api.md` and `docs/configuration.md`.
