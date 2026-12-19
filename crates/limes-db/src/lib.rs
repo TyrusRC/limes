@@ -8,6 +8,7 @@ pub mod assets;
 mod audit;
 mod error;
 pub mod findings;
+pub mod monitoring;
 pub mod oidc_identities;
 pub mod overview;
 pub mod projects;
