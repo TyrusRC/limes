@@ -1,0 +1,67 @@
+# syntax=docker/dockerfile:1
+#
+# One image for every role (`limes serve | worker | migrate | admin | check-config`). No Python, no package
+# manager at run time, non-root, and it works with a read-only root filesystem.
+#
+# Base images are pinned by digest. To refresh: see "Refreshing pinned versions" in docs/operations.md.
+
+# rust:1.98.1-slim-trixie (the toolchain version matches rust-toolchain.toml)
+FROM rust:1.98.1-slim-trixie@sha256:4cd829461bd5c4d511c32e269da9cb8929223b666519d8004e35fc8d1d771ab7 AS build
+# The static asset directory is located at run time through a path fixed at compile time
+# (CARGO_MANIFEST_DIR), so the runtime image copies it to this same absolute path.
+WORKDIR /build
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    cargo build --release --locked -p limes \
+    && install -D target/release/limes /out/limes
+
+# debian:trixie-slim
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS tools
+# Every version and checksum is REQUIRED (scripts/fetch-tools.sh refuses to run without them). The checksums are
+# those of the linux/amd64 release assets, copied from each project's published checksums file.
+ARG SUBFINDER_VERSION=2.17.0
+ARG SUBFINDER_SHA256=a39c3e5c7a26ef3c430915c4d6cbf7716a00f26769a75e9405aba796142eba37
+ARG DNSX_VERSION=1.3.1
+ARG DNSX_SHA256=438b964653056dd51dcfe614b1a16f8bced3cc48a1d27bc07cc6fdf2ef2a9533
+ARG NAABU_VERSION=2.8.0
+ARG NAABU_SHA256=6b93fd5d512fc571398cc1c3aae47afcd8573741a4cb9245ff6b30e88700b2e7
+ARG HTTPX_VERSION=1.13.1
+ARG HTTPX_SHA256=04c90929d8b20afec1ba859036beb86277cefa91e48adeff770137c9b37a9866
+ARG KATANA_VERSION=1.9.0
+ARG KATANA_SHA256=143281b738bfc745469447930529c085ac84122cf5c94ed25ed54542f1a8f59f
+ARG GAU_VERSION=2.2.4
+ARG GAU_SHA256=10e2e248c37cafb0be3f6d2931125296b95cd4186066d596d47fa417237529a9
+ARG VIGIL_VERSION=0.0.7
+ARG VIGIL_SHA256=5d2cb2eebfd1b879ddfb8be970e73cfd4d83b17397de52cccefc75c2b994b7a9
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl unzip \
+    && rm -rf /var/lib/apt/lists/*
+COPY scripts/fetch-tools.sh /usr/local/bin/fetch-tools.sh
+RUN SUBFINDER_VERSION="$SUBFINDER_VERSION" SUBFINDER_SHA256="$SUBFINDER_SHA256" \
+    DNSX_VERSION="$DNSX_VERSION" DNSX_SHA256="$DNSX_SHA256" \
+    NAABU_VERSION="$NAABU_VERSION" NAABU_SHA256="$NAABU_SHA256" \
+    HTTPX_VERSION="$HTTPX_VERSION" HTTPX_SHA256="$HTTPX_SHA256" \
+    KATANA_VERSION="$KATANA_VERSION" KATANA_SHA256="$KATANA_SHA256" \
+    GAU_VERSION="$GAU_VERSION" GAU_SHA256="$GAU_SHA256" \
+    VIGIL_VERSION="$VIGIL_VERSION" VIGIL_SHA256="$VIGIL_SHA256" \
+    fetch-tools.sh /out/tools
+
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+# ca-certificates: TLS verification for outbound requests. libpcap0.8t64: naabu links against it.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libpcap0.8t64 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --user-group --no-create-home --home-dir /nonexistent \
+        --shell /usr/sbin/nologin limes
+COPY --from=build /out/limes /usr/local/bin/limes
+COPY --from=tools /out/tools /opt/limes/tools
+COPY --from=build /build/crates/limes-web/static /build/crates/limes-web/static
+ENV LIMES_TOOLS_DIR=/opt/limes/tools \
+    LIMES_WORK_DIR=/work
+# Job directories are scratch space; mount a tmpfs or volume here (compose.yaml does) when the root is read-only.
+RUN install -d -o limes -g limes -m 0700 /work
+USER 10001:10001
+WORKDIR /work
+ENTRYPOINT ["/usr/local/bin/limes"]
+CMD ["check-config"]

@@ -110,7 +110,7 @@ The Rust code lives in a **new repository**. Its root is the Cargo workspace (no
   Cargo.toml                 # [workspace], shared [workspace.dependencies], lints (unsafe_code = "forbid")
   Cargo.lock, rust-toolchain.toml, deny.toml, .gitignore, .env.example, LICENSE, README.md
   docs/                      # PLAN.md, TESTMAP.md, operator docs rewritten for the Rust build
-  deploy/                    # Dockerfile (Rust build + pinned tools), docker-compose.yml, nginx/ (TLS profile)
+  (as built) Dockerfile, compose.yaml, scripts/fetch-tools.sh at the repo root; TLS profile uses Caddy, not nginx
   .github/workflows/         # the CI gates of §8.3
   fixtures/                  # captured tool outputs for parser snapshots (§8.1)
   crates/
@@ -141,8 +141,8 @@ The Rust code lives in a **new repository**. Its root is the Cargo workspace (no
     limes/                   # ONE binary, clap subcommands:
                              #   serve | worker --queues scan,io | scheduler | ct-watch | ct-hook
                              #   migrate | admin (create-user, reset-password) | mcp-stdio | seed-bench
-  templates/                 # Askama .html (compiled into limes-web)
-  static/                    # css, htmx, the two island bundles (post-MVP)
+  (as built) templates/ and static/ live inside crates/limes-web/ (Askama templates compiled in; static served
+  from the crate's directory, so the image copies it to the same path it was built at)
 ```
 
 What moves from the old repository, and how:
@@ -1103,6 +1103,11 @@ The open questions of revision 1, answered by the user on 2026-12-17.
 | 8 | Retention defaults | **Accepted:** fact history 24 months, finding sightings 180 days, change events 400 days, MCP audit 90 days, raw tool output 30 days. | §4.2 |
 | 9 | MVP principle | **Keep it simple: migrate first, then features and UI polish.** MVP = M0–M7 parity with plain screens; P1–P4 after. | §9.2 |
 | 10 | Security graph (revision 3) | **Adopt a Wiz-style graph, adapted to the external surface.** Postgres `graph_nodes`/`graph_edges` (no graph DB, no AGE), toxic-combination rules as compiled-in data, attack paths unscored in v2 but ranked first. MVP: edges, 5 rules, attack-path list, blast-radius list; explorer post-MVP. | §4.8, §6, §9.2 |
+
+Decisions since (as built): one `worker` service and one `web` service (no separate scheduler or io worker yet);
+the TLS profile is Caddy; secrets come from files (`LIMES_SECRET_KEY_FILE`, `DATABASE_URL_FILE`); the IP guard
+treats NAT64 (`64:ff9b::/96`) as non-public; OIDC and MCP crates exist but are not wired into `limes serve`.
+Operator docs: `docs/configuration.md`, `docs/operations.md`, `docs/security-model.md`.
 
 Remaining open questions (none blocks M0):
 1. **Weights sign-off.** Are the v2 category weights in §4.7 acceptable as the first published version, or should
