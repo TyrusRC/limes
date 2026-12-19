@@ -464,3 +464,39 @@ pub async fn fact_history(
     .fetch_all(pool)
     .await?)
 }
+
+/// Removes the facts of these assets, of these kinds, that were not refreshed since `seen_since_epoch` (database
+/// clock, epoch seconds). Crawled `url:` facts are never removed here. Each removed fact is written to the history
+/// and a `fact_removed` change event. Returns how many were removed. Runs in the caller's transaction.
+pub async fn remove_unreported_facts(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_ids: &[i64],
+    kinds: &[&str],
+    seen_since_epoch: f64,
+) -> Result<u64, DbError> {
+    let removed: i64 = sqlx::query_scalar(
+        "WITH gone AS (
+             DELETE FROM asset_facts
+             WHERE project_id = $1 AND asset_id = ANY($2) AND kind = ANY($3)
+               AND key NOT LIKE 'url:%' AND last_seen < to_timestamp($4)
+             RETURNING asset_id, kind, key, value, source, last_seen
+         ), history AS (
+             INSERT INTO asset_fact_history (project_id, asset_id, kind, key, value, valid_from, source)
+             SELECT $1, asset_id, kind, key, value, last_seen, source FROM gone
+         ), events AS (
+             INSERT INTO change_events (project_id, kind, asset_id, title, detail)
+             SELECT $1, 'fact_removed', asset_id, kind || ' ' || key,
+                    jsonb_build_object('fact_kind', kind, 'key', key)
+             FROM gone
+         )
+         SELECT count(*) FROM gone",
+    )
+    .bind(project_id)
+    .bind(asset_ids)
+    .bind(kinds)
+    .bind(seen_since_epoch)
+    .fetch_one(connection)
+    .await?;
+    Ok(u64::try_from(removed).unwrap_or(0))
+}

@@ -215,3 +215,64 @@ async fn httpx_observations_produce_the_facts_the_checks_and_labels_read(pool: P
     .unwrap();
     assert!(!stored.contains("sid=abc"));
 }
+
+async fn port_facts(lab: &Lab) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM asset_facts WHERE asset_id = $1 AND kind = 'ports'")
+        .bind(lab.root)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap()
+}
+
+/// A port that a successful port stage no longer reports is removed with a history row and an event, and the
+/// finding it caused closes at the next evaluation.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_port_that_is_no_longer_reported_is_removed_and_its_finding_closes(pool: PgPool) {
+    use limes_db::scans::RunMode;
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.tool(
+        "naabu",
+        r#"echo '{"host":"example.com","ip":"93.184.216.34","port":6379,"protocol":"tcp"}'"#,
+    );
+    lab.tool("httpx", "true");
+    let worker = lab.worker(support::FakeResolver::public());
+    lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert!(
+        open_definitions(&lab, lab.root)
+            .await
+            .contains(&"network.exposed_redis".to_owned())
+    );
+
+    // A failed port stage removes nothing.
+    lab.tool("naabu", "exit 3");
+    lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(port_facts(&lab).await, 1);
+
+    lab.tool("naabu", "true");
+    lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(port_facts(&lab).await, 0);
+    let history: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM asset_fact_history WHERE asset_id = $1 AND kind = 'ports' AND key = 'tcp:6379'",
+    )
+    .bind(lab.root)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM change_events WHERE asset_id = $1 AND kind = 'fact_removed'",
+    )
+    .bind(lab.root)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!((history, events), (1, 1));
+    assert!(
+        !open_definitions(&lab, lab.root)
+            .await
+            .contains(&"network.exposed_redis".to_owned())
+    );
+}

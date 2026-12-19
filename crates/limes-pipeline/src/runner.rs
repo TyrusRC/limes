@@ -4,7 +4,7 @@
 use crate::checks::{CheckContext, evaluate_checks};
 use crate::config::{ToolPaths, WorkerConfig};
 use crate::error::PipelineError;
-use crate::ingest::IngestContext;
+use crate::ingest::{IngestContext, Removal};
 use crate::plan::{self, Invocation, PlanInput};
 use crate::run::{StagePayload, enqueue_stage, priority_for};
 use crate::scope::{self, VettedTargets};
@@ -114,6 +114,8 @@ enum Finish {
         pending: Pending,
         findings: Vec<Observation>,
         covered_asset_ids: Vec<i64>,
+        /// Database clock (epoch seconds) from before the tool ran: a fact not touched since is no longer reported.
+        started_epoch: f64,
     },
     Cancelled {
         pending: Pending,
@@ -299,6 +301,7 @@ where
                 .push(host.name.to_string());
         }
     }
+    let started_epoch = database_epoch(&env.pool).await?;
     let mut findings = Vec::new();
     let mut pending = Pending::empty();
     pending.address_hosts = address_hosts;
@@ -346,6 +349,7 @@ where
         pending,
         findings,
         covered_asset_ids,
+        started_epoch,
     })
 }
 
@@ -387,6 +391,7 @@ async fn run_checks<R>(
         pending: Pending::empty(),
         findings: Vec::new(),
         covered_asset_ids: Vec::new(),
+        started_epoch: 0.0,
     })
 }
 
@@ -545,6 +550,15 @@ async fn apply_pending<R>(
 
 /// Moves the run and the stage job to `running` under the run lock. `false` means Stop won the race (or the run
 /// is already over): the job must end cancelled without touching a target.
+/// The database's clock in epoch seconds, so "not seen since" is measured on the same clock as `last_seen`.
+async fn database_epoch(pool: &PgPool) -> Result<f64, PipelineError> {
+    Ok(
+        sqlx::query_scalar("SELECT extract(epoch FROM clock_timestamp())::float8")
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
 async fn mark_started<R>(env: &Env<R>, info: &JobInfo) -> Result<bool, PipelineError> {
     let mut transaction = env.pool.begin().await?;
     let run = scans::lock_run(&mut transaction, info.project_id, info.run_id).await?;
@@ -656,7 +670,12 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
             pending,
             findings,
             covered_asset_ids,
+            started_epoch,
         } => {
+            let removal = Removal {
+                asset_ids: covered_asset_ids.clone(),
+                started_epoch,
+            };
             if info.stage == Stage::Dast {
                 let batch = FindingBatch {
                     project_id: info.project_id,
@@ -673,7 +692,7 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
                     return end_job(env, info, &Pending::empty(), end).await;
                 }
             }
-            if let Err(error) = complete_job(env, info, &pending).await {
+            if let Err(error) = complete_job(env, info, &pending, &removal).await {
                 tracing::error!(job_id = info.queue_job_id, %error, "the final batch failed");
                 let end = End::Failed {
                     error: "storing the final batch failed".to_owned(),
@@ -691,6 +710,7 @@ async fn complete_job<R>(
     env: &Env<R>,
     info: &JobInfo,
     pending: &Pending,
+    removal: &Removal,
 ) -> Result<(), PipelineError> {
     let mut transaction = env.pool.begin().await?;
     let run = scans::lock_run(&mut transaction, info.project_id, info.run_id).await?;
@@ -700,6 +720,8 @@ async fn complete_job<R>(
         address_hosts: &pending.address_hosts,
     };
     crate::ingest::apply_batch(&mut transaction, &context, &pending.observations).await?;
+    crate::ingest::remove_unreported(&mut transaction, info.project_id, info.stage, removal)
+        .await?;
     if !limes_jobs::complete(&mut *transaction, info.queue_job_id, &env.worker_name).await? {
         // Another worker owns the job now; keep none of this attempt's last batch.
         return Ok(());

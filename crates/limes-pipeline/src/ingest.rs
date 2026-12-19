@@ -147,6 +147,54 @@ pub async fn apply_batch(
     Ok(stats)
 }
 
+/// The hosts a successful stage covered, and when it started.
+pub struct Removal {
+    pub asset_ids: Vec<i64>,
+    pub started_epoch: f64,
+}
+
+/// "Gone only when proven": after a stage succeeded, the facts it is responsible for that it did not report this
+/// time are removed (history row and `fact_removed` event). A port stage that found nothing also records that the
+/// network category was assessed, so the findings it closes can close on the next evaluation.
+pub(crate) async fn remove_unreported(
+    connection: &mut PgConnection,
+    project_id: i64,
+    stage: crate::stage::Stage,
+    removal: &Removal,
+) -> Result<u64, PipelineError> {
+    use crate::stage::Stage;
+    let kinds: &[&str] = match stage {
+        Stage::Ports => &["ports"],
+        Stage::Probe => &["http", "tls", "cdn"],
+        _ => return Ok(0),
+    };
+    if removal.asset_ids.is_empty() {
+        return Ok(0);
+    }
+    let removed = assets::remove_unreported_facts(
+        connection,
+        project_id,
+        &removal.asset_ids,
+        kinds,
+        removal.started_epoch,
+    )
+    .await?;
+    if stage == Stage::Ports {
+        for asset_id in &removal.asset_ids {
+            limes_db::findings::upsert_coverage(
+                connection,
+                project_id,
+                *asset_id,
+                limes_core::finding::Category::Network,
+                limes_core::finding::CoverageStatus::Assessed,
+                None,
+            )
+            .await?;
+        }
+    }
+    Ok(removed)
+}
+
 fn hosts_of_port(context: &IngestContext<'_>, host: &str, address: IpAddr) -> Vec<String> {
     if host.parse::<IpAddr>().is_ok() {
         context
