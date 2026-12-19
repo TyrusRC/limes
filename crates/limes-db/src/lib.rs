@@ -4,12 +4,15 @@
 //! parameter.
 
 pub mod alerts;
+pub mod api_tokens;
 pub mod assets;
 mod audit;
 mod error;
 pub mod findings;
+pub mod oidc_identities;
 pub mod overview;
 pub mod projects;
+pub mod reports;
 pub mod scans;
 pub mod sessions;
 pub mod users;

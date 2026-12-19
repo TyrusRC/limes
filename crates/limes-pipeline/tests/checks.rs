@@ -165,3 +165,194 @@ async fn an_asset_of_another_project_is_refused(pool: PgPool) {
     let result = evaluate_checks(&lab.pool, other, lab.root, CheckContext::default()).await;
     assert!(matches!(result, Err(PipelineError::Db(DbError::Invalid))));
 }
+
+/// httpx output goes through the real parser, the ingest producers and the real checks, end to end.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn httpx_observations_produce_the_facts_the_checks_and_labels_read(pool: PgPool) {
+    use limes_db::scans::RunMode;
+    let lab = Lab::new(pool).await;
+    lab.fixture_tool("httpx", "httpx_rich.jsonl");
+    let worker = lab.worker(support::FakeResolver::public());
+    let run = lab.start(RunMode::Check).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+
+    let facts: Vec<(String, String)> =
+        sqlx::query_as("SELECT kind, key FROM asset_facts WHERE asset_id = $1 ORDER BY kind, key")
+            .bind(lab.root)
+            .fetch_all(&lab.pool)
+            .await
+            .unwrap();
+    for wanted in [("cdn", "cloudflare"), ("tls", "443"), ("http", "https:443")] {
+        assert!(
+            facts.contains(&(wanted.0.to_owned(), wanted.1.to_owned())),
+            "{wanted:?} in {facts:?}"
+        );
+    }
+    let open = open_definitions(&lab, lab.root).await;
+    for wanted in [
+        "tls.weak_protocol",
+        "tls.self_signed_cert",
+        "tls.expired_cert",
+        "web.hsts_missing",
+        "web.csp_missing",
+        "web.frame_options_missing",
+        "web.http_no_redirect",
+        "web.login_surface",
+    ] {
+        assert!(open.contains(&wanted.to_owned()), "{wanted} in {open:?}");
+    }
+    // Present header, and a certificate that does cover the name: nothing to report.
+    assert!(!open.contains(&"web.content_type_options_missing".to_owned()));
+    assert!(!open.contains(&"tls.hostname_mismatch".to_owned()));
+    // The set-cookie header was not kept.
+    let stored: String = sqlx::query_scalar(
+        "SELECT value::text FROM asset_facts WHERE asset_id = $1 AND kind = 'http' AND key = 'https:443'",
+    )
+    .bind(lab.root)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert!(!stored.contains("sid=abc"));
+}
+
+async fn port_facts(lab: &Lab) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM asset_facts WHERE asset_id = $1 AND kind = 'ports'")
+        .bind(lab.root)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap()
+}
+
+/// A port that a successful port stage no longer reports is removed with a history row and an event, and the
+/// finding it caused closes at the next evaluation.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_port_that_is_no_longer_reported_is_removed_and_its_finding_closes(pool: PgPool) {
+    use limes_db::scans::RunMode;
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.tool(
+        "naabu",
+        r#"echo '{"host":"example.com","ip":"93.184.216.34","port":6379,"protocol":"tcp"}'"#,
+    );
+    lab.tool("httpx", "true");
+    let worker = lab.worker(support::FakeResolver::public());
+    lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert!(
+        open_definitions(&lab, lab.root)
+            .await
+            .contains(&"network.exposed_redis".to_owned())
+    );
+
+    // A failed port stage removes nothing.
+    lab.tool("naabu", "exit 3");
+    let failing = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(port_facts(&lab).await, 1);
+    // The failed stage waits for a retry; end the run so that the next one may start (one active run per root).
+    sqlx::query("UPDATE scan_runs SET status = 'failed', finished_at = now() WHERE id = $1")
+        .bind(failing)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+
+    lab.tool("naabu", "true");
+    lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(port_facts(&lab).await, 0);
+    let history: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM asset_fact_history WHERE asset_id = $1 AND kind = 'ports' AND key = 'tcp:6379'",
+    )
+    .bind(lab.root)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM change_events WHERE asset_id = $1 AND kind = 'fact_removed'",
+    )
+    .bind(lab.root)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!((history, events), (1, 1));
+    assert!(
+        !open_definitions(&lab, lab.root)
+            .await
+            .contains(&"network.exposed_redis".to_owned())
+    );
+}
+
+/// The dns stage turns record answers into the `dns` facts the checks read; the checks and the graph rules then
+/// fire from them, end to end.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn dns_records_become_email_and_dangling_cname_findings(pool: PgPool) {
+    use limes_db::scans::RunMode;
+    use limes_net::{
+        RecordAnswer::{NoData, NxDomain, Records},
+        RecordKind::{Address, Cname, Mx, Ns, Txt},
+    };
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.tool("httpx", "true");
+    let mut resolver = support::FakeResolver::public();
+    // Every host of the run answers: no CNAME, no mail, except the two below.
+    for host in [
+        "example.com",
+        "www.example.com",
+        "api.example.com",
+        "mail.example.com",
+    ] {
+        resolver = resolver
+            .with_record(host, Cname, NoData)
+            .with_record(host, Mx, NoData)
+            .with_record(host, Ns, NoData);
+    }
+    let resolver = resolver
+        .with_record("example.com", Mx, Records(vec!["mail.example.com".into()]))
+        .with_record("example.com", Txt, Records(vec!["v=spf1 +all".into()]))
+        .with_record("_dmarc.example.com", Txt, NoData)
+        .with_record("example.com", Ns, Records(vec!["ns1.example.net".into()]))
+        .with_record(
+            "api.example.com",
+            Cname,
+            Records(vec!["acme.github.io".into()]),
+        )
+        .with_record("acme.github.io", Address, NxDomain);
+    let worker = lab.worker(resolver);
+    lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+
+    let email: serde_json::Value = sqlx::query_scalar(
+        "SELECT value FROM asset_facts WHERE asset_id = $1 AND kind = 'dns' AND key = 'email'",
+    )
+    .bind(lab.root)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(email["spf"], "v=spf1 +all");
+    assert!(email["dmarc"].is_null());
+    let open = open_definitions(&lab, lab.root).await;
+    assert!(
+        open.contains(&"email.spf_permissive".to_owned()),
+        "{open:?}"
+    );
+    assert!(open.contains(&"email.dmarc_missing".to_owned()), "{open:?}");
+
+    let api: i64 = sqlx::query_scalar(
+        "SELECT id FROM assets WHERE project_id = $1 AND value = 'api.example.com'",
+    )
+    .bind(lab.project)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let open = open_definitions(&lab, api).await;
+    assert!(
+        open.contains(&"dns.takeover_candidate".to_owned()),
+        "{open:?}"
+    );
+    assert!(
+        open.contains(&"combo.dangling_takeover".to_owned()),
+        "{open:?}"
+    );
+}

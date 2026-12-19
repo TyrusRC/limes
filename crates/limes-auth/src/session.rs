@@ -119,6 +119,27 @@ pub async fn establish_login(
     start(pool, Some(user_id)).await
 }
 
+/// Keeps `value` under `key` in the session's data (used for state that must survive one redirect, such as the
+/// OIDC login secrets). False when the session is not live.
+pub async fn put_data(
+    pool: &PgPool,
+    id: &SessionId,
+    key: &str,
+    value: &serde_json::Value,
+) -> Result<bool, SessionError> {
+    Ok(sessions::put_data(pool, &id.hash(), key, value).await?)
+}
+
+/// Removes and returns what [`put_data`] stored. Atomic, so each value can be used once even when two requests
+/// race.
+pub async fn take_data(
+    pool: &PgPool,
+    id: &SessionId,
+    key: &str,
+) -> Result<Option<serde_json::Value>, SessionError> {
+    Ok(sessions::take_data(pool, &id.hash(), key).await?)
+}
+
 /// Logout: deletes the session row.
 pub async fn end(pool: &PgPool, id: &SessionId) -> Result<(), SessionError> {
     sessions::delete(pool, &id.hash()).await?;

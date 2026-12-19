@@ -254,6 +254,9 @@ pub async fn deliver(
 
 async fn process_job(deps: &Deps, job: &Job, worker_id: &str) -> Result<(), NotifyError> {
     let pool = &deps.pool;
+    if job.kind == limes_db::reports::REPORT_JOB_KIND {
+        return process_report_job(deps, job, worker_id).await;
+    }
     let delivery_id = (job.kind == DELIVER_JOB_KIND)
         .then(|| {
             job.payload
@@ -297,6 +300,55 @@ async fn process_job(deps: &Deps, job: &Job, worker_id: &str) -> Result<(), Noti
     Ok(())
 }
 
+/// `report.generate`: stores the report for the period (once) and queues link-only emails for scheduled targets.
+async fn process_report_job(deps: &Deps, job: &Job, worker_id: &str) -> Result<(), NotifyError> {
+    let pool = &deps.pool;
+    let Some(period_key) = job
+        .payload
+        .get("period_key")
+        .and_then(serde_json::Value::as_str)
+    else {
+        limes_jobs::fail(
+            pool,
+            job.id,
+            worker_id,
+            "bad_payload",
+            FailureKind::Permanent,
+        )
+        .await?;
+        return Ok(());
+    };
+    let requested_by = job
+        .payload
+        .get("requested_by")
+        .and_then(serde_json::Value::as_i64);
+    match limes_db::reports::generate(pool, job.project_id, period_key, requested_by).await {
+        Ok((run_id, _)) => {
+            let mut connection = pool.acquire().await?;
+            limes_db::reports::enqueue_report_links(
+                &mut connection,
+                job.project_id,
+                run_id,
+                period_key,
+            )
+            .await?;
+            limes_jobs::complete(pool, job.id, worker_id).await?;
+        }
+        Err(error) => {
+            tracing::error!(%error, "report generation failed");
+            limes_jobs::fail(
+                pool,
+                job.id,
+                worker_id,
+                "report_failed",
+                FailureKind::Transient,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 fn claim_options(worker_id: &str, batch: i64) -> ClaimOptions {
     ClaimOptions {
         worker_id: worker_id.to_owned(),
@@ -330,6 +382,7 @@ pub async fn digest_tick(pool: &PgPool) -> Result<usize, NotifyError> {
         transaction.commit().await?;
     }
     alerts::requeue_orphaned_deliveries(pool).await?;
+    limes_db::reports::enqueue_due_schedules(pool).await?;
     Ok(made)
 }
 

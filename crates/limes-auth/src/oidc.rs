@@ -6,11 +6,13 @@ use openidconnect::core::{
 };
 use openidconnect::http::{Request, Response};
 use openidconnect::{
-    AuthenticationFlow, AuthorizationCode, ClaimsVerificationError, ClientId, ClientSecret,
-    ConfigurationError, CsrfToken, DiscoveryError, EndpointMaybeSet, EndpointNotSet, EndpointSet,
-    IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, RequestTokenError,
-    TokenResponse, url::Url,
+    AsyncHttpClient, AuthenticationFlow, AuthorizationCode, ClaimsVerificationError, ClientId,
+    ClientSecret, ConfigurationError, CsrfToken, DiscoveryError, EndpointMaybeSet, EndpointNotSet,
+    EndpointSet, IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl,
+    RequestTokenError, TokenResponse, url::Url,
 };
+use std::future::Future;
+use std::pin::Pin;
 use subtle::ConstantTimeEq;
 
 const MIN_RSA_BITS: usize = 2048;
@@ -59,8 +61,15 @@ pub enum OidcError {
     IdToken(#[source] ClaimsVerificationError),
     #[error("ID token audience refused: {0}")]
     Audience(&'static str),
+    #[error("ID token claim refused: {0}")]
+    Claim(&'static str),
 }
 
+/// Longest `sub` and `iss` the database accepts (`oidc_identities`).
+const MAX_SUBJECT_BYTES: usize = 255;
+const MAX_ISSUER_BYTES: usize = 500;
+
+#[derive(Clone)]
 pub struct OidcSettings {
     pub issuer: String,
     pub client_id: String,
@@ -76,11 +85,47 @@ pub struct PendingLogin {
     pkce_verifier: PkceCodeVerifier,
 }
 
-/// Who the provider says signed in. Only meaningful for a token that passed every check.
+/// The values of a [`PendingLogin`] as text, so they can be kept in a session row between the redirect and the
+/// callback. They are secrets (the PKCE verifier and nonce): `Debug` shows nothing.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoredLogin {
+    pub state: String,
+    pub nonce: String,
+    pub pkce_verifier: String,
+}
+
+impl std::fmt::Debug for StoredLogin {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("StoredLogin(..)")
+    }
+}
+
+impl PendingLogin {
+    pub fn into_stored(self) -> StoredLogin {
+        StoredLogin {
+            state: self.state.secret().clone(),
+            nonce: self.nonce.secret().clone(),
+            pkce_verifier: self.pkce_verifier.secret().clone(),
+        }
+    }
+
+    pub fn from_stored(stored: StoredLogin) -> Self {
+        Self {
+            state: CsrfToken::new(stored.state),
+            nonce: Nonce::new(stored.nonce),
+            pkce_verifier: PkceCodeVerifier::new(stored.pkce_verifier),
+        }
+    }
+}
+
+/// Who the provider says signed in. Only meaningful for a token that passed every check. The email is the
+/// provider's claim; it may be used only when `email_verified` is true.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Identity {
     pub issuer: String,
     pub subject: String,
+    pub email: Option<String>,
+    pub email_verified: bool,
 }
 
 pub struct OidcProvider<T> {
@@ -96,7 +141,7 @@ impl<T: HttpTransport> OidcProvider<T> {
             .map_err(|_| OidcError::Settings("issuer is not a url"))?;
         let redirect_url = RedirectUrl::new(settings.redirect_url)
             .map_err(|_| OidcError::Settings("redirect url is not a url"))?;
-        let http = |request| call(&transport, request);
+        let http = Guarded(&transport);
         let metadata = CoreProviderMetadata::discover_async(issuer, &http)
             .await
             .map_err(OidcError::Discovery)?;
@@ -160,7 +205,7 @@ impl<T: HttpTransport> OidcProvider<T> {
         if !state_matches {
             return Err(OidcError::StateMismatch);
         }
-        let http = |request| call(&self.transport, request);
+        let http = Guarded(&self.transport);
         let response = self
             .client
             .exchange_code(AuthorizationCode::new(code))
@@ -183,9 +228,19 @@ impl<T: HttpTransport> OidcProvider<T> {
             claims.audiences().len(),
             claims.authorized_party().map(|party| party.as_str()),
         )?;
+        let issuer = claims.issuer().to_string();
+        let subject = claims.subject().to_string();
+        if subject.is_empty() || subject.len() > MAX_SUBJECT_BYTES {
+            return Err(OidcError::Claim("sub length"));
+        }
+        if issuer.len() > MAX_ISSUER_BYTES {
+            return Err(OidcError::Claim("iss length"));
+        }
         Ok(Identity {
-            issuer: claims.issuer().to_string(),
-            subject: claims.subject().to_string(),
+            issuer,
+            subject,
+            email: claims.email().map(|email| email.as_str().to_owned()),
+            email_verified: claims.email_verified().unwrap_or(false),
         })
     }
 
@@ -201,6 +256,20 @@ impl<T: HttpTransport> OidcProvider<T> {
             None if audience_count > 1 => Err(OidcError::Audience("azp missing")),
             None => Ok(()),
         }
+    }
+}
+
+/// Adapts a transport to the crate's HTTP client trait. A named type, not a closure, so the returned future is
+/// `Send` for every lifetime (closures are not general enough for that).
+struct Guarded<'a, T>(&'a T);
+
+impl<'a, 'c, T: HttpTransport> AsyncHttpClient<'c> for Guarded<'a, T> {
+    type Error = TransportError;
+    type Future =
+        Pin<Box<dyn Future<Output = Result<Response<Vec<u8>>, TransportError>> + Send + 'c>>;
+
+    fn call(&'c self, request: Request<Vec<u8>>) -> Self::Future {
+        Box::pin(call(self.0, request))
     }
 }
 

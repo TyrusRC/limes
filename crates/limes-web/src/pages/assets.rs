@@ -28,6 +28,9 @@ use crate::{
 const ASSET_ADDED_ACTION: &str = "asset_added";
 const ASSET_ACCEPTED_ACTION: &str = "asset_accepted";
 const ASSET_REJECTED_ACTION: &str = "asset_rejected";
+const ACTIVE_TESTING_AUTHORISED_ACTION: &str = "active_testing_authorised";
+const ACTIVE_TESTING_REVOKED_ACTION: &str = "active_testing_revoked";
+const CADENCE_CHANGED_ACTION: &str = "cadence_changed";
 const SCOPES: [&str; 5] = [
     "owned_root",
     "owned_host",
@@ -53,6 +56,19 @@ pub struct AssetQuery {
 pub struct NewAsset {
     kind: String,
     value: String,
+}
+
+#[derive(Deserialize, Default)]
+pub struct ActiveTestingForm {
+    /// `authorise` or `revoke`.
+    action: String,
+    /// The checkbox: present (any value) when the person confirms they may authorise testing.
+    confirm: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CadenceForm {
+    tier: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -114,6 +130,10 @@ struct AssetPage {
     history: Vec<FactRow>,
     findings: Vec<AssetFinding>,
     can_decide: bool,
+    can_manage: bool,
+    is_co_brand: bool,
+    is_active_authorized: bool,
+    cadence_tiers: &'static [&'static str],
     errors: Vec<String>,
 }
 
@@ -313,6 +333,9 @@ async fn render_detail(
     let Some(asset) = assets::find(&state.pool, project_id, asset_id).await? else {
         return Ok(views::not_found(principal.page()));
     };
+    let is_active_authorized = assets::active_authorized(&state.pool, project_id, asset_id)
+        .await?
+        .unwrap_or(false);
     let facts = assets::facts(&state.pool, project_id, asset_id).await?;
     let history = assets::fact_history(&state.pool, project_id, asset_id).await?;
     let filter = FindingFilter {
@@ -333,6 +356,10 @@ async fn render_detail(
         &AssetPage {
             page: principal.page_in(scope, Section::Assets),
             base: base_url(scope),
+            can_manage: scope.role().allows(limes_core::role::Role::Standard),
+            is_co_brand: asset.scope_tier == "co_brand",
+            is_active_authorized,
+            cadence_tiers: &assets::CADENCE_TIERS,
             can_decide: asset.scope_tier == "candidate"
                 && scope.role().allows(limes_core::role::Role::Standard),
             facts: facts
@@ -450,4 +477,96 @@ async fn decide(
         state.config.cookie_secure,
     )
     .into_response())
+}
+
+/// Authorises or revokes active testing of a co-brand asset. Authorising needs the confirmation checkbox, because
+/// it lets scans send traffic to something the project does not own.
+pub async fn active_testing(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, asset_id)): AppPath<(String, i64)>,
+    AppForm(form): AppForm<ActiveTestingForm>,
+) -> Result<Response, AppError> {
+    let project_id = scope.project().id;
+    if assets::find(&state.pool, project_id, asset_id)
+        .await?
+        .is_none()
+    {
+        return Ok(views::not_found(principal.page()));
+    }
+    let authorise = match form.action.as_str() {
+        "authorise" => true,
+        "revoke" => false,
+        _ => return Err(AppError::BadRequest(StatusCode::BAD_REQUEST)),
+    };
+    if authorise && form.confirm.is_none() {
+        let errors = vec!["Confirm that you are allowed to test this asset.".to_owned()];
+        return render_detail(
+            &state,
+            &principal,
+            &scope,
+            asset_id,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            errors,
+        )
+        .await;
+    }
+    let changed =
+        assets::set_active_authorized(&state.pool, project_id, asset_id, authorise).await?;
+    let (action, notice) = match (changed, authorise) {
+        (false, _) => (None, Flash::NotCoBrand),
+        (true, true) => (
+            Some(ACTIVE_TESTING_AUTHORISED_ACTION),
+            Flash::ActiveTestingAuthorised,
+        ),
+        (true, false) => (
+            Some(ACTIVE_TESTING_REVOKED_ACTION),
+            Flash::ActiveTestingRevoked,
+        ),
+    };
+    if let Some(action) = action {
+        record_audit_event(
+            &state.pool,
+            Some(principal.user_id()),
+            Some(project_id),
+            action,
+            &asset_id.to_string(),
+        )
+        .await?;
+    }
+    Ok(flash::redirect(
+        &format!("{}/assets/{asset_id}", base_url(&scope)),
+        notice,
+        state.config.cookie_secure,
+    ))
+}
+
+/// Sets the scan cadence tier of one asset.
+pub async fn cadence(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, asset_id)): AppPath<(String, i64)>,
+    AppForm(form): AppForm<CadenceForm>,
+) -> Result<Response, AppError> {
+    let project_id = scope.project().id;
+    let tier = choice(Some(form.tier.as_str()), &assets::CADENCE_TIERS)?
+        .ok_or(AppError::BadRequest(StatusCode::BAD_REQUEST))?;
+    if !assets::set_cadence_tier(&state.pool, project_id, asset_id, tier).await? {
+        return Ok(views::not_found(principal.page()));
+    }
+    record_audit_event(
+        &state.pool,
+        Some(principal.user_id()),
+        Some(project_id),
+        CADENCE_CHANGED_ACTION,
+        &format!("{asset_id}:{tier}"),
+    )
+    .await?;
+    Ok(flash::redirect(
+        &format!("{}/assets/{asset_id}", base_url(&scope)),
+        Flash::CadenceSaved,
+        state.config.cookie_secure,
+    ))
 }

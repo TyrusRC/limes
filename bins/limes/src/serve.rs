@@ -1,9 +1,16 @@
 //! `limes serve`: the web server.
 
 use limes_auth::client_ip::Cidr;
+use limes_auth::{
+    GuardedTransport, OidcSettings,
+    sso::{OidcService, SsoPolicy},
+};
 use limes_config::Config;
-use limes_web::{AppState, WebConfig};
+use limes_mcp::McpContext;
+use limes_web::{AppState, SsoSetup, WebConfig};
+use secrecy::ExposeSecret;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use limes_db::sessions;
@@ -36,22 +43,53 @@ pub async fn run() -> Result<(), String> {
         SESSION_PURGE_INTERVAL,
         stop_receiver,
     ));
-    let state = AppState::new(
+    let mcp_pool = pool.clone();
+    let mut state = AppState::new(
         pool,
         WebConfig {
             allowed_hosts: config.allowed_hosts.clone(),
             cookie_secure: config.cookie_secure,
-            trusted_proxies,
+            trusted_proxies: trusted_proxies.clone(),
         },
         login_tokens,
     );
+    if let Some(oidc) = &config.oidc {
+        // The provider is reached only through the guarded transport (https, public addresses, pinned, no redirects).
+        let settings = OidcSettings {
+            issuer: oidc.issuer.clone(),
+            client_id: oidc.client_id.clone(),
+            client_secret: oidc
+                .client_secret
+                .as_ref()
+                .map(|secret| secret.expose_secret().to_owned()),
+            redirect_url: oidc.redirect_url.clone(),
+        };
+        state = state.with_sso(SsoSetup {
+            flow: Arc::new(OidcService::new(GuardedTransport::new(), settings)),
+            policy: SsoPolicy {
+                link_by_email: oidc.link_by_email,
+                auto_provision: oidc.auto_provision,
+                allowed_email_domains: oidc.allowed_email_domains.clone(),
+            },
+            local_login: config.local_login,
+        });
+    }
+    let mut app = limes_web::router(state);
+    if config.mcp_enabled {
+        let context = McpContext::new(mcp_pool, config.mcp_writes_enabled);
+        app = app.merge(limes_mcp::router(
+            context,
+            config.allowed_hosts.clone(),
+            trusted_proxies,
+        ));
+    }
     let listener = TcpListener::bind(config.bind)
         .await
         .map_err(|error| format!("cannot listen on {}: {error}", config.bind))?;
     tracing::info!(bind = %config.bind, secure_cookie = config.cookie_secure, "serving");
     let served = axum::serve(
         listener,
-        limes_web::router(state).into_make_service_with_connect_info::<SocketAddr>(),
+        app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
     .await;

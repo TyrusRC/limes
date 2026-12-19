@@ -464,3 +464,171 @@ pub async fn fact_history(
     .fetch_all(pool)
     .await?)
 }
+
+/// Removes the facts of these assets, of these kinds, that were not refreshed since `seen_since_epoch` (database
+/// clock, epoch seconds). Crawled `url:` facts are never removed here. Each removed fact is written to the history
+/// and a `fact_removed` change event. Returns how many were removed. Runs in the caller's transaction.
+pub async fn remove_unreported_facts(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_ids: &[i64],
+    kinds: &[&str],
+    seen_since_epoch: f64,
+) -> Result<u64, DbError> {
+    let removed: i64 = sqlx::query_scalar(
+        "WITH gone AS (
+             DELETE FROM asset_facts
+             WHERE project_id = $1 AND asset_id = ANY($2) AND kind = ANY($3)
+               AND key NOT LIKE 'url:%' AND last_seen < to_timestamp($4)
+             RETURNING asset_id, kind, key, value, source, last_seen
+         ), history AS (
+             INSERT INTO asset_fact_history (project_id, asset_id, kind, key, value, valid_from, source)
+             SELECT $1, asset_id, kind, key, value, last_seen, source FROM gone
+         ), events AS (
+             INSERT INTO change_events (project_id, kind, asset_id, title, detail)
+             SELECT $1, 'fact_removed', asset_id, kind || ' ' || key,
+                    jsonb_build_object('fact_kind', kind, 'key', key)
+             FROM gone
+         )
+         SELECT count(*) FROM gone",
+    )
+    .bind(project_id)
+    .bind(asset_ids)
+    .bind(kinds)
+    .bind(seen_since_epoch)
+    .fetch_one(connection)
+    .await?;
+    Ok(u64::try_from(removed).unwrap_or(0))
+}
+
+/// Removes one fact (history row and `fact_removed` event). `false` when there was no such fact.
+pub async fn remove_fact(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+    kind: &str,
+    key: &str,
+) -> Result<bool, DbError> {
+    let removed: i64 = sqlx::query_scalar(
+        "WITH gone AS (
+             DELETE FROM asset_facts WHERE project_id = $1 AND asset_id = $2 AND kind = $3 AND key = $4
+             RETURNING asset_id, kind, key, value, source, last_seen
+         ), history AS (
+             INSERT INTO asset_fact_history (project_id, asset_id, kind, key, value, valid_from, source)
+             SELECT $1, asset_id, kind, key, value, last_seen, source FROM gone
+         ), events AS (
+             INSERT INTO change_events (project_id, kind, asset_id, title, detail)
+             SELECT $1, 'fact_removed', asset_id, kind || ' ' || key,
+                    jsonb_build_object('fact_kind', kind, 'key', key)
+             FROM gone
+         )
+         SELECT count(*) FROM gone",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(kind)
+    .bind(key)
+    .fetch_one(connection)
+    .await?;
+    Ok(removed > 0)
+}
+
+/// The cadence tiers a person may choose.
+pub const CADENCE_TIERS: [&str; 4] = ["crown_jewel", "standard", "inactive", "off"];
+
+/// Whether active testing is authorised for this asset of the project (`None` when it does not exist here).
+pub async fn active_authorized(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+) -> Result<Option<bool>, DbError> {
+    Ok(
+        sqlx::query_scalar(
+            "SELECT active_authorized FROM assets WHERE project_id = $1 AND id = $2",
+        )
+        .bind(project_id)
+        .bind(asset_id)
+        .fetch_optional(pool)
+        .await?,
+    )
+}
+
+/// Authorises or revokes active testing of a `co_brand` asset. Any other tier is left alone and answers `false`:
+/// owned assets are tested by definition, candidates and rejected assets never.
+pub async fn set_active_authorized(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+    authorised: bool,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE assets SET active_authorized = $3
+         WHERE project_id = $1 AND id = $2 AND scope_tier = 'co_brand'",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(authorised)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Sets how often an asset is scanned. An unknown tier is `DbError::Invalid`; `false` when the asset is not in
+/// this project. Changing the tier clears `next_scan_at` so the scheduler plans from the new interval.
+pub async fn set_cadence_tier(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+    tier: &str,
+) -> Result<bool, DbError> {
+    if !CADENCE_TIERS.contains(&tier) {
+        return Err(DbError::Invalid);
+    }
+    let result = sqlx::query(
+        "UPDATE assets SET cadence_tier = $3, next_scan_at = NULL WHERE project_id = $1 AND id = $2",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(tier)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// What a bulk review does with candidates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BulkDecision {
+    /// Known and monitored (`co_brand`), never actively tested until someone authorises it.
+    AcceptCoBrand,
+    /// The person confirmed ownership: `owned_host`, which is actively scannable.
+    AcceptOwned,
+    Reject,
+}
+
+/// Decides the listed candidates of this project in one statement and returns the ids that were actually decided
+/// (an id that is not a candidate here is skipped, so a repeated or forged id changes nothing).
+pub async fn decide_candidates(
+    pool: &PgPool,
+    project_id: i64,
+    asset_ids: &[i64],
+    decision: BulkDecision,
+    reason: &str,
+) -> Result<Vec<i64>, DbError> {
+    let (tier, authorised) = match decision {
+        BulkDecision::AcceptCoBrand => ("co_brand", false),
+        BulkDecision::AcceptOwned => ("owned_host", true),
+        BulkDecision::Reject => ("rejected", false),
+    };
+    Ok(sqlx::query_scalar(
+        "UPDATE assets SET scope_tier = $3, active_authorized = $4, decision_reason = $5
+         WHERE project_id = $1 AND id = ANY($2) AND scope_tier = 'candidate'
+         RETURNING id",
+    )
+    .bind(project_id)
+    .bind(asset_ids)
+    .bind(tier)
+    .bind(authorised)
+    .bind(reason)
+    .fetch_all(pool)
+    .await?)
+}

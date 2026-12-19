@@ -60,7 +60,25 @@ pub async fn evaluate_in_transaction(
         seen.push(recorded.fingerprint);
     }
     let mut assessed: Vec<Category> = Vec::new();
-    for (category, status) in coverage(&asset) {
+    let mut entries = coverage(&asset);
+    // A port stage that ran and found nothing leaves no `ports` fact, but it did assess the network category.
+    if !entries
+        .iter()
+        .any(|(category, _)| *category == Category::Network)
+    {
+        let scanned: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM asset_category_coverage
+                            WHERE project_id = $1 AND asset_id = $2 AND category = 'network' AND status = 'assessed')",
+        )
+        .bind(project_id)
+        .bind(asset_id)
+        .fetch_one(&mut *connection)
+        .await?;
+        if scanned {
+            entries.push((Category::Network, CoverageStatus::Assessed));
+        }
+    }
+    for (category, status) in entries {
         findings::upsert_coverage(
             connection,
             project_id,

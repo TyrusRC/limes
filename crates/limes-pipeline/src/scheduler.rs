@@ -131,10 +131,23 @@ pub async fn reap_expired_leases(pool: &PgPool) -> Result<u64, PipelineError> {
         .await?
         .into_iter()
         .collect();
+    let mut finished_projects = BTreeSet::new();
     for (project_id, run_id) in touched {
-        scans::finish_run_if_done(&mut transaction, project_id, run_id).await?;
+        if scans::finish_run_if_done(&mut transaction, project_id, run_id)
+            .await?
+            .is_some()
+        {
+            finished_projects.insert(project_id);
+        }
     }
     transaction.commit().await?;
+    // A run that ended because its jobs were reaped changes what the score may rest on; a failure is logged and
+    // retried by the next run that ends, as for the worker's own run end.
+    for project_id in finished_projects {
+        if let Err(error) = limes_db::findings::recompute_project_scores(pool, project_id).await {
+            tracing::error!(%error, project_id, "recomputing scores after a reaped run failed");
+        }
+    }
     Ok(moved)
 }
 

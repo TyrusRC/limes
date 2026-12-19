@@ -25,6 +25,12 @@ pub enum ScanError {
         from: &'static str,
         to: &'static str,
     },
+    /// The asset is not an owned root domain, so a scan may not start from it.
+    #[error("a scan starts from an owned root domain")]
+    NotScannableRoot,
+    /// A run of this root is already queued, running or stopping.
+    #[error("a run of this root is already in flight")]
+    RunInFlight,
     #[error(transparent)]
     Db(#[from] DbError),
     #[error(transparent)]
@@ -259,7 +265,7 @@ pub async fn create_run(
     trigger: RunTrigger,
     initiated_by: Option<i64>,
 ) -> Result<i64, ScanError> {
-    Ok(sqlx::query_scalar(
+    sqlx::query_scalar(
         "INSERT INTO scan_runs (project_id, root_asset_id, mode, trigger, initiated_by)
          VALUES ($1, $2, $3, $4, $5) RETURNING id",
     )
@@ -269,7 +275,11 @@ pub async fn create_run(
     .bind(trigger.as_str())
     .bind(initiated_by)
     .fetch_one(connection)
-    .await?)
+    .await
+    .map_err(|error| match DbError::from(error) {
+        DbError::Conflict => ScanError::RunInFlight,
+        other => ScanError::Db(other),
+    })
 }
 
 /// Adds the domain record of one stage job. A run has at most one job per stage.
@@ -806,18 +816,29 @@ pub async fn list_command_logs(
     .await?)
 }
 
-/// Whether a run of this root asset is queued, running or stopping, so a second one is not started on top of it.
-pub async fn has_run_in_flight(
-    pool: &PgPool,
+/// The one rule for starting a scan, shared by the web form and MCP: the asset must be an owned root domain with
+/// no run in flight. The unique index `scan_runs_one_active_per_root` backs the check against a racing start.
+pub async fn ensure_can_start_run(
+    connection: &mut PgConnection,
     project_id: i64,
     root_asset_id: i64,
-) -> Result<bool, ScanError> {
-    Ok(sqlx::query_scalar(
+) -> Result<ScanAsset, ScanError> {
+    let root = find_scan_asset(connection, project_id, root_asset_id)
+        .await?
+        .ok_or(ScanError::NotFound)?;
+    if root.kind != "root_domain" || root.scope_tier != "owned_root" {
+        return Err(ScanError::NotScannableRoot);
+    }
+    let in_flight: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM scan_runs WHERE project_id = $1 AND root_asset_id = $2
                         AND status IN ('queued', 'running', 'cancelling'))",
     )
     .bind(project_id)
     .bind(root_asset_id)
-    .fetch_one(pool)
-    .await?)
+    .fetch_one(connection)
+    .await?;
+    if in_flight {
+        return Err(ScanError::RunInFlight);
+    }
+    Ok(root)
 }

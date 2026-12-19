@@ -104,6 +104,14 @@ pub async fn apply_batch(
                     &mut stats,
                 )
                 .await?;
+                if let Some(name) = cdn_of(service) {
+                    let value = json!({ "name": name });
+                    let key = name.to_ascii_lowercase();
+                    fact(
+                        connection, context, asset_id, "cdn", &key, &value, &mut stats,
+                    )
+                    .await?;
+                }
                 if let Some(tls) = tls_value(service) {
                     fact(
                         connection,
@@ -137,6 +145,54 @@ pub async fn apply_batch(
         }
     }
     Ok(stats)
+}
+
+/// The hosts a successful stage covered, and when it started.
+pub struct Removal {
+    pub asset_ids: Vec<i64>,
+    pub started_epoch: f64,
+}
+
+/// "Gone only when proven": after a stage succeeded, the facts it is responsible for that it did not report this
+/// time are removed (history row and `fact_removed` event). A port stage that found nothing also records that the
+/// network category was assessed, so the findings it closes can close on the next evaluation.
+pub(crate) async fn remove_unreported(
+    connection: &mut PgConnection,
+    project_id: i64,
+    stage: crate::stage::Stage,
+    removal: &Removal,
+) -> Result<u64, PipelineError> {
+    use crate::stage::Stage;
+    let kinds: &[&str] = match stage {
+        Stage::Ports => &["ports"],
+        Stage::Probe => &["http", "tls", "cdn"],
+        _ => return Ok(0),
+    };
+    if removal.asset_ids.is_empty() {
+        return Ok(0);
+    }
+    let removed = assets::remove_unreported_facts(
+        connection,
+        project_id,
+        &removal.asset_ids,
+        kinds,
+        removal.started_epoch,
+    )
+    .await?;
+    if stage == Stage::Ports {
+        for asset_id in &removal.asset_ids {
+            limes_db::findings::upsert_coverage(
+                connection,
+                project_id,
+                *asset_id,
+                limes_core::finding::Category::Network,
+                limes_core::finding::CoverageStatus::Assessed,
+                None,
+            )
+            .await?;
+        }
+    }
+    Ok(removed)
 }
 
 fn hosts_of_port(context: &IngestContext<'_>, host: &str, address: IpAddr) -> Vec<String> {
@@ -199,7 +255,7 @@ fn http_value(service: &HttpService) -> Value {
     let mut technologies = service.technologies.clone();
     technologies.sort();
     technologies.dedup();
-    json!({
+    let mut value = json!({
         "url": service.url,
         "status": service.status,
         "title": service.title,
@@ -207,13 +263,33 @@ fn http_value(service: &HttpService) -> Value {
         "webserver": service.webserver,
         "redirect_location": service.redirect_location,
         "final_url": service.final_url,
-    })
+    });
+    if let (Some(headers), Some(object)) = (&service.headers, value.as_object_mut()) {
+        object.insert("headers".to_owned(), json!(headers));
+    }
+    value
+}
+
+/// The CDN httpx named, or one that a response header gives away (a short, conservative list).
+fn cdn_of(service: &HttpService) -> Option<String> {
+    if let Some(name) = &service.cdn_name {
+        return Some(name.clone());
+    }
+    let headers = service.headers.as_ref()?;
+    if headers.contains_key("cf-ray") {
+        Some("cloudflare".to_owned())
+    } else if headers.contains_key("x-amz-cf-id") {
+        Some("cloudfront".to_owned())
+    } else {
+        None
+    }
 }
 
 fn tls_value(service: &HttpService) -> Option<Value> {
     if service.tls_issuer_cn.is_none()
         && service.tls_subject_cn.is_none()
         && service.tls_not_after.is_none()
+        && service.tls_sans.is_empty()
     {
         return None;
     }
@@ -221,6 +297,11 @@ fn tls_value(service: &HttpService) -> Option<Value> {
         "issuer_cn": service.tls_issuer_cn,
         "subject_cn": service.tls_subject_cn,
         "not_after": service.tls_not_after,
+        "not_before": service.tls_not_before,
+        "sans": service.tls_sans,
+        "self_signed": service.tls_self_signed,
+        "protocol": service.tls_protocol,
+        "cipher": service.tls_cipher,
     }))
 }
 

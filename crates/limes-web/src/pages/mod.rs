@@ -11,8 +11,11 @@ mod login;
 mod members;
 mod overview;
 mod projects;
+mod review;
 mod scans;
+mod sso;
 mod support;
+mod tokens;
 
 use limes_core::role::Role;
 
@@ -28,6 +31,8 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
         .get("/healthz", Policy::Public, health::healthz)
         .get("/login", Policy::Public, login::form)
         .post("/login", Policy::Public, login::submit)
+        .get("/login/oidc", Policy::Public, sso::start)
+        .get("/login/oidc/callback", Policy::Public, sso::callback)
         .post("/logout", Policy::Authenticated, login::logout)
         .get("/", Policy::Authenticated, home::index)
         .post("/projects", Policy::GlobalAdmin, projects::create)
@@ -49,6 +54,18 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             standard,
             assets::reject,
         )
+        .post(
+            "/projects/{slug}/assets/{asset_id}/active-testing",
+            standard,
+            assets::active_testing,
+        )
+        .post(
+            "/projects/{slug}/assets/{asset_id}/cadence",
+            standard,
+            assets::cadence,
+        )
+        .get("/projects/{slug}/review", read_only, review::list)
+        .post("/projects/{slug}/review", standard, review::decide)
         .get("/projects/{slug}/scans", read_only, scans::list)
         .post("/projects/{slug}/scans", standard, scans::start)
         .get("/projects/{slug}/scans/{run_id}", read_only, scans::show)
@@ -79,6 +96,7 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             findings::reopen,
         )
         .get("/projects/{slug}/issues", read_only, issues::list)
+        .post("/projects/{slug}/issues/waive", standard, issues::waive)
         .get(
             "/projects/{slug}/members",
             Policy::ProjectRole(Role::Admin),
@@ -98,6 +116,13 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/projects/{slug}/members/{user_id}/remove",
             Policy::ProjectRole(Role::Admin),
             members::remove,
+        )
+        .get("/settings/tokens", Policy::Authenticated, tokens::list)
+        .post("/settings/tokens", Policy::Authenticated, tokens::create)
+        .post(
+            "/settings/tokens/{token_id}/revoke",
+            Policy::Authenticated,
+            tokens::revoke,
         )
         .get("/admin/users", Policy::GlobalAdmin, admin::users);
     router.public_static_files(STATIC_URL_PREFIX, STATIC_DIRECTORY)
