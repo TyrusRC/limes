@@ -40,9 +40,13 @@ pub enum Flash {
     FindingReopened,
     NothingToReopen,
     IssueWaived,
+    ActiveTestingAuthorised,
+    ActiveTestingRevoked,
+    NotCoBrand,
+    CadenceSaved,
 }
 
-const ALL: [Flash; 11] = [
+const ALL: [Flash; 15] = [
     Flash::AssetSaved,
     Flash::AssetAccepted,
     Flash::AssetRejected,
@@ -54,6 +58,10 @@ const ALL: [Flash; 11] = [
     Flash::FindingReopened,
     Flash::NothingToReopen,
     Flash::IssueWaived,
+    Flash::ActiveTestingAuthorised,
+    Flash::ActiveTestingRevoked,
+    Flash::NotCoBrand,
+    Flash::CadenceSaved,
 ];
 
 impl Flash {
@@ -70,14 +78,19 @@ impl Flash {
             Self::FindingReopened => "finding_reopened",
             Self::NothingToReopen => "nothing_to_reopen",
             Self::IssueWaived => "issue_waived",
+            Self::ActiveTestingAuthorised => "active_testing_authorised",
+            Self::ActiveTestingRevoked => "active_testing_revoked",
+            Self::NotCoBrand => "not_co_brand",
+            Self::CadenceSaved => "cadence_saved",
         }
     }
 
     pub fn kind(self) -> FlashKind {
         match self {
-            Self::AssetNotACandidate | Self::RunAlreadyFinished | Self::NothingToReopen => {
-                FlashKind::Problem
-            }
+            Self::AssetNotACandidate
+            | Self::RunAlreadyFinished
+            | Self::NothingToReopen
+            | Self::NotCoBrand => FlashKind::Problem,
             _ => FlashKind::Success,
         }
     }
@@ -94,6 +107,14 @@ impl Flash {
             Self::RunStopping => "Stop requested. The scan ends when its current step has stopped.",
             Self::RunAlreadyFinished => "That scan has already finished.",
             Self::FindingWaived => "The decision was recorded.",
+            Self::ActiveTestingAuthorised => {
+                "Active testing is authorised for this asset. Scans may now send traffic to it."
+            }
+            Self::ActiveTestingRevoked => "Active testing is no longer authorised for this asset.",
+            Self::NotCoBrand => {
+                "Only an accepted co-brand asset can be authorised for active testing."
+            }
+            Self::CadenceSaved => "The scan cadence was saved.",
             Self::IssueWaived => {
                 "The decision was recorded for every asset with this issue, and the score was updated."
             }

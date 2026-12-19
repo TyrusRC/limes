@@ -49,6 +49,16 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             standard,
             assets::reject,
         )
+        .post(
+            "/projects/{slug}/assets/{asset_id}/active-testing",
+            standard,
+            assets::active_testing,
+        )
+        .post(
+            "/projects/{slug}/assets/{asset_id}/cadence",
+            standard,
+            assets::cadence,
+        )
         .get("/projects/{slug}/scans", read_only, scans::list)
         .post("/projects/{slug}/scans", standard, scans::start)
         .get("/projects/{slug}/scans/{run_id}", read_only, scans::show)

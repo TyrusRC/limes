@@ -206,6 +206,16 @@ impl Fixture {
             alpha("GET", "/projects/{slug}/assets/{asset_id}", vec![]),
             alpha("POST", "/projects/{slug}/assets/{asset_id}/accept", vec![]),
             alpha("POST", "/projects/{slug}/assets/{asset_id}/reject", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/assets/{asset_id}/active-testing",
+                vec![("action", "revoke".into())],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/assets/{asset_id}/cadence",
+                vec![("tier", "standard".into())],
+            ),
             alpha("GET", "/projects/{slug}/scans", vec![]),
             alpha(
                 "POST",

@@ -532,3 +532,65 @@ pub async fn remove_fact(
     .await?;
     Ok(removed > 0)
 }
+
+/// The cadence tiers a person may choose.
+pub const CADENCE_TIERS: [&str; 4] = ["crown_jewel", "standard", "inactive", "off"];
+
+/// Whether active testing is authorised for this asset of the project (`None` when it does not exist here).
+pub async fn active_authorized(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+) -> Result<Option<bool>, DbError> {
+    Ok(
+        sqlx::query_scalar(
+            "SELECT active_authorized FROM assets WHERE project_id = $1 AND id = $2",
+        )
+        .bind(project_id)
+        .bind(asset_id)
+        .fetch_optional(pool)
+        .await?,
+    )
+}
+
+/// Authorises or revokes active testing of a `co_brand` asset. Any other tier is left alone and answers `false`:
+/// owned assets are tested by definition, candidates and rejected assets never.
+pub async fn set_active_authorized(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+    authorised: bool,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE assets SET active_authorized = $3
+         WHERE project_id = $1 AND id = $2 AND scope_tier = 'co_brand'",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(authorised)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Sets how often an asset is scanned. An unknown tier is `DbError::Invalid`; `false` when the asset is not in
+/// this project. Changing the tier clears `next_scan_at` so the scheduler plans from the new interval.
+pub async fn set_cadence_tier(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+    tier: &str,
+) -> Result<bool, DbError> {
+    if !CADENCE_TIERS.contains(&tier) {
+        return Err(DbError::Invalid);
+    }
+    let result = sqlx::query(
+        "UPDATE assets SET cadence_tier = $3, next_scan_at = NULL WHERE project_id = $1 AND id = $2",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(tier)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}

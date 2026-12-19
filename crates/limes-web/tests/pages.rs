@@ -707,6 +707,127 @@ async fn waiving_an_issue_hides_it_records_an_audit_event_and_writes_a_score_sna
     assert_eq!(other_open, 1);
 }
 
+async fn asset_state(pool: &PgPool, id: i64) -> (String, bool, String) {
+    sqlx::query_as("SELECT scope_tier, active_authorized, cadence_tier FROM assets WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn active_testing_and_cadence_are_confirmed_audited_and_project_scoped(pool: PgPool) {
+    let lab = lab(pool).await;
+    let candidate = lab.ids.candidate;
+    let path = format!("/projects/alpha/assets/{candidate}");
+    let testing = format!("{path}/active-testing");
+    // A candidate (and any non-co-brand asset) can never be authorised.
+    let refused = lab
+        .app
+        .post(
+            &lab.standard,
+            &testing,
+            &[("action", "authorise"), ("confirm", "yes")],
+        )
+        .await;
+    assert!(header_value(&refused, "set-cookie").contains("not_co_brand"));
+    assert!(!asset_state(&lab.pool, candidate).await.1);
+
+    lab.app
+        .post(&lab.standard, &format!("{path}/accept"), &[])
+        .await;
+    assert_eq!(asset_state(&lab.pool, candidate).await.0, "co_brand");
+    let page = text(lab.app.get(&lab.standard, &path).await).await;
+    assert!(page.contains("Authorise active testing"));
+    assert!(
+        !text(lab.app.get(&lab.reader, &path).await)
+            .await
+            .contains("Authorise active testing")
+    );
+
+    // Without the confirmation nothing changes.
+    let unconfirmed = lab
+        .app
+        .post(&lab.standard, &testing, &[("action", "authorise")])
+        .await;
+    assert_eq!(unconfirmed.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!asset_state(&lab.pool, candidate).await.1);
+    assert_eq!(
+        lab.app
+            .post(&lab.standard, &testing, &[("action", "bogus")])
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let confirmed = lab
+        .app
+        .post(
+            &lab.standard,
+            &testing,
+            &[("action", "authorise"), ("confirm", "yes")],
+        )
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::SEE_OTHER);
+    assert!(asset_state(&lab.pool, candidate).await.1);
+    lab.app
+        .post(&lab.standard, &testing, &[("action", "revoke")])
+        .await;
+    assert!(!asset_state(&lab.pool, candidate).await.1);
+    assert_eq!(
+        count(&lab.pool, "SELECT count(*) FROM audit_events WHERE action IN ('active_testing_authorised', 'active_testing_revoked')").await,
+        2
+    );
+
+    // Cadence: allowlisted tiers only, audited.
+    let cadence = format!("{path}/cadence");
+    assert_eq!(
+        lab.app
+            .post(&lab.standard, &cadence, &[("tier", "hourly")])
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let saved = lab
+        .app
+        .post(&lab.standard, &cadence, &[("tier", "crown_jewel")])
+        .await;
+    assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+    assert_eq!(asset_state(&lab.pool, candidate).await.2, "crown_jewel");
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'cadence_changed'"
+        )
+        .await,
+        1
+    );
+
+    // Another project's asset is not found and unchanged.
+    let foreign = lab.other.candidate;
+    for (route, fields) in [
+        (
+            "active-testing",
+            vec![("action", "authorise"), ("confirm", "yes")],
+        ),
+        ("cadence", vec![("tier", "off")]),
+    ] {
+        let response = lab
+            .app
+            .post(
+                &lab.admin,
+                &format!("/projects/alpha/assets/{foreign}/{route}"),
+                &fields,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{route}");
+    }
+    assert_eq!(
+        asset_state(&lab.pool, foreign).await,
+        ("candidate".to_owned(), false, "standard".to_owned())
+    );
+}
+
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn hostile_text_renders_escaped_on_every_page(pool: PgPool) {
     let lab = lab(pool).await;

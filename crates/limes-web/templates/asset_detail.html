@@ -26,6 +26,39 @@
 </form>
 {% endif %}
 
+{% if can_manage %}
+<h2>Scanning</h2>
+<form method="post" action="{{ base }}/assets/{{ asset.id }}/cadence">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="cadence-tier">Scan cadence</label>
+    <select id="cadence-tier" name="tier">{% for tier in cadence_tiers %}<option value="{{ tier }}"{% if **tier == asset.cadence_tier %} selected{% endif %}>{{ tier }}</option>{% endfor %}</select>
+  </div>
+  <button type="submit">Save cadence</button>
+</form>
+{% if is_co_brand %}
+{% if is_active_authorized %}
+<p>Active testing is authorised for this asset.</p>
+<form method="post" action="{{ base }}/assets/{{ asset.id }}/active-testing">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <input type="hidden" name="action" value="revoke">
+  <button type="submit">Revoke active testing</button>
+</form>
+{% else %}
+<p>This asset is monitored but not actively tested. Authorising lets scans send traffic to it.</p>
+<form method="post" action="{{ base }}/assets/{{ asset.id }}/active-testing">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <input type="hidden" name="action" value="authorise">
+  <div class="field">
+    <input id="confirm-testing" name="confirm" type="checkbox" value="yes">
+    <label for="confirm-testing">I confirm we are allowed to run active tests against this asset.</label>
+  </div>
+  <button type="submit">Authorise active testing</button>
+</form>
+{% endif %}
+{% endif %}
+{% endif %}
+
 <h2>Open findings</h2>
 {% if findings.is_empty() %}
 <p>No open findings.</p>
