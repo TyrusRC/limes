@@ -165,11 +165,33 @@ impl Lab {
         self.tool(name, &format!("cat '{FIXTURES}/{fixture}'"));
     }
 
+    /// A fake groma: copies a fixture report, with its in-scope address moved to the one every host resolves to, to
+    /// the path given after `-o`. The scan arguments are recorded in `groma.argv` of the tools directory.
+    pub fn groma_tool(&self, fixture: &str) {
+        self.tool(
+            "groma",
+            &format!(
+                "printf '%s\\n' \"$@\" > '{tools}/groma.argv'\nwhile [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then out=\"$2\"; fi; shift; done\nsed 's#198.51.100.7#{PUBLIC_IP}#g' '{FIXTURES}/{fixture}' > \"$out\"",
+                tools = self.tools_dir().display()
+            ),
+        );
+    }
+
+    /// A fake groma that writes `document` (JSON) as its report.
+    pub fn groma_report(&self, document: &str) {
+        self.tool(
+            "groma",
+            &format!(
+                "while [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then out=\"$2\"; fi; shift; done\ncat > \"$out\" <<'LIMES_EOF'\n{document}\nLIMES_EOF"
+            ),
+        );
+    }
+
     /// Every tool prints its fixture. vigil prints its report with the finding moved onto an in-scope URL.
     pub fn install_fixture_tools(&self) {
         self.fixture_tool("subfinder", "subfinder.jsonl");
         self.fixture_tool("dnsx", "dnsx.jsonl");
-        self.fixture_tool("naabu", "naabu.jsonl");
+        self.groma_tool("groma_basic.json");
         self.fixture_tool("httpx", "httpx.jsonl");
         self.fixture_tool("katana", "katana.txt");
         self.fixture_tool("gau", "gau.txt");

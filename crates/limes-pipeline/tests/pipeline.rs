@@ -31,7 +31,7 @@ async fn an_asm_run_discovers_resolves_scans_probes_and_checks(pool: PgPool) {
         .collect();
     assert_eq!(
         stages,
-        ["discovery", "resolve", "dns", "ports", "probe", "checks"]
+        ["discovery", "resolve", "dns", "network", "probe", "checks"]
             .map(|stage| (stage.to_owned(), "succeeded".to_owned()))
     );
 
@@ -59,7 +59,7 @@ async fn an_asm_run_discovers_resolves_scans_probes_and_checks(pool: PgPool) {
     .unwrap();
     assert!(resolved_edges > 0);
 
-    // Resolve, ports and probe wrote facts to the right assets.
+    // Resolve, network and probe wrote facts to the right assets.
     let app: i64 = sqlx::query_scalar(
         "SELECT id FROM assets WHERE project_id = $1 AND value = 'app.example.com'",
     )
@@ -72,6 +72,17 @@ async fn an_asm_run_discovers_resolves_scans_probes_and_checks(pool: PgPool) {
         dns.iter()
             .any(|fact| fact.kind == "dns" && fact.key == "resolution")
     );
+    // groma reports the address; every vetted host that resolves to it gets the port facts (www only appears at the
+    // probe stage, after the network stage ran).
+    let ports: Vec<(String, String)> = assets::facts(&lab.pool, lab.project, app)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|fact| (fact.kind, fact.key))
+        .collect();
+    for key in ["tcp:443", "tcp:8080"] {
+        assert!(ports.contains(&("ports".to_owned(), key.to_owned())), "{ports:?}");
+    }
     let www: i64 = sqlx::query_scalar(
         "SELECT id FROM assets WHERE project_id = $1 AND value = 'www.example.com'",
     )
@@ -86,8 +97,6 @@ async fn an_asm_run_discovers_resolves_scans_probes_and_checks(pool: PgPool) {
         .map(|fact| (fact.kind, fact.key))
         .collect();
     for expected in [
-        ("ports", "tcp:443"),
-        ("ports", "tcp:8080"),
         ("http", "https:443"),
         ("tls", "443"),
     ] {
@@ -125,8 +134,12 @@ async fn history_is_written_only_when_a_fact_changes(pool: PgPool) {
     let lab = Lab::new(pool).await;
     lab.install_fixture_tools();
     let worker = lab.worker(FakeResolver::public());
+    // Hosts that the probe stage discovers are only port-scanned from the next run on: settle that first.
     lab.start(RunMode::Asm).await;
     lab.drain(&worker).await;
+    let warm_up = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(warm_up).await, "succeeded");
     let facts_after_first: i64 = sqlx::query_scalar("SELECT count(*) FROM asset_facts")
         .fetch_one(&lab.pool)
         .await
@@ -188,8 +201,10 @@ async fn a_full_run_crawls_and_hands_findings_to_the_sink(pool: PgPool) {
             .unwrap();
     assert!(crawled >= 2, "katana and gau URLs are stored as facts");
     let batches = sink.0.lock().unwrap();
-    assert_eq!(batches.len(), 1);
-    assert_eq!(batches[0].observations.len(), 1);
+    // The network stage hands over groma's findings (none in the basic fixture), the DAST stage vigil's.
+    assert_eq!(batches.len(), 2);
+    assert_eq!((batches[0].tool, batches[0].observations.len()), ("groma", 0));
+    assert_eq!((batches[1].tool, batches[1].observations.len()), ("vigil", 1));
     // Secret files never outlive their job.
     let leftovers: Vec<_> = walk(&lab.work_dir())
         .into_iter()
