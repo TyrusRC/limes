@@ -80,7 +80,20 @@ impl Config {
                 .ok_or(ConfigError::Missing(name))
         };
 
-        let database_url = required("DATABASE_URL")?;
+        let database_url = match lookup("DATABASE_URL").filter(|value| !value.trim().is_empty()) {
+            Some(value) => value.trim().to_owned(),
+            None => {
+                let path = required("DATABASE_URL_FILE")
+                    .map_err(|_| ConfigError::Missing("DATABASE_URL"))?;
+                read_file(&path)
+                    .map(|text| text.trim().to_owned())
+                    .filter(|text| !text.is_empty())
+                    .ok_or(ConfigError::Invalid(
+                        "DATABASE_URL_FILE",
+                        "cannot read the file or it is empty",
+                    ))?
+            }
+        };
         reject_placeholder("DATABASE_URL", &database_url)?;
 
         let bind = lookup("LIMES_BIND").unwrap_or_else(|| DEFAULT_BIND.to_owned());
@@ -235,6 +248,26 @@ mod tests {
         assert_eq!(config.allowed_hosts, ["limes.example.org", "localhost"]);
         assert!(config.secret_box_key().is_ok());
         assert!(config.login_token_signer().is_ok());
+    }
+
+    #[test]
+    fn the_database_url_can_come_from_a_file() {
+        let pairs: Vec<_> = good()
+            .into_iter()
+            .filter(|(key, _)| *key != "DATABASE_URL")
+            .chain([("DATABASE_URL_FILE", "/run/secrets/database_url")])
+            .collect();
+        let read_file = |path: &str| match path {
+            "/run/secrets/database_url" => Some("postgres://limes:s3cr3tpw@db/limes\n".to_owned()),
+            _ => Some(GOOD_KEY.to_owned()),
+        };
+        assert!(Config::load(env(&pairs), read_file).is_ok());
+        let unreadable =
+            |path: &str| (path != "/run/secrets/database_url").then(|| GOOD_KEY.to_owned());
+        assert_eq!(
+            Config::load(env(&pairs), unreadable).unwrap_err(),
+            ConfigError::Invalid("DATABASE_URL_FILE", "cannot read the file or it is empty")
+        );
     }
 
     #[test]

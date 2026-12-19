@@ -113,10 +113,22 @@ impl WorkerConfig {
         }
     }
 
-    /// `DATABASE_URL` and `LIMES_TOOLS_DIR` (absolute) are required; `LIMES_WORK_DIR` (absolute),
+    /// `DATABASE_URL` (or `DATABASE_URL_FILE`) and `LIMES_TOOLS_DIR` (absolute) are required; `LIMES_WORK_DIR` (absolute),
     /// `LIMES_SCAN_SLOTS` and `LIMES_CONTINUOUS_SCANS=false` are optional.
     pub fn from_env() -> Result<Self, ConfigError> {
-        Self::load(|name| std::env::var(name).ok())
+        Self::load(|name| {
+            let value = std::env::var(name)
+                .ok()
+                .filter(|value| !value.trim().is_empty());
+            if name != "DATABASE_URL" || value.is_some() {
+                return value;
+            }
+            // `DATABASE_URL_FILE` keeps the password out of the environment (container secrets).
+            let path = std::env::var("DATABASE_URL_FILE").ok()?;
+            std::fs::read_to_string(path)
+                .ok()
+                .map(|text| text.trim().to_owned())
+        })
     }
 
     pub fn load(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
