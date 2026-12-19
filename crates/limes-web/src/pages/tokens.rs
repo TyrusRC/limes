@@ -3,7 +3,7 @@
 
 use axum::{
     extract::State,
-    http::StatusCode,
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
 use limes_auth::api_tokens::{self, TOKEN_LIFETIMES_DAYS, TokenError, TokenScope};
@@ -15,7 +15,7 @@ use crate::{
     error::AppError,
     extract::{AppForm, AppPath},
     policy::Principal,
-    views::{self, NewTokenView, TokenRow, TokensPage},
+    views::{self, NewTokenView, Snippet, TokenRow, TokensPage},
 };
 
 const TOKENS_URL: &str = "/settings/tokens";
@@ -63,9 +63,43 @@ async fn render(
     ))
 }
 
+/// The commands that connect Claude and `curl` to this server with the new token. The host is the one the request
+/// came in on, which the host allow-list has already checked; the scheme follows the cookie setting, which is off
+/// only for plain-HTTP loopback use.
+fn connection_snippets(state: &AppState, headers: &HeaderMap, secret: &str) -> Vec<Snippet> {
+    let scheme = if state.config.cookie_secure {
+        "https"
+    } else {
+        "http"
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("localhost");
+    vec![
+        Snippet {
+            label: "Claude Code, over HTTP",
+            command: format!(
+                "claude mcp add --transport http limes {scheme}://{host}/mcp --header \"Authorization: Bearer {secret}\""
+            ),
+        },
+        Snippet {
+            label: "Claude Code, on the server host (stdio)",
+            command: format!("claude mcp add limes --env LIMES_MCP_TOKEN={secret} -- limes mcp"),
+        },
+        Snippet {
+            label: "curl, JSON API",
+            command: format!(
+                "curl -H \"Authorization: Bearer {secret}\" {scheme}://{host}/api/v1/projects"
+            ),
+        },
+    ]
+}
+
 pub async fn create(
     State(state): State<AppState>,
     principal: Principal,
+    headers: HeaderMap,
     AppForm(form): AppForm<CreateToken>,
 ) -> Result<Response, AppError> {
     let scope = TokenScope::parse(&form.scope);
@@ -85,6 +119,7 @@ pub async fn create(
         Ok(created) => {
             let shown = NewTokenView {
                 name: created.summary.name.clone(),
+                snippets: connection_snippets(&state, &headers, &created.secret),
                 secret: created.secret,
             };
             render(&state, &principal, StatusCode::OK, Vec::new(), Some(shown)).await

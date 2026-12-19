@@ -150,3 +150,27 @@ async fn creating_a_token_needs_a_session_and_the_csrf_token(pool: PgPool) {
         .unwrap();
     assert_eq!(count, 0);
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn connection_snippets_appear_once_with_scope_help(pool: PgPool) {
+    let alice = user_without_password(&pool, "alice", false).await;
+    let app = app(pool.clone());
+    let client = app.signed_in(alice).await;
+    let page = text(app.get(&client, "/settings/tokens").await).await;
+    assert!(page.contains("read_write") && page.contains("never change anything"));
+    assert!(!page.contains("claude mcp add"));
+
+    let html = text(create(&app, &client, "claude", "read", "30").await).await;
+    let secret = secret_of(&html);
+    let html = html.replace("&#34;", "\"");
+    assert!(html.contains(&format!(
+        "claude mcp add --transport http limes http://{HOST}/mcp --header \"Authorization: Bearer {secret}\""
+    )));
+    assert!(html.contains(&format!(
+        "claude mcp add limes --env LIMES_MCP_TOKEN={secret} -- limes mcp"
+    )));
+    assert!(html.contains("/api/v1/projects"));
+
+    let listed = text(app.get(&client, "/settings/tokens").await).await;
+    assert!(!listed.contains(&secret) && !listed.contains("claude mcp add"));
+}

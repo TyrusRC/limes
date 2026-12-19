@@ -292,6 +292,14 @@ impl From<TokenSummary> for TokenRow {
 pub struct NewTokenView {
     pub name: String,
     pub secret: String,
+    /// Copy-ready commands that contain the secret; they are rendered on the creation answer only.
+    pub snippets: Vec<Snippet>,
+}
+
+/// One command to copy, with a label for it.
+pub struct Snippet {
+    pub label: &'static str,
+    pub command: String,
 }
 
 #[derive(Template)]
