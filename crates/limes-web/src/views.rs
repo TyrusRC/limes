@@ -52,17 +52,29 @@ pub enum Section {
     Scans,
     Findings,
     Issues,
+    Notifications,
+    Reports,
+    Integrations,
+    AlertRules,
     Members,
 }
 
 impl Section {
-    const ALL: [(Self, &'static str, &'static str); 7] = [
+    fn is_admin_only(self) -> bool {
+        matches!(self, Self::Members | Self::Integrations | Self::AlertRules)
+    }
+
+    const ALL: [(Self, &'static str, &'static str); 11] = [
         (Self::Overview, "Overview", ""),
         (Self::Assets, "Assets", "/assets"),
         (Self::Review, "Review", "/review"),
         (Self::Scans, "Scans", "/scans"),
         (Self::Findings, "Findings", "/findings"),
         (Self::Issues, "Issues", "/issues"),
+        (Self::Notifications, "Notifications", "/notifications"),
+        (Self::Reports, "Reports", "/reports"),
+        (Self::Integrations, "Integrations", "/integrations"),
+        (Self::AlertRules, "Alert rules", "/alert-rules"),
         (Self::Members, "Members", "/members"),
     ];
 
@@ -70,7 +82,7 @@ impl Section {
     pub fn nav(self, name: &str, slug: &str, can_manage: bool) -> ProjectNav {
         let items = Self::ALL
             .iter()
-            .filter(|(section, _, _)| *section != Self::Members || can_manage)
+            .filter(|(section, _, _)| can_manage || !section.is_admin_only())
             .map(|(section, label, path)| NavItem {
                 label,
                 href: format!("/projects/{slug}{path}"),

@@ -2264,6 +2264,7 @@ dependencies = [
  "limes-core",
  "limes-crypto",
  "limes-db",
+ "limes-notify",
  "limes-pipeline",
  "rand_core 0.6.4",
  "rsa",

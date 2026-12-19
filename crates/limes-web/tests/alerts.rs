@@ -1,0 +1,305 @@
+//! The alert, notification and report pages: secrets are sealed and never rendered, hostile text is escaped,
+//! everything stays inside the project, and CSV cells cannot start formulas.
+
+mod support;
+
+use axum::http::StatusCode;
+use limes_core::role::Role;
+use limes_crypto::{Key, SecretBox};
+use limes_web::AppState;
+use sqlx::PgPool;
+use support::*;
+
+const HOSTILE: &str = "<script>alert(1)</script>";
+const SECRET: &str = "super-secret-signing-key-9876";
+
+struct Setup {
+    app: TestApp,
+    admin: Client,
+    reader: Client,
+    other_admin: Client,
+}
+
+async fn setup(pool: PgPool) -> Setup {
+    let admin = user_without_password(&pool, "admin", false).await;
+    let reader = user_without_password(&pool, "reader", false).await;
+    let other = user_without_password(&pool, "other", false).await;
+    let alpha = project(&pool, "alpha", "Alpha", admin).await;
+    member(&pool, alpha, reader, Role::ReadOnly).await;
+    project(&pool, "beta", "Beta", other).await;
+    let secrets = SecretBox::new(vec![Key::new(1, &[5u8; 32]).unwrap()]).unwrap();
+    let state = AppState::new(pool, config(false), signer()).with_secrets(secrets);
+    let app = app_with_state(state);
+    Setup {
+        admin: app.signed_in(admin).await,
+        reader: app.signed_in(reader).await,
+        other_admin: app.signed_in(other).await,
+        app,
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_secret_is_sealed_and_only_its_last_four_characters_are_shown(pool: PgPool) {
+    let s = setup(pool.clone()).await;
+    let response = s
+        .app
+        .post(
+            &s.admin,
+            "/projects/alpha/integrations",
+            &[
+                ("kind", "webhook"),
+                ("name", HOSTILE),
+                ("url", "https://hooks.example.com/in"),
+                ("secret", SECRET),
+            ],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let html = text(s.app.get(&s.admin, "/projects/alpha/integrations").await).await;
+    assert!(html.contains("ends in 9876"));
+    assert!(!html.contains(SECRET));
+    assert!(!html.contains(HOSTILE) && html.contains("&#60;script&#62;"));
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT secret FROM alert_integrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&stored).contains(SECRET));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn unsafe_integrations_are_refused_and_non_admins_cannot_even_look(pool: PgPool) {
+    let s = setup(pool.clone()).await;
+    for (url, secret) in [
+        ("http://hooks.example.com/in", ""),
+        ("https://localhost/in", ""),
+        ("https://user:pw@hooks.example.com/", ""),
+        ("https://hooks.example.com/in", "short"),
+    ] {
+        let fields = [
+            ("kind", "webhook"),
+            ("name", "x"),
+            ("url", url),
+            ("secret", secret),
+        ];
+        let response = s
+            .app
+            .post(&s.admin, "/projects/alpha/integrations", &fields)
+            .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{url} {secret}"
+        );
+    }
+    let slack = [
+        ("kind", "slack"),
+        ("name", "x"),
+        ("secret", "https://evil.example/services/T"),
+    ];
+    assert_eq!(
+        s.app
+            .post(&s.admin, "/projects/alpha/integrations", &slack)
+            .await
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM alert_integrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    assert_eq!(
+        s.app
+            .get(&s.reader, "/projects/alpha/integrations")
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        s.app
+            .get(&s.reader, "/projects/alpha/alert-rules")
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn another_projects_admin_cannot_use_or_delete_an_integration(pool: PgPool) {
+    let s = setup(pool.clone()).await;
+    s.app
+        .post(
+            &s.admin,
+            "/projects/alpha/integrations",
+            &[
+                ("kind", "email"),
+                ("name", "mail"),
+                ("recipients", "ops@example.com"),
+            ],
+        )
+        .await;
+    let id: i64 = sqlx::query_scalar("SELECT id FROM alert_integrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    // A rule in beta cannot name alpha's integration.
+    let id_text = id.to_string();
+    let rule = [
+        ("name", "r"),
+        ("min_severity", "1"),
+        ("integration_id", id_text.as_str()),
+    ];
+    let response = s
+        .app
+        .post(&s.other_admin, "/projects/beta/alert-rules", &rule)
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    // Deleting through beta's URL touches nothing of alpha's.
+    s.app
+        .post(
+            &s.other_admin,
+            &format!("/projects/beta/integrations/{id}/delete"),
+            &[],
+        )
+        .await;
+    s.app
+        .post(
+            &s.other_admin,
+            &format!("/projects/beta/integrations/{id}/test"),
+            &[],
+        )
+        .await;
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM alert_integrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let deliveries: i64 = sqlx::query_scalar("SELECT count(*) FROM deliveries")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!((remaining, deliveries), (1, 0));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn rules_create_notifications_that_each_member_reads_separately_and_titles_are_escaped(
+    pool: PgPool,
+) {
+    let s = setup(pool.clone()).await;
+    let rule = [("name", "everything"), ("min_severity", "0")];
+    assert_eq!(
+        s.app
+            .post(&s.admin, "/projects/alpha/alert-rules", &rule)
+            .await
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    let project_id: i64 = sqlx::query_scalar("SELECT id FROM projects WHERE slug = 'alpha'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO change_events (project_id, kind, severity, title) VALUES ($1, 'finding.new', 3, $2)")
+        .bind(project_id)
+        .bind(HOSTILE)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let html = text(s.app.get(&s.reader, "/projects/alpha/notifications").await).await;
+    assert!(
+        html.contains("1 unread") && html.contains("&#60;script&#62;") && !html.contains(HOSTILE)
+    );
+    let id: i64 = sqlx::query_scalar("SELECT id FROM in_app_notifications")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    s.app
+        .post(
+            &s.reader,
+            &format!("/projects/alpha/notifications/{id}/read"),
+            &[],
+        )
+        .await;
+    assert!(
+        text(s.app.get(&s.reader, "/projects/alpha/notifications").await)
+            .await
+            .contains("0 unread")
+    );
+    assert!(
+        text(s.app.get(&s.admin, "/projects/alpha/notifications").await)
+            .await
+            .contains("1 unread")
+    );
+    // Outsiders get the not-found page.
+    assert_eq!(
+        s.app
+            .get(&s.other_admin, "/projects/alpha/notifications")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn reports_render_escaped_and_csv_cells_cannot_start_formulas(pool: PgPool) {
+    let s = setup(pool.clone()).await;
+    let admin_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let project_id: i64 = sqlx::query_scalar("SELECT id FROM projects WHERE slug = 'alpha'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    limes_db::assets::add_manual(
+        &pool,
+        project_id,
+        limes_core::asset::AssetKind::Hostname,
+        "=cmd.example.com",
+        admin_id,
+    )
+    .await
+    .ok();
+    let seeded = seed_project(&pool, project_id, admin_id).await;
+    sqlx::query("UPDATE finding_definitions SET title = $1")
+        .bind("=HYPERLINK(\"http://evil\")")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let _ = seeded;
+    let (run, _) = limes_db::reports::generate(&pool, project_id, "day:2026-01-02", None)
+        .await
+        .unwrap();
+    let html = text(
+        s.app
+            .get(&s.reader, &format!("/projects/alpha/reports/{run}"))
+            .await,
+    )
+    .await;
+    assert!(html.contains("Security report: Alpha") && !html.contains("<script>"));
+    assert!(!html.contains("HYPERLINK(\"http"));
+    let response = s
+        .app
+        .get(&s.reader, "/projects/alpha/reports/findings.csv")
+        .await;
+    assert_eq!(
+        header_value(&response, "content-type"),
+        "text/csv; charset=utf-8"
+    );
+    let csv = text(response).await;
+    assert!(
+        csv.contains("'=HYPERLINK")
+            && !csv.contains(",=HYPERLINK")
+            && !csv.contains(",\"=HYPERLINK")
+    );
+    assert!(
+        !csv.contains("reflected"),
+        "evidence never leaves in an export"
+    );
+    // Another project's report id is not found.
+    assert_eq!(
+        s.app
+            .get(&s.other_admin, &format!("/projects/beta/reports/{run}"))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
