@@ -16,6 +16,19 @@ What is built, and how it is protected.
   (block private, loopback, link-local and cloud-metadata ranges). The Compose file keeps the worker on a separate
   network from the web service; it only reaches postgres. Scanners run as subprocesses with argument arrays, an explicit environment
   and absolute binary paths.
+- **Scan identity (secret headers).** A project admin sets a User-Agent and request headers under Scan identity.
+  Secret values are sealed with AES-GCM, bound to the project and row id, and the page, audit trail and every log show
+  only the name, that it is set and (for values of 32 or more characters) the last four characters. The worker opens
+  them at job start and hands them over only as follows: katana reads a `0600` `@file` in `job_dir/secrets/` that is
+  deleted when the job ends (success, failure or stop); httpx has no file option, so its `-H` values are inline (visible
+  in the process table to the same OS user while it runs, an accepted exposure) and the stored argv is redacted; vigil
+  reads them from its documented `--config` YAML (`headers`, `user_agent`) in the same secrets directory. groma, nmap,
+  subfinder, dnsx and gau never receive an identity. Hosts with a per-asset override are scanned in their own tool
+  invocation, so a header meant for one host is not sent to another; redirects stay on the same host (`-fhr`, `-dr`,
+  vigil's default scope). The redactor is seeded with every secret value and its URL-encoded, JSON-escaped and base64
+  forms, so a tool that echoes a header has it removed from stored output. Without the instance secret key a project
+  that has secret headers does not scan. Residual risk: vigil's cross-host detectors use a separate unscoped client
+  whose treatment of custom headers is vigil's own.
 - **Network scanner (groma).** groma runs only as `groma scan --safe --offline` (a unit test asserts both flags in every
   argv, and that `--auth`, `--compliance`, `--webhook` and the flags that enable credentialed audits or default-credential
   checks can never be built). `--safe` skips default-credential checks, SNMP community guessing, the other UDP probes,

@@ -99,6 +99,7 @@ struct AlertIds {
     notification: i64,
     report: i64,
     schedule: i64,
+    identity_header: i64,
 }
 
 struct Fixture {
@@ -187,12 +188,31 @@ async fn seed_alerts(pool: &PgPool, project: i64, user: i64) -> AlertIds {
     let schedule = limes_db::reports::upsert_schedule(pool, project, "monthly", Some(integration))
         .await
         .unwrap();
+    let identity_header = {
+        let mut connection = pool.acquire().await.unwrap();
+        let id = limes_db::scan_identity::reserve_header_id(&mut *connection)
+            .await
+            .unwrap();
+        limes_db::scan_identity::put_header(
+            &mut connection,
+            project,
+            None,
+            id,
+            "X-Seed",
+            limes_db::scan_identity::StoredValue::Plain("seed"),
+            user,
+        )
+        .await
+        .unwrap();
+        id
+    };
     AlertIds {
         integration,
         rule,
         notification,
         report,
         schedule,
+        identity_header,
     }
 }
 
@@ -234,7 +254,8 @@ impl Fixture {
                 .replace("{rule_id}", &alert_ids.rule.to_string())
                 .replace("{notification_id}", &alert_ids.notification.to_string())
                 .replace("{report_id}", &alert_ids.report.to_string())
-                .replace("{schedule_id}", &alert_ids.schedule.to_string());
+                .replace("{schedule_id}", &alert_ids.schedule.to_string())
+                .replace("{header_id}", &alert_ids.identity_header.to_string());
             spec(method, template, path, fields)
         };
         vec![
@@ -414,6 +435,26 @@ impl Fixture {
             alpha(
                 "POST",
                 "/projects/{slug}/integrations/{integration_id}/test",
+                vec![],
+            ),
+            alpha("GET", "/projects/{slug}/scan-identity", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/scan-identity",
+                vec![("user_agent", "limes-matrix".into())],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/scan-identity/headers",
+                vec![
+                    ("name", "X-Matrix".into()),
+                    ("kind", "plain".into()),
+                    ("value", "matrix".into()),
+                ],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/scan-identity/headers/{header_id}/delete",
                 vec![],
             ),
             alpha("GET", "/projects/{slug}/alert-rules", vec![]),

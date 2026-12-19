@@ -64,11 +64,14 @@ impl FindingSink for LoggingFindingSink {
     }
 }
 
-/// One request header of the project's scan identity. The value is a secret: `Debug` hides it.
-#[derive(Clone)]
+/// One request header of a scan identity. `Debug` never prints the value. A secret value is passed to tools only
+/// through the `@file` or inline mechanisms of `plan` and is added to the redactor; a plain one (the User-Agent, a
+/// marker header) may appear in stored argument vectors.
+#[derive(Clone, PartialEq, Eq)]
 pub struct IdentityHeader {
     pub name: String,
     pub value: String,
+    pub is_secret: bool,
 }
 
 impl fmt::Debug for IdentityHeader {
@@ -85,12 +88,13 @@ impl fmt::Debug for IdentityHeader {
 #[error("the scan identity could not be loaded")]
 pub struct IdentityError;
 
-/// Supplies the decrypted identity headers of a project at job start. The encrypted `scan_identity` table is not
-/// part of this milestone; [`NoIdentity`] is the default.
+/// Supplies the decrypted identity headers that apply to one asset (a host) at job start: the project's headers,
+/// with the asset's own overrides applied. [`NoIdentity`] supplies none.
 pub trait IdentityProvider: Send + Sync {
     fn headers<'a>(
         &'a self,
         project_id: i64,
+        asset_id: i64,
     ) -> BoxFuture<'a, Result<Vec<IdentityHeader>, IdentityError>>;
 }
 
@@ -100,6 +104,7 @@ impl IdentityProvider for NoIdentity {
     fn headers<'a>(
         &'a self,
         _project_id: i64,
+        _asset_id: i64,
     ) -> BoxFuture<'a, Result<Vec<IdentityHeader>, IdentityError>> {
         Box::pin(async { Ok(Vec::new()) })
     }

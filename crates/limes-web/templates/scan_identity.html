@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Scan identity - Limes{% endblock %}
+{% block content %}
+<h1>Scan identity</h1>
+<p class="muted">What scans send to your hosts. Secret header values are stored encrypted and are never shown again; the page shows only that they are set (and the last four characters of a long value). They go only to the HTTP tools that need them (httpx, katana, vigil), only to the host they are meant for, and are redacted from every log and result.</p>
+{% include "_errors.html" %}
+<h2>User-Agent</h2>
+<form method="post" action="{{ base }}/scan-identity" autocomplete="off">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field"><label for="si-ua">User-Agent (empty keeps each tool's default)</label>
+    <input id="si-ua" name="user_agent" type="text" maxlength="300" value="{{ user_agent }}"></div>
+  <button type="submit">Save User-Agent</button>
+</form>
+<h2>Headers</h2>
+<table>
+  <caption class="visually-hidden">Scan identity headers</caption>
+  <thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">Value</th><th scope="col">Actions</th></tr></thead>
+  <tbody>
+    {% for item in plain %}
+    <tr>
+      <th scope="row">{{ item.name }}</th>
+      <td>plain</td>
+      <td>{{ item.value }}</td>
+      <td>
+        <form class="inline-form" method="post" action="{{ base }}/scan-identity/headers/{{ item.id }}/delete">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit">Remove<span class="visually-hidden"> {{ item.name }}</span></button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+    {% for item in secret %}
+    <tr>
+      <th scope="row">{{ item.name }}</th>
+      <td>secret</td>
+      <td>currently set{% if !item.last4.is_empty() %} (ends in {{ item.last4 }}){% endif %}</td>
+      <td>
+        <form class="inline-form" method="post" action="{{ base }}/scan-identity/headers/{{ item.id }}/delete">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit">Remove<span class="visually-hidden"> {{ item.name }}</span></button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+    {% if plain.is_empty() && secret.is_empty() %}<tr><td colspan="4">No headers.</td></tr>{% endif %}
+  </tbody>
+</table>
+<h2>Add or replace a header</h2>
+<p class="muted">Using a name that already exists replaces its value.</p>
+<form method="post" action="{{ base }}/scan-identity/headers" autocomplete="off">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field"><label for="si-name">Name</label><input id="si-name" name="name" type="text" maxlength="64" required></div>
+  <div class="field"><label for="si-kind">Kind</label>
+    <select id="si-kind" name="kind"><option value="plain">plain (shown on this page)</option><option value="secret"{% if !can_seal %} disabled{% endif %}>secret (stored encrypted)</option></select></div>
+  <div class="field"><label for="si-value">Value</label>
+    <input id="si-value" name="value" type="password" maxlength="4096" autocomplete="new-password" required>
+    <span class="hint">A secret value needs at least 8 characters.</span></div>
+  <button type="submit">Save header</button>
+</form>
+{% endblock %}

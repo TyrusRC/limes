@@ -5,7 +5,7 @@ use crate::checks::{CheckContext, evaluate_checks};
 use crate::config::{ToolPaths, WorkerConfig};
 use crate::error::PipelineError;
 use crate::ingest::{IngestContext, Removal};
-use crate::plan::{self, Invocation, PlanInput};
+use crate::plan::{self, IdentityGroup, Invocation, PlanInput};
 use crate::run::{StagePayload, enqueue_stage, priority_for};
 use crate::scope::{self, VettedTargets};
 use crate::sink::{FindingBatch, FindingSink, IdentityProvider};
@@ -17,7 +17,7 @@ use limes_jobs::{FailureKind, Job};
 use limes_net::Resolve;
 use limes_scanners::{Observation, Scope, parse_groma_report, parse_nmap_xml, parse_vigil_report};
 use sqlx::PgPool;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::IpAddr;
 use std::os::unix::fs::DirBuilderExt;
@@ -323,13 +323,17 @@ where
         return run_checks(env, info, &targets, control).await;
     }
     let job_dir = prepare_job_dir(env, info).await?;
-    let headers = match env.identity.headers(info.project_id).await {
-        Ok(headers) => headers,
+    let identity_groups = match identity_groups(env, info.project_id, &targets).await {
+        Ok(groups) => groups,
         Err(error) => return Ok(Finish::failed(error.to_string(), FailureKind::Transient)),
     };
-    let redactor = Arc::new(Redactor::new(
-        headers.iter().map(|header| header.value.as_str()),
-    )?);
+    let secret_values: BTreeSet<&str> = identity_groups
+        .iter()
+        .flat_map(|group| &group.headers)
+        .filter(|header| header.is_secret)
+        .map(|header| header.value.as_str())
+        .collect();
+    let redactor = Arc::new(Redactor::new(secret_values)?);
     let secrets = SecretFiles::new(&job_dir)?;
     let (service_urls, crawled_urls) = load_urls(env, info, &targets).await?;
     let unidentified_ports = load_unidentified_ports(env, info, &targets).await?;
@@ -337,7 +341,7 @@ where
         stage: info.stage,
         targets: &targets,
         job_dir: &job_dir,
-        headers: &headers,
+        identity_groups: &identity_groups,
         secrets: &secrets,
         service_urls: &service_urls,
         crawled_urls: &crawled_urls,
@@ -1106,4 +1110,28 @@ async fn set_scan_job_final(
         .await?;
     }
     Ok(())
+}
+
+/// Splits the vetted hosts by the identity that applies to each, so a header meant for one host (an asset override)
+/// is never sent to another. Hosts with the same identity share a group; with no hosts there is one empty group.
+async fn identity_groups<R>(
+    env: &Env<R>,
+    project_id: i64,
+    targets: &VettedTargets,
+) -> Result<Vec<IdentityGroup>, crate::sink::IdentityError> {
+    let mut groups: Vec<IdentityGroup> = Vec::new();
+    for host in &targets.hosts {
+        let headers = env.identity.headers(project_id, host.asset_id).await?;
+        match groups.iter_mut().find(|group| group.headers == headers) {
+            Some(group) => group.host_names.push(host.name.clone()),
+            None => groups.push(IdentityGroup {
+                host_names: vec![host.name.clone()],
+                headers,
+            }),
+        }
+    }
+    if groups.is_empty() {
+        groups.push(IdentityGroup::default());
+    }
+    Ok(groups)
 }

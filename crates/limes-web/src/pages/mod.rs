@@ -17,6 +17,7 @@ mod projects;
 mod remediation;
 mod reports;
 mod review;
+mod scan_identity;
 mod scans;
 mod sso;
 mod support;
@@ -190,6 +191,26 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/projects/{slug}/integrations/{integration_id}/delete",
             Policy::ProjectRole(Role::Admin),
             alerts::delete_integration,
+        )
+        .get(
+            "/projects/{slug}/scan-identity",
+            Policy::ProjectRole(Role::Admin),
+            scan_identity::page,
+        )
+        .post(
+            "/projects/{slug}/scan-identity",
+            Policy::ProjectRole(Role::Admin),
+            scan_identity::save_user_agent,
+        )
+        .post(
+            "/projects/{slug}/scan-identity/headers",
+            Policy::ProjectRole(Role::Admin),
+            scan_identity::save_header,
+        )
+        .post(
+            "/projects/{slug}/scan-identity/headers/{header_id}/delete",
+            Policy::ProjectRole(Role::Admin),
+            scan_identity::delete_header,
         )
         .get(
             "/projects/{slug}/alert-rules",

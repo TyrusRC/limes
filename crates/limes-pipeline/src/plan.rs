@@ -90,7 +90,8 @@ pub struct PlanInput<'a> {
     pub stage: Stage,
     pub targets: &'a VettedTargets,
     pub job_dir: &'a Path,
-    pub headers: &'a [IdentityHeader],
+    /// The target hosts split by the identity that applies to them: a header reaches only the hosts of its group.
+    pub identity_groups: &'a [IdentityGroup],
     pub secrets: &'a SecretFiles,
     /// URLs recorded for the vetted hosts, for the crawl and DAST stages.
     pub service_urls: &'a [StageUrl],
@@ -98,6 +99,13 @@ pub struct PlanInput<'a> {
     pub groma_ports: &'a PortSpec,
     /// Open TCP ports of the vetted hosts that no scanner has identified yet, for the nmap fallback.
     pub unidentified_ports: &'a [UnidentifiedPort],
+}
+
+/// Hosts that share one effective identity. A group without headers is a plain run.
+#[derive(Debug, Clone, Default)]
+pub struct IdentityGroup {
+    pub host_names: Vec<Hostname>,
+    pub headers: Vec<IdentityHeader>,
 }
 
 /// An open TCP port whose service is unknown.
@@ -162,39 +170,48 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
         }
         Stage::NmapFallback => nmap_invocations(input, &target_scope),
         Stage::Probe => {
-            let hosts_file = write_list(
-                input.job_dir,
-                "hosts.txt",
-                names.iter().map(ToString::to_string),
-            )?;
-            let headers = inline_headers(input.headers)?;
-            let httpx = HttpxInput {
-                targets: HttpxTargets::List(hosts_file),
-                headers,
-                follow_redirects: true,
-                threads: NonZeroU32::new(HTTPX_THREADS),
-                proxy: None,
-            };
-            Ok(vec![Invocation {
-                tool: Tool::Httpx,
-                args: build_httpx_argv(&httpx),
-                stored_args: redacted_httpx_argv(&httpx),
-                parser: Parser::Httpx,
-                scope: target_scope,
-                report_file: None,
-            }])
+            let mut invocations = Vec::new();
+            for (index, group) in input.identity_groups.iter().enumerate() {
+                if group.host_names.is_empty() && index > 0 {
+                    continue;
+                }
+                let hosts_file = write_list(
+                    input.job_dir,
+                    &indexed("hosts", "txt", index),
+                    group.host_names.iter().map(ToString::to_string),
+                )?;
+                let httpx = HttpxInput {
+                    targets: HttpxTargets::List(hosts_file),
+                    headers: inline_headers(&group.headers)?,
+                    follow_redirects: true,
+                    threads: NonZeroU32::new(HTTPX_THREADS),
+                    proxy: None,
+                };
+                invocations.push(Invocation {
+                    tool: Tool::Httpx,
+                    args: build_httpx_argv(&httpx),
+                    stored_args: redacted_httpx_argv(&httpx),
+                    parser: Parser::Httpx,
+                    scope: target_scope.clone(),
+                    report_file: None,
+                });
+            }
+            Ok(invocations)
         }
         Stage::Checks | Stage::Dns => Ok(Vec::new()),
         Stage::Crawl => {
             let mut invocations = Vec::new();
-            let urls = vetted_urls(&names, input.service_urls);
-            if !urls.is_empty() {
+            for (index, group) in input.identity_groups.iter().enumerate() {
+                let urls = vetted_urls(&group.host_names, input.service_urls);
+                if urls.is_empty() {
+                    continue;
+                }
                 let urls_file = write_list(
                     input.job_dir,
-                    "urls.txt",
+                    &indexed("urls", "txt", index),
                     urls.iter().map(ToString::to_string),
                 )?;
-                let headers = katana_headers(input)?;
+                let headers = katana_headers(input, index, group)?;
                 let argv = build_katana_argv(&KatanaInput {
                     urls_file,
                     depth: CrawlDepth::new(CRAWL_DEPTH).map_err(invalid)?,
@@ -209,6 +226,7 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                     target_scope.clone(),
                 ));
             }
+            // gau only asks public archives about the host; it never receives an identity.
             let host = Hostname::parse(&input.targets.root.value).map_err(invalid)?;
             let argv = build_gau_argv(&GauInput {
                 host,
@@ -225,31 +243,49 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                 .chain(input.crawled_urls)
                 .cloned()
                 .collect();
-            let urls = vetted_urls(&names, &all);
-            if urls.is_empty() {
-                return Ok(Vec::new());
+            let mut invocations = Vec::new();
+            for (index, group) in input.identity_groups.iter().enumerate() {
+                let urls = vetted_urls(&group.host_names, &all);
+                if urls.is_empty() {
+                    continue;
+                }
+                let targets_file = write_list(
+                    input.job_dir,
+                    &indexed("urls", "txt", index),
+                    urls.iter().map(ToString::to_string),
+                )?;
+                let config_file = vigil_config(input, index, group)?;
+                let output_dir = job_subdir(input.job_dir, &indexed(VIGIL_OUTPUT_DIR, "", index))?;
+                let argv = build_vigil_argv(&VigilInput {
+                    targets_file,
+                    profile: VigilProfile::Normal,
+                    config_file,
+                    output_dir,
+                    disabled_detectors: Vec::new(),
+                });
+                invocations.push(plain(
+                    Tool::Vigil,
+                    argv,
+                    Parser::VigilReport,
+                    target_scope.clone(),
+                ));
             }
-            let targets_file = write_list(
-                input.job_dir,
-                "urls.txt",
-                urls.iter().map(ToString::to_string),
-            )?;
-            let config_file = vigil_config(input)?;
-            let output_dir = job_subdir(input.job_dir, VIGIL_OUTPUT_DIR)?;
-            let argv = build_vigil_argv(&VigilInput {
-                targets_file,
-                profile: VigilProfile::Normal,
-                config_file,
-                output_dir,
-                disabled_detectors: Vec::new(),
-            });
-            Ok(vec![plain(
-                Tool::Vigil,
-                argv,
-                Parser::VigilReport,
-                target_scope,
-            )])
+            Ok(invocations)
         }
+    }
+}
+
+/// `base.ext` for the first group and `base-N.ext` for the others, so one file name never serves two identities.
+fn indexed(base: &str, extension: &str, index: usize) -> String {
+    let stem = if index == 0 {
+        base.to_owned()
+    } else {
+        format!("{base}-{index}")
+    };
+    if extension.is_empty() {
+        stem
+    } else {
+        format!("{stem}.{extension}")
     }
 }
 
@@ -312,35 +348,65 @@ fn inline_headers(headers: &[IdentityHeader]) -> Result<InlineHeaders, PipelineE
         .iter()
         .map(|header| Header::new(&header.name, &header.value).map_err(invalid))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(InlineHeaders::Secret(parsed))
+    // One secret makes the whole list "secret": every value is then hidden in stored argument vectors.
+    Ok(if headers.iter().any(|header| header.is_secret) {
+        InlineHeaders::Secret(parsed)
+    } else {
+        InlineHeaders::Plain(parsed)
+    })
 }
 
-fn katana_headers(input: &PlanInput<'_>) -> Result<Headers, PipelineError> {
-    if input.headers.is_empty() {
+fn katana_headers(
+    input: &PlanInput<'_>,
+    index: usize,
+    group: &IdentityGroup,
+) -> Result<Headers, PipelineError> {
+    if group.headers.is_empty() {
         return Ok(Headers::None);
     }
     let mut content = String::new();
-    for header in input.headers {
+    for header in &group.headers {
         // Validation first: a header with a control character must not reach a file either.
         Header::new(&header.name, &header.value).map_err(invalid)?;
         content.push_str(&format!("{}: {}\n", header.name, header.value));
     }
-    let reference = input.secrets.add(KATANA_HEADERS_FILE, &content)?;
-    Ok(Headers::Secret(vec![secret_file_path(&reference)?]))
+    let reference = input
+        .secrets
+        .add(&indexed(KATANA_HEADERS_FILE, "", index), &content)?;
+    let files = vec![secret_file_path(&reference)?];
+    Ok(if group.headers.iter().any(|header| header.is_secret) {
+        Headers::Secret(files)
+    } else {
+        Headers::Plain(files)
+    })
 }
 
-/// A YAML (JSON is YAML) config for vigil; it carries the identity headers, so it is a secret file.
-fn vigil_config(input: &PlanInput<'_>) -> Result<FilePath, PipelineError> {
-    let mut headers = serde_json::Map::new();
-    for header in input.headers {
+/// A YAML (JSON is YAML) config for vigil's `--config`; it carries the identity, so it is a secret file. vigil reads
+/// `headers` as a list of `Name: value` strings and `user_agent` as text, and rejects unknown keys.
+fn vigil_config(
+    input: &PlanInput<'_>,
+    index: usize,
+    group: &IdentityGroup,
+) -> Result<FilePath, PipelineError> {
+    let mut headers = Vec::new();
+    let mut user_agent = None;
+    for header in &group.headers {
         Header::new(&header.name, &header.value).map_err(invalid)?;
-        headers.insert(
-            header.name.clone(),
-            serde_json::Value::from(header.value.clone()),
-        );
+        if header.name.eq_ignore_ascii_case("user-agent") {
+            user_agent = Some(header.value.clone());
+        } else {
+            headers.push(format!("{}: {}", header.name, header.value));
+        }
     }
-    let document = serde_json::json!({ "headers": headers }).to_string();
-    let reference = input.secrets.add(VIGIL_CONFIG_FILE, &document)?;
+    let mut document = serde_json::Map::new();
+    document.insert("headers".to_owned(), serde_json::Value::from(headers));
+    if let Some(user_agent) = user_agent {
+        document.insert("user_agent".to_owned(), serde_json::Value::from(user_agent));
+    }
+    let reference = input.secrets.add(
+        &indexed(VIGIL_CONFIG_FILE, "", index),
+        &serde_json::Value::Object(document).to_string(),
+    )?;
     secret_file_path(&reference)
 }
 

@@ -17,6 +17,7 @@ mod config;
 mod dns_stage;
 mod error;
 mod findings_sink;
+mod identity;
 mod ingest;
 mod job_dirs;
 pub mod monitor;
@@ -36,6 +37,7 @@ pub use checks::{
 pub use config::{ConfigError, StageTimeouts, Tool, ToolPaths, WorkerConfig};
 pub use error::PipelineError;
 pub use findings_sink::DatabaseFindingSink;
+pub use identity::DatabaseIdentity;
 pub use ingest::BATCH_SIZE;
 pub use run::{StagePayload, enqueue_stage, priority_for, start_run};
 pub use runner::JobControl;
@@ -57,9 +59,12 @@ use tokio_util::sync::CancellationToken;
 /// Connections beyond one per slot: the listener, the heartbeats and the housekeeping.
 const EXTRA_CONNECTIONS: u32 = 6;
 
-/// Runs a worker until SIGTERM or Ctrl-C, with the system resolver, no scan identity and the database finding
-/// sink.
-pub async fn run_worker(config: WorkerConfig) -> Result<(), PipelineError> {
+/// Runs a worker until SIGTERM or Ctrl-C, with the system resolver, the database scan identity and the database
+/// finding sink. `secrets` opens the sealed identity headers; without it a project with secret headers fails its jobs.
+pub async fn run_worker(
+    config: WorkerConfig,
+    secrets: Option<Arc<limes_crypto::SecretBox>>,
+) -> Result<(), PipelineError> {
     let connections = u32::try_from(config.slots)
         .unwrap_or(u32::MAX)
         .saturating_mul(2)
@@ -69,7 +74,8 @@ pub async fn run_worker(config: WorkerConfig) -> Result<(), PipelineError> {
         .connect(&config.database_url)
         .await?;
     let findings = Arc::new(DatabaseFindingSink::new(pool.clone()));
-    let worker = Worker::new(pool, config, SystemResolver, Arc::new(NoIdentity), findings)?;
+    let identity = Arc::new(DatabaseIdentity::new(pool.clone(), secrets));
+    let worker = Worker::new(pool, config, SystemResolver, identity, findings)?;
     let shutdown = CancellationToken::new();
     tokio::spawn(cancel_on_signal(shutdown.clone()));
     worker.run(shutdown).await

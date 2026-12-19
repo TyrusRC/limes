@@ -65,6 +65,14 @@ A request's page lists its findings, a message thread and the owner and due date
 - When every finding in a request is fixed, the request shows **ready to verify**. Nothing changes by itself: a
   person still marks it resolved and an admin verifies it.
 
+## Scan identity
+Project admins can set what scans send under "Scan identity": a User-Agent, plain headers (shown on the page) and
+secret headers such as an API key or session cookie. A secret value is stored encrypted and cannot be read back; the
+page shows only that it is set, and the last four characters when the value is 32 characters or longer. Saving a
+header with an existing name replaces it; remove one with its Remove button. The identity applies to the HTTP probe,
+crawl and vulnerability stages of every scan of the project. Needs the instance secret key (`LIMES_SECRET_KEY_FILE`),
+also on the worker.
+
 ## API tokens and MCP
 Account menu, "API tokens": create a token with a name, a scope (`read` or `read_write`) and a lifetime (30, 90 or 365
 days). The token is shown once; copy it then. Revoke it from the same page when you no longer need it. A token acts as

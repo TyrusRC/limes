@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 limes-checks = { version = "0.1.0", path = "../limes-checks" }
 limes-core = { version = "0.1.0", path = "../limes-core" }
+limes-crypto = { version = "0.1.0", path = "../limes-crypto" }
 limes-db = { version = "0.1.0", path = "../limes-db" }
 limes-exec = { version = "0.1.0", path = "../limes-exec" }
 limes-graph = { version = "0.1.0", path = "../limes-graph" }
@@ -27,4 +28,5 @@ tokio-util = "0.7"
 tracing = "0.1.45"
 
 [dev-dependencies]
+base64 = "0.23.1"
 tempfile = "3"

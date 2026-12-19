@@ -94,6 +94,7 @@ impl IdentityProvider for StaticIdentity {
     fn headers<'a>(
         &'a self,
         _project_id: i64,
+        _asset_id: i64,
     ) -> limes_pipeline::BoxFuture<'a, Result<Vec<IdentityHeader>, IdentityError>> {
         Box::pin(async move {
             Ok(self
@@ -102,6 +103,7 @@ impl IdentityProvider for StaticIdentity {
                 .map(|(name, value)| IdentityHeader {
                     name: name.clone(),
                     value: value.clone(),
+                    is_secret: true,
                 })
                 .collect())
         })
