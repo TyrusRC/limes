@@ -19,15 +19,18 @@
   <button type="submit">Apply filters</button>
 </form>
 {% if !filters.definition.is_empty() %}<p>Showing one issue only: <code>{{ filters.definition }}</code>. <a href="{{ base }}/findings">Show all findings</a></p>{% endif %}
+{% include "_errors.html" %}
 {% if rows.is_empty() %}
 <p>No findings match.</p>
 {% else %}
+{% if can_request %}<form method="post" action="{{ base }}/remediation" id="remediation-form"><input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">{% endif %}
 <table>
   <caption class="visually-hidden">Findings, most severe first</caption>
-  <thead><tr><th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Asset</th><th scope="col">Location</th><th scope="col">Status</th><th scope="col">Last seen</th></tr></thead>
+  <thead><tr>{% if can_request %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}<th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Asset</th><th scope="col">Location</th><th scope="col">Status</th><th scope="col">Last seen</th></tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>
+      {% if can_request %}<td><input type="checkbox" name="finding_id" value="{{ row.id }}" aria-label="Select finding {{ row.id }}"></td>{% endif %}
       <td><span class="badge sev-{{ row.severity }}">{{ row.severity }}</span></td>
       <th scope="row"><a href="{{ base }}/findings/{{ row.id }}">{{ row.title }}</a><br><span class="muted">{{ row.category }}</span></th>
       <td>{{ row.asset }}</td>
@@ -38,6 +41,27 @@
     {% endfor %}
   </tbody>
 </table>
+{% if can_request %}
+<h2>Request remediation for the selected findings</h2>
+<div class="field">
+  <label for="request-title">Title</label>
+  <input id="request-title" name="title" type="text" maxlength="200" required>
+</div>
+<div class="field">
+  <label for="request-assignee">Assign to a member</label>
+  <select id="request-assignee" name="assignee"><option value="">Nobody</option>{% for member in members %}<option value="{{ member.user_id }}">{{ member.username }}</option>{% endfor %}</select>
+</div>
+<div class="field">
+  <label for="request-owner">Or a name (someone without an account)</label>
+  <input id="request-owner" name="owner_name" type="text" maxlength="100">
+</div>
+<div class="field">
+  <label for="request-due">Due date (YYYY-MM-DD, optional)</label>
+  <input id="request-due" name="due_date" type="text" inputmode="numeric" maxlength="10" placeholder="2030-01-31">
+</div>
+<button type="submit">Create request</button>
+</form>
+{% endif %}
 {% endif %}
 {% if let Some(next) = next_query %}<p class="pager"><a href="{{ base }}/findings?{{ next }}">Next page</a></p>{% endif %}
 {% endblock %}

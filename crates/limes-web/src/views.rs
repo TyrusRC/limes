@@ -52,17 +52,19 @@ pub enum Section {
     Scans,
     Findings,
     Issues,
+    Remediation,
     Members,
 }
 
 impl Section {
-    const ALL: [(Self, &'static str, &'static str); 7] = [
+    const ALL: [(Self, &'static str, &'static str); 8] = [
         (Self::Overview, "Overview", ""),
         (Self::Assets, "Assets", "/assets"),
         (Self::Review, "Review", "/review"),
         (Self::Scans, "Scans", "/scans"),
         (Self::Findings, "Findings", "/findings"),
         (Self::Issues, "Issues", "/issues"),
+        (Self::Remediation, "Remediation", "/remediation"),
         (Self::Members, "Members", "/members"),
     ];
 

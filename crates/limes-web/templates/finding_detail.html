@@ -1,5 +1,24 @@
 {% extends "base.html" %}
-{% block title %}{{ finding.definition_title }} - Limes{% endblock %}
+{% block title %}{{ finding.definition_title }} - Limes
+<h2>Notes</h2>
+{% if notes.is_empty() %}
+<p>No notes yet.</p>
+{% else %}
+<ul class="notes">
+  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at }}</span><br>{{ note.body }}</li>{% endfor %}
+</ul>
+{% endif %}
+{% if can_note %}
+<form method="post" action="{{ base }}/findings/{{ finding.id }}/notes">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="note-body">Add a note</label>
+    <textarea id="note-body" name="body" rows="3" maxlength="4000" required></textarea>
+  </div>
+  <button type="submit">Save note</button>
+</form>
+{% endif %}
+{% endblock %}
 {% block content %}
 <nav aria-label="Breadcrumb"><a href="{{ base }}/findings">Findings</a></nav>
 <h1>{{ finding.definition_title }}</h1>
@@ -68,6 +87,25 @@
     <select id="waiver-expiry" name="expires_days">{% for days in expiry_choices %}<option value="{{ days }}">{{ days }} days</option>{% endfor %}</select>
   </div>
   <button type="submit">Save decision</button>
+</form>
+{% endif %}
+
+<h2>Notes</h2>
+{% if notes.is_empty() %}
+<p>No notes yet.</p>
+{% else %}
+<ul class="notes">
+  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at }}</span><br>{{ note.body }}</li>{% endfor %}
+</ul>
+{% endif %}
+{% if can_note %}
+<form method="post" action="{{ base }}/findings/{{ finding.id }}/notes">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="note-body">Add a note</label>
+    <textarea id="note-body" name="body" rows="3" maxlength="4000" required></textarea>
+  </div>
+  <button type="submit">Save note</button>
 </form>
 {% endif %}
 {% endblock %}

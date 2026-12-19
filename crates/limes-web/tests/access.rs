@@ -160,7 +160,8 @@ impl Fixture {
                 .replace("{user_id}", &target.to_string())
                 .replace("{asset_id}", &ids.candidate.to_string())
                 .replace("{run_id}", &ids.run.to_string())
-                .replace("{finding_id}", &ids.finding.to_string());
+                .replace("{finding_id}", &ids.finding.to_string())
+                .replace("{request_id}", &ids.request.to_string());
             spec(method, template, path, fields)
         };
         vec![
@@ -284,6 +285,41 @@ impl Fixture {
                     ("justification", "known and tracked".into()),
                     ("expires_days", "30".into()),
                 ],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/findings/{finding_id}/notes",
+                vec![("body", "looked at it".into())],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/assets/{asset_id}/notes",
+                vec![("body", "a note".into())],
+            ),
+            alpha("GET", "/projects/{slug}/remediation", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/remediation",
+                vec![
+                    ("title", "Fix it".into()),
+                    ("finding_id", ids.finding.to_string()),
+                ],
+            ),
+            alpha("GET", "/projects/{slug}/remediation/{request_id}", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/remediation/{request_id}/messages",
+                vec![("body", "working on it".into())],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/remediation/{request_id}/status",
+                vec![("status", "in_progress".into())],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/remediation/{request_id}/owner",
+                vec![("due_date", "2031-01-31".into())],
             ),
             plain("POST", "/logout"),
             alpha("POST", "/projects/{slug}/members/{user_id}/remove", vec![]),

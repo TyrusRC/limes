@@ -45,9 +45,14 @@ pub enum Flash {
     NotCoBrand,
     CadenceSaved,
     ReviewSaved,
+    RemediationCreated,
+    RemediationUpdated,
+    RemediationStatusChanged,
+    MessagePosted,
+    NoteSaved,
 }
 
-const ALL: [Flash; 16] = [
+const ALL: [Flash; 21] = [
     Flash::AssetSaved,
     Flash::AssetAccepted,
     Flash::AssetRejected,
@@ -64,6 +69,11 @@ const ALL: [Flash; 16] = [
     Flash::NotCoBrand,
     Flash::CadenceSaved,
     Flash::ReviewSaved,
+    Flash::RemediationCreated,
+    Flash::RemediationUpdated,
+    Flash::RemediationStatusChanged,
+    Flash::MessagePosted,
+    Flash::NoteSaved,
 ];
 
 impl Flash {
@@ -85,6 +95,11 @@ impl Flash {
             Self::NotCoBrand => "not_co_brand",
             Self::CadenceSaved => "cadence_saved",
             Self::ReviewSaved => "review_saved",
+            Self::RemediationCreated => "remediation_created",
+            Self::RemediationUpdated => "remediation_updated",
+            Self::RemediationStatusChanged => "remediation_status_changed",
+            Self::MessagePosted => "message_posted",
+            Self::NoteSaved => "note_saved",
         }
     }
 
@@ -123,6 +138,11 @@ impl Flash {
                 "The decision was recorded for every asset with this issue, and the score was updated."
             }
             Self::FindingReopened => "The finding is open again.",
+            Self::RemediationCreated => "The remediation request was created.",
+            Self::RemediationUpdated => "The owner and due date were saved.",
+            Self::RemediationStatusChanged => "The status was changed.",
+            Self::MessagePosted => "The message was posted.",
+            Self::NoteSaved => "The note was saved.",
             Self::NothingToReopen => {
                 "Nothing was reopened: no decision names this finding on its own. A waiver that covers a whole issue is not changed here."
             }

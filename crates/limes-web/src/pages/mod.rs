@@ -11,6 +11,7 @@ mod login;
 mod members;
 mod overview;
 mod projects;
+mod remediation;
 mod review;
 mod scans;
 mod sso;
@@ -97,6 +98,42 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
         )
         .get("/projects/{slug}/issues", read_only, issues::list)
         .post("/projects/{slug}/issues/waive", standard, issues::waive)
+        .post(
+            "/projects/{slug}/findings/{finding_id}/notes",
+            standard,
+            findings::add_note,
+        )
+        .post(
+            "/projects/{slug}/assets/{asset_id}/notes",
+            standard,
+            assets::add_note,
+        )
+        .get("/projects/{slug}/remediation", read_only, remediation::list)
+        .post(
+            "/projects/{slug}/remediation",
+            standard,
+            remediation::create,
+        )
+        .get(
+            "/projects/{slug}/remediation/{request_id}",
+            read_only,
+            remediation::show,
+        )
+        .post(
+            "/projects/{slug}/remediation/{request_id}/messages",
+            standard,
+            remediation::add_message,
+        )
+        .post(
+            "/projects/{slug}/remediation/{request_id}/status",
+            standard,
+            remediation::change_status,
+        )
+        .post(
+            "/projects/{slug}/remediation/{request_id}/owner",
+            standard,
+            remediation::update,
+        )
         .get(
             "/projects/{slug}/members",
             Policy::ProjectRole(Role::Admin),

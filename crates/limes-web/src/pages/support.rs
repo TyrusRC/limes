@@ -42,6 +42,17 @@ pub fn shorten(text: &str, max_chars: usize) -> String {
     cut
 }
 
+/// A message or note body: 1 to 4000 characters once trimmed (the `remediation_messages` / `notes` constraint).
+pub fn clean_body(text: &str) -> Result<&str, ()> {
+    let text = text.trim();
+    let length = text.chars().count();
+    if (1..=limes_db::remediation::MAX_BODY_CHARS).contains(&length) {
+        Ok(text)
+    } else {
+        Err(())
+    }
+}
+
 pub fn severity_label(severity: i16) -> &'static str {
     Severity::from_i16(severity).map_or("unknown", Severity::as_str)
 }

@@ -43,6 +43,8 @@ main { max-width: 64rem; }
 .card { border: 1px solid #8886; padding: 0.5rem 1rem; }
 .card h3 { margin: 0; font-size: 1rem; }
 .card p { margin: 0; font-size: 1.5rem; font-weight: bold; }
+.overdue { color: var(--danger); font-weight: bold; }
+.notes { padding-left: 1.2rem; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #8881; padding: 0.5rem; }
 code { overflow-wrap: anywhere; }
 textarea { font: inherit; padding: 0.4rem; width: 100%; max-width: 32rem; }

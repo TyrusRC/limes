@@ -230,13 +230,15 @@ pub async fn member(pool: &PgPool, project_id: i64, user_id: i64, role: Role) {
         .unwrap();
 }
 
-/// Ids of the rows seeded into a project: a root domain, a candidate asset, a run and a finding.
+/// Ids of the rows seeded into a project: a root domain, a candidate asset, a run, a finding and a remediation
+/// request holding that finding.
 #[derive(Clone, Copy)]
 pub struct SeededIds {
     pub root: i64,
     pub candidate: i64,
     pub run: i64,
     pub finding: i64,
+    pub request: i64,
 }
 
 #[derive(Clone, Copy)]
@@ -325,10 +327,24 @@ pub async fn seed_project(pool: &PgPool, project_id: i64, user_id: i64) -> Seede
     .await
     .unwrap()
     .id;
+    let request = limes_db::remediation::create_request(
+        pool,
+        project_id,
+        user_id,
+        &limes_db::remediation::NewRequest {
+            title: "Seeded request",
+            owner: limes_db::remediation::Owner::Nobody,
+            due_date: None,
+        },
+        &[finding],
+    )
+    .await
+    .unwrap();
     SeededIds {
         root,
         candidate,
         run,
         finding,
+        request,
     }
 }
