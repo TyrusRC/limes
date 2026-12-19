@@ -48,6 +48,8 @@ const NEW_NAME_EVENT: &str = "ct_new_name";
 #[derive(Debug)]
 pub struct CtResponse {
     pub status: u16,
+    /// The provider's `Retry-After` in seconds, when it sent one.
+    pub retry_after_seconds: Option<u64>,
     pub body: Vec<u8>,
 }
 
@@ -83,6 +85,7 @@ impl CtTransport for GuardedCertSpotter {
             let fetched = allowlisted_get(url, &[API_ALLOWED_SUFFIX], &limits, &headers).await?;
             Ok(CtResponse {
                 status: fetched.status,
+                retry_after_seconds: fetched.retry_after_seconds,
                 body: fetched.body,
             })
         })
@@ -278,6 +281,16 @@ fn issuances_url(root: &str, after: Option<u64>) -> String {
     url
 }
 
+/// Whether the saved cursor says the initial catch-up is still going (or there is no cursor yet).
+fn saved_baseline(cursor: Option<&Value>) -> bool {
+    cursor.is_none_or(|value| {
+        value
+            .get("baseline")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    })
+}
+
 fn saved_after(cursor: Option<&Value>) -> Option<u64> {
     cursor?
         .get("after")?
@@ -372,14 +385,15 @@ pub async fn poll_root(
         return Ok(outcome);
     }
     let api_key = read_api_key(config.certspotter_key_file.as_deref())?;
-    let mut after = {
+    let saved = {
         let mut connection = pool.acquire().await?;
-        saved_after(
-            monitoring::cursor(&mut connection, project_id, CT_PROVIDER, root.id)
-                .await?
-                .as_ref(),
-        )
+        monitoring::cursor(&mut connection, project_id, CT_PROVIDER, root.id).await?
     };
+    let mut after = saved_after(saved.as_ref());
+    // A root's first catch-up through the feed only sets the baseline: what CT already knows is recorded and its
+    // hosts are added, but nothing is announced. The baseline ends when a poll reaches the end of the feed; later
+    // polls alert on new names.
+    let is_baseline = saved_baseline(saved.as_ref());
     let mut owned_new_hosts = 0;
     for _ in 0..config.ct_max_pages {
         if !monitoring::claim_request(pool, CT_PROVIDER, config.certspotter_requests_per_hour)
@@ -393,7 +407,7 @@ pub async fn poll_root(
             Ok(response) => response,
             Err(error) => {
                 tracing::warn!(%error, "the Certificate Transparency request failed");
-                monitoring::record_feed_failure(pool, CT_PROVIDER, "transport error").await?;
+                monitoring::record_feed_failure(pool, CT_PROVIDER, "transport error", None).await?;
                 return Err(PipelineError::ProviderUnavailable);
             }
         };
@@ -401,13 +415,19 @@ pub async fn poll_root(
             200 => match serde_json::from_slice::<Vec<RawIssuance>>(&response.body) {
                 Ok(issuances) => issuances,
                 Err(_) => {
-                    monitoring::record_feed_failure(pool, CT_PROVIDER, "unusable response").await?;
+                    monitoring::record_feed_failure(pool, CT_PROVIDER, "unusable response", None)
+                        .await?;
                     return Err(PipelineError::ProviderRejected);
                 }
             },
             status => {
-                monitoring::record_feed_failure(pool, CT_PROVIDER, &format!("http {status}"))
-                    .await?;
+                monitoring::record_feed_failure(
+                    pool,
+                    CT_PROVIDER,
+                    &format!("http {status}"),
+                    response.retry_after_seconds,
+                )
+                .await?;
                 return Err(if status == 429 || status == 408 || status >= 500 {
                     PipelineError::ProviderUnavailable
                 } else {
@@ -418,6 +438,12 @@ pub async fn poll_root(
         monitoring::record_feed_success(pool, CT_PROVIDER).await?;
         outcome.pages += 1;
         if issuances.is_empty() {
+            if is_baseline {
+                let cursor = json!({ "after": after.unwrap_or(0).to_string(), "baseline": false });
+                let mut connection = pool.acquire().await?;
+                monitoring::save_cursor(&mut connection, project_id, CT_PROVIDER, root.id, &cursor)
+                    .await?;
+            }
             break;
         }
         let page = store_page(
@@ -426,6 +452,7 @@ pub async fn poll_root(
             &root,
             &issuances,
             MAX_NEW_HOSTS_PER_JOB.saturating_sub(outcome.new_hosts),
+            is_baseline,
         )
         .await?;
         outcome.sightings += page.outcome.sightings;
@@ -452,6 +479,7 @@ async fn store_page(
     root: &Root,
     issuances: &[RawIssuance],
     host_budget: usize,
+    is_baseline: bool,
 ) -> Result<PageResult, PipelineError> {
     let mut result = PageResult::default();
     let mut transaction = pool.begin().await?;
@@ -518,6 +546,9 @@ async fn store_page(
             if found.scope_tier == "owned_host" {
                 result.owned_new_hosts += 1;
             }
+            if is_baseline {
+                continue;
+            }
             let detail = json!({
                 "root": root.value,
                 "scope_tier": found.scope_tier,
@@ -537,7 +568,7 @@ async fn store_page(
         }
     }
     if let Some(last) = result.last_id {
-        let cursor = json!({ "after": last.to_string() });
+        let cursor = json!({ "after": last.to_string(), "baseline": is_baseline });
         monitoring::save_cursor(&mut transaction, project_id, CT_PROVIDER, root.id, &cursor)
             .await?;
     }

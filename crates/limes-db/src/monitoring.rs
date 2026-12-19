@@ -206,19 +206,23 @@ pub async fn record_feed_success(pool: &PgPool, provider: &str) -> Result<(), Db
 }
 
 /// A failure (rate limit, server error, transport error) puts the provider in exponential backoff with jitter,
-/// capped at six hours. `status` is a short fixed description, never a response body.
+/// capped at six hours; a `Retry-After` from the provider is honoured when it asks for longer. `status` is a short fixed description, never a response body.
 pub async fn record_feed_failure(
     pool: &PgPool,
     provider: &str,
     status: &str,
+    retry_after_seconds: Option<u64>,
 ) -> Result<(), DbError> {
+    let retry_after = retry_after_seconds.map_or(0.0, |seconds| {
+        seconds.min(MAX_BACKOFF_SECONDS as u64) as f64
+    });
     let status: String = status.chars().take(MAX_STATUS_CHARS).collect();
     sqlx::query(
         "UPDATE feed_state SET
              consecutive_failures = consecutive_failures + 1,
-             backoff_until = now() + make_interval(secs =>
+             backoff_until = now() + make_interval(secs => GREATEST($6::float8,
                  LEAST($2::float8, $3::float8 * power(2, LEAST(consecutive_failures, $4)))
-                 * (0.75 + random() * 0.25)),
+                 * (0.75 + random() * 0.25))),
              last_status = $5, updated_at = now()
          WHERE provider = $1",
     )
@@ -227,6 +231,7 @@ pub async fn record_feed_failure(
     .bind(BASE_BACKOFF_SECONDS as f64)
     .bind(MAX_BACKOFF_EXPONENT)
     .bind(status)
+    .bind(retry_after)
     .execute(pool)
     .await?;
     Ok(())

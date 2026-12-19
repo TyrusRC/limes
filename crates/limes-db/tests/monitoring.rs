@@ -125,7 +125,7 @@ async fn the_provider_budget_is_exact_and_failures_back_off(pool: PgPool) {
             .unwrap()
     );
 
-    monitoring::record_feed_failure(&pool, "certspotter", "http 429")
+    monitoring::record_feed_failure(&pool, "certspotter", "http 429", None)
         .await
         .unwrap();
     let state = monitoring::feed_state(&pool, "certspotter")
@@ -141,6 +141,30 @@ async fn the_provider_budget_is_exact_and_failures_back_off(pool: PgPool) {
             .await
             .unwrap()
     );
+    // Exponential growth, and a Retry-After longer than the computed delay wins (capped at six hours).
+    let wait = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, f64>(
+            "SELECT extract(epoch FROM backoff_until - now())::float8 FROM feed_state WHERE provider = 'certspotter'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let first = wait(pool.clone()).await;
+    monitoring::record_feed_failure(&pool, "certspotter", "http 503", None)
+        .await
+        .unwrap();
+    let second = wait(pool.clone()).await;
+    assert!(second > first * 1.2, "{first} then {second}");
+    monitoring::record_feed_failure(&pool, "certspotter", "http 429", Some(3600))
+        .await
+        .unwrap();
+    let told = wait(pool.clone()).await;
+    assert!((3500.0..=3600.0).contains(&told), "{told}");
+    monitoring::record_feed_failure(&pool, "certspotter", "http 429", Some(10_000_000))
+        .await
+        .unwrap();
+    assert!(wait(pool.clone()).await <= 6.0 * 3600.0);
     monitoring::record_feed_success(&pool, "certspotter")
         .await
         .unwrap();

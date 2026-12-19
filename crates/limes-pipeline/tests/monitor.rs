@@ -44,8 +44,13 @@ async fn serve(responder: Responder) -> Feed {
             let target = request.split_whitespace().nth(1).unwrap_or("").to_owned();
             seen.lock().unwrap().push(target.clone());
             let (status, body) = responder(&target);
+            let retry = if status == 429 {
+                "Retry-After: 1800\r\n"
+            } else {
+                ""
+            };
             let head = format!(
-                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 {status} X\r\n{retry}Content-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
             let _ = socket.write_all(head.as_bytes()).await;
@@ -107,8 +112,13 @@ impl CtTransport for LocalTransport {
                 .nth(1)
                 .and_then(|code| code.parse().ok())
                 .unwrap_or(0);
+            let retry_after_seconds = head
+                .lines()
+                .find_map(|line| line.strip_prefix("Retry-After: "))
+                .and_then(|value| value.trim().parse().ok());
             Ok(CtResponse {
                 status,
+                retry_after_seconds,
                 body: raw[(split + 4).min(raw.len())..].to_vec(),
             })
         })
@@ -229,21 +239,29 @@ async fn a_poll_records_sightings_hosts_events_the_cursor_and_queues_a_check(poo
     assert_eq!(names, ["www.example.com", "*.example.com"]);
     assert_eq!((other, wildcard), (3, true));
 
-    let events: Vec<(String, Option<i64>)> = sqlx::query_as(
-        "SELECT title, asset_id FROM change_events WHERE project_id = $1 AND kind = 'ct_new_name'",
-    )
-    .bind(lab.project)
-    .fetch_all(&lab.pool)
-    .await
-    .unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].0, "www.example.com");
+    // The first poll is the baseline: hosts are added but nothing is announced.
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM change_events WHERE kind = 'ct_new_name'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM scan_runs WHERE trigger = 'event'"
+        )
+        .await,
+        1
+    );
 
     let mut connection = lab.pool.acquire().await.unwrap();
     let cursor = monitoring::cursor(&mut connection, lab.project, "certspotter", lab.root)
         .await
         .unwrap();
-    assert_eq!(cursor, Some(json!({ "after": "102" })));
+    assert_eq!(cursor, Some(json!({ "after": "102", "baseline": false })));
 
     let run: (String, String, i64) =
         sqlx::query_as("SELECT mode, trigger, root_asset_id FROM scan_runs WHERE id = $1")
@@ -298,13 +316,14 @@ async fn a_second_poll_resumes_from_the_cursor_and_does_not_repeat_work(pool: Pg
         count(&lab.pool, "SELECT count(*) FROM cert_sightings").await,
         2
     );
+    // Both polls were still catching up with the feed, so neither announced anything.
     assert_eq!(
         count(
             &lab.pool,
             "SELECT count(*) FROM change_events WHERE kind = 'ct_new_name'"
         )
         .await,
-        2
+        0
     );
     // The run of the first poll is still in flight, so the second does not queue another one for the root.
     assert!(resumed.check_run.is_none());
@@ -441,6 +460,16 @@ async fn the_budget_and_the_backoff_limit_requests_across_polls(pool: PgPool) {
     assert_eq!(
         (state.consecutive_failures, state.backoff_active),
         (1, true)
+    );
+    let remaining: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM backoff_until - now())::float8 FROM feed_state WHERE provider = 'certspotter'",
+    )
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert!(
+        remaining > 1700.0,
+        "Retry-After of 1800 s is honoured, got {remaining}"
     );
     let held = poll_root(&lab.pool, &transport, &config(), lab.project, lab.root)
         .await
@@ -821,4 +850,65 @@ async fn the_dns_watch_skips_a_switched_off_root_and_runs_through_the_worker(poo
         .await
         .unwrap();
     assert_eq!(status, "done");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn only_polls_after_the_baseline_announce_new_names(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    let hits_after_two = std::sync::atomic::AtomicUsize::new(0);
+    let feed = serve(Box::new(move |target| {
+        if target.contains("after=3") {
+            page(&[])
+        } else if target.contains("after=2") {
+            // Empty at the end of the baseline, a new certificate by the next poll.
+            if hits_after_two.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                page(&[])
+            } else {
+                page(&[issuance(3, 3, &["new.example.com"])])
+            }
+        } else if target.contains("after=1") {
+            page(&[issuance(2, 2, &["old2.example.com"])])
+        } else {
+            page(&[issuance(1, 1, &["old1.example.com"])])
+        }
+    }))
+    .await;
+    let transport = LocalTransport::new(&feed);
+    // Baseline: reaches the end of the feed, adds the hosts, announces nothing, queues one check run.
+    let baseline = poll_root(&lab.pool, &transport, &config(), lab.project, lab.root)
+        .await
+        .unwrap();
+    assert_eq!(baseline.new_hosts, 2);
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM change_events WHERE kind = 'ct_new_name'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(count(&lab.pool, "SELECT count(*) FROM scan_runs").await, 1);
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM assets WHERE scope_tier = 'owned_host'"
+        )
+        .await,
+        2
+    );
+    // A later poll announces a new name.
+    sqlx::query("UPDATE scan_runs SET status = 'succeeded', finished_at = now()")
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let later = poll_root(&lab.pool, &transport, &config(), lab.project, lab.root)
+        .await
+        .unwrap();
+    assert_eq!(later.new_hosts, 1);
+    let titles: Vec<String> =
+        sqlx::query_scalar("SELECT title FROM change_events WHERE kind = 'ct_new_name'")
+            .fetch_all(&lab.pool)
+            .await
+            .unwrap();
+    assert_eq!(titles, ["new.example.com"]);
 }
