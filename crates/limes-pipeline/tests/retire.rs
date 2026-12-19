@@ -103,7 +103,7 @@ async fn findings_close_when_the_checks_see_that_the_category_no_longer_applies(
     // The web service is gone (a successful probe removed its facts).
     assert!(
         assets::remove_fact(
-            &mut *lab.pool.acquire().await.unwrap(),
+            &mut lab.pool.acquire().await.unwrap(),
             lab.project,
             asset,
             "http",
