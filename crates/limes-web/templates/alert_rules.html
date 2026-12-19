@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Alert rules - Limes{% endblock %}
+{% block content %}
+<h1>Alert rules</h1>
+<p class="muted">A rule sends the events it matches to an integration, or to the in-app notifications.</p>
+{% include "_errors.html" %}
+<table>
+  <caption class="visually-hidden">Alert rules</caption>
+  <thead><tr><th scope="col">Name</th><th scope="col">Minimum severity</th><th scope="col">Event kinds</th><th scope="col">Destination</th><th scope="col">Delivery</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+  <tbody>
+    {% for rule in rules %}
+    <tr>
+      <th scope="row">{{ rule.name }}</th>
+      <td>{{ rule.min_severity }}</td>
+      <td>{{ rule.kinds }}</td>
+      <td>{{ rule.destination }}</td>
+      <td>{{ rule.digest }}</td>
+      <td>{% if rule.is_enabled %}enabled{% else %}disabled{% endif %}</td>
+      <td>
+        <form class="inline-form" method="post" action="{{ base }}/alert-rules/{{ rule.id }}/toggle">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit">{% if rule.is_enabled %}Disable{% else %}Enable{% endif %}<span class="visually-hidden"> {{ rule.name }}</span></button>
+        </form>
+        <form class="inline-form" method="post" action="{{ base }}/alert-rules/{{ rule.id }}/delete">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit">Delete<span class="visually-hidden"> {{ rule.name }}</span></button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+<h2>Add a rule</h2>
+<form method="post" action="{{ base }}/alert-rules">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field"><label for="r-name">Name</label><input id="r-name" name="name" type="text" maxlength="100" required></div>
+  <div class="field"><label for="r-sev">Minimum severity</label>
+    <select id="r-sev" name="min_severity"><option value="0">info</option><option value="1">low</option><option value="2">medium</option><option value="3" selected>high</option><option value="4">critical</option></select></div>
+  <div class="field"><label for="r-kinds">Event kinds (comma separated, empty for all)</label><input id="r-kinds" name="event_kinds" type="text" maxlength="400" placeholder="finding.new, finding.regressed"></div>
+  <div class="field"><label for="r-dest">Destination</label>
+    <select id="r-dest" name="integration_id"><option value="">In-app notifications</option>{% for item in integrations %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}</select></div>
+  <div class="field"><label for="r-mode">Delivery</label>
+    <select id="r-mode" name="digest_mode"><option value="immediate">Immediately</option><option value="daily">Daily digest</option></select></div>
+  <button type="submit">Add rule</button>
+</form>
+{% endblock %}

@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Report {{ run.period_key }} - Limes{% endblock %}
+{% block content %}
+<article class="report">
+<p class="no-print"><a href="{{ base }}/reports">All reports</a> - use your browser's Print command to save this page as a PDF.</p>
+<h1>Security report: {{ snapshot.project_name }}</h1>
+<p class="muted">Period {{ run.period_key }}, generated {{ run.generated_at }}</p>
+<section>
+  <h2>Summary</h2>
+  {% if let Some(score) = snapshot.score %}
+  <p class="score">{{ score }} <span class="muted">of 950</span>{% if let Some(grade) = snapshot.grade %}, grade {{ grade }}{% endif %}</p>
+  {% else %}<p class="score">Not assessed</p>{% endif %}
+  <p>{{ snapshot.open_issues }} open issues. Coverage {{ snapshot.coverage_percent }}%.</p>
+  <table>
+    <caption class="visually-hidden">Score per category</caption>
+    <thead><tr><th scope="col">Category</th><th scope="col">Score</th><th scope="col">Open issues</th></tr></thead>
+    <tbody>{% for c in snapshot.categories %}<tr><th scope="row">{{ c.category }}</th><td>{% if let Some(s) = c.score %}{{ s }}{% else %}Not assessed{% endif %}</td><td>{{ c.open_issues }}</td></tr>{% endfor %}</tbody>
+  </table>
+</section>
+<section>
+  <h2>Top issues</h2>
+  {% if snapshot.top_issues.is_empty() %}<p class="muted">No open issues.</p>{% else %}
+  <table>
+    <caption class="visually-hidden">Top issues</caption>
+    <thead><tr><th scope="col">Issue</th><th scope="col">Category</th><th scope="col">Worst severity</th><th scope="col">Findings</th><th scope="col">Assets</th></tr></thead>
+    <tbody>{% for i in snapshot.top_issues %}<tr><th scope="row">{{ i.title }}</th><td>{{ i.category }}</td><td>{{ i.worst_severity }}</td><td>{{ i.finding_count }}</td><td>{{ i.asset_count }}</td></tr>{% endfor %}</tbody>
+  </table>{% endif %}
+</section>
+<section>
+  <h2>Assets</h2>
+  <table>
+    <caption class="visually-hidden">Asset counts</caption>
+    <thead><tr><th scope="col">Kind</th><th scope="col">State</th><th scope="col">Count</th></tr></thead>
+    <tbody>{% for a in snapshot.assets %}<tr><th scope="row">{{ a.kind }}</th><td>{{ a.state }}</td><td>{{ a.count }}</td></tr>{% endfor %}</tbody>
+  </table>
+</section>
+<section>
+  <h2>Open findings by severity</h2>
+  <table>
+    <caption class="visually-hidden">Findings by severity</caption>
+    <thead><tr><th scope="col">Severity</th><th scope="col">Count</th></tr></thead>
+    <tbody>{% for s in severities %}<tr><th scope="row">{{ s.label }}</th><td>{{ s.count }}</td></tr>{% endfor %}</tbody>
+  </table>
+  <table>
+    <caption>Findings{% if snapshot.findings_total > snapshot.findings.len() as i64 %} (first {{ snapshot.findings.len() }} of {{ snapshot.findings_total }}; export the CSV for all){% endif %}</caption>
+    <thead><tr><th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Asset</th><th scope="col">Status</th><th scope="col">First seen</th></tr></thead>
+    <tbody>{% for f in snapshot.findings %}<tr><td>{{ f.severity }}</td><th scope="row">{{ f.title }}</th><td>{{ f.asset }}</td><td>{{ f.status }}</td><td>{{ f.first_seen }}</td></tr>{% endfor %}</tbody>
+  </table>
+</section>
+<section>
+  <h2>Waivers</h2>
+  {% if snapshot.waivers.is_empty() %}<p class="muted">No active waivers.</p>{% else %}
+  <table>
+    <caption class="visually-hidden">Active waivers</caption>
+    <thead><tr><th scope="col">Issue</th><th scope="col">Kind</th><th scope="col">Scope</th><th scope="col">Expires</th></tr></thead>
+    <tbody>{% for w in snapshot.waivers %}<tr><th scope="row">{{ w.definition }}</th><td>{{ w.kind }}</td><td>{{ w.scope }}</td><td>{% if let Some(e) = w.expires_at %}{{ e }}{% else %}never{% endif %}</td></tr>{% endfor %}</tbody>
+  </table>{% endif %}
+</section>
+</article>
+{% endblock %}

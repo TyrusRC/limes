@@ -50,9 +50,20 @@ pub enum Flash {
     RemediationStatusChanged,
     MessagePosted,
     NoteSaved,
+    IntegrationSaved,
+    IntegrationDeleted,
+    TestQueued,
+    RuleSaved,
+    RuleChanged,
+    RuleDeleted,
+    NotificationsRead,
+    ReportQueued,
+    ScheduleSaved,
+    ScheduleDeleted,
+    TestRateLimited,
 }
 
-const ALL: [Flash; 21] = [
+const ALL: [Flash; 32] = [
     Flash::AssetSaved,
     Flash::AssetAccepted,
     Flash::AssetRejected,
@@ -74,6 +85,17 @@ const ALL: [Flash; 21] = [
     Flash::RemediationStatusChanged,
     Flash::MessagePosted,
     Flash::NoteSaved,
+    Flash::IntegrationSaved,
+    Flash::IntegrationDeleted,
+    Flash::TestQueued,
+    Flash::RuleSaved,
+    Flash::RuleChanged,
+    Flash::RuleDeleted,
+    Flash::NotificationsRead,
+    Flash::ReportQueued,
+    Flash::ScheduleSaved,
+    Flash::ScheduleDeleted,
+    Flash::TestRateLimited,
 ];
 
 impl Flash {
@@ -100,6 +122,17 @@ impl Flash {
             Self::RemediationStatusChanged => "remediation_status_changed",
             Self::MessagePosted => "message_posted",
             Self::NoteSaved => "note_saved",
+            Self::IntegrationSaved => "integration_saved",
+            Self::IntegrationDeleted => "integration_deleted",
+            Self::TestQueued => "test_queued",
+            Self::RuleSaved => "rule_saved",
+            Self::RuleChanged => "rule_changed",
+            Self::RuleDeleted => "rule_deleted",
+            Self::NotificationsRead => "notifications_read",
+            Self::ReportQueued => "report_queued",
+            Self::ScheduleSaved => "schedule_saved",
+            Self::ScheduleDeleted => "schedule_deleted",
+            Self::TestRateLimited => "test_rate_limited",
         }
     }
 
@@ -108,7 +141,8 @@ impl Flash {
             Self::AssetNotACandidate
             | Self::RunAlreadyFinished
             | Self::NothingToReopen
-            | Self::NotCoBrand => FlashKind::Problem,
+            | Self::NotCoBrand
+            | Self::TestRateLimited => FlashKind::Problem,
             _ => FlashKind::Success,
         }
     }
@@ -143,6 +177,22 @@ impl Flash {
             Self::RemediationStatusChanged => "The status was changed.",
             Self::MessagePosted => "The message was posted.",
             Self::NoteSaved => "The note was saved.",
+            Self::IntegrationSaved => "The integration was saved.",
+            Self::IntegrationDeleted => "The integration and the rules that used it were deleted.",
+            Self::TestQueued => {
+                "A test message was queued. Its result shows next to the integration shortly."
+            }
+            Self::RuleSaved => "The alert rule was saved.",
+            Self::RuleChanged => "The alert rule was updated.",
+            Self::RuleDeleted => "The alert rule was deleted.",
+            Self::NotificationsRead => "Marked as read.",
+            Self::ReportQueued => "The report is being generated. Reload this page in a moment.",
+            Self::ScheduleSaved => "The report schedule was saved.",
+            Self::ScheduleDeleted => "The report schedule was deleted.",
+            Self::TestRateLimited => {
+                "Too many test messages for this integration. Try again later."
+            }
+
             Self::NothingToReopen => {
                 "Nothing was reopened: no decision names this finding on its own. A waiver that covers a whole issue is not changed here."
             }

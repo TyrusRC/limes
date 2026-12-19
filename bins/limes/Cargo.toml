@@ -19,7 +19,10 @@ secrecy = "0.10.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "migrate"] }
 thiserror.workspace = true
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+limes-crypto = { version = "0.1.0", path = "../../crates/limes-crypto" }
+limes-notify = { version = "0.1.0", path = "../../crates/limes-notify" }
 limes-pipeline = { path = "../../crates/limes-pipeline" }
+tokio-util = "0.7"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["json", "env-filter"] }
 

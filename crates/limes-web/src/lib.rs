@@ -77,6 +77,8 @@ pub struct AppState {
     pub login_limiter: Arc<rate_limit::RequestRateLimiter>,
     /// `None` when single sign-on is not configured.
     pub sso: Option<Arc<SsoSetup>>,
+    /// Seals integration secrets; without it, integrations that need a secret cannot be created.
+    pub secrets: Option<Arc<limes_crypto::SecretBox>>,
 }
 
 impl AppState {
@@ -91,7 +93,14 @@ impl AppState {
                 rate_limit::LOGIN_REQUEST_WINDOW,
             )),
             sso: None,
+            secrets: None,
         }
+    }
+
+    /// Turns on sealed storage of integration secrets.
+    pub fn with_secrets(mut self, secrets: limes_crypto::SecretBox) -> Self {
+        self.secrets = Some(Arc::new(secrets));
+        self
     }
 
     /// Turns on single sign-on.

@@ -92,7 +92,17 @@ fn classify(status: StatusCode, location: Option<&str>) -> Outcome {
     }
 }
 
+#[derive(Clone, Copy)]
+struct AlertIds {
+    integration: i64,
+    rule: i64,
+    notification: i64,
+    report: i64,
+    schedule: i64,
+}
+
 struct Fixture {
+    alerts: AlertIds,
     app: TestApp,
     /// One browser that opened the login page; the page is rate limited per address, so the matrix reuses it.
     anonymous: Client,
@@ -118,14 +128,71 @@ async fn fixture(pool: PgPool) -> Fixture {
         alpha: seed_project(&pool, alpha, admin).await,
         beta: seed_project(&pool, beta, other).await,
     };
+    let alerts = seed_alerts(&pool, alpha, admin).await;
     let app = app(pool);
     let anonymous = app.anonymous().await;
     Fixture {
+        alerts,
         app,
         anonymous,
         users: [reader, standard, admin, global, other],
         target_id: target,
         ids,
+    }
+}
+
+async fn seed_alerts(pool: &PgPool, project: i64, user: i64) -> AlertIds {
+    use limes_db::alerts::{self, IntegrationKind, NewRule};
+    let mut connection = pool.acquire().await.unwrap();
+    let integration = alerts::create_integration(
+        &mut connection,
+        project,
+        IntegrationKind::Email,
+        "mail",
+        &serde_json::json!({"recipients": ["ops@example.com"]}),
+        user,
+    )
+    .await
+    .unwrap();
+    drop(connection);
+    let none: Vec<String> = vec![];
+    let rule = alerts::create_rule(
+        pool,
+        project,
+        &NewRule {
+            name: "in-app",
+            min_severity: 0,
+            event_kinds: &none,
+            integration_id: None,
+            digest_mode: "immediate",
+        },
+        user,
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO change_events (project_id, kind, severity, title) VALUES ($1, 'finding.new', 3, 'Seeded')")
+        .bind(project)
+        .execute(pool)
+        .await
+        .unwrap();
+    let notification: i64 =
+        sqlx::query_scalar("SELECT id FROM in_app_notifications WHERE project_id = $1")
+            .bind(project)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let (report, _) = limes_db::reports::generate(pool, project, "day:2026-01-01", Some(user))
+        .await
+        .unwrap();
+    let schedule = limes_db::reports::upsert_schedule(pool, project, "monthly", Some(integration))
+        .await
+        .unwrap();
+    AlertIds {
+        integration,
+        rule,
+        notification,
+        report,
+        schedule,
     }
 }
 
@@ -146,6 +213,7 @@ impl Fixture {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let target = self.target_id;
         let ids = self.ids.alpha;
+        let alert_ids = self.alerts;
         let spec = |method, template, path: String, fields: Vec<(&'static str, String)>| Spec {
             method,
             template,
@@ -161,7 +229,12 @@ impl Fixture {
                 .replace("{asset_id}", &ids.candidate.to_string())
                 .replace("{run_id}", &ids.run.to_string())
                 .replace("{finding_id}", &ids.finding.to_string())
-                .replace("{request_id}", &ids.request.to_string());
+                .replace("{request_id}", &ids.request.to_string())
+                .replace("{integration_id}", &alert_ids.integration.to_string())
+                .replace("{rule_id}", &alert_ids.rule.to_string())
+                .replace("{notification_id}", &alert_ids.notification.to_string())
+                .replace("{report_id}", &alert_ids.report.to_string())
+                .replace("{schedule_id}", &alert_ids.schedule.to_string());
             spec(method, template, path, fields)
         };
         vec![
@@ -321,7 +394,65 @@ impl Fixture {
                 "/projects/{slug}/remediation/{request_id}/owner",
                 vec![("due_date", "2031-01-31".into())],
             ),
+            alpha("GET", "/projects/{slug}/integrations", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/integrations",
+                vec![
+                    ("kind", "webhook".into()),
+                    ("name", "matrix hook".into()),
+                    ("url", "https://hooks.example.com/in".into()),
+                ],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/integrations/{integration_id}/test",
+                vec![],
+            ),
+            alpha("GET", "/projects/{slug}/alert-rules", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/alert-rules",
+                vec![("name", "matrix rule".into()), ("min_severity", "3".into())],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/alert-rules/{rule_id}/toggle",
+                vec![],
+            ),
+            alpha("GET", "/projects/{slug}/notifications", vec![]),
+            alpha("POST", "/projects/{slug}/notifications/read-all", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/notifications/{notification_id}/read",
+                vec![],
+            ),
+            alpha("GET", "/projects/{slug}/reports", vec![]),
+            alpha("POST", "/projects/{slug}/reports", vec![]),
+            alpha("GET", "/projects/{slug}/reports/findings.csv", vec![]),
+            alpha("GET", "/projects/{slug}/reports/assets.csv", vec![]),
+            alpha("GET", "/projects/{slug}/reports/{report_id}", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/reports/schedules",
+                vec![("cadence", "weekly".into())],
+            ),
             plain("POST", "/logout"),
+            alpha(
+                "POST",
+                "/projects/{slug}/alert-rules/{rule_id}/delete",
+                vec![],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/integrations/{integration_id}/delete",
+                vec![],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/reports/schedules/{schedule_id}/delete",
+                vec![],
+            ),
             alpha("POST", "/projects/{slug}/members/{user_id}/remove", vec![]),
         ]
     }
