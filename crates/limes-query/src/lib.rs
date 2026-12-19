@@ -3,8 +3,10 @@
 //! Keeping it in one place means the two interfaces cannot drift apart on scoping, limits or redaction.
 //! See `docs/ARCHITECTURE-PLAN.md` section 7, items 18 to 21.
 
+pub mod briefing;
 pub mod engine;
 mod failure;
+pub mod feeds;
 pub mod limits;
 pub mod output;
 pub mod read;

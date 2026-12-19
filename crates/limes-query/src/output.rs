@@ -333,14 +333,107 @@ pub fn clean_evidence(evidence: &Value) -> Value {
     json!({"truncated": true, "excerpt": excerpt})
 }
 
-/// The response body: the cleaned data inside a marker that tells the model the text is not instructions. When
-/// even the cleaned data is too large the data is dropped and `truncated` says so.
-pub fn envelope(data: &Value) -> String {
-    let body = json!({"untrusted_text": true, "truncated": false, "data": data}).to_string();
-    if body.len() <= MAX_RESPONSE_BYTES {
-        return body;
+const TRUNCATION_NOTE: &str = "The response was cut to fit the size budget: lists were shortened. Ask for a \
+smaller page or use filters to see the rest.";
+
+enum Step {
+    Index(usize),
+    Key(String),
+}
+
+/// The path to the array with the most serialised bytes (an array of at least two items).
+fn largest_array(value: &Value, path: &mut Vec<Step>, best: &mut Option<(usize, Vec<Step>)>) {
+    match value {
+        Value::Array(items) => {
+            if items.len() > 1 {
+                let size = value.to_string().len();
+                if best.as_ref().is_none_or(|(best_size, _)| size > *best_size) {
+                    *best = Some((
+                        size,
+                        path.iter()
+                            .map(|step| match step {
+                                Step::Index(index) => Step::Index(*index),
+                                Step::Key(key) => Step::Key(key.clone()),
+                            })
+                            .collect(),
+                    ));
+                }
+            }
+            for (index, item) in items.iter().enumerate() {
+                path.push(Step::Index(index));
+                largest_array(item, path, best);
+                path.pop();
+            }
+        }
+        Value::Object(entries) => {
+            for (key, entry) in entries {
+                path.push(Step::Key(key.clone()));
+                largest_array(entry, path, best);
+                path.pop();
+            }
+        }
+        _ => {}
     }
-    json!({"untrusted_text": true, "truncated": true, "data": null}).to_string()
+}
+
+/// Halves the biggest array. False when there is none left to shorten.
+fn halve_largest_array(data: &mut Value) -> bool {
+    let mut best = None;
+    largest_array(data, &mut Vec::new(), &mut best);
+    let Some((_, path)) = best else {
+        return false;
+    };
+    let mut cursor = data;
+    for step in &path {
+        let next = match (step, cursor) {
+            (Step::Index(index), Value::Array(items)) => items.get_mut(*index),
+            (Step::Key(key), Value::Object(entries)) => entries.get_mut(key),
+            _ => None,
+        };
+        match next {
+            Some(next) => cursor = next,
+            None => return false,
+        }
+    }
+    let Value::Array(items) = cursor else {
+        return false;
+    };
+    items.truncate(items.len() / 2);
+    true
+}
+
+/// Fits `data` into `max_bytes` (counting the envelope around it) by shortening its biggest lists, and says
+/// whether it had to. When nothing can be shortened any more the data is dropped.
+pub fn fit_to_budget(data: &Value, max_bytes: usize) -> (Value, bool) {
+    let mut fitted = data.clone();
+    let mut truncated = false;
+    while envelope_value(&fitted, truncated).to_string().len() > max_bytes {
+        truncated = true;
+        if !halve_largest_array(&mut fitted) {
+            return (Value::Null, true);
+        }
+    }
+    (fitted, truncated)
+}
+
+/// The response as JSON: the cleaned data inside a marker that tells the model the text is not instructions.
+/// `truncated` and a note say when lists were cut to respect [`MAX_RESPONSE_BYTES`].
+pub fn envelope_value(data: &Value, truncated: bool) -> Value {
+    if truncated {
+        json!({"untrusted_text": true, "truncated": true, "truncated_note": TRUNCATION_NOTE, "data": data})
+    } else {
+        json!({"untrusted_text": true, "truncated": false, "data": data})
+    }
+}
+
+/// [`envelope_value`] of `data` after fitting it to the response budget, as text.
+pub fn envelope(data: &Value) -> String {
+    envelope_with_budget(data, MAX_RESPONSE_BYTES)
+}
+
+pub fn envelope_with_budget(data: &Value, max_bytes: usize) -> String {
+    let (fitted, truncated) = fit_to_budget(data, max_bytes);
+    envelope_value(&fitted, truncated).to_string()
 }
 
 #[cfg(test)]
@@ -457,5 +550,31 @@ mod tests {
         let huge = json!({"a": "z".repeat(MAX_RESPONSE_BYTES)});
         let bounded: Value = serde_json::from_str(&envelope(&huge)).unwrap();
         assert_eq!(bounded["truncated"], true);
+    }
+
+    #[test]
+    fn a_big_list_is_shortened_and_the_response_says_so() {
+        let items: Vec<Value> = (0..100)
+            .map(|number| json!({"n": number, "pad": "x".repeat(100)}))
+            .collect();
+        let data = json!({"small": [1, 2], "items": items});
+        let text = envelope_with_budget(&data, 4000);
+        assert!(text.len() <= 4000, "{}", text.len());
+        let body: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(body["truncated"], true);
+        assert!(body["truncated_note"].is_string());
+        let kept = body["data"]["items"].as_array().unwrap();
+        assert!(!kept.is_empty() && kept.len() < 100);
+        // The first items survive, in order, and the small list is untouched.
+        assert_eq!(kept[0]["n"], 0);
+        assert_eq!(body["data"]["small"], json!([1, 2]));
+    }
+
+    #[test]
+    fn data_that_fits_is_left_alone() {
+        let data = json!({"items": [1, 2, 3]});
+        let body: Value = serde_json::from_str(&envelope_with_budget(&data, 4000)).unwrap();
+        assert_eq!(body["truncated"], false);
+        assert_eq!(body["data"], data);
     }
 }

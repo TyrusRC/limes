@@ -6,7 +6,7 @@ use limes_core::{
     finding::{Severity, Status},
     role::Role,
 };
-use limes_db::{assets, findings, projects, scans};
+use limes_db::{assets, briefing, findings, projects, scans};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,7 +22,7 @@ const MAX_PAGE: u32 = 100;
 /// Facts shown with one asset.
 const MAX_FACTS: usize = 100;
 
-fn page_size(limit: Option<u32>) -> Result<i64, ToolFailure> {
+pub(crate) fn page_size(limit: Option<u32>) -> Result<i64, ToolFailure> {
     match limit {
         None => Ok(i64::from(DEFAULT_PAGE)),
         Some(limit) if (1..=MAX_PAGE).contains(&limit) => Ok(i64::from(limit)),
@@ -38,7 +38,7 @@ pub(crate) fn positive_id(id: i64) -> Result<i64, ToolFailure> {
     }
 }
 
-fn optional_cursor(id: Option<i64>) -> Result<Option<i64>, ToolFailure> {
+pub(crate) fn optional_cursor(id: Option<i64>) -> Result<Option<i64>, ToolFailure> {
     id.map(|id| {
         if id >= 0 {
             Ok(id)
@@ -175,6 +175,10 @@ pub async fn list_assets(scope: &Scope, params: &ListAssetsParams) -> Result<Val
     ))
 }
 
+/// Superseded fact values and open findings shown with one asset.
+const MAX_HISTORY: usize = 20;
+const MAX_ASSET_FINDINGS: i64 = 20;
+
 pub async fn get_asset(scope: &Scope, params: &AssetParams) -> Result<Value, ToolFailure> {
     let project_id = scope.project_id()?;
     let asset_id = positive_id(params.asset_id)?;
@@ -187,11 +191,33 @@ pub async fn get_asset(scope: &Scope, params: &AssetParams) -> Result<Value, Too
         .take(MAX_FACTS)
         .map(|fact| json!({"kind": fact.kind, "key": fact.key, "value": fact.value, "source": fact.source}))
         .collect();
+    let history: Vec<Value> = assets::fact_history(&scope.pool, project_id, asset_id)
+        .await?
+        .into_iter()
+        .take(MAX_HISTORY)
+        .map(|fact| json!({"kind": fact.kind, "key": fact.key, "previous_value": fact.value, "source": fact.source}))
+        .collect();
+    let open_findings: Vec<Value> = briefing::asset_findings(
+        &scope.pool,
+        project_id,
+        asset_id,
+        MAX_ASSET_FINDINGS,
+    )
+    .await?
+    .into_iter()
+    .map(|finding| {
+        json!({
+            "id": finding.id, "title": finding.title, "severity": severity_name(finding.severity),
+            "status": finding.status, "location": finding.location,
+        })
+    })
+    .collect();
     Ok(clean_value(&json!({
         "id": asset.id, "kind": asset.kind, "value": asset.value, "scope_tier": asset.scope_tier,
         "state": asset.state, "cadence_tier": asset.cadence_tier,
         "first_seen": asset.first_seen, "last_seen": asset.last_seen,
         "facts": shown, "facts_total": facts.len(),
+        "history": history, "open_findings": open_findings,
     })))
 }
 
@@ -253,7 +279,7 @@ pub async fn list_findings(
     })))
 }
 
-fn severity_name(value: i16) -> &'static str {
+pub(crate) fn severity_name(value: i16) -> &'static str {
     Severity::from_i16(value).map_or("unknown", Severity::as_str)
 }
 
@@ -276,7 +302,7 @@ pub async fn get_finding(scope: &Scope, params: &FindingParams) -> Result<Value,
 }
 
 /// Stored run errors can carry tool output, so only this short class leaves through MCP.
-const RUN_FAILED_CODE: &str = "run_failed";
+pub(crate) const RUN_FAILED_CODE: &str = "run_failed";
 
 pub async fn list_scan_runs(scope: &Scope, params: &ListRunsParams) -> Result<Value, ToolFailure> {
     let limit = page_size(params.limit)?;
