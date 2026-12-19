@@ -1,0 +1,77 @@
+# User guide
+
+A short tour of what you can do in Limes. Settings are in `docs/configuration.md`; the protections behind each
+feature are in `docs/security-model.md`. Only scan assets you are authorised to test.
+
+## Projects and roles
+Everything lives inside a project. A global admin creates projects (Projects page, "New project") and becomes the
+project's admin. Each member has one role in the project:
+
+| Role | Can |
+|---|---|
+| `read_only` | Look at everything in the project. |
+| `standard` | Also add assets, decide candidates, start and stop scans, waive findings, create and update remediation requests, write messages and notes. |
+| `admin` | Also manage members (Members page), verify or close remediation requests. |
+
+A global admin acts as admin in every project. A project you are not a member of looks exactly like one that does
+not exist (404). Local accounts are created by an admin with `limes admin create-user`; with OpenID Connect
+configured, people can sign in through the provider but still see nothing until a project admin adds them.
+
+## Adding assets
+Assets, then "Add an asset": a kind (`root_domain`, `hostname`, `ip` or `cidr`) and a value. A root domain is an
+owned root. A hostname under one of your owned roots is owned; any other hostname becomes a **candidate**. Addresses
+and networks you add yourself are owned. Scanning also discovers hostnames; those under an owned root are owned and
+the rest are candidates.
+
+Candidates are listed under **Review**: accept (it is monitored as a co-brand asset but never actively tested), accept
+and confirm ownership, or reject. On a co-brand asset's page you can separately **authorise active testing**, which
+you should only do for systems you are allowed to test. The asset page also sets the scan cadence and shows facts, their
+history and open findings, and you can add notes there.
+
+## Scans
+Scans, then pick an owned root domain and a mode:
+- `asm`: discovery, DNS, network (groma), web probing and checks.
+- `full`: `asm` plus crawling and the web vulnerability scan.
+- `check`: only re-probe known web services and re-run the checks.
+
+Only one scan per root runs at a time. The run page shows each stage and its status, refreshes while it runs, and
+has a Stop button; a stopped scan ends when its current step has stopped. Set `LIMES_NMAP_FALLBACK=true` to let nmap
+identify services groma could not (see `docs/configuration.md`). A finished scan updates findings and the project score.
+
+## Findings and waivers
+**Findings** lists every finding with filters for severity, status and category, most severe first. A finding page
+shows what was detected, why it matters, how to fix it, evidence, the decisions covering it and its notes. Statuses are
+`open`, `regressed` (came back after being fixed), `fixed`, `waived` and `false_positive`; a finding is closed
+automatically when a scan that covers it no longer sees it.
+
+**Issues** groups open findings by definition, so one problem on many assets is one row.
+
+A **waiver** records a decision: *accepted risk* or *false positive*, with a justification (up to 2000 characters)
+and an expiry of 30, 90, 180 or 365 days. Waive one finding from its page, or a whole issue on every asset from the
+Issues page. A waived finding stops counting toward the score until the waiver expires; "Reopen" on the finding page
+revokes a waiver that names that finding alone. Waivers are audited.
+
+## Remediation
+On **Findings**, tick the findings that someone must fix, then fill in "Request remediation for the selected
+findings": a title, an owner (a project member, or a free-text name for someone without an account) and an optional
+due date. The request appears under **Remediation**, which you can filter by status.
+
+A request's page lists its findings, a message thread and the owner and due date. Statuses are `open`, `in_progress`,
+`resolved`, `verified` and `wont_fix`:
+- `standard` members can move a request between `open`, `in_progress` and `resolved`.
+- Only a project admin can verify a resolved request or close one as won't fix. `verified` is final; a closed request
+  can be reopened.
+- An active request past its due date is highlighted as overdue.
+- When every finding in a request is fixed, the request shows **ready to verify**. Nothing changes by itself: a
+  person still marks it resolved and an admin verifies it.
+
+## API tokens and MCP
+Account menu, "API tokens": create a token with a name, a scope (`read` or `read_write`) and a lifetime (30, 90 or 365
+days). The token is shown once; copy it then. Revoke it from the same page when you no longer need it. A token acts as
+you, with your roles, and never reaches projects you are not in.
+
+If an admin has set `LIMES_MCP_ENABLED=true`, an MCP client can use the token either over HTTP at `/mcp` with an
+`Authorization: Bearer <token>` header, or by running `limes mcp` with `LIMES_MCP_TOKEN` set. The tools list projects,
+scores, assets, findings and scan runs; with `LIMES_MCP_WRITES_ENABLED=true`, a `read_write` token and the `standard`
+role it can also start and stop scans. Never put a token in a URL: it is burned if you do. Details and limits are in
+`docs/configuration.md`.
