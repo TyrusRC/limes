@@ -79,7 +79,11 @@ async fn groma_runs_safe_and_offline_and_port_facts_carry_the_service(pool: PgPo
     .unwrap();
     assert_eq!(redis, 1);
     // nmap is not part of the run unless enabled, and the stage list has no fallback.
-    assert!(!stages(&lab, run).await.contains(&"nmap_fallback".to_owned()));
+    assert!(
+        !stages(&lab, run)
+            .await
+            .contains(&"nmap_fallback".to_owned())
+    );
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
@@ -123,7 +127,18 @@ async fn the_nmap_fallback_runs_only_for_unidentified_ports_when_enabled(pool: P
     let argv: Vec<&str> = argv.lines().collect();
     assert_eq!(
         argv,
-        ["-n", "-Pn", "-sV", "-oX", "-", "-p", "6379", "--max-rate", "100", PUBLIC_IP]
+        [
+            "-n",
+            "-Pn",
+            "-sV",
+            "-oX",
+            "-",
+            "-p",
+            "6379",
+            "--max-rate",
+            "100",
+            PUBLIC_IP
+        ]
     );
     let ports = ports_of(&lab, lab.root).await;
     let redis = ports.iter().find(|(key, _, _)| key == "tcp:6379").unwrap();
@@ -132,7 +147,10 @@ async fn the_nmap_fallback_runs_only_for_unidentified_ports_when_enabled(pool: P
     assert_eq!(redis.2, "nmap");
     // The port groma identified keeps groma's facts.
     let web = ports.iter().find(|(key, _, _)| key == "tcp:18080").unwrap();
-    assert_eq!((web.1["service"].as_str(), web.2.as_str()), (Some("http"), "groma"));
+    assert_eq!(
+        (web.1["service"].as_str(), web.2.as_str()),
+        (Some("http"), "groma")
+    );
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
@@ -152,7 +170,11 @@ async fn the_fallback_stage_does_nothing_when_every_service_is_identified(pool: 
     let run = lab.start(RunMode::Asm).await;
     lab.drain(&worker).await;
     assert_eq!(lab.run_status(run).await, "succeeded");
-    assert!(stages(&lab, run).await.contains(&"nmap_fallback".to_owned()));
+    assert!(
+        stages(&lab, run)
+            .await
+            .contains(&"nmap_fallback".to_owned())
+    );
 }
 
 /// Establishes `tcp:6379` with a good report, then checks that a stage that crashed, timed out, produced garbage or
@@ -222,7 +244,10 @@ fn vigil_reporting(cve: &str) -> String {
     )
 }
 
-async fn cve_state(lab: &Lab, cve: &str) -> Vec<(String, String, String, i16, serde_json::Value, i64)> {
+async fn cve_state(
+    lab: &Lab,
+    cve: &str,
+) -> Vec<(String, String, String, i16, serde_json::Value, i64)> {
     sqlx::query_as(
         "SELECT a.value, f.location, f.status, f.severity, f.evidence,
                 (SELECT count(*) FROM finding_sightings s WHERE s.finding_id = f.id)
@@ -238,7 +263,9 @@ async fn cve_state(lab: &Lab, cve: &str) -> Vec<(String, String, String, i16, se
 /// groma and vigil report CVE-2021-23017 for app.example.com:18080: one finding, two attestations. It closes only
 /// when neither tool reports it any more.
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
-async fn one_cve_reported_by_groma_and_vigil_is_one_finding_closed_only_when_both_stop(pool: PgPool) {
+async fn one_cve_reported_by_groma_and_vigil_is_one_finding_closed_only_when_both_stop(
+    pool: PgPool,
+) {
     const CVE: &str = "CVE-2021-23017";
     let lab = Lab::new(pool).await;
     lab.install_fixture_tools();
@@ -261,8 +288,15 @@ async fn one_cve_reported_by_groma_and_vigil_is_one_finding_closed_only_when_bot
     assert_eq!(status, "open");
     // Critical from vigil beats high from groma; both sightings of the run are one sighting row.
     assert_eq!((*severity, *sightings), (4, 1));
-    assert_eq!(evidence["attested_by"], serde_json::json!(["groma", "vigil"]));
-    assert!(evidence["tools"]["groma"]["report"]["kev"].as_bool().unwrap());
+    assert_eq!(
+        evidence["attested_by"],
+        serde_json::json!(["groma", "vigil"])
+    );
+    assert!(
+        evidence["tools"]["groma"]["report"]["kev"]
+            .as_bool()
+            .unwrap()
+    );
     assert_eq!(evidence["tools"]["vigil"]["report"]["id"], CVE);
     // One definition, one CVE link, and groma's intelligence reached cve_intel (KEV flag included).
     let definitions: i64 =

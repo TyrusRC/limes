@@ -372,7 +372,11 @@ where
     let covered_asset_ids = targets
         .hosts
         .iter()
-        .filter(|host| host.addresses.iter().all(|address| !incomplete_hosts.contains(address)))
+        .filter(|host| {
+            host.addresses
+                .iter()
+                .all(|address| !incomplete_hosts.contains(address))
+        })
         .map(|host| host.asset_id)
         .collect();
     Ok(Finish::Succeeded {
@@ -817,7 +821,11 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
             };
             if matches!(info.stage, Stage::Dast | Stage::Network) {
                 let batch = FindingBatch {
-                    tool: if info.stage == Stage::Dast { "vigil" } else { "groma" },
+                    tool: if info.stage == Stage::Dast {
+                        "vigil"
+                    } else {
+                        "groma"
+                    },
                     project_id: info.project_id,
                     run_id: info.run_id,
                     scan_job_id: info.scan_job_id,

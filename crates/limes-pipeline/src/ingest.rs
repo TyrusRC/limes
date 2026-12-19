@@ -466,7 +466,10 @@ mod tests {
 
     #[test]
     fn os_guess_keys_are_safe() {
-        assert_eq!(os_key("Linux 5.x (Ubuntu)").as_deref(), Some("linux-5.x--ubuntu"));
+        assert_eq!(
+            os_key("Linux 5.x (Ubuntu)").as_deref(),
+            Some("linux-5.x--ubuntu")
+        );
         assert_eq!(os_key(" -- "), None);
     }
 

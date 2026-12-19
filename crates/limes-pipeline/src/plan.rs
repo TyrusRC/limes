@@ -11,18 +11,18 @@ use limes_db::scans::StageUrl;
 use limes_exec::SecretFiles;
 use limes_scanners::CrawlDepth;
 use limes_scanners::{
-    DnsxInput, FilePath, GauInput, Header, Headers, Hostname, HttpxInput, HttpxTargets,
-    GromaInput, Host, InlineHeaders, IpAddress, KatanaInput, NmapInput, Observation, ParseError,
+    DnsxInput, FilePath, GauInput, GromaInput, Header, Headers, Host, Hostname, HttpxInput,
+    HttpxTargets, InlineHeaders, IpAddress, KatanaInput, NmapInput, Observation, ParseError,
     PortList, PortSpec, Scope, SubfinderInput, Url, VigilInput, VigilProfile, build_dnsx_argv,
     build_gau_argv, build_groma_argv, build_httpx_argv, build_katana_argv, build_nmap_argv,
     build_subfinder_argv, build_vigil_argv, parse_dnsx_line, parse_gau_line, parse_httpx_line,
     parse_katana_line, parse_subfinder_line, redacted_httpx_argv,
 };
 use std::collections::{BTreeMap, HashSet};
-use std::net::IpAddr;
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::net::IpAddr;
 use std::num::NonZeroU32;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};

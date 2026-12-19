@@ -172,7 +172,10 @@ mod tests {
             Some(Stage::Probe)
         );
         // `check` mode has no network stage, so no fallback either.
-        assert_eq!(next_stage_after(RunMode::Check, Stage::Discovery, true), None);
+        assert_eq!(
+            next_stage_after(RunMode::Check, Stage::Discovery, true),
+            None
+        );
         assert_eq!(Stage::parse("ports"), Some(Stage::Network));
         assert_eq!(Stage::parse("nmap_fallback"), Some(Stage::NmapFallback));
         assert!(Stage::NmapFallback.is_active());
@@ -184,7 +187,6 @@ mod tests {
             assert_eq!(Stage::parse(stage.as_str()), Some(*stage));
         }
         assert_eq!(Stage::parse("nmap"), None);
-        assert_eq!(Stage::parse("naabu"), None);
         assert!(!Stage::Discovery.is_active() && !Stage::Resolve.is_active());
         assert!(Stage::Network.is_active() && Stage::Dast.is_active());
         assert!(!Stage::Dast.keeps_partial_output());

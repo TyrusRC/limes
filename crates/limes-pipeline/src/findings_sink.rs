@@ -637,7 +637,11 @@ fn cve_identifier(text: &str) -> Option<String> {
 fn host_and_port_of_location(location: &str) -> Option<(&str, u16)> {
     let (scheme, rest) = location.split_once("://")?;
     let authority = rest.split(['/', '?']).next()?;
-    let default_port = if scheme == "https" { HTTPS_PORT } else { HTTP_PORT };
+    let default_port = if scheme == "https" {
+        HTTPS_PORT
+    } else {
+        HTTP_PORT
+    };
     let (host, port) = match authority.strip_prefix('[') {
         Some(bracketed) => {
             let (address, tail) = bracketed.split_once(']')?;
@@ -691,34 +695,53 @@ mod tests {
 
     #[test]
     fn cve_identifiers_are_strict() {
-        assert_eq!(cve_identifier(" cve-2021-44228 ").as_deref(), Some("CVE-2021-44228"));
-        for bad in ["CVE-21-1", "CVE-2021-123", "CVE-2021-1234-x", "sql-injection", "", "XCVE-2021-1234"] {
+        assert_eq!(
+            cve_identifier(" cve-2021-44228 ").as_deref(),
+            Some("CVE-2021-44228")
+        );
+        for bad in [
+            "CVE-21-1",
+            "CVE-2021-123",
+            "CVE-2021-1234-x",
+            "sql-injection",
+            "",
+            "XCVE-2021-1234",
+        ] {
             assert_eq!(cve_identifier(bad), None, "{bad}");
         }
     }
 
     #[test]
     fn two_tools_on_one_cve_merge_into_one_report() {
-        let sighting = |tool: &'static str, severity: Severity, confidence: Confidence| CveSighting {
-            asset_id: 1,
-            host: "a.example.com",
-            port: Some(443),
-            cve: "CVE-2021-44228",
-            tool,
-            severity,
-            confidence,
-            title: "t",
-            evidence: json!({ "from": tool }),
-            detail: None,
-        };
-        let (first, severity, confidence) =
-            merge_tool_report(None, &sighting("groma", Severity::High, Confidence::Unverified));
-        assert_eq!((severity, confidence), (Severity::High, Confidence::Unverified));
+        let sighting =
+            |tool: &'static str, severity: Severity, confidence: Confidence| CveSighting {
+                asset_id: 1,
+                host: "a.example.com",
+                port: Some(443),
+                cve: "CVE-2021-44228",
+                tool,
+                severity,
+                confidence,
+                title: "t",
+                evidence: json!({ "from": tool }),
+                detail: None,
+            };
+        let (first, severity, confidence) = merge_tool_report(
+            None,
+            &sighting("groma", Severity::High, Confidence::Unverified),
+        );
+        assert_eq!(
+            (severity, confidence),
+            (Severity::High, Confidence::Unverified)
+        );
         let (second, severity, confidence) = merge_tool_report(
             Some(&first),
             &sighting("vigil", Severity::Critical, Confidence::Likely),
         );
-        assert_eq!((severity, confidence), (Severity::Critical, Confidence::Likely));
+        assert_eq!(
+            (severity, confidence),
+            (Severity::Critical, Confidence::Likely)
+        );
         assert_eq!(second["attested_by"], json!(["groma", "vigil"]));
         assert_eq!(second["tools"]["groma"]["report"]["from"], "groma");
         assert_eq!(second["tools"]["vigil"]["report"]["from"], "vigil");

@@ -81,7 +81,10 @@ async fn an_asm_run_discovers_resolves_scans_probes_and_checks(pool: PgPool) {
         .map(|fact| (fact.kind, fact.key))
         .collect();
     for key in ["tcp:443", "tcp:8080"] {
-        assert!(ports.contains(&("ports".to_owned(), key.to_owned())), "{ports:?}");
+        assert!(
+            ports.contains(&("ports".to_owned(), key.to_owned())),
+            "{ports:?}"
+        );
     }
     let www: i64 = sqlx::query_scalar(
         "SELECT id FROM assets WHERE project_id = $1 AND value = 'www.example.com'",
@@ -96,10 +99,7 @@ async fn an_asm_run_discovers_resolves_scans_probes_and_checks(pool: PgPool) {
         .into_iter()
         .map(|fact| (fact.kind, fact.key))
         .collect();
-    for expected in [
-        ("http", "https:443"),
-        ("tls", "443"),
-    ] {
+    for expected in [("http", "https:443"), ("tls", "443")] {
         assert!(
             kinds.contains(&(expected.0.to_owned(), expected.1.to_owned())),
             "{expected:?} in {kinds:?}"
@@ -203,8 +203,14 @@ async fn a_full_run_crawls_and_hands_findings_to_the_sink(pool: PgPool) {
     let batches = sink.0.lock().unwrap();
     // The network stage hands over groma's findings (none in the basic fixture), the DAST stage vigil's.
     assert_eq!(batches.len(), 2);
-    assert_eq!((batches[0].tool, batches[0].observations.len()), ("groma", 0));
-    assert_eq!((batches[1].tool, batches[1].observations.len()), ("vigil", 1));
+    assert_eq!(
+        (batches[0].tool, batches[0].observations.len()),
+        ("groma", 0)
+    );
+    assert_eq!(
+        (batches[1].tool, batches[1].observations.len()),
+        ("vigil", 1)
+    );
     // Secret files never outlive their job.
     let leftovers: Vec<_> = walk(&lab.work_dir())
         .into_iter()

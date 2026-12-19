@@ -190,7 +190,10 @@ impl WorkerConfig {
         }
         if let Some(text) = lookup("LIMES_GROMA_PORTS").filter(|text| !text.trim().is_empty()) {
             config.groma_ports = PortSpec::parse(text.trim()).map_err(|_| {
-                ConfigError::Invalid("LIMES_GROMA_PORTS", "expected nmap-style ports such as 1-1024,8080")
+                ConfigError::Invalid(
+                    "LIMES_GROMA_PORTS",
+                    "expected nmap-style ports such as 1-1024,8080",
+                )
             })?;
         }
         config.continuous_scans = lookup("LIMES_CONTINUOUS_SCANS")
@@ -356,7 +359,10 @@ mod tests {
         .unwrap();
         assert!(custom.nmap_fallback);
         assert_eq!(custom.groma_ports.to_string(), "22,8000-8100");
-        for bad in [("LIMES_NMAP_FALLBACK", "yes"), ("LIMES_GROMA_PORTS", "80;ls")] {
+        for bad in [
+            ("LIMES_NMAP_FALLBACK", "yes"),
+            ("LIMES_GROMA_PORTS", "80;ls"),
+        ] {
             let bad: &'static [(&'static str, &'static str)] = Box::leak(Box::new([bad]));
             assert!(WorkerConfig::load(lookup(bad)).is_err());
         }

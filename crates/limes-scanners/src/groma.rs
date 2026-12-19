@@ -428,7 +428,10 @@ mod tests {
         let arguments = argv_strings(&argv);
         for argument in &arguments {
             if argument.starts_with('-') || *argument == "scan" {
-                assert!(ALLOWED_FLAGS.contains(argument), "unexpected flag {argument}");
+                assert!(
+                    ALLOWED_FLAGS.contains(argument),
+                    "unexpected flag {argument}"
+                );
             }
         }
         assert!(arguments.contains(&"--safe") && arguments.contains(&"--offline"));
@@ -458,8 +461,19 @@ mod tests {
             assert!(PortSpec::parse(good).is_ok(), "{good}");
         }
         for bad in [
-            "", "0", "65536", "80-", "-80", "90-80", "80,,81", "80 81", "80;ls", "--auth", "a",
-            "80-90-100", "１２",
+            "",
+            "0",
+            "65536",
+            "80-",
+            "-80",
+            "90-80",
+            "80,,81",
+            "80 81",
+            "80;ls",
+            "--auth",
+            "a",
+            "80-90-100",
+            "１２",
         ] {
             assert!(PortSpec::parse(bad).is_err(), "{bad:?}");
         }

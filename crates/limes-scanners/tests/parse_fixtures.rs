@@ -8,8 +8,8 @@
 use std::net::IpAddr;
 
 use limes_scanners::{
-    Hostname, Observation, ParseError, Protocol, Scope, Severity, parse_dnsx_line, parse_gau_line,
-    parse_httpx_line, parse_katana_line, parse_groma_report, parse_nmap_xml, parse_subfinder_line,
+    Hostname, Observation, ParseError, Scope, Severity, parse_dnsx_line, parse_gau_line,
+    parse_groma_report, parse_httpx_line, parse_katana_line, parse_nmap_xml, parse_subfinder_line,
     parse_vigil_report,
 };
 
@@ -78,29 +78,40 @@ fn dnsx_sample_yields_resolutions_and_counts_errors() {
 
 #[test]
 fn groma_report_yields_ports_os_and_cves_inside_the_scope() {
-    let report =
-        parse_groma_report(include_str!("fixtures/groma_report.json"), &scope()).unwrap();
+    let report = parse_groma_report(include_str!("fixtures/groma_report.json"), &scope()).unwrap();
     assert!(report.incomplete_hosts.is_empty());
     let kinds: Vec<&str> = report
         .observations
         .iter()
         .map(|observation| match observation {
-            Observation::OpenPort { port: 18080, service: Some(service), .. } => {
+            Observation::OpenPort {
+                port: 18080,
+                service: Some(service),
+                ..
+            } => {
                 assert_eq!(service.name.as_deref(), Some("http"));
                 assert_eq!(service.product.as_deref(), Some("Python http.server"));
                 assert_eq!(service.version.as_deref(), Some("3.14.10"));
                 "web port"
             }
-            Observation::OpenPort { port: 6379, service: Some(service), .. } => {
+            Observation::OpenPort {
+                port: 6379,
+                service: Some(service),
+                ..
+            } => {
                 assert!(!service.is_identified());
                 "unidentified port"
             }
-            Observation::OsGuess { name, confidence: Some(70), .. } if name == "Linux" => "os",
-            Observation::Finding { class, network: Some(detail), .. }
-                if class == "CVE-2021-23017" && detail.kev && detail.cvss == Some(7.7) =>
-            {
-                "cve"
-            }
+            Observation::OsGuess {
+                name,
+                confidence: Some(70),
+                ..
+            } if name == "Linux" => "os",
+            Observation::Finding {
+                class,
+                network: Some(detail),
+                ..
+            } if class == "CVE-2021-23017" && detail.kev && detail.cvss == Some(7.7) => "cve",
             other => panic!("unexpected {other:?}"),
         })
         .collect();

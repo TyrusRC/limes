@@ -20,9 +20,7 @@ mod vigil;
 pub use argv::{Headers, PortList};
 pub use error::{ParseError, TargetError};
 pub use header::{Header, InlineHeaders};
-pub use observation::{
-    HttpService, NetworkDetail, Observation, PortService, Protocol, Severity,
-};
+pub use observation::{HttpService, NetworkDetail, Observation, PortService, Protocol, Severity};
 pub use scope::Scope;
 pub use target::{FilePath, Host, Hostname, IpAddress, Url};
 
@@ -31,13 +29,13 @@ pub use crawl::{
     parse_katana_line,
 };
 pub use dnsx::{DnsxInput, build_argv as build_dnsx_argv, parse_line as parse_dnsx_line};
-pub use httpx::{
-    HttpxInput, HttpxTargets, build_argv as build_httpx_argv, parse_line as parse_httpx_line,
-    redacted_argv as redacted_httpx_argv,
-};
 pub use groma::{
     ALLOWED_FLAGS as GROMA_ALLOWED_FLAGS, FORBIDDEN_FLAGS as GROMA_FORBIDDEN_FLAGS, GromaInput,
     GromaReport, PortSpec, build_argv as build_groma_argv, parse_report as parse_groma_report,
+};
+pub use httpx::{
+    HttpxInput, HttpxTargets, build_argv as build_httpx_argv, parse_line as parse_httpx_line,
+    redacted_argv as redacted_httpx_argv,
 };
 pub use nmap::{NmapInput, build_argv as build_nmap_argv, parse_xml as parse_nmap_xml};
 pub use subfinder::{

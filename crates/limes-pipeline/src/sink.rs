@@ -3,8 +3,8 @@
 use limes_scanners::Observation;
 use std::collections::HashMap;
 use std::fmt;
-use std::net::IpAddr;
 use std::future::Future;
+use std::net::IpAddr;
 use std::pin::Pin;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
