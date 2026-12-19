@@ -26,7 +26,9 @@ impl limes_notify::MailTransport for NoMail {
 }
 
 fn public_url() -> Option<String> {
-    let value = std::env::var("LIMES_PUBLIC_URL").ok()?;
+    let value = std::env::var("LIMES_PUBLIC_URL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())?;
     let parsed = limes_notify::parse_public_url(&value);
     if parsed.is_none() {
         tracing::warn!(

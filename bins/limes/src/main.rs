@@ -87,7 +87,6 @@ fn main() -> ExitCode {
         },
         Command::Migrate => run_blocking(run_migrate()),
         Command::Admin { command } => run_blocking(run_admin(command)),
-        // Filled in by later milestones (see docs/ARCHITECTURE-PLAN.md).
         Command::Serve => run_blocking(serve::run()),
         Command::Mcp => run_blocking(mcp::run()),
         Command::Worker => run_worker(),

@@ -1,6 +1,6 @@
 # JSON API
 
-A read-only JSON API under `/api/v1` on the same server as the web pages. Enable it with `LIMES_API_ENABLED=true`
+A JSON API under `/api/v1` on the same server as the web pages: reads, plus starting and stopping scans when writes are enabled. Enable it with `LIMES_API_ENABLED=true`
 (writes: `LIMES_API_WRITES_ENABLED=true`). The OpenAPI 3.1 document is at `GET /api/v1/openapi.json` (token required);
 it is generated from the same route table as the router.
 
