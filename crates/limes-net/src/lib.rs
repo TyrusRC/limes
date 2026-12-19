@@ -7,11 +7,13 @@
 mod allowlist;
 mod error;
 mod fetch;
+mod records;
 mod resolve;
 mod url_policy;
 
 pub use allowlist::host_matches_allowlist;
 pub use error::NetError;
 pub use fetch::{FetchLimits, Fetched, allowlisted_get, pinned_get, pinned_post};
+pub use records::{MAX_RECORD_CHARS, MAX_RECORDS, RecordAnswer, RecordKind, SystemRecordResolver};
 pub use resolve::{Resolve, SystemResolver, resolve_vetted};
 pub use url_policy::vet_url;

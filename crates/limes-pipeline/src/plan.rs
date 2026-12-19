@@ -157,7 +157,7 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                 scope: target_scope,
             }])
         }
-        Stage::Checks => Ok(Vec::new()),
+        Stage::Checks | Stage::Dns => Ok(Vec::new()),
         Stage::Crawl => {
             let mut invocations = Vec::new();
             let urls = vetted_urls(&names, input.service_urls);

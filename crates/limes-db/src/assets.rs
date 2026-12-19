@@ -500,3 +500,35 @@ pub async fn remove_unreported_facts(
     .await?;
     Ok(u64::try_from(removed).unwrap_or(0))
 }
+
+/// Removes one fact (history row and `fact_removed` event). `false` when there was no such fact.
+pub async fn remove_fact(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+    kind: &str,
+    key: &str,
+) -> Result<bool, DbError> {
+    let removed: i64 = sqlx::query_scalar(
+        "WITH gone AS (
+             DELETE FROM asset_facts WHERE project_id = $1 AND asset_id = $2 AND kind = $3 AND key = $4
+             RETURNING asset_id, kind, key, value, source, last_seen
+         ), history AS (
+             INSERT INTO asset_fact_history (project_id, asset_id, kind, key, value, valid_from, source)
+             SELECT $1, asset_id, kind, key, value, last_seen, source FROM gone
+         ), events AS (
+             INSERT INTO change_events (project_id, kind, asset_id, title, detail)
+             SELECT $1, 'fact_removed', asset_id, kind || ' ' || key,
+                    jsonb_build_object('fact_kind', kind, 'key', key)
+             FROM gone
+         )
+         SELECT count(*) FROM gone",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(kind)
+    .bind(key)
+    .fetch_one(connection)
+    .await?;
+    Ok(removed > 0)
+}

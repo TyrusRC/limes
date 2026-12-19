@@ -104,7 +104,7 @@ pub async fn apply_batch(
                     &mut stats,
                 )
                 .await?;
-                if let Some(name) = &service.cdn_name {
+                if let Some(name) = cdn_of(service) {
                     let value = json!({ "name": name });
                     let key = name.to_ascii_lowercase();
                     fact(
@@ -268,6 +268,21 @@ fn http_value(service: &HttpService) -> Value {
         object.insert("headers".to_owned(), json!(headers));
     }
     value
+}
+
+/// The CDN httpx named, or one that a response header gives away (a short, conservative list).
+fn cdn_of(service: &HttpService) -> Option<String> {
+    if let Some(name) = &service.cdn_name {
+        return Some(name.clone());
+    }
+    let headers = service.headers.as_ref()?;
+    if headers.contains_key("cf-ray") {
+        Some("cloudflare".to_owned())
+    } else if headers.contains_key("x-amz-cf-id") {
+        Some("cloudfront".to_owned())
+    } else {
+        None
+    }
 }
 
 fn tls_value(service: &HttpService) -> Option<Value> {

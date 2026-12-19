@@ -276,3 +276,77 @@ async fn a_port_that_is_no_longer_reported_is_removed_and_its_finding_closes(poo
             .contains(&"network.exposed_redis".to_owned())
     );
 }
+
+/// The dns stage turns record answers into the `dns` facts the checks read; the checks and the graph rules then
+/// fire from them, end to end.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn dns_records_become_email_and_dangling_cname_findings(pool: PgPool) {
+    use limes_db::scans::RunMode;
+    use limes_net::{
+        RecordAnswer::{NoData, NxDomain, Records},
+        RecordKind::{Address, Cname, Mx, Ns, Txt},
+    };
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.tool("httpx", "true");
+    let mut resolver = support::FakeResolver::public();
+    // Every host of the run answers: no CNAME, no mail, except the two below.
+    for host in [
+        "example.com",
+        "www.example.com",
+        "api.example.com",
+        "mail.example.com",
+    ] {
+        resolver = resolver
+            .with_record(host, Cname, NoData)
+            .with_record(host, Mx, NoData)
+            .with_record(host, Ns, NoData);
+    }
+    let resolver = resolver
+        .with_record("example.com", Mx, Records(vec!["mail.example.com".into()]))
+        .with_record("example.com", Txt, Records(vec!["v=spf1 +all".into()]))
+        .with_record("_dmarc.example.com", Txt, NoData)
+        .with_record("example.com", Ns, Records(vec!["ns1.example.net".into()]))
+        .with_record(
+            "api.example.com",
+            Cname,
+            Records(vec!["acme.github.io".into()]),
+        )
+        .with_record("acme.github.io", Address, NxDomain);
+    let worker = lab.worker(resolver);
+    lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+
+    let email: serde_json::Value = sqlx::query_scalar(
+        "SELECT value FROM asset_facts WHERE asset_id = $1 AND kind = 'dns' AND key = 'email'",
+    )
+    .bind(lab.root)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(email["spf"], "v=spf1 +all");
+    assert!(email["dmarc"].is_null());
+    let open = open_definitions(&lab, lab.root).await;
+    assert!(
+        open.contains(&"email.spf_permissive".to_owned()),
+        "{open:?}"
+    );
+    assert!(open.contains(&"email.dmarc_missing".to_owned()), "{open:?}");
+
+    let api: i64 = sqlx::query_scalar(
+        "SELECT id FROM assets WHERE project_id = $1 AND value = 'api.example.com'",
+    )
+    .bind(lab.project)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let open = open_definitions(&lab, api).await;
+    assert!(
+        open.contains(&"dns.takeover_candidate".to_owned()),
+        "{open:?}"
+    );
+    assert!(
+        open.contains(&"combo.dangling_takeover".to_owned()),
+        "{open:?}"
+    );
+}

@@ -2,7 +2,7 @@
 //! streams their output into the inventory in transactional batches, and moves a run from stage to stage.
 //!
 //! - Stages: discovery (subfinder), resolve (dnsx), ports (naabu), probe (httpx), checks (pure checks over the
-//!   stored facts, no tool), crawl (katana, gau) and dast (vigil). `asm` = discovery, resolve, ports, probe, checks;
+//!   stored facts, no tool), crawl (katana, gau) and dast (vigil). `asm` = discovery, resolve, dns, ports, probe, checks;
 //!   `full` = asm + crawl, dast; `check` = probe, checks.
 //! - Scope fails closed at claim time ([`scope`]): nothing active runs against an asset outside the scannable
 //!   tiers or a host with a non-public address, and any error refuses the job.
@@ -14,6 +14,7 @@
 
 mod checks;
 mod config;
+mod dns_stage;
 mod error;
 mod findings_sink;
 mod ingest;

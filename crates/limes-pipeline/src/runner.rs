@@ -264,6 +264,9 @@ where
             ));
         }
     };
+    if info.stage == Stage::Dns {
+        return run_dns(env, info, &targets, control).await;
+    }
     if info.stage == Stage::Checks {
         return run_checks(env, info, &targets, control).await;
     }
@@ -350,6 +353,30 @@ where
         findings,
         covered_asset_ids,
         started_epoch,
+    })
+}
+
+/// The dns stage: record lookups through the guarded resolver, no tool.
+async fn run_dns<R>(
+    env: &Env<R>,
+    info: &JobInfo,
+    targets: &VettedTargets,
+    control: &JobControl,
+) -> Result<Finish, PipelineError>
+where
+    R: Resolve + Send + Sync + 'static,
+{
+    if control.token.is_cancelled() {
+        return Ok(Finish::Cancelled {
+            pending: Pending::empty(),
+        });
+    }
+    crate::dns_stage::run(&env.pool, &env.resolver, info.project_id, targets).await?;
+    Ok(Finish::Succeeded {
+        pending: Pending::empty(),
+        findings: Vec::new(),
+        covered_asset_ids: Vec::new(),
+        started_epoch: 0.0,
     })
 }
 

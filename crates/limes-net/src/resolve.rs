@@ -10,15 +10,41 @@ const DNS_TIMEOUT: Duration = Duration::from_secs(5);
 /// A DNS resolver; a trait so the vetting rules can be tested without the network.
 pub trait Resolve {
     fn lookup(&self, host: &str) -> impl Future<Output = io::Result<Vec<IpAddr>>> + Send;
+
+    /// TXT, MX, CNAME, NS and name-existence queries for the `dns` stage. Resolvers that cannot answer them keep
+    /// this default, which fails closed: no answer, so no fact.
+    fn records(
+        &self,
+        _name: &str,
+        _kind: crate::RecordKind,
+    ) -> impl Future<Output = io::Result<crate::RecordAnswer>> + Send {
+        async { Err(io::Error::from(io::ErrorKind::Unsupported)) }
+    }
 }
 
-/// The operating system's resolver (A and AAAA).
+/// The operating system's resolver (A and AAAA), plus record queries through the system's DNS servers.
 pub struct SystemResolver;
 
 impl Resolve for SystemResolver {
     async fn lookup(&self, host: &str) -> io::Result<Vec<IpAddr>> {
         let addresses = tokio::net::lookup_host((host, 0)).await?;
         Ok(addresses.map(|address| address.ip()).collect())
+    }
+
+    async fn records(
+        &self,
+        name: &str,
+        kind: crate::RecordKind,
+    ) -> io::Result<crate::RecordAnswer> {
+        static RESOLVER: std::sync::OnceLock<io::Result<crate::SystemRecordResolver>> =
+            std::sync::OnceLock::new();
+        match RESOLVER.get_or_init(crate::SystemRecordResolver::new) {
+            Ok(resolver) => resolver.query(name, kind).await,
+            Err(error) => Err(io::Error::new(
+                error.kind(),
+                "the DNS resolver is not available",
+            )),
+        }
     }
 }
 
