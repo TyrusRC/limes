@@ -44,9 +44,10 @@ pub enum Flash {
     ActiveTestingRevoked,
     NotCoBrand,
     CadenceSaved,
+    ReviewSaved,
 }
 
-const ALL: [Flash; 15] = [
+const ALL: [Flash; 16] = [
     Flash::AssetSaved,
     Flash::AssetAccepted,
     Flash::AssetRejected,
@@ -62,6 +63,7 @@ const ALL: [Flash; 15] = [
     Flash::ActiveTestingRevoked,
     Flash::NotCoBrand,
     Flash::CadenceSaved,
+    Flash::ReviewSaved,
 ];
 
 impl Flash {
@@ -82,6 +84,7 @@ impl Flash {
             Self::ActiveTestingRevoked => "active_testing_revoked",
             Self::NotCoBrand => "not_co_brand",
             Self::CadenceSaved => "cadence_saved",
+            Self::ReviewSaved => "review_saved",
         }
     }
 
@@ -115,6 +118,7 @@ impl Flash {
                 "Only an accepted co-brand asset can be authorised for active testing."
             }
             Self::CadenceSaved => "The scan cadence was saved.",
+            Self::ReviewSaved => "The decisions were recorded.",
             Self::IssueWaived => {
                 "The decision was recorded for every asset with this issue, and the score was updated."
             }

@@ -594,3 +594,41 @@ pub async fn set_cadence_tier(
     .await?;
     Ok(result.rows_affected() == 1)
 }
+
+/// What a bulk review does with candidates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BulkDecision {
+    /// Known and monitored (`co_brand`), never actively tested until someone authorises it.
+    AcceptCoBrand,
+    /// The person confirmed ownership: `owned_host`, which is actively scannable.
+    AcceptOwned,
+    Reject,
+}
+
+/// Decides the listed candidates of this project in one statement and returns the ids that were actually decided
+/// (an id that is not a candidate here is skipped, so a repeated or forged id changes nothing).
+pub async fn decide_candidates(
+    pool: &PgPool,
+    project_id: i64,
+    asset_ids: &[i64],
+    decision: BulkDecision,
+    reason: &str,
+) -> Result<Vec<i64>, DbError> {
+    let (tier, authorised) = match decision {
+        BulkDecision::AcceptCoBrand => ("co_brand", false),
+        BulkDecision::AcceptOwned => ("owned_host", true),
+        BulkDecision::Reject => ("rejected", false),
+    };
+    Ok(sqlx::query_scalar(
+        "UPDATE assets SET scope_tier = $3, active_authorized = $4, decision_reason = $5
+         WHERE project_id = $1 AND id = ANY($2) AND scope_tier = 'candidate'
+         RETURNING id",
+    )
+    .bind(project_id)
+    .bind(asset_ids)
+    .bind(tier)
+    .bind(authorised)
+    .bind(reason)
+    .fetch_all(pool)
+    .await?)
+}

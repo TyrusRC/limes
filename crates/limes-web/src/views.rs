@@ -47,6 +47,7 @@ pub struct NavItem {
 pub enum Section {
     Overview,
     Assets,
+    Review,
     Scans,
     Findings,
     Issues,
@@ -54,9 +55,10 @@ pub enum Section {
 }
 
 impl Section {
-    const ALL: [(Self, &'static str, &'static str); 6] = [
+    const ALL: [(Self, &'static str, &'static str); 7] = [
         (Self::Overview, "Overview", ""),
         (Self::Assets, "Assets", "/assets"),
+        (Self::Review, "Review", "/review"),
         (Self::Scans, "Scans", "/scans"),
         (Self::Findings, "Findings", "/findings"),
         (Self::Issues, "Issues", "/issues"),

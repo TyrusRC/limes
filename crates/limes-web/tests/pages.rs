@@ -829,6 +829,134 @@ async fn active_testing_and_cadence_are_confirmed_audited_and_project_scoped(poo
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_review_queue_decides_candidates_in_bulk_and_owned_needs_the_checkbox(pool: PgPool) {
+    use limes_core::asset::AssetKind;
+    let lab = lab(pool).await;
+    let admin_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin'")
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    let mut ids = vec![lab.ids.candidate];
+    for name in ["one.other.org", "two.other.org", "three.other.org"] {
+        ids.push(
+            limes_db::assets::add_manual(
+                &lab.pool,
+                lab.project,
+                AssetKind::Hostname,
+                name,
+                admin_id,
+            )
+            .await
+            .unwrap()
+            .id,
+        );
+    }
+    let page = text(lab.app.get(&lab.reader, "/projects/alpha/review").await).await;
+    assert!(page.contains("one.other.org") && !page.contains("Accept selected"));
+    assert!(
+        text(lab.app.get(&lab.standard, "/projects/alpha/review").await)
+            .await
+            .contains("Accept selected")
+    );
+
+    let ids_text: Vec<String> = ids.iter().map(ToString::to_string).collect();
+    let post = |fields: Vec<(&str, String)>| {
+        let owned: Vec<(String, String)> =
+            fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+        let lab = &lab;
+        async move {
+            let borrowed: Vec<(&str, &str)> = owned
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            lab.app
+                .post(&lab.standard, "/projects/alpha/review", &borrowed)
+                .await
+        }
+    };
+    // Nothing selected, an unknown decision and a non-numeric id change nothing.
+    assert_eq!(
+        post(vec![("decision", "accept".into())]).await.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        post(vec![
+            ("asset_id", ids_text[0].clone()),
+            ("decision", "maybe".into())
+        ])
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post(vec![
+            ("asset_id", "x".into()),
+            ("decision", "accept".into())
+        ])
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Accept two without the checkbox: co_brand, not testable. Reject one.
+    let response = post(vec![
+        ("asset_id", ids_text[0].clone()),
+        ("asset_id", ids_text[1].clone()),
+        ("decision", "accept".into()),
+    ])
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    // Accept one with the ownership checkbox: owned_host, testable. A foreign id in the list is ignored.
+    post(vec![
+        ("asset_id", ids_text[2].clone()),
+        ("asset_id", lab.other.candidate.to_string()),
+        ("decision", "accept".into()),
+        ("confirm_ownership", "yes".into()),
+    ])
+    .await;
+    post(vec![
+        ("asset_id", ids_text[3].clone()),
+        ("decision", "reject".into()),
+    ])
+    .await;
+    let tiers: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT scope_tier, active_authorized FROM assets WHERE id = ANY($1) ORDER BY id",
+    )
+    .bind(&ids)
+    .fetch_all(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        tiers,
+        [
+            ("co_brand".to_owned(), false),
+            ("co_brand".to_owned(), false),
+            ("owned_host".to_owned(), true),
+            ("rejected".to_owned(), false)
+        ]
+    );
+    let foreign: String = sqlx::query_scalar("SELECT scope_tier FROM assets WHERE id = $1")
+        .bind(lab.other.candidate)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(foreign, "candidate");
+    assert_eq!(
+        count(&lab.pool, "SELECT count(*) FROM audit_events WHERE action IN ('asset_accepted', 'asset_accepted_owned', 'asset_rejected')").await,
+        4
+    );
+    // Decided assets leave the queue; a repeated decision changes nothing.
+    let again = post(vec![
+        ("asset_id", ids_text[3].clone()),
+        ("decision", "accept".into()),
+    ])
+    .await;
+    assert!(header_value(&again, "set-cookie").contains("asset_not_a_candidate"));
+    let page = text(lab.app.get(&lab.standard, "/projects/alpha/review").await).await;
+    assert!(page.contains("Nothing is waiting for review"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn hostile_text_renders_escaped_on_every_page(pool: PgPool) {
     let lab = lab(pool).await;
     // Values a scanner or a tool could report, stored as they would be.

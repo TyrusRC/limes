@@ -216,6 +216,15 @@ impl Fixture {
                 "/projects/{slug}/assets/{asset_id}/cadence",
                 vec![("tier", "standard".into())],
             ),
+            alpha("GET", "/projects/{slug}/review", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/review",
+                vec![
+                    ("asset_id", ids.candidate.to_string()),
+                    ("decision", "accept".into()),
+                ],
+            ),
             alpha("GET", "/projects/{slug}/scans", vec![]),
             alpha(
                 "POST",

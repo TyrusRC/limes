@@ -11,6 +11,7 @@ mod login;
 mod members;
 mod overview;
 mod projects;
+mod review;
 mod scans;
 mod support;
 
@@ -59,6 +60,8 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             standard,
             assets::cadence,
         )
+        .get("/projects/{slug}/review", read_only, review::list)
+        .post("/projects/{slug}/review", standard, review::decide)
         .get("/projects/{slug}/scans", read_only, scans::list)
         .post("/projects/{slug}/scans", standard, scans::start)
         .get("/projects/{slug}/scans/{run_id}", read_only, scans::show)
