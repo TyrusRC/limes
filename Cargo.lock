@@ -2021,8 +2021,10 @@ dependencies = [
  "limes-auth",
  "limes-config",
  "limes-core",
+ "limes-crypto",
  "limes-db",
  "limes-mcp",
+ "limes-notify",
  "limes-pipeline",
  "limes-web",
  "rpassword",
@@ -2030,6 +2032,7 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]

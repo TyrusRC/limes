@@ -53,6 +53,12 @@ pub async fn run() -> Result<(), String> {
         },
         login_tokens,
     );
+    let secrets = config
+        .secret_box_key()
+        .ok()
+        .and_then(|key| limes_crypto::SecretBox::new(vec![key]).ok())
+        .ok_or_else(|| "the secret key cannot be used".to_owned())?;
+    state = state.with_secrets(secrets);
     if let Some(oidc) = &config.oidc {
         // The provider is reached only through the guarded transport (https, public addresses, pinned, no redirects).
         let settings = OidcSettings {
