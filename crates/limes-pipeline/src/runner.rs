@@ -452,7 +452,14 @@ where
             pending: Pending::empty(),
         });
     }
-    crate::dns_stage::run(&env.pool, &env.resolver, info.project_id, targets).await?;
+    crate::dns_stage::run(
+        &env.pool,
+        &env.resolver,
+        info.project_id,
+        info.run_id,
+        targets,
+    )
+    .await?;
     Ok(Finish::Succeeded {
         pending: Pending::empty(),
         findings: Vec::new(),
