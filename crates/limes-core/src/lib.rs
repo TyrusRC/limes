@@ -4,3 +4,4 @@ pub mod asset;
 pub mod finding;
 pub mod ip;
 pub mod role;
+pub mod tag;

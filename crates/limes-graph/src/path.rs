@@ -184,8 +184,9 @@ fn depths_from(start: Option<i64>, edges: &[EdgeRow]) -> BTreeMap<i64, u32> {
     while let Some(node) = queue.pop_front() {
         let next = depths[&node] + 1;
         for edge in edges.iter().filter(|edge| edge.src_node_id == node) {
-            if !depths.contains_key(&edge.dst_node_id) {
-                depths.insert(edge.dst_node_id, next);
+            if let std::collections::btree_map::Entry::Vacant(slot) = depths.entry(edge.dst_node_id)
+            {
+                slot.insert(next);
                 queue.push_back(edge.dst_node_id);
             }
         }

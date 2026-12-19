@@ -58,6 +58,8 @@ pub enum Condition {
     },
     /// The anchor asset's cadence tier.
     CadenceTier(String),
+    /// The anchor is business-critical: the crown-jewel cadence tier or one of the critical tags.
+    CriticalHost,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -149,6 +151,7 @@ struct RawCondition {
     to_tech_label: Option<String>,
     to_external_label: Option<String>,
     cadence_tier: Option<String>,
+    critical_host: Option<bool>,
     #[serde(default)]
     via: Vec<String>,
     #[serde(default)]
@@ -169,6 +172,7 @@ impl TryFrom<RawCondition> for Condition {
             raw.fact.is_some(),
             raw.edge.is_some(),
             raw.cadence_tier.is_some(),
+            raw.critical_host.is_some(),
         ];
         if primaries.iter().filter(|set| **set).count() != 1 {
             return Err(invalid("a condition needs exactly one kind"));
@@ -233,6 +237,13 @@ impl TryFrom<RawCondition> for Condition {
                 kind: EdgeKind::from_str(&edge)?,
                 to,
             });
+        }
+        if let Some(critical) = raw.critical_host {
+            return if critical {
+                Ok(Self::CriticalHost)
+            } else {
+                Err(invalid("critical_host must be true"))
+            };
         }
         let tier = raw.cadence_tier.unwrap_or_default();
         if !CADENCE_TIERS.contains(&tier.as_str()) {
@@ -367,6 +378,8 @@ mod tests {
             "{ cve = {} }",
             "{ sql = 'DROP TABLE findings' }",
             "{ cadence_tier = 'weekly' }",
+            "{ critical_host = false }",
+            "{ critical_host = true, cadence_tier = 'standard' }",
             "{ edge = 'cname', to_tech_label = 'waf', to_external_label = 'waf' }",
         ] {
             assert!(parse_rules(&base(bad)).is_err(), "{bad}");

@@ -803,6 +803,53 @@ async fn write_bodies_are_strict(pool: PgPool) {
     assert_eq!(query.status, StatusCode::BAD_REQUEST);
 }
 
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn assets_carry_tags_and_filter_by_tag_over_rest(pool: PgPool) {
+    let world = world(pool.clone()).await;
+    let alpha: i64 = sqlx::query_scalar("SELECT id FROM projects WHERE slug = 'alpha'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let tag = limes_db::tags::create(&pool, alpha, "crown-jewel", None)
+        .await
+        .unwrap()
+        .tag;
+    limes_db::tags::assign(&pool, alpha, world.alpha.root_asset, tag.id, None)
+        .await
+        .unwrap();
+    let token = &world.tokens.reader_rw;
+    let all = world
+        .get(token, "/api/v1/projects/alpha/assets")
+        .await
+        .data();
+    assert_eq!(all["assets"][0]["tags"], json!(["crown-jewel"]));
+    let filtered = world
+        .get(token, "/api/v1/projects/alpha/assets?tag=crown-jewel")
+        .await
+        .data();
+    assert_eq!(filtered["assets"].as_array().unwrap().len(), 1);
+    let none = world
+        .get(token, "/api/v1/projects/alpha/assets?tag=staging")
+        .await
+        .data();
+    assert!(none["assets"].as_array().unwrap().is_empty());
+    assert_eq!(
+        world
+            .get(token, "/api/v1/projects/alpha/assets?tag=%3Cb%3E")
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    let one = world
+        .get(
+            token,
+            &format!("/api/v1/projects/alpha/assets/{}", world.alpha.root_asset),
+        )
+        .await
+        .data();
+    assert_eq!(one["tags"], json!(["crown-jewel"]));
+}
+
 // ---- data -----------------------------------------------------------------------------------------------------
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
@@ -979,6 +1026,14 @@ async fn the_openapi_document_lists_every_route_and_only_those(pool: PgPool) {
         "POST".to_owned(),
         "/api/v1/projects/{slug}/scan-runs".to_owned()
     )));
+    let tag_filter: Vec<&str> =
+        document["paths"]["/api/v1/projects/{slug}/assets"]["get"]["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+    assert!(tag_filter.contains(&"tag"));
     // Every operation names its query parameters from the validated types, and writes have a body schema.
     let findings = &document["paths"]["/api/v1/projects/{slug}/findings"]["get"];
     let names: Vec<&str> = findings["parameters"]

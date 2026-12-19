@@ -121,6 +121,13 @@ pub const EDGE_MATCH: &str = "SELECT e.id, e.dst_node_id FROM graph_edges e
 pub const CADENCE_MATCH: &str =
     "SELECT id FROM assets WHERE project_id = $1 AND id = $2 AND cadence_tier = $3";
 
+/// A host the business marked as critical: the crown-jewel cadence tier, or a tag from `$3` (limes_core::tag).
+pub const CRITICAL_HOST_MATCH: &str = "SELECT a.id FROM assets a
+     WHERE a.project_id = $1 AND a.id = $2
+       AND (a.cadence_tier = 'crown_jewel' OR EXISTS (
+            SELECT 1 FROM asset_tags link JOIN tags t ON t.project_id = link.project_id AND t.id = link.tag_id
+            WHERE link.project_id = a.project_id AND link.asset_id = a.id AND t.name = ANY($3)))";
+
 pub const EVIDENCE_ESCALATION: &str = "SELECT 1 FROM findings WHERE project_id = $1 AND id = ANY($2) AND evidence ->> $3 = $4 LIMIT 1";
 
 pub const CLOSE_COMBINATION: &str = "UPDATE findings SET status = 'fixed', fixed_at = now()
@@ -211,6 +218,7 @@ pub const ALL: &[&str] = &[
     FACT_MATCH,
     EDGE_MATCH,
     CADENCE_MATCH,
+    CRITICAL_HOST_MATCH,
     EVIDENCE_ESCALATION,
     CLOSE_COMBINATION,
     UPSERT_ATTACK_PATH,

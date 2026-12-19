@@ -28,6 +28,18 @@ and confirm ownership, or reject. On a co-brand asset's page you can separately 
 you should only do for systems you are allowed to test. The asset page also sets the scan cadence and shows facts, their
 history and open findings, and you can add notes there.
 
+**Tags** are short labels (letters, digits, `-` and `_`, at most 32 characters, at most 100 per project and 20 per asset)
+that people with the `standard` role create on the Assets page and add to or remove from an asset on its page. The asset
+list can be filtered by tag, and the API and MCP show them. A host tagged `production` or `crown-jewel`, like one in the
+crown-jewel scan cadence, counts as critical for the attack-path rule about a login page behind an expired certificate;
+the rule is re-evaluated on the next scan, not at the moment you tag.
+
+## Attack paths
+The **Attack paths** page lists combination findings (several smaller problems that together make a bigger one) with the
+links that connect them and the findings behind them, and shows the blast radius of an asset you pick: what a compromise
+of it could reach within 1 to 4 hops. Every finding and asset page links to it. It ranks work and never changes the
+score. Anyone with the `read_only` role can open it.
+
 ## Scans
 Scans, then pick an owned root domain and a mode:
 - `asm`: discovery, DNS, network (groma), web probing and checks.
@@ -73,5 +85,5 @@ you, with your roles, and never reaches projects you are not in.
 If an admin has set `LIMES_MCP_ENABLED=true`, an MCP client can use the token either over HTTP at `/mcp` with an
 `Authorization: Bearer <token>` header, or by running `limes mcp` with `LIMES_MCP_TOKEN` set. The tools cover projects,
 scores, assets, findings, issues, scan runs, attack paths, remediation and search (see `docs/mcp.md`); with `LIMES_MCP_WRITES_ENABLED=true`, a `read_write` token and the `standard`
-role it can also start and stop scans. Never put a token in a URL: it is burned if you do. Details and limits are in
+role it can also start and stop scans and add assets (as candidates, which you still accept in Review). Never put a token in a URL: it is burned if you do. Details and limits are in
 `docs/mcp.md`, `docs/api.md` and `docs/configuration.md`.

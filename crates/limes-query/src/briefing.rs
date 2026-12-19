@@ -2,7 +2,7 @@
 //! situation in one call instead of paging through lists. Everything is bounded (a fixed number of items per
 //! section) and passes the output pipeline.
 
-use limes_db::{assets, briefing, findings, overview};
+use limes_db::{assets, briefing, findings, overview, tags};
 use limes_graph::blast_radius;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -175,6 +175,11 @@ pub async fn get_asset_context(scope: &Scope, params: &AssetParams) -> Result<Va
         .await?
         .ok_or(ToolFailure::NotFound)?;
     let facts = assets::facts(pool, project_id, asset_id).await?;
+    let tag_names: Vec<String> = tags::for_asset(pool, project_id, asset_id)
+        .await?
+        .into_iter()
+        .map(|tag| tag.name)
+        .collect();
     let history = assets::fact_history(pool, project_id, asset_id).await?;
     let open = briefing::asset_findings(pool, project_id, asset_id, ASSET_FINDINGS).await?;
     let neighbours =
@@ -196,7 +201,7 @@ pub async fn get_asset_context(scope: &Scope, params: &AssetParams) -> Result<Va
     Ok(clean_value(&json!({
         "asset": {
             "id": asset.id, "kind": asset.kind, "value": asset.value, "scope_tier": asset.scope_tier,
-            "state": asset.state, "cadence_tier": asset.cadence_tier,
+            "state": asset.state, "cadence_tier": asset.cadence_tier, "tags": tag_names,
             "first_seen": asset.first_seen, "last_seen": asset.last_seen,
         },
         "facts": facts.iter().take(ASSET_FACTS).map(|fact| json!({

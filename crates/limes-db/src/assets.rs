@@ -242,6 +242,8 @@ pub struct AssetFilter {
     pub scope_tier: Option<String>,
     pub state: Option<String>,
     pub kind: Option<String>,
+    /// Only assets carrying the tag with this name.
+    pub tag: Option<String>,
 }
 
 /// Like [`list`], with filters. An unknown filter value simply matches nothing.
@@ -259,13 +261,17 @@ pub async fn list_filtered(
            AND ($3::text IS NULL OR scope_tier = $3)
            AND ($4::text IS NULL OR state = $4)
            AND ($5::text IS NULL OR kind = $5)
-         ORDER BY id LIMIT $6",
+           AND ($6::text IS NULL OR EXISTS (
+                SELECT 1 FROM asset_tags link JOIN tags t ON t.project_id = link.project_id AND t.id = link.tag_id
+                WHERE link.project_id = assets.project_id AND link.asset_id = assets.id AND t.name = $6))
+         ORDER BY id LIMIT $7",
     )
     .bind(project_id)
     .bind(after_id)
     .bind(filter.scope_tier.as_deref())
     .bind(filter.state.as_deref())
     .bind(filter.kind.as_deref())
+    .bind(filter.tag.as_deref())
     .bind(limit.clamp(1, MAX_PAGE_SIZE))
     .fetch_all(pool)
     .await?)

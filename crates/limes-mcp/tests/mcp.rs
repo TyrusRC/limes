@@ -939,6 +939,75 @@ async fn start_refuses_assets_that_may_not_be_scanned_and_stop_works(pool: PgPoo
     assert!(again.is_error && again.text == "the run has already finished");
 }
 
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn assets_carry_their_tags_and_can_be_filtered_by_tag(pool: PgPool) {
+    let world = default_world(pool.clone()).await;
+    let alpha: i64 = sqlx::query_scalar("SELECT id FROM projects WHERE slug = 'alpha'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let tag = limes_db::tags::create(&pool, alpha, "production", None)
+        .await
+        .unwrap()
+        .tag;
+    limes_db::tags::assign(&pool, alpha, world.alpha.root_asset, tag.id, None)
+        .await
+        .unwrap();
+    let session = Session::open(world.addr, &world.tokens.reader_rw).await;
+    let all = session
+        .call("list_assets", json!({"project": "alpha"}))
+        .await
+        .data();
+    let tagged = all["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == world.alpha.root_asset)
+        .unwrap();
+    assert_eq!(tagged["tags"], json!(["production"]));
+    let other = all["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == world.alpha.candidate_asset)
+        .unwrap();
+    assert_eq!(other["tags"], json!([]));
+    let filtered = session
+        .call(
+            "list_assets",
+            json!({"project": "alpha", "tag": "Production"}),
+        )
+        .await
+        .data();
+    assert_eq!(filtered["assets"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["assets"][0]["id"], world.alpha.root_asset);
+    let beta = session
+        .call("list_assets", json!({"project": "alpha", "tag": "nothing"}))
+        .await
+        .data();
+    assert!(beta["assets"].as_array().unwrap().is_empty());
+    let bad = session
+        .call("list_assets", json!({"project": "alpha", "tag": "<b>"}))
+        .await;
+    assert!(bad.is_error && bad.text == "tag is not a valid tag name");
+    let asset = session
+        .call(
+            "get_asset",
+            json!({"project": "alpha", "asset_id": world.alpha.root_asset}),
+        )
+        .await
+        .data();
+    assert_eq!(asset["tags"], json!(["production"]));
+    let context = session
+        .call(
+            "get_asset_context",
+            json!({"project": "alpha", "asset_id": world.alpha.root_asset}),
+        )
+        .await
+        .data();
+    assert_eq!(context["asset"]["tags"], json!(["production"]));
+}
+
 // ---- limits and audit -----------------------------------------------------------------------------------------
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]

@@ -32,6 +32,28 @@
   <dt>Last seen</dt><dd>{{ asset.last_seen }}</dd>
 </dl>
 <p><a href="{{ base }}/attack-paths?asset={{ asset.id }}">Blast radius and attack paths</a></p>
+<h2>Tags</h2>
+{% if tags.is_empty() %}
+<p>No tags.</p>
+{% else %}
+<ul class="tags">
+  {% for tag in tags %}<li><span class="badge">{{ tag.name }}</span>
+    {% if can_manage %}<form class="inline-form" method="post" action="{{ base }}/assets/{{ asset.id }}/tags/{{ tag.id }}/remove">
+      <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+      <button type="submit">Remove<span class="visually-hidden"> tag {{ tag.name }}</span></button>
+    </form>{% endif %}</li>{% endfor %}
+</ul>
+{% endif %}
+{% if can_manage && !addable_tags.is_empty() %}
+<form method="post" action="{{ base }}/assets/{{ asset.id }}/tags">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="add-tag">Add a tag</label>
+    <select id="add-tag" name="tag_id">{% for tag in addable_tags %}<option value="{{ tag.id }}">{{ tag.name }}</option>{% endfor %}</select>
+  </div>
+  <button type="submit">Add tag</button>
+</form>
+{% endif %}
 {% if can_decide %}
 <h2>Decision</h2>
 <p>This asset was discovered outside your owned domains. Accepting keeps it in the inventory and monitors it, but it is not actively tested until someone authorises that.</p>

@@ -62,9 +62,13 @@ pub enum Flash {
     ScheduleSaved,
     ScheduleDeleted,
     TestRateLimited,
+    TagSaved,
+    TagApplied,
+    TagRemoved,
+    TagNotApplied,
 }
 
-const ALL: [Flash; 33] = [
+const ALL: [Flash; 37] = [
     Flash::AssetSaved,
     Flash::AssetAccepted,
     Flash::AssetRejected,
@@ -98,6 +102,10 @@ const ALL: [Flash; 33] = [
     Flash::ScheduleSaved,
     Flash::ScheduleDeleted,
     Flash::TestRateLimited,
+    Flash::TagSaved,
+    Flash::TagApplied,
+    Flash::TagRemoved,
+    Flash::TagNotApplied,
 ];
 
 impl Flash {
@@ -136,6 +144,10 @@ impl Flash {
             Self::ScheduleSaved => "schedule_saved",
             Self::ScheduleDeleted => "schedule_deleted",
             Self::TestRateLimited => "test_rate_limited",
+            Self::TagSaved => "tag_saved",
+            Self::TagApplied => "tag_applied",
+            Self::TagRemoved => "tag_removed",
+            Self::TagNotApplied => "tag_not_applied",
         }
     }
 
@@ -145,7 +157,8 @@ impl Flash {
             | Self::RunAlreadyFinished
             | Self::NothingToReopen
             | Self::NotCoBrand
-            | Self::TestRateLimited => FlashKind::Problem,
+            | Self::TestRateLimited
+            | Self::TagNotApplied => FlashKind::Problem,
             _ => FlashKind::Success,
         }
     }
@@ -195,6 +208,12 @@ impl Flash {
             Self::ScheduleDeleted => "The report schedule was deleted.",
             Self::TestRateLimited => {
                 "Too many test messages for this integration. Try again later."
+            }
+            Self::TagSaved => "The tag was saved.",
+            Self::TagApplied => "The tag was added to the asset.",
+            Self::TagRemoved => "The tag was removed from the asset.",
+            Self::TagNotApplied => {
+                "The tag was not added: the asset already has it or has the most tags it may have."
             }
 
             Self::NothingToReopen => {

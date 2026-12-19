@@ -7,6 +7,7 @@ use crate::edge::EdgeKind;
 use crate::rules::{Condition, Rule, builtin_rules};
 use crate::{GraphError, sql};
 use limes_core::finding::{Confidence, Severity, Source, normalise_location};
+use limes_core::tag::CRITICAL_TAGS;
 use limes_db::findings::{self, NewDefinition, Observation};
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
@@ -242,6 +243,15 @@ async fn satisfy(
                 .bind(project_id)
                 .bind(anchor)
                 .bind(tier)
+                .fetch_optional(connection)
+                .await?;
+            Ok(found.map(|_| Evidence::default()))
+        }
+        Condition::CriticalHost => {
+            let found: Option<(i64,)> = sqlx::query_as(sql::CRITICAL_HOST_MATCH)
+                .bind(project_id)
+                .bind(anchor)
+                .bind(&CRITICAL_TAGS[..])
                 .fetch_optional(connection)
                 .await?;
             Ok(found.map(|_| Evidence::default()))

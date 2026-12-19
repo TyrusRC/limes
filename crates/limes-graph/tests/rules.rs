@@ -532,3 +532,77 @@ async fn combination_definitions_are_seeded_unscored_from_the_graph_source(pool:
             .all(|(_, source, scored)| source == "graph" && !scored)
     );
 }
+
+async fn tag_host(scene: &Scene, asset: i64, name: &str) {
+    let tag = limes_db::tags::create(&scene.pool, scene.project, name, Some(scene.user))
+        .await
+        .unwrap()
+        .tag;
+    limes_db::tags::assign(&scene.pool, scene.project, asset, tag.id, Some(scene.user))
+        .await
+        .unwrap();
+}
+
+async fn broken_login(scene: &Scene, host: &str) -> i64 {
+    let asset = scene.host(host).await;
+    scene
+        .finding(asset, "tls.expired_cert", &["invalid_cert"], json!({}))
+        .await;
+    scene
+        .finding(asset, "web.login", &["login_surface"], json!({}))
+        .await;
+    asset
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_production_or_crown_jewel_tag_makes_a_host_critical_for_the_cert_login_rule(
+    pool: PgPool,
+) {
+    let scene = Scene::new(pool, "alice").await;
+    let production = broken_login(&scene, "prod.example.com").await;
+    let jewel = broken_login(&scene, "jewel.example.com").await;
+    let other = broken_login(&scene, "other.example.com").await;
+    let untagged = broken_login(&scene, "plain.example.com").await;
+    tag_host(&scene, production, "production").await;
+    tag_host(&scene, jewel, "crown-jewel").await;
+    tag_host(&scene, other, "staging").await;
+    scene
+        .derive_and_evaluate(&[production, jewel, other, untagged])
+        .await;
+    assert_eq!(
+        scene.combination(production, CERT_LOGIN).await,
+        Some(("open".into(), HIGH))
+    );
+    assert_eq!(
+        scene.combination(jewel, CERT_LOGIN).await,
+        Some(("open".into(), HIGH))
+    );
+    assert_eq!(scene.combination(other, CERT_LOGIN).await, None);
+    assert_eq!(scene.combination(untagged, CERT_LOGIN).await, None);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn removing_the_tag_closes_the_combination_and_a_tag_of_another_project_never_counts(
+    pool: PgPool,
+) {
+    let first = Scene::new(pool, "alice").await;
+    let second = first.sibling("bob").await;
+    let mine = broken_login(&first, "login.example.com").await;
+    let theirs = broken_login(&second, "login.example.com").await;
+    tag_host(&first, mine, "production").await;
+    first.derive_and_evaluate(&[mine]).await;
+    second.derive_and_evaluate(&[theirs]).await;
+    assert!(first.combination(mine, CERT_LOGIN).await.is_some());
+    assert_eq!(second.combination(theirs, CERT_LOGIN).await, None);
+
+    sqlx::query("DELETE FROM asset_tags WHERE asset_id = $1")
+        .bind(mine)
+        .execute(&first.pool)
+        .await
+        .unwrap();
+    first.derive_and_evaluate(&[mine]).await;
+    assert_eq!(
+        first.combination(mine, CERT_LOGIN).await,
+        Some(("fixed".into(), HIGH))
+    );
+}

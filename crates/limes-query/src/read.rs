@@ -6,7 +6,10 @@ use limes_core::{
     finding::{Severity, Status},
     role::Role,
 };
-use limes_db::{assets, briefing, findings, projects, scans};
+use limes_db::{
+    assets::{self, AssetFilter},
+    briefing, findings, projects, scans, tags,
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -63,6 +66,8 @@ pub struct ListAssetsParams {
     pub project: String,
     /// Return assets with an id greater than this (the `next_after_id` of the previous page).
     pub after_id: Option<i64>,
+    /// Only assets with this tag (a name such as `production`).
+    pub tag: Option<String>,
     /// Page size, 1 to 100 (default 50).
     pub limit: Option<u32>,
 }
@@ -157,16 +162,30 @@ pub async fn get_score(scope: &Scope) -> Result<Value, ToolFailure> {
 pub async fn list_assets(scope: &Scope, params: &ListAssetsParams) -> Result<Value, ToolFailure> {
     let limit = page_size(params.limit)?;
     let after = optional_cursor(params.after_id)?.unwrap_or(0);
-    let rows = assets::list(&scope.pool, scope.project_id()?, after, limit).await?;
+    let project_id = scope.project_id()?;
+    let tag = params
+        .tag
+        .as_deref()
+        .map(limes_core::tag::normalise)
+        .transpose()
+        .map_err(|_| ToolFailure::Invalid("tag is not a valid tag name"))?;
+    let filter = AssetFilter {
+        tag,
+        ..AssetFilter::default()
+    };
+    let rows = assets::list_filtered(&scope.pool, project_id, &filter, after, limit).await?;
+    let ids: Vec<i64> = rows.iter().map(|asset| asset.id).collect();
+    let mut tag_names = tags::names_for_assets(&scope.pool, project_id, &ids).await?;
     let next = (rows.len() as i64 == limit)
         .then(|| rows.last().map(|asset| asset.id))
         .flatten();
     let items: Vec<Value> = rows
         .into_iter()
         .map(|asset| {
+            let tags = tag_names.remove(&asset.id).unwrap_or_default();
             json!({
                 "id": asset.id, "kind": asset.kind, "value": asset.value, "scope_tier": asset.scope_tier,
-                "state": asset.state, "cadence_tier": asset.cadence_tier,
+                "state": asset.state, "cadence_tier": asset.cadence_tier, "tags": tags,
                 "first_seen": asset.first_seen, "last_seen": asset.last_seen,
             })
         })
@@ -187,6 +206,11 @@ pub async fn get_asset(scope: &Scope, params: &AssetParams) -> Result<Value, Too
         .await?
         .ok_or(ToolFailure::NotFound)?;
     let facts = assets::facts(&scope.pool, project_id, asset_id).await?;
+    let tag_names: Vec<String> = tags::for_asset(&scope.pool, project_id, asset_id)
+        .await?
+        .into_iter()
+        .map(|tag| tag.name)
+        .collect();
     let shown: Vec<Value> = facts
         .iter()
         .take(MAX_FACTS)
@@ -215,7 +239,7 @@ pub async fn get_asset(scope: &Scope, params: &AssetParams) -> Result<Value, Too
     .collect();
     Ok(clean_value(&json!({
         "id": asset.id, "kind": asset.kind, "value": asset.value, "scope_tier": asset.scope_tier,
-        "state": asset.state, "cadence_tier": asset.cadence_tier,
+        "state": asset.state, "cadence_tier": asset.cadence_tier, "tags": tag_names,
         "first_seen": asset.first_seen, "last_seen": asset.last_seen,
         "facts": shown, "facts_total": facts.len(),
         "history": history, "open_findings": open_findings,

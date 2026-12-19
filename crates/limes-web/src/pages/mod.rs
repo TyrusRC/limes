@@ -70,6 +70,17 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             standard,
             assets::cadence,
         )
+        .post("/projects/{slug}/tags", standard, assets::create_tag)
+        .post(
+            "/projects/{slug}/assets/{asset_id}/tags",
+            standard,
+            assets::add_tag,
+        )
+        .post(
+            "/projects/{slug}/assets/{asset_id}/tags/{tag_id}/remove",
+            standard,
+            assets::remove_tag,
+        )
         .get("/projects/{slug}/review", read_only, review::list)
         .post("/projects/{slug}/review", standard, review::decide)
         .get("/projects/{slug}/scans", read_only, scans::list)
