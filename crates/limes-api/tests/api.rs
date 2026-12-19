@@ -792,7 +792,7 @@ async fn write_bodies_are_strict(pool: PgPool) {
             reply.text
         );
     }
-    let big = format!("{{\"asset_id\":1,\"pad\":\"{}\"}}", "x".repeat(8000));
+    let big = format!("{{\"asset_id\":1,\"pad\":\"{}\"}}", "x".repeat(20_000));
     assert_eq!(
         world.post_json(token, path, &big).await.status,
         StatusCode::PAYLOAD_TOO_LARGE
@@ -801,6 +801,147 @@ async fn write_bodies_are_strict(pool: PgPool) {
         .post_json(token, &format!("{path}?x=1"), "{\"asset_id\":1}")
         .await;
     assert_eq!(query.status, StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn add_assets_over_rest_needs_the_four_keys_and_answers_per_item(pool: PgPool) {
+    let world = world(pool.clone()).await;
+    let path = "/api/v1/projects/alpha/assets";
+    let body = r#"{"assets":[{"kind":"hostname","value":"api.example.com"},{"kind":"root_domain","value":"example.com"},{"kind":"ip","value":"192.168.0.1"}]}"#;
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM assets")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    for (name, token) in [
+        ("read-only token", &world.tokens.standard_read),
+        ("read-only role", &world.tokens.reader_rw),
+        ("auditor", &world.tokens.auditor_rw),
+    ] {
+        let reply = world.post_json(token, path, body).await;
+        assert_eq!(
+            (reply.status, reply.error_code().as_str()),
+            (StatusCode::FORBIDDEN, "forbidden"),
+            "{name}"
+        );
+    }
+    let hidden = world.post_json(&world.tokens.outsider_rw, path, body).await;
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND);
+    let unchanged: i64 = sqlx::query_scalar("SELECT count(*) FROM assets")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(unchanged, before);
+
+    let reply = world.post_json(&world.tokens.standard_rw, path, body).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.text);
+    let data = reply.json()["data"].clone();
+    assert_eq!(
+        (
+            data["created"].as_i64(),
+            data["exists"].as_i64(),
+            data["rejected"].as_i64()
+        ),
+        (Some(1), Some(1), Some(1))
+    );
+    assert_eq!(data["results"][0]["status"], "created");
+    assert_eq!(data["results"][0]["scope_tier"], "candidate");
+    assert_eq!(data["results"][1]["status"], "exists");
+    assert_eq!(data["results"][2]["status"], "rejected");
+    assert!(data["message"].as_str().unwrap().ends_with("(via API)"));
+    let authorised: bool =
+        sqlx::query_scalar("SELECT active_authorized FROM assets WHERE value = 'api.example.com'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!authorised);
+    let audited: Vec<String> = sqlx::query_scalar("SELECT action FROM audit_events WHERE action IN ('api.add_assets', 'asset_added') ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(
+        audited.contains(&"asset_added".to_owned())
+            && audited.iter().filter(|a| *a == "api.add_assets").count() >= 1
+    );
+
+    // Strict bodies: unknown fields, a missing list, too many items.
+    for bad in [
+        r#"{"assets":[{"kind":"hostname","value":"a.example.com","tier":"owned_root"}]}"#,
+        r#"{"assets":[]}"#,
+        r#"{}"#,
+        r#"{"assets":[{"kind":"hostname"}]}"#,
+        r#"{"project":"beta","assets":[{"kind":"hostname","value":"a.example.com"}]}"#,
+    ] {
+        let reply = world.post_json(&world.tokens.standard_rw, path, bad).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let many: Vec<Value> = (0..51)
+        .map(|n| json!({"kind": "hostname", "value": format!("h{n}.example.com")}))
+        .collect();
+    let reply = world
+        .post_json(
+            &world.tokens.standard_rw,
+            path,
+            &json!({"assets": many}).to_string(),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    let full: Vec<Value> = (0..50)
+        .map(|n| json!({"kind": "hostname", "value": format!("{}{n}.example.com", "a".repeat(55))}))
+        .collect();
+    let reply = world
+        .post_json(
+            &world.tokens.standard_rw,
+            path,
+            &json!({"assets": full}).to_string(),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.text);
+    assert_eq!(reply.json()["data"]["created"], 50);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn add_assets_needs_the_instance_switch(pool: PgPool) {
+    let world = world_with(pool.clone(), false, LimitConfig::default()).await;
+    let body = r#"{"assets":[{"kind":"hostname","value":"api.example.com"}]}"#;
+    let reply = world
+        .post_json(
+            &world.tokens.standard_rw,
+            "/api/v1/projects/alpha/assets",
+            body,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    let stored: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM assets WHERE value = 'api.example.com'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, 0);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn add_assets_is_limited_like_every_other_write(pool: PgPool) {
+    let world = world_with(
+        pool,
+        true,
+        LimitConfig {
+            calls_per_minute: 50,
+            writes_per_minute: 1,
+            max_in_flight: 4,
+        },
+    )
+    .await;
+    let path = "/api/v1/projects/alpha/assets";
+    let body = r#"{"assets":[{"kind":"hostname","value":"one.example.com"}]}"#;
+    assert_eq!(
+        world
+            .post_json(&world.tokens.standard_rw, path, body)
+            .await
+            .status,
+        StatusCode::CREATED
+    );
+    let second = world.post_json(&world.tokens.standard_rw, path, body).await;
+    assert_eq!(second.status, StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
@@ -1026,6 +1167,15 @@ async fn the_openapi_document_lists_every_route_and_only_those(pool: PgPool) {
         "POST".to_owned(),
         "/api/v1/projects/{slug}/scan-runs".to_owned()
     )));
+    assert!(table.contains(&(
+        "POST".to_owned(),
+        "/api/v1/projects/{slug}/assets".to_owned()
+    )));
+    let add = &document["paths"]["/api/v1/projects/{slug}/assets"]["post"];
+    assert_eq!(
+        add["requestBody"]["content"]["application/json"]["schema"]["required"],
+        json!(["assets"])
+    );
     let tag_filter: Vec<&str> =
         document["paths"]["/api/v1/projects/{slug}/assets"]["get"]["parameters"]
             .as_array()

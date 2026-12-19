@@ -70,6 +70,55 @@ pub async fn add_manual(
         AssetKind::Hostname => tier_for_hostname(&mut transaction, project_id, &value).await?,
         AssetKind::Ip | AssetKind::Cidr => "owned_host",
     };
+    let (asset, _) =
+        insert_asset(&mut transaction, project_id, kind, &value, tier, added_by).await?;
+    transaction.commit().await?;
+    Ok(asset)
+}
+
+/// What [`add_candidate`] did with a value.
+#[derive(Debug, Clone)]
+pub struct CandidateOutcome {
+    pub asset: Asset,
+    /// `false` when the asset was already in the inventory (in whatever scope), which is left untouched.
+    pub created: bool,
+}
+
+/// Adds an asset on behalf of a remote caller (API or MCP). The value gets the same validation as
+/// [`add_manual`], but a new asset is always a `candidate` that is not authorised for active testing: a person
+/// decides on it in the review queue (plan section 7, item 19). An asset that exists is returned as it is.
+pub async fn add_candidate(
+    pool: &PgPool,
+    project_id: i64,
+    kind: AssetKind,
+    raw_value: &str,
+    added_by: i64,
+) -> Result<CandidateOutcome, DbError> {
+    let value = asset::normalise(kind, raw_value).map_err(invalid)?;
+    let mut transaction = pool.begin().await?;
+    let (asset, created) = insert_asset(
+        &mut transaction,
+        project_id,
+        kind,
+        &value,
+        "candidate",
+        added_by,
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(CandidateOutcome { asset, created })
+}
+
+/// Inserts the asset, or returns the existing row; the flag says which. Active testing is authorised only for
+/// tiers other than `candidate`.
+async fn insert_asset(
+    connection: &mut PgConnection,
+    project_id: i64,
+    kind: AssetKind,
+    value: &str,
+    tier: &str,
+    added_by: i64,
+) -> Result<(Asset, bool), DbError> {
     let authorised = tier != "candidate";
     let inserted: Option<Asset> = sqlx::query_as(
         "INSERT INTO assets (project_id, kind, value, scope_tier, active_authorized, added_by)
@@ -79,28 +128,25 @@ pub async fn add_manual(
     )
     .bind(project_id)
     .bind(kind.as_str())
-    .bind(&value)
+    .bind(value)
     .bind(tier)
     .bind(authorised)
     .bind(added_by)
-    .fetch_optional(&mut *transaction)
+    .fetch_optional(&mut *connection)
     .await?;
-    let asset = match inserted {
-        Some(asset) => asset,
-        None => {
-            sqlx::query_as(
-                "SELECT id, kind, value, scope_tier, state, cadence_tier, first_seen::text AS first_seen, last_seen::text AS last_seen
-                 FROM assets WHERE project_id = $1 AND kind = $2 AND value = $3",
-            )
-            .bind(project_id)
-            .bind(kind.as_str())
-            .bind(&value)
-            .fetch_one(&mut *transaction)
-            .await?
-        }
-    };
-    transaction.commit().await?;
-    Ok(asset)
+    if let Some(asset) = inserted {
+        return Ok((asset, true));
+    }
+    let existing = sqlx::query_as(
+        "SELECT id, kind, value, scope_tier, state, cadence_tier, first_seen::text AS first_seen, last_seen::text AS last_seen
+         FROM assets WHERE project_id = $1 AND kind = $2 AND value = $3",
+    )
+    .bind(project_id)
+    .bind(kind.as_str())
+    .bind(value)
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok((existing, false))
 }
 
 /// The scope gate for names a scanner discovered: under an owned root means owned, anything else is a candidate
