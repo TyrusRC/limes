@@ -200,6 +200,8 @@ fn expected_identity() -> Identity {
     Identity {
         issuer: ISSUER.into(),
         subject: "user-1".into(),
+        email: None,
+        email_verified: false,
     }
 }
 
@@ -352,4 +354,29 @@ async fn a_callback_with_the_wrong_state_is_refused_before_any_token_call() {
         .complete(pending, "forged-state", "code".into())
         .await;
     assert!(matches!(result, Err(OidcError::StateMismatch)));
+}
+
+#[tokio::test]
+async fn email_claims_are_passed_on_and_unverified_by_default() {
+    let verified = rsa_login(|claims| {
+        claims["email"] = json!("user@example.org");
+        claims["email_verified"] = json!(true);
+    })
+    .await
+    .unwrap();
+    assert_eq!(verified.email.as_deref(), Some("user@example.org"));
+    assert!(verified.email_verified);
+
+    let unmarked = rsa_login(|claims| claims["email"] = json!("user@example.org"))
+        .await
+        .unwrap();
+    assert!(!unmarked.email_verified);
+}
+
+#[tokio::test]
+async fn an_oversized_subject_is_refused() {
+    let result = rsa_login(|claims| claims["sub"] = json!("s".repeat(256))).await;
+    assert!(matches!(result, Err(OidcError::Claim(_))));
+    let longest = rsa_login(|claims| claims["sub"] = json!("s".repeat(255))).await;
+    assert!(longest.is_ok());
 }

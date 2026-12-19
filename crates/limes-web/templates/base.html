@@ -25,6 +25,7 @@
       <details class="menu">
         <summary>Account</summary>
         <div class="menu-list">
+          <p><a href="/settings/tokens">API tokens</a></p>
           <p class="signed-in">Signed in as <strong>{{ username }}</strong></p>
           <form class="inline-form" method="post" action="/logout">
             <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">

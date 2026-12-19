@@ -1,4 +1,5 @@
 mod admin;
+mod mcp;
 mod migrate;
 mod serve;
 
@@ -26,6 +27,8 @@ enum Command {
     CheckConfig,
     /// Run the web server.
     Serve,
+    /// Serve MCP over stdin and stdout as the owner of the API token in `LIMES_MCP_TOKEN`.
+    Mcp,
     /// Run a job worker.
     Worker,
     /// Apply database migrations.
@@ -85,6 +88,7 @@ fn main() -> ExitCode {
         Command::Admin { command } => run_blocking(run_admin(command)),
         // Filled in by later milestones (see docs/ARCHITECTURE-PLAN.md).
         Command::Serve => run_blocking(serve::run()),
+        Command::Mcp => run_blocking(mcp::run()),
         Command::Worker => run_worker(),
     }
 }

@@ -18,6 +18,8 @@ button { font: inherit; padding: 0.4rem 0.9rem; cursor: pointer; }
 table { border-collapse: collapse; width: 100%; margin-bottom: 1.5rem; }
 th, td { text-align: left; padding: 0.4rem 0.5rem; border-bottom: 1px solid #8884; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+a.button { display: inline-block; padding: 0.4rem 0.9rem; border: 1px solid currentColor; border-radius: 3px; text-decoration: none; }
+.secret { display: block; padding: 0.6rem; border: 1px solid currentColor; overflow-wrap: anywhere; font-family: monospace; }
 main { max-width: 64rem; }
 .header-menus { display: flex; gap: 1rem; align-items: flex-start; }
 .menu { position: relative; }

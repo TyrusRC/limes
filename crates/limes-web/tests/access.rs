@@ -167,6 +167,25 @@ impl Fixture {
                 "/login".into(),
                 vec![("username", "nobody".into()), ("password", "x".into())],
             ),
+            plain("GET", "/login/oidc"),
+            plain("GET", "/login/oidc/callback"),
+            plain("GET", "/settings/tokens"),
+            spec(
+                "POST",
+                "/settings/tokens",
+                "/settings/tokens".into(),
+                vec![
+                    ("name", "matrix".into()),
+                    ("scope", "read".into()),
+                    ("lifetime_days", "30".into()),
+                ],
+            ),
+            spec(
+                "POST",
+                "/settings/tokens/{token_id}/revoke",
+                "/settings/tokens/1/revoke".into(),
+                vec![],
+            ),
             plain("GET", "/static/{file}").with_path("/static/app.css"),
             plain("GET", "/"),
             spec(
@@ -324,6 +343,8 @@ async fn router_walk_every_registered_route_has_a_policy_and_a_matrix_row(pool: 
         [
             "GET /healthz",
             "GET /login",
+            "GET /login/oidc",
+            "GET /login/oidc/callback",
             "GET /static/{file}",
             "POST /login"
         ]

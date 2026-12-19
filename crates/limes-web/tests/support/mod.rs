@@ -1,6 +1,8 @@
 //! Shared helpers: a real router over a `sqlx::test` database, driven with `oneshot`.
 #![allow(dead_code)]
 
+pub mod idp;
+
 use std::net::SocketAddr;
 
 use axum::{
