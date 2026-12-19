@@ -1,0 +1,122 @@
+# Limes: postgres + one-shot migrate + web + worker (+ optional Caddy TLS profile).
+# Setup: see README.md. Secrets are files under ./secrets (git-ignored); copy .env.example to .env.
+name: limes
+
+x-limes: &limes
+  image: ${LIMES_IMAGE:-limes:local}
+  build: .
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  networks: [backend]
+  environment: &limes-env
+    DATABASE_URL_FILE: /run/secrets/database_url
+    LIMES_SECRET_KEY_FILE: /run/secrets/secret_key
+    LIMES_ALLOWED_HOSTS: ${LIMES_ALLOWED_HOSTS:-localhost,127.0.0.1}
+    LIMES_LOG: ${LIMES_LOG:-info}
+  secrets: [database_url, secret_key]
+
+services:
+  postgres:
+    image: postgres:18-trixie@sha256:768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: limes
+      POSTGRES_DB: limes
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [postgres_password]
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    networks: [backend]
+    # No `ports:`: the database is reachable only from this compose network.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U limes -d limes"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${POSTGRES_MEM:-2g}
+    pids_limit: 200
+
+  migrate:
+    <<: *limes
+    restart: "no"
+    command: ["migrate"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    mem_limit: 256m
+    pids_limit: 50
+
+  web:
+    <<: *limes
+    command: ["serve"]
+    environment:
+      <<: *limes-env
+      # 0.0.0.0 inside the container; the host port below is bound to loopback only.
+      LIMES_BIND: 0.0.0.0:8080
+      # The container sees the host-side port mapping as plain HTTP from the docker network, so the secure
+      # cookie profile is off unless the tls profile fronts it (set LIMES_COOKIE_SECURE=true in .env then).
+      LIMES_COOKIE_SECURE: ${LIMES_COOKIE_SECURE:-false}
+      LIMES_TRUSTED_PROXIES: ${LIMES_TRUSTED_PROXIES:-}
+    ports:
+      - "127.0.0.1:${LIMES_HTTP_PORT:-8080}:8080"
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    mem_limit: ${WEB_MEM:-512m}
+    pids_limit: 200
+
+  worker:
+    <<: *limes
+    command: ["worker"]
+    environment:
+      <<: *limes-env
+      LIMES_SCAN_SLOTS: ${LIMES_SCAN_SLOTS:-2}
+      LIMES_CONTINUOUS_SCANS: ${LIMES_CONTINUOUS_SCANS:-true}
+    # Job directories: scratch space for scanner output, owned by the unprivileged user.
+    tmpfs:
+      - /work:uid=10001,gid=10001,mode=0700,size=${WORK_TMPFS_SIZE:-2g}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    mem_limit: ${WORKER_MEM:-4g}
+    pids_limit: 1024
+
+  # Optional HTTPS: `docker compose --profile tls up -d`. Set LIMES_DOMAIN, LIMES_ALLOWED_HOSTS and
+  # LIMES_COOKIE_SECURE=true, and LIMES_TRUSTED_PROXIES to the backend subnet (see docs/configuration.md).
+  tls:
+    profiles: [tls]
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    command: ["caddy", "reverse-proxy", "--from", "${LIMES_DOMAIN:?set LIMES_DOMAIN}", "--to", "web:8080"]
+    ports:
+      - "${LIMES_TLS_BIND:-127.0.0.1}:443:443"
+      - "${LIMES_TLS_BIND:-127.0.0.1}:80:80"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [backend]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    depends_on: [web]
+    mem_limit: 256m
+
+networks:
+  backend:
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:
+
+secrets:
+  database_url:
+    file: ./secrets/database_url
+  secret_key:
+    file: ./secrets/secret_key
+  postgres_password:
+    file: ./secrets/postgres_password

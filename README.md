@@ -2,7 +2,24 @@
 
 Attack-surface management platform, written in Rust.
 
-Status: early development (milestone M0, foundations). See `docs/` for the architecture plan.
+Status: early development. See `docs/` for the architecture plan.
+
+## Quickstart (Docker Compose)
+```
+git clone <this repository> limes && cd limes
+cp .env.example .env
+mkdir -p secrets && umask 077
+openssl rand -base64 32 > secrets/secret_key          # 32 random bytes, base64
+openssl rand -hex 24 > secrets/postgres_password
+printf 'postgres://limes:%s@postgres:5432/limes' "$(cat secrets/postgres_password)" > secrets/database_url
+docker compose up -d --build
+docker compose run --rm web admin create-user --username admin --global-admin   # prompts for a password
+```
+Open <http://127.0.0.1:8080>, sign in, create a project, add a root domain under Assets (kind `root_domain`),
+then start a scan from Scans and watch the run. The server listens on loopback only; for HTTPS see
+`docs/web-deployment.md` and the `tls` profile. Only scan assets you are authorised to test.
+
+More: `docs/configuration.md`, `docs/operations.md`, `docs/security-model.md`.
 
 ## Develop
 ```

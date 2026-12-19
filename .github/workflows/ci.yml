@@ -49,3 +49,33 @@ jobs:
           tool: cargo-deny,cargo-audit
       - run: cargo deny check
       - run: cargo audit
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image (not pushed)
+        run: docker build --tag limes:ci .
+      - name: No Python in the image
+        run: |
+          if docker run --rm --entrypoint /bin/sh limes:ci -c 'command -v python3 || command -v python'; then
+            echo "python found in the image"; exit 1
+          fi
+      - name: Scanner tools are present and executable
+        run: |
+          docker run --rm --entrypoint /bin/sh limes:ci -c \
+            'for t in subfinder dnsx naabu httpx katana gau vigil; do test -x /opt/limes/tools/$t || exit 1; done'
+      - name: check-config fails cleanly on an empty configuration
+        run: |
+          set +e
+          output="$(docker run --rm limes:ci check-config 2>&1)"
+          status=$?
+          echo "$output"
+          test "$status" -eq 1
+          echo "$output" | grep -q 'invalid configuration'
+      - name: Compose file is valid
+        run: |
+          mkdir -p secrets && touch secrets/secret_key secrets/postgres_password secrets/database_url
+          LIMES_DOMAIN=limes.example.com docker compose --profile tls config --quiet
