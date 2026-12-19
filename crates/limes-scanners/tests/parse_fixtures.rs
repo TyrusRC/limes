@@ -2,14 +2,14 @@
 //!
 //! Real samples, copied from the legacy test fixtures: `dnsx.jsonl`, `subdomains_plain.txt` (amass names, read
 //! as bare subfinder lines) and `vigil_report.json`.
-//! Built from each tool's documented output schema, no capture available: `subfinder.jsonl`, `naabu.jsonl`,
+//! Built from each tool's documented output schema, no capture available: `subfinder.jsonl`, `groma_report.json`,
 //! `httpx.jsonl`, `katana.txt`, `gau.txt` and `nmap.xml`.
 
 use std::net::IpAddr;
 
 use limes_scanners::{
-    Hostname, Observation, ParseError, Protocol, Scope, Severity, parse_dnsx_line, parse_gau_line,
-    parse_httpx_line, parse_katana_line, parse_naabu_line, parse_nmap_xml, parse_subfinder_line,
+    Hostname, Observation, ParseError, Scope, Severity, parse_dnsx_line, parse_gau_line,
+    parse_groma_report, parse_httpx_line, parse_katana_line, parse_nmap_xml, parse_subfinder_line,
     parse_vigil_report,
 };
 
@@ -77,21 +77,46 @@ fn dnsx_sample_yields_resolutions_and_counts_errors() {
 }
 
 #[test]
-fn naabu_sample_keeps_in_scope_ports() {
-    let (observations, errors) = run(parse_naabu_line, include_str!("fixtures/naabu.jsonl"));
-    assert_eq!(errors, 0);
-    let ports: Vec<u16> = observations
+fn groma_report_yields_ports_os_and_cves_inside_the_scope() {
+    let report = parse_groma_report(include_str!("fixtures/groma_report.json"), &scope()).unwrap();
+    assert!(report.incomplete_hosts.is_empty());
+    let kinds: Vec<&str> = report
+        .observations
         .iter()
         .map(|observation| match observation {
             Observation::OpenPort {
-                port,
-                protocol: Protocol::Tcp,
+                port: 18080,
+                service: Some(service),
                 ..
-            } => *port,
+            } => {
+                assert_eq!(service.name.as_deref(), Some("http"));
+                assert_eq!(service.product.as_deref(), Some("Python http.server"));
+                assert_eq!(service.version.as_deref(), Some("3.14.10"));
+                "web port"
+            }
+            Observation::OpenPort {
+                port: 6379,
+                service: Some(service),
+                ..
+            } => {
+                assert!(!service.is_identified());
+                "unidentified port"
+            }
+            Observation::OsGuess {
+                name,
+                confidence: Some(70),
+                ..
+            } if name == "Linux" => "os",
+            Observation::Finding {
+                class,
+                network: Some(detail),
+                ..
+            } if class == "CVE-2021-23017" && detail.kev && detail.cvss == Some(7.7) => "cve",
             other => panic!("unexpected {other:?}"),
         })
         .collect();
-    assert_eq!(ports, [443, 8080]);
+    // The 203.0.113.9 record is outside the example scope.
+    assert_eq!(kinds, ["web port", "unidentified port", "os", "cve"]);
 }
 
 #[test]
@@ -139,6 +164,11 @@ fn nmap_xml_yields_only_open_in_scope_ports() {
         })
         .collect();
     assert_eq!(ports, [80, 443]);
+    // The service name and product of an open port travel with it; the closed port 22 is not reported.
+    assert!(observations.iter().all(|observation| matches!(
+        observation,
+        Observation::OpenPort { service: Some(service), .. } if service.is_identified()
+    )));
 }
 
 #[test]

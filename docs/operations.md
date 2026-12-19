@@ -30,7 +30,9 @@ dump first. `limes migrate` can also be run by hand: `docker compose run --rm mi
   `docker buildx imagetools inspect <image>:<tag>` and replace the `@sha256:` value.
 - Scanner tools: edit the `*_VERSION` and `*_SHA256` build args in `Dockerfile`. The checksum is the linux/amd64
   asset's line in the project's release checksums file. `scripts/fetch-tools.sh` fails on a mismatch or on a
-  missing value. Only linux/amd64 is supported.
+  missing value. Only linux/amd64 is supported. groma's checksum is the content of the `groma_linux_amd64.sha256` asset
+  of its release (also shown as the asset digest by `gh release view`). nmap is the distribution package of the pinned
+  base image, so refreshing the base image digest refreshes nmap.
 - Rust: `rust-toolchain.toml` and the `rust:` tag in `Dockerfile` must match.
 
 ## Retention

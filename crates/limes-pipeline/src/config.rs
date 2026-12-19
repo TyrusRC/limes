@@ -2,6 +2,7 @@
 
 use crate::error::PipelineError;
 use crate::stage::Stage;
+use limes_scanners::PortSpec;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -17,7 +18,8 @@ const DEFAULT_WORK_DIR_NAME: &str = "limes-work";
 pub struct StageTimeouts {
     pub discovery: Duration,
     pub resolve: Duration,
-    pub ports: Duration,
+    pub network: Duration,
+    pub nmap_fallback: Duration,
     pub probe: Duration,
     pub crawl: Duration,
     pub dast: Duration,
@@ -29,7 +31,8 @@ impl Default for StageTimeouts {
         Self {
             discovery: hour * 2,
             resolve: hour,
-            ports: hour * 2,
+            network: hour * 2,
+            nmap_fallback: hour,
             probe: hour,
             crawl: hour * 2,
             dast: hour * 6,
@@ -42,7 +45,8 @@ impl StageTimeouts {
         match stage {
             Stage::Discovery => self.discovery,
             Stage::Resolve => self.resolve,
-            Stage::Ports => self.ports,
+            Stage::Network => self.network,
+            Stage::NmapFallback => self.nmap_fallback,
             Stage::Probe => self.probe,
             // No tool runs in this stage; the probe budget is a generous bound on a database-only pass.
             Stage::Checks | Stage::Dns => self.probe,
@@ -77,6 +81,10 @@ pub struct WorkerConfig {
     pub continuous_scans: bool,
     pub worker_name: String,
     pub timeouts: StageTimeouts,
+    /// Run nmap `-sV` on the open ports groma could not identify (`LIMES_NMAP_FALLBACK`, default off).
+    pub nmap_fallback: bool,
+    /// What groma scans (`LIMES_GROMA_PORTS`, nmap syntax).
+    pub groma_ports: PortSpec,
 }
 
 impl fmt::Debug for WorkerConfig {
@@ -110,6 +118,8 @@ impl WorkerConfig {
             continuous_scans: true,
             worker_name: default_worker_name(),
             timeouts: StageTimeouts::default(),
+            nmap_fallback: false,
+            groma_ports: default_groma_ports(),
         }
     }
 
@@ -166,10 +176,38 @@ impl WorkerConfig {
             }
             config.slots = slots;
         }
+        if let Some(text) = lookup("LIMES_NMAP_FALLBACK").filter(|text| !text.trim().is_empty()) {
+            config.nmap_fallback = match text.trim().to_ascii_lowercase().as_str() {
+                "true" => true,
+                "false" => false,
+                _ => {
+                    return Err(ConfigError::Invalid(
+                        "LIMES_NMAP_FALLBACK",
+                        "expected true or false",
+                    ));
+                }
+            };
+        }
+        if let Some(text) = lookup("LIMES_GROMA_PORTS").filter(|text| !text.trim().is_empty()) {
+            config.groma_ports = PortSpec::parse(text.trim()).map_err(|_| {
+                ConfigError::Invalid(
+                    "LIMES_GROMA_PORTS",
+                    "expected nmap-style ports such as 1-1024,8080",
+                )
+            })?;
+        }
         config.continuous_scans = lookup("LIMES_CONTINUOUS_SCANS")
             .is_none_or(|value| !value.trim().eq_ignore_ascii_case("false"));
         Ok(config)
     }
+}
+
+/// The well-known range plus the common service ports above it, including every port `limes-checks` judges.
+const DEFAULT_GROMA_PORTS: &str = "1-1024,1433,1521,2049,2375,2376,3000,3306,3389,5000,5432,5601,5900,5985,5986,6379,\
+8000,8008,8080,8081,8443,8888,9000,9090,9200,9300,10000,11211,27017";
+
+fn default_groma_ports() -> PortSpec {
+    PortSpec::parse(DEFAULT_GROMA_PORTS).expect("the default port list is valid")
 }
 
 fn default_worker_name() -> String {
@@ -195,7 +233,8 @@ pub enum ConfigError {
 pub enum Tool {
     Subfinder,
     Dnsx,
-    Naabu,
+    Groma,
+    Nmap,
     Httpx,
     Katana,
     Gau,
@@ -207,7 +246,8 @@ impl Tool {
         match self {
             Self::Subfinder => "subfinder",
             Self::Dnsx => "dnsx",
-            Self::Naabu => "naabu",
+            Self::Groma => "groma",
+            Self::Nmap => "nmap",
             Self::Httpx => "httpx",
             Self::Katana => "katana",
             Self::Gau => "gau",
@@ -297,6 +337,38 @@ mod tests {
     }
 
     #[test]
+    fn network_options_are_validated() {
+        let lookup = |extra: &'static [(&'static str, &'static str)]| {
+            let extra = extra.to_vec();
+            move |name: &str| match name {
+                "DATABASE_URL" => Some("postgres://x".to_owned()),
+                "LIMES_TOOLS_DIR" => Some("/opt/tools".to_owned()),
+                other => extra
+                    .iter()
+                    .find(|(key, _)| *key == other)
+                    .map(|(_, value)| (*value).to_owned()),
+            }
+        };
+        let defaults = WorkerConfig::load(lookup(&[])).unwrap();
+        assert!(!defaults.nmap_fallback);
+        assert!(defaults.groma_ports.to_string().starts_with("1-1024,"));
+        let custom = WorkerConfig::load(lookup(&[
+            ("LIMES_NMAP_FALLBACK", "true"),
+            ("LIMES_GROMA_PORTS", "22,8000-8100"),
+        ]))
+        .unwrap();
+        assert!(custom.nmap_fallback);
+        assert_eq!(custom.groma_ports.to_string(), "22,8000-8100");
+        for bad in [
+            ("LIMES_NMAP_FALLBACK", "yes"),
+            ("LIMES_GROMA_PORTS", "80;ls"),
+        ] {
+            let bad: &'static [(&'static str, &'static str)] = Box::leak(Box::new([bad]));
+            assert!(WorkerConfig::load(lookup(bad)).is_err());
+        }
+    }
+
+    #[test]
     fn slots_are_bounded() {
         for bad in ["0", "257", "many"] {
             let lookup = move |name: &str| match name {
@@ -329,7 +401,7 @@ mod tests {
     #[test]
     fn vigil_exit_two_is_a_success() {
         assert!(Tool::Vigil.is_success_exit(2));
-        assert!(!Tool::Naabu.is_success_exit(2));
+        assert!(!Tool::Groma.is_success_exit(2));
         assert!(!Tool::Vigil.is_success_exit(1));
     }
 }

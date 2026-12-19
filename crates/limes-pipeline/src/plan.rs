@@ -11,17 +11,18 @@ use limes_db::scans::StageUrl;
 use limes_exec::SecretFiles;
 use limes_scanners::CrawlDepth;
 use limes_scanners::{
-    DnsxInput, FilePath, GauInput, Header, Headers, Hostname, HttpxInput, HttpxTargets,
-    InlineHeaders, KatanaInput, NaabuInput, Observation, ParseError, PortSelection, Scope,
-    SubfinderInput, Url, VigilInput, VigilProfile, build_dnsx_argv, build_gau_argv,
-    build_httpx_argv, build_katana_argv, build_naabu_argv, build_subfinder_argv, build_vigil_argv,
-    parse_dnsx_line, parse_gau_line, parse_httpx_line, parse_katana_line, parse_naabu_line,
-    parse_subfinder_line, redacted_httpx_argv,
+    DnsxInput, FilePath, GauInput, GromaInput, Header, Headers, Host, Hostname, HttpxInput,
+    HttpxTargets, InlineHeaders, IpAddress, KatanaInput, NmapInput, Observation, ParseError,
+    PortList, PortSpec, Scope, SubfinderInput, Url, VigilInput, VigilProfile, build_dnsx_argv,
+    build_gau_argv, build_groma_argv, build_httpx_argv, build_katana_argv, build_nmap_argv,
+    build_subfinder_argv, build_vigil_argv, parse_dnsx_line, parse_gau_line, parse_httpx_line,
+    parse_katana_line, parse_subfinder_line, redacted_httpx_argv,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::net::IpAddr;
 use std::num::NonZeroU32;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -29,7 +30,11 @@ use std::path::{Path, PathBuf};
 const FILE_MODE: u32 = 0o600;
 const DIR_MODE: u32 = 0o700;
 const SUBFINDER_TIMEOUT_SECONDS: u32 = 30;
-const NAABU_RATE_LIMIT: u32 = 1000;
+const NMAP_MAX_RATE: u32 = 100;
+/// Ports handed to one nmap run; the rest wait for the next run.
+const NMAP_MAX_PORTS_PER_HOST: usize = 256;
+/// groma writes its JSON report here, inside the job directory.
+pub(crate) const GROMA_REPORT_FILE: &str = "groma.json";
 const HTTPX_THREADS: u32 = 25;
 const CRAWL_DEPTH: u8 = 2;
 const VIGIL_OUTPUT_DIR: &str = "vigil-out";
@@ -41,7 +46,10 @@ const VIGIL_CONFIG_FILE: &str = "vigil-config";
 pub enum Parser {
     Subfinder,
     Dnsx,
-    Naabu,
+    /// groma writes its report to a file; nothing is parsed from stdout.
+    GromaReport,
+    /// One nmap XML document over the whole of stdout.
+    NmapXml,
     Httpx,
     Katana,
     Gau,
@@ -50,15 +58,19 @@ pub enum Parser {
 }
 
 impl Parser {
+    /// Parsers that need the whole of stdout as one document.
+    pub fn reads_stdout_document(self) -> bool {
+        matches!(self, Self::VigilReport | Self::NmapXml)
+    }
+
     pub fn parse_line(self, line: &str, scope: &Scope) -> Result<Option<Observation>, ParseError> {
         match self {
             Self::Subfinder => parse_subfinder_line(line, scope),
             Self::Dnsx => parse_dnsx_line(line, scope),
-            Self::Naabu => parse_naabu_line(line, scope),
             Self::Httpx => parse_httpx_line(line, scope),
             Self::Katana => parse_katana_line(line, scope),
             Self::Gau => parse_gau_line(line, scope),
-            Self::VigilReport => Ok(None),
+            Self::GromaReport | Self::NmapXml | Self::VigilReport => Ok(None),
         }
     }
 }
@@ -70,6 +82,8 @@ pub struct Invocation {
     pub stored_args: Vec<OsString>,
     pub parser: Parser,
     pub scope: Scope,
+    /// The file the tool writes its report to, for [`Parser::GromaReport`].
+    pub report_file: Option<PathBuf>,
 }
 
 pub struct PlanInput<'a> {
@@ -81,6 +95,16 @@ pub struct PlanInput<'a> {
     /// URLs recorded for the vetted hosts, for the crawl and DAST stages.
     pub service_urls: &'a [StageUrl],
     pub crawled_urls: &'a [StageUrl],
+    pub groma_ports: &'a PortSpec,
+    /// Open TCP ports of the vetted hosts that no scanner has identified yet, for the nmap fallback.
+    pub unidentified_ports: &'a [UnidentifiedPort],
+}
+
+/// An open TCP port whose service is unknown.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UnidentifiedPort {
+    pub address: IpAddr,
+    pub port: u16,
 }
 
 /// The invocations of a stage, in order; empty when there is nothing to do (for example no URLs to crawl).
@@ -118,23 +142,25 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                 Scope::new(names, Vec::new()),
             )])
         }
-        Stage::Ports => {
-            let targets_file = write_list(
-                input.job_dir,
-                "addresses.txt",
-                addresses.iter().map(ToString::to_string),
-            )?;
-            let argv = build_naabu_argv(&NaabuInput {
-                targets_file,
-                ports: PortSelection::Top100,
-                exclude_ports: None,
-                threads: None,
-                rate_limit: NonZeroU32::new(NAABU_RATE_LIMIT),
-                timeout_seconds: None,
-                passive: false,
-            });
-            Ok(vec![plain(Tool::Naabu, argv, Parser::Naabu, target_scope)])
+        Stage::Network => {
+            let targets = addresses
+                .iter()
+                .map(|address| IpAddress::parse(&address.to_string()).map(Host::Address))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(invalid)?;
+            let report_path = input.job_dir.join(GROMA_REPORT_FILE);
+            let argv = build_groma_argv(&GromaInput {
+                output_file: FilePath::parse(&report_path).map_err(invalid)?,
+                ports: input.groma_ports.clone(),
+                targets,
+            })
+            .map_err(invalid)?;
+            Ok(vec![Invocation {
+                report_file: Some(report_path),
+                ..plain(Tool::Groma, argv, Parser::GromaReport, target_scope)
+            }])
         }
+        Stage::NmapFallback => nmap_invocations(input, &target_scope),
         Stage::Probe => {
             let hosts_file = write_list(
                 input.job_dir,
@@ -155,6 +181,7 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                 stored_args: redacted_httpx_argv(&httpx),
                 parser: Parser::Httpx,
                 scope: target_scope,
+                report_file: None,
             }])
         }
         Stage::Checks | Stage::Dns => Ok(Vec::new()),
@@ -233,7 +260,44 @@ fn plain(tool: Tool, args: Vec<OsString>, parser: Parser, scope: Scope) -> Invoc
         args,
         parser,
         scope,
+        report_file: None,
     }
+}
+
+/// One nmap `-sV` run per vetted address that has unidentified ports. Addresses outside the vetted set and
+/// duplicate ports are ignored.
+fn nmap_invocations(
+    input: &PlanInput<'_>,
+    target_scope: &Scope,
+) -> Result<Vec<Invocation>, PipelineError> {
+    let vetted: HashSet<IpAddr> = input.targets.addresses().into_iter().collect();
+    let mut by_address: BTreeMap<IpAddr, Vec<u16>> = BTreeMap::new();
+    for unidentified in input.unidentified_ports {
+        if vetted.contains(&unidentified.address) {
+            by_address
+                .entry(unidentified.address)
+                .or_default()
+                .push(unidentified.port);
+        }
+    }
+    let mut invocations = Vec::new();
+    for (address, mut ports) in by_address {
+        ports.sort_unstable();
+        ports.dedup();
+        ports.truncate(NMAP_MAX_PORTS_PER_HOST);
+        let argv = build_nmap_argv(&NmapInput {
+            host: Host::Address(IpAddress::parse(&address.to_string()).map_err(invalid)?),
+            ports: PortList::new(ports).map_err(invalid)?,
+            max_rate: NonZeroU32::new(NMAP_MAX_RATE),
+        });
+        invocations.push(plain(
+            Tool::Nmap,
+            argv,
+            Parser::NmapXml,
+            target_scope.clone(),
+        ));
+    }
+    Ok(invocations)
 }
 
 fn invalid(_: limes_scanners::TargetError) -> PipelineError {

@@ -93,7 +93,9 @@ under 1k each), 89 migrations, 50 templates, about 20 first-party JS files, and 
 | `common_func.py` (whatportis, tldextract), `utilities.py`, `context_processors.py`, `definitions.py`, `init.py`, `db_ops.py`, `fsutil.py` | **Replace.** whatportis becomes the IANA service-names CSV embedded at build time. tldextract becomes the `psl` crate (updated daily on crates.io). The rest is mostly Django glue and is dropped. |
 
 ### 1.3 External tools (unchanged, still subprocesses)
-subfinder, amass v5, dnsx, naabu, nmap (+ vulscan NSE), httpx, katana, gau, vigil (DAST, runs nuclei
+subfinder, amass v5, dnsx, groma (the network lane: port sweep, service fingerprinting and version-matched CVEs;
+replaces naabu and runs only as `groma scan --safe --offline`), nmap (`-sV` only, no NSE, and only as an optional
+fallback for the services groma could not identify), httpx, katana, gau, vigil (the web lane: DAST, runs nuclei
 internally), certspotter. All are Go, C or Lua, so none adds Python. The image has no `pip`, no
 `whatportis --update`, no Python runtime, no mantis and no opengrep. curl is no longer needed: it only downloaded
 code artifacts for the dropped code-audit stage, and katana/gau now only discover URLs for vigil. The tools are
@@ -122,7 +124,7 @@ The Rust code lives in a **new repository**. Its root is the Cargo workspace (no
                              #   DNS (hickory), TLS probing helpers
     limes-crypto/            # AES-256-GCM secret box with key ids, token hashing, HMAC signing
     limes-exec/              # subprocess supervisor: process group, timeout, cancel, tail, redaction, 0600 secret files
-    limes-scanners/          # per-tool argv builders + streaming parsers (JSONL, nmap XML, vigil JSON)
+    limes-scanners/          # per-tool argv builders + streaming parsers (JSONL, nmap XML, vigil and groma JSON)
     limes-checks/            # risk checks (dns/email/tls/web/network/cloud/api/ai/leak/takeover) + catalogue data
     limes-graph/             # security graph: node/edge repos, edge derivation, bounded traversal,
                              #   toxic-combination rules + interpreter, attack paths (§4.8)
@@ -273,7 +275,7 @@ migrate than `CREATE TYPE`, and are mirrored by Rust enums through `sqlx::Type`.
 - `lookalikes` (project_id, domain, root_asset_id, fuzzers text[], status, dns jsonb, rdap jsonb, ct jsonb, http jsonb, decided_by, decided_at; unique (project_id, domain))
 
 **Findings**
-- `finding_definitions` (id text such as `tls.expired_cert`, `nuclei:CVE-2024-1234`, `vigil:exposure.git_config` or `combo.dangling_takeover`, source ∈ {check, nuclei, vigil, nmap, graph}, category ∈ {website, encryption, email, dns, network, vulnerabilities, reputation, brand, leakage}, labels text[] (a closed vocabulary such as `admin_panel`, `login_surface`, `takeover_capable`, `public_bucket`, `database_service`, `dangling_dns`; scanner definitions get labels from a mapping of vigil classes and nuclei tags in code; the combination rules of §4.8 match labels, not definition ids), title, description, why_it_matters, remediation, default_severity, scored bool, provisional bool, informational bool, cwe text[], cve text[], version). Check definitions are seeded from code at start-up. Scanner definitions are upserted the first time they are seen.
+- `finding_definitions` (id text such as `tls.expired_cert`, `cve:CVE-2024-1234` (one definition for a CVE whichever of groma, vigil or nuclei reports it, at location `host:port`, so two tools on the same asset and port are ONE finding), `vigil:exposure.git_config` or `combo.dangling_takeover`, source ∈ {check, nuclei, vigil, nmap, graph, groma}, category ∈ {website, encryption, email, dns, network, vulnerabilities, reputation, brand, leakage}, labels text[] (a closed vocabulary such as `admin_panel`, `login_surface`, `takeover_capable`, `public_bucket`, `database_service`, `dangling_dns`; scanner definitions get labels from a mapping of vigil classes and nuclei tags in code; the combination rules of §4.8 match labels, not definition ids), title, description, why_it_matters, remediation, default_severity, scored bool, provisional bool, informational bool, cwe text[], cve text[], version). Check definitions are seeded from code at start-up. Scanner definitions are upserted the first time they are seen.
 - `findings` (project_id, id, asset_id, definition_id, location text (normalised URL path, port, parameter or file:line), fingerprint bytea = sha256(asset_id ‖ definition_id ‖ location), severity smallint, confidence ∈ {verified, likely, unverified}, status ∈ {open, fixed, waived, false_positive, regressed}, first_seen, last_seen, fixed_at, reopened_count, evidence jsonb (latest, capped), last_run_id; unique (project_id, fingerprint))
   - Indexes: `(project_id, status, severity desc)`, `(project_id, definition_id) where status in ('open','regressed')`, `(asset_id) where status = 'open'`.
 - `finding_sightings` (finding_id, run_id, seen_at, evidence_hash). Kept for "found again in run N" and the precision stats. Retained 180 days. Partitioned monthly.
@@ -677,7 +679,7 @@ index (run_id) where status in ('queued','running')
   - stdin null.
 - Output: stdout is streamed to `job_dir/stdout.jsonl` and parsed incrementally. stderr goes into a 64 KB ring
   buffer. `command_logs.tail` is flushed at most every 5 s and once at the end (the R7 fix kept).
-- **Timeouts.** A per-stage budget from the profile (discovery, ports and crawl 2 h; DAST 6 h; parsing 15 min). On
+- **Timeouts.** A per-stage budget from the profile (discovery, network and crawl 2 h; nmap fallback and probe 1 h; DAST 6 h; parsing 15 min). On
   expiry: `killpg(SIGTERM)`, then a 10 s grace, then `killpg(SIGKILL)`, then wait. The result is
   `Outcome::TimedOut`, and the job is either partial (its parsed output is kept) or failed, by stage policy.
 - **Secrets.** Header values are decrypted only into `0600` files under `job_dir/secrets/`, passed as `@file`
@@ -704,12 +706,13 @@ index (run_id) where status in ('queued','running')
 
 ### 5.5 Pipeline orchestration without joins
 - A run is a small DAG defined in code. **asm:** discovery → resolve → passive intel + checks → probe/screenshot.
-  **full:** asm + ports → crawl (katana and gau URL discovery only) → DAST (vigil) per asset.
+  **full:** asm + crawl (katana and gau URL discovery only) → DAST (vigil) per asset. In asm the order is
+  discovery → resolve → dns → network (groma) → [nmap_fallback, off by default] → probe → checks.
 - The rule is that **completion of a job enqueues its successors**: when a job finishes it decrements
   `scan_runs.pending_<stage>` with `UPDATE … RETURNING`, and whichever job sees 0 enqueues the next stage, in the same
   transaction. No task ever waits on another, which matches the `test_no_joins` intent by construction.
 - Per-asset stages (DAST) are one job per in-scope asset, so a single host can be rescheduled. Batched
-  stages (resolve, ports, probe) are one job per run.
+  stages (resolve, network, probe) are one job per run.
 - **The scope gate runs at job claim time** (`may_attack` / `may_contact` from `limes-net::scope`), not only at
   enqueue. Fail closed: an error means skip, recorded as `refused_scope`.
 
@@ -963,7 +966,10 @@ Rust test, written **before** the code it covers (§8).
 22. **Tags and every other label are project-scoped.** In Rust this is enforced by composite FKs.
 23. **Command safety.** Argument lists only. Target-derived values are validated at intake. Destructive vigil flags
     (`--h2-reset`, `--h2-continuation`, `--h2-madeyoureset`, `--redos`, `--mass-assign`, `--proto-pollution-server`)
-    can never appear in a built argv, which a unit test asserts. vigil `serve` is never used.
+    can never appear in a built argv, which a unit test asserts. vigil `serve` is never used. groma is only built as
+    `groma scan --safe --offline -o <job_dir>/groma.json --ports <spec> <addresses>`: `--safe` and `--offline` are always
+    present, and `--auth`, `--compliance`, `--webhook` and the other flags that enable credentialed audits, default-credential
+    checks or lookups can never be built (a unit test asserts both). The scan targets are the vetted public addresses.
 24. **Untrusted inputs from CT and spool files:** size caps, schema checks, names validated before use, at most 1,000
     SANs, DNs truncated, and the privacy rule (only matches stored).
 25. **Gaps today that the rewrite closes by default** (from `test_sec_settings.py` and the review):
@@ -997,7 +1003,7 @@ coverage can be traced. That file is created in M0.
 | Layer | Tool | Covers |
 |---|---|---|
 | Pure units | `cargo test`, proptest | normalisation, PSL, reserved ranges, scope decisions, fingerprints, the 13 scoring invariants of §4.7, CT match, DNS-delta heuristic, lookalike fuzzers, combination-rule interpreter (golden graphs per rule: match, near-miss, waived constituent), argv builders (no destructive flags, no shell) |
-| Parsers | insta snapshots over **real captured tool outputs** (subfinder, amass, dnsx, naabu, nmap XML, httpx, katana, gau, vigil, certspotter JSON), with samples copied from the old repo's `web/tests` fixtures into `fixtures/` | the tool-output → record mapping |
+| Parsers | insta snapshots over **real captured tool outputs** (subfinder, amass, dnsx, groma JSON, nmap XML, httpx, katana, gau, vigil, certspotter JSON), with samples copied from the old repo's `web/tests` fixtures into `fixtures/` | the tool-output → record mapping |
 | DB / ingestion | `#[sqlx::test]` | upsert-with-diff (no history row when the value is unchanged), regressed and fixed rules, coverage-aware fixing, composite-FK cross-project refusal (findings and graph edges), bounded traversal (depth, size and timeout limits; no row from another project ever returned), edge ending only after a successful covering stage, queue claim/lease/reap/dedupe/cancel, scheduler double-fire, per-project caps |
 | Supervisor | fake tool binaries in `limes-testkit` (a tiny Rust bin that sleeps, forks a child, floods output, or prints secrets) | a timeout kills the **whole group**, Stop kills the group within 15 s even with NOTIFY dropped, a bounded number of DB writes for 10k lines, redaction in argv, stdout and stderr, secret files deleted on panic |
 | HTTP | axum `Router` + `tower::ServiceExt::oneshot` | the **access matrix** (every route × role × project-member/non-member → expected status), strict bodies, CSRF, redirects, escaping of hostile names on every page, CSP header present |
@@ -1050,7 +1056,7 @@ drawer patterns, no client islands, one host. Items marked *(post-MVP)* inside a
 | M0 | Foundations and spikes | New repository, workspace, CI gates, config loader, tracing, `limes-core`, `limes-net` (SSRF core), `limes-crypto`. Spikes: (a) custom queue vs apalis-postgres against the 5 requirements; (b) rmcp Streamable HTTP behind our auth layer; (c) Askama + htmx + CSP page skeleton; (d) openidconnect with a custom HTTP client and the alg restriction. TESTMAP.md. | §7 items 13–14 ported and green. Spike decisions recorded. | 2–3 w |
 | M1 | Identity and access | Schema part 1 (users, projects, members, sessions, tokens, audit), local login, sessions, CSRF, RBAC policy plus the router-walk test, members page, OIDC | Access-matrix and OIDC suites green. §7 items 1–12 and 25. | 2–3 w |
 | M2 | Inventory and ingestion | assets, facts and history, `graph_nodes`/`graph_edges` with edge derivation in ingestion (§4.8), tags, subsidiaries, portfolios. `limes-ingest` with diff-to-events. Manual add with validation. Assets UI (list, drawer, detail tabs), review queue. | Dedup and history property tests. Graph scoping tests (§7 item 26). Asset pages under the access matrix. | 2–3 w |
-| M3 | Jobs and pipeline | jobs queue, `JobSource`/`IngestSink` (local impls), `workers` registry, worker runtime, sizing, `limes-exec`, scanners (discovery, resolve, ports, probe, crawl, vigil), streaming batches, scan runs, Stop, scheduler, cadence dispatcher, aging, reaper, System and Workers pages, tool catalog | An asm run and a full run on the lab target. The supervisor and cancel suites pass. No stuck runs in 20 concurrent runs (the phase-0 benchmark). | 4–5 w |
+| M3 | Jobs and pipeline | jobs queue, `JobSource`/`IngestSink` (local impls), `workers` registry, worker runtime, sizing, `limes-exec`, scanners (discovery, resolve, network, probe, crawl, vigil), streaming batches, scan runs, Stop, scheduler, cadence dispatcher, aging, reaper, System and Workers pages, tool catalog | An asm run and a full run on the lab target. The supervisor and cancel suites pass. No stuck runs in 20 concurrent runs (the phase-0 benchmark). | 4–5 w |
 | M4 | Findings and scoring | finding definitions (catalogue), the checks crate, unified findings, coverage-aware fixing and `asset_category_coverage`, waivers, CVE feeds (KEV, EPSS), `limes-score-v2`, categories, snapshots, Issues/Vulnerabilities/Overview UI with the SVG history and severity counts; `limes-graph` rule interpreter with the 5 MVP combination rules, `attack_paths`, Attack paths page, blast-radius list (§4.8) | The 13 scoring invariants. Category reconciliation. Golden tests per combination rule. Blast radius p95 < 300 ms at depth 2 on the seed dataset. Overview p95 target. | 4–5 w |
 | M5 | Monitoring and real time | monitor checks, event-driven checks, DNS watch, CT watch plus hook, Cert Spotter poller, intel providers with budgets, lookalikes (Rust fuzzers), HIBP, Real-time card, SSE live feed | CT and event-queue suites. A real CT flow on a test root the operator controls. | 2–3 w |
 | M6 | Workflow and output | alerts (rules; webhook, Slack, Jira and email channels; outbox; digest), in-app notifications and Home, remediation, reports (HTML/print-to-PDF, XLSX/CSV, schedules, email with a link) | Alert security suite. Report idempotency. | 2–3 w |

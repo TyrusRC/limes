@@ -1,15 +1,19 @@
 //! Collaborators the worker is handed rather than owns, so later branches can plug in without touching the runtime.
 
 use limes_scanners::Observation;
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
+use std::net::IpAddr;
 use std::pin::Pin;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// What one DAST stage found, handed over once the stage has succeeded.
+/// What one DAST or network stage found, handed over once the stage has succeeded.
 #[derive(Debug)]
 pub struct FindingBatch {
+    /// The tool that ran the stage (`vigil` or `groma`): the only source whose findings this batch may close.
+    pub tool: &'static str,
     pub project_id: i64,
     pub run_id: i64,
     pub scan_job_id: i64,
@@ -17,6 +21,8 @@ pub struct FindingBatch {
     pub observations: Vec<Observation>,
     /// The assets the successful stage actually tested. Only these may have findings closed or coverage recorded.
     pub covered_asset_ids: Vec<i64>,
+    /// Which hostnames of the covered assets resolved to each scanned address: a network scanner reports addresses.
+    pub address_hosts: HashMap<IpAddr, Vec<String>>,
 }
 
 #[derive(Debug, thiserror::Error)]

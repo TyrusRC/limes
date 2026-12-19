@@ -9,15 +9,15 @@ use crate::plan::{self, Invocation, PlanInput};
 use crate::run::{StagePayload, enqueue_stage, priority_for};
 use crate::scope::{self, VettedTargets};
 use crate::sink::{FindingBatch, FindingSink, IdentityProvider};
-use crate::stage::{Stage, next_stage};
+use crate::stage::{Stage, next_stage_after};
 use crate::stream::{self, StreamSettings, Streamed};
 use limes_db::scans::{self, CommandLog, JobStatus, RunMode, RunStatus};
 use limes_exec::{Limits, Outcome, Redactor, RunSpec, SecretFiles};
 use limes_jobs::{FailureKind, Job};
 use limes_net::Resolve;
-use limes_scanners::{Observation, parse_vigil_report};
+use limes_scanners::{Observation, Scope, parse_groma_report, parse_nmap_xml, parse_vigil_report};
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::IpAddr;
 use std::os::unix::fs::DirBuilderExt;
@@ -30,6 +30,8 @@ use tokio_util::sync::CancellationToken;
 
 const LINE_CHANNEL_CAPACITY: usize = 1024;
 const JOB_DIR_MODE: u32 = 0o700;
+/// Largest report file read back from a tool (the same bound as a streamed document).
+const MAX_REPORT_BYTES: u64 = 16 * 1024 * 1024;
 const TOOL_PATH_SYSTEM_DIRS: &str = "/usr/bin:/bin";
 
 /// Why a running job was told to stop.
@@ -280,6 +282,7 @@ where
     )?);
     let secrets = SecretFiles::new(&job_dir)?;
     let (service_urls, crawled_urls) = load_urls(env, info, &targets).await?;
+    let unidentified_ports = load_unidentified_ports(env, info, &targets).await?;
     let invocations = plan::build(&PlanInput {
         stage: info.stage,
         targets: &targets,
@@ -288,6 +291,8 @@ where
         secrets: &secrets,
         service_urls: &service_urls,
         crawled_urls: &crawled_urls,
+        groma_ports: &env.config.groma_ports,
+        unidentified_ports: &unidentified_ports,
     })?;
     // A missing binary fails the job before any tool of the stage has run.
     let programs = invocations
@@ -306,6 +311,7 @@ where
     }
     let started_epoch = database_epoch(&env.pool).await?;
     let mut findings = Vec::new();
+    let mut incomplete_hosts: HashSet<IpAddr> = HashSet::new();
     let mut pending = Pending::empty();
     pending.address_hosts = address_hosts;
     let mut env_vars = tool_environment(env, &job_dir);
@@ -331,23 +337,48 @@ where
         match step {
             Step::Done { streamed } => {
                 pending.observations = streamed.leftover;
-                if invocation.parser == plan::Parser::VigilReport {
-                    match parse_vigil_report(&streamed.document, &invocation.scope) {
-                        Ok(found) => findings.extend(found),
-                        Err(_) => {
-                            return Ok(Finish::Failed {
-                                error: "the scanner report could not be read".to_owned(),
-                                kind: FailureKind::Permanent,
-                                pending,
-                            });
+                match read_tool_report(invocation, &streamed.document, &job_dir).await {
+                    Ok(Report::None) => {}
+                    Ok(Report::Vigil(found)) => findings.extend(found),
+                    Ok(Report::Groma(report)) => {
+                        incomplete_hosts.extend(
+                            report
+                                .incomplete_hosts
+                                .iter()
+                                .filter_map(|host| host.parse::<IpAddr>().ok()),
+                        );
+                        for observation in report.observations {
+                            if matches!(observation, Observation::Finding { .. }) {
+                                findings.push(observation);
+                            } else {
+                                pending.observations.push(observation);
+                            }
                         }
+                    }
+                    Ok(Report::Nmap(found)) => pending.observations.extend(found),
+                    Err(()) => {
+                        return Ok(Finish::Failed {
+                            error: "the scanner report could not be read".to_owned(),
+                            kind: FailureKind::Permanent,
+                            pending,
+                        });
                     }
                 }
             }
             Step::Ended { finish } => return Ok(finish),
         }
     }
-    let covered_asset_ids = targets.hosts.iter().map(|host| host.asset_id).collect();
+    // A host groma reported coverage gaps for was not fully assessed: nothing is removed or closed on it.
+    let covered_asset_ids = targets
+        .hosts
+        .iter()
+        .filter(|host| {
+            host.addresses
+                .iter()
+                .all(|address| !incomplete_hosts.contains(address))
+        })
+        .map(|host| host.asset_id)
+        .collect();
     Ok(Finish::Succeeded {
         pending,
         findings,
@@ -420,6 +451,61 @@ async fn run_checks<R>(
         covered_asset_ids: Vec::new(),
         started_epoch: 0.0,
     })
+}
+
+/// What a finished tool's report held.
+enum Report {
+    None,
+    Vigil(Vec<Observation>),
+    Groma(limes_scanners::GromaReport),
+    Nmap(Vec<Observation>),
+}
+
+/// Reads the report of a tool that prints or writes one document. An unreadable or malformed report is an error
+/// without detail: its content is attacker-controlled.
+async fn read_tool_report(
+    invocation: &Invocation,
+    stdout_document: &str,
+    job_dir: &std::path::Path,
+) -> Result<Report, ()> {
+    let scope: &Scope = &invocation.scope;
+    match invocation.parser {
+        plan::Parser::VigilReport => parse_vigil_report(stdout_document, scope)
+            .map(Report::Vigil)
+            .map_err(|_| ()),
+        plan::Parser::NmapXml => parse_nmap_xml(stdout_document, scope)
+            .map(Report::Nmap)
+            .map_err(|_| ()),
+        plan::Parser::GromaReport => {
+            let path = invocation.report_file.clone().ok_or(())?;
+            if !path.starts_with(job_dir) {
+                return Err(());
+            }
+            let document = tokio::task::spawn_blocking(move || read_report_file(&path))
+                .await
+                .map_err(|_| ())??;
+            parse_groma_report(&document, scope)
+                .map(Report::Groma)
+                .map_err(|_| ())
+        }
+        _ => Ok(Report::None),
+    }
+}
+
+/// A regular file (not a link) no larger than [`MAX_REPORT_BYTES`], read as UTF-8.
+fn read_report_file(path: &std::path::Path) -> Result<String, ()> {
+    use std::io::Read;
+    let metadata = std::fs::symlink_metadata(path).map_err(|_| ())?;
+    if !metadata.is_file() || metadata.len() > MAX_REPORT_BYTES {
+        return Err(());
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .map_err(|_| ())?
+        .take(MAX_REPORT_BYTES)
+        .read_to_string(&mut text)
+        .map_err(|_| ())?;
+    Ok(text)
 }
 
 enum Step {
@@ -654,6 +740,36 @@ fn tool_environment<R>(env: &Env<R>, job_dir: &std::path::Path) -> Vec<(OsString
     ]
 }
 
+/// Open TCP ports of the vetted hosts that no scanner identified, for the nmap fallback stage only.
+async fn load_unidentified_ports<R>(
+    env: &Env<R>,
+    info: &JobInfo,
+    targets: &VettedTargets,
+) -> Result<Vec<plan::UnidentifiedPort>, PipelineError> {
+    if info.stage != Stage::NmapFallback {
+        return Ok(Vec::new());
+    }
+    let asset_ids: Vec<i64> = targets.hosts.iter().map(|host| host.asset_id).collect();
+    let rows: Vec<(Option<String>, String)> = sqlx::query_as(
+        "SELECT DISTINCT value ->> 'address', key FROM asset_facts
+         WHERE project_id = $1 AND asset_id = ANY($2) AND kind = 'ports' AND key LIKE 'tcp:%'
+           AND COALESCE(value ->> 'service', '') = '' AND COALESCE(value ->> 'product', '') = ''",
+    )
+    .bind(info.project_id)
+    .bind(&asset_ids)
+    .fetch_all(&env.pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(address, key)| {
+            Some(plan::UnidentifiedPort {
+                address: address?.parse().ok()?,
+                port: key.strip_prefix("tcp:")?.parse().ok()?,
+            })
+        })
+        .collect())
+}
+
 /// Probed service URLs and crawled URLs of the vetted hosts, for the stages that take URLs.
 async fn load_urls<R>(
     env: &Env<R>,
@@ -703,13 +819,19 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
                 asset_ids: covered_asset_ids.clone(),
                 started_epoch,
             };
-            if info.stage == Stage::Dast {
+            if matches!(info.stage, Stage::Dast | Stage::Network) {
                 let batch = FindingBatch {
+                    tool: if info.stage == Stage::Dast {
+                        "vigil"
+                    } else {
+                        "groma"
+                    },
                     project_id: info.project_id,
                     run_id: info.run_id,
                     scan_job_id: info.scan_job_id,
                     observations: findings,
                     covered_asset_ids,
+                    address_hosts: pending.address_hosts.clone(),
                 };
                 if env.findings.submit(batch).await.is_err() {
                     let end = End::Failed {
@@ -755,7 +877,7 @@ async fn complete_job<R>(
     }
     set_scan_job_final(&mut transaction, info, JobStatus::Succeeded, None).await?;
     if run.run_status() != RunStatus::Cancelling
-        && let Some(next) = next_stage(info.mode, info.stage)
+        && let Some(next) = next_stage_after(info.mode, info.stage, env.config.nmap_fallback)
     {
         enqueue_stage(
             &mut transaction,

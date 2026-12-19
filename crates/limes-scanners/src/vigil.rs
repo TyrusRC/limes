@@ -158,6 +158,7 @@ fn observation_of(finding: RawFinding, scope: &Scope) -> Option<Observation> {
             MAX_EVIDENCE_CHARS,
         ),
         references: clean_list(&finding.references, MAX_URL_CHARS),
+        network: None,
     })
 }
 
@@ -266,6 +267,7 @@ mod tests {
                 url: "https://app.example.com/a?id=1".into(),
                 evidence: "error".into(),
                 references: vec!["https://cwe.mitre.org/89".into()],
+                network: None,
             }
         );
         assert!(
