@@ -16,6 +16,7 @@ pub mod overview;
 pub mod projects;
 pub mod remediation;
 pub mod reports;
+pub mod retention;
 pub mod scan_identity;
 pub mod scans;
 pub mod sessions;

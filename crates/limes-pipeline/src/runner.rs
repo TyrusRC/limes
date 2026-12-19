@@ -150,6 +150,10 @@ where
         crate::monitor::run_monitor_job(env, &job).await;
         return;
     }
+    if crate::retention::is_retention_kind(&job.kind) {
+        crate::retention::run_retention_job(&env.pool, &env.worker_name, &job).await;
+        return;
+    }
     if job.kind == limes_graph::EVALUATE_JOB_KIND {
         run_graph_job(env, &job).await;
         return;

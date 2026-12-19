@@ -22,6 +22,7 @@ mod ingest;
 mod job_dirs;
 pub mod monitor;
 mod plan;
+mod retention;
 mod run;
 mod runner;
 mod scheduler;
@@ -39,6 +40,7 @@ pub use error::PipelineError;
 pub use findings_sink::DatabaseFindingSink;
 pub use identity::DatabaseIdentity;
 pub use ingest::BATCH_SIZE;
+pub use retention::{RETENTION_JOB_KIND, enqueue_retention_sweep};
 pub use run::{StagePayload, enqueue_stage, priority_for, start_run};
 pub use runner::JobControl;
 pub use scheduler::{
