@@ -111,6 +111,7 @@ struct EvidenceRow {
 }
 
 struct WaiverView {
+    id: i64,
     kind: String,
     scope: String,
     justification: String,
@@ -259,6 +260,7 @@ fn evidence_rows(evidence: &serde_json::Value) -> Vec<EvidenceRow> {
 
 fn waiver_view(waiver: ActiveWaiver) -> WaiverView {
     WaiverView {
+        id: waiver.id,
         kind: waiver.kind,
         scope: waiver.scope,
         justification: waiver.justification,

@@ -725,6 +725,48 @@ pub struct ActiveWaiver {
     pub expires_at: Option<String>,
 }
 
+/// One waiver of a project with the text a detail page shows.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct WaiverDetail {
+    pub id: i64,
+    pub kind: String,
+    pub scope: String,
+    pub definition_id: String,
+    pub definition_title: String,
+    pub finding_id: Option<i64>,
+    pub justification: String,
+    pub requested_by: String,
+    pub created_at: String,
+    pub expires_at: Option<String>,
+    /// `active`, `pending`, `expired` or `revoked`.
+    pub state: String,
+}
+
+/// One waiver of this project; `None` when it does not exist here, whatever other projects hold.
+pub async fn find_waiver(
+    pool: &PgPool,
+    project_id: i64,
+    waiver_id: i64,
+) -> Result<Option<WaiverDetail>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT w.id, w.kind, w.scope, w.definition_id, d.title AS definition_title, w.finding_id,
+                w.justification, COALESCE(u.username::text, 'deleted user') AS requested_by,
+                w.created_at::text AS created_at, w.expires_at::text AS expires_at,
+                CASE WHEN w.revoked_at IS NOT NULL THEN 'revoked'
+                     WHEN w.approved_at IS NULL THEN 'pending'
+                     WHEN w.expires_at IS NOT NULL AND w.expires_at <= now() THEN 'expired'
+                     ELSE 'active' END AS state
+         FROM waivers w
+         JOIN finding_definitions d ON d.id = w.definition_id
+         LEFT JOIN users u ON u.id = w.requested_by
+         WHERE w.project_id = $1 AND w.id = $2",
+    )
+    .bind(project_id)
+    .bind(waiver_id)
+    .fetch_optional(pool)
+    .await?)
+}
+
 /// The active waivers that cover this finding, strongest first (empty when the finding is not in this project).
 pub async fn active_waivers_for_finding(
     pool: &PgPool,
