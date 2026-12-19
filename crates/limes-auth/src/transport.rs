@@ -26,6 +26,7 @@ pub trait HttpTransport: Sync {
 
 /// The production transport: https only, public addresses only, pinned connection, no redirects, size cap and
 /// deadline, all enforced by `limes-net`.
+#[derive(Clone)]
 pub struct GuardedTransport {
     limits: FetchLimits,
 }

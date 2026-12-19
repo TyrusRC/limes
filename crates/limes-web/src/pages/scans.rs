@@ -13,7 +13,7 @@ use limes_db::{
     record_audit_event,
     scans::{self, CommandLogRow, RunMode, RunStatus, RunTrigger, ScanError},
 };
-use limes_pipeline::start_run;
+use limes_pipeline::{PipelineError, start_run};
 use serde::Deserialize;
 
 use super::support::{PAGE_SIZE, base_url, query_string};
@@ -219,6 +219,9 @@ async fn render_list(
     ))
 }
 
+const RUN_IN_FLIGHT: &str =
+    "A scan of this domain is already queued or running. Wait for it to finish or stop it.";
+
 fn scan_failure(error: ScanError) -> AppError {
     match error {
         ScanError::Db(error) => error.into(),
@@ -254,28 +257,22 @@ pub async fn start(
         )
         .await;
     };
-    let Some(root) = assets::find(&state.pool, project_id, form.asset_id).await? else {
-        return Ok(views::not_found(principal.page()));
-    };
-    if root.kind != "root_domain" || root.scope_tier != "owned_root" {
-        return refuse(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "A scan starts from an owned root domain.",
-        )
-        .await;
-    }
-    if scans::has_run_in_flight(&state.pool, project_id, root.id)
-        .await
-        .map_err(scan_failure)?
-    {
-        return refuse(
-            StatusCode::CONFLICT,
-            "A scan of this domain is already queued or running. Wait for it to finish or stop it.",
-        )
-        .await;
-    }
     let mut transaction = state.pool.begin().await.map_err(limes_db::DbError::from)?;
-    let run_id = start_run(
+    let root = match scans::ensure_can_start_run(&mut transaction, project_id, form.asset_id).await
+    {
+        Ok(root) => root,
+        Err(ScanError::NotFound) => return Ok(views::not_found(principal.page())),
+        Err(ScanError::NotScannableRoot) => {
+            return refuse(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "A scan starts from an owned root domain.",
+            )
+            .await;
+        }
+        Err(ScanError::RunInFlight) => return refuse(StatusCode::CONFLICT, RUN_IN_FLIGHT).await,
+        Err(other) => return Err(scan_failure(other)),
+    };
+    let started = start_run(
         &mut transaction,
         project_id,
         root.id,
@@ -283,11 +280,17 @@ pub async fn start(
         RunTrigger::Manual,
         Some(principal.user_id()),
     )
-    .await
-    .map_err(|error| {
-        tracing::error!(%error, "starting a run failed");
-        AppError::Internal
-    })?;
+    .await;
+    let run_id = match started {
+        Ok(run_id) => run_id,
+        Err(PipelineError::Scans(ScanError::RunInFlight)) => {
+            return refuse(StatusCode::CONFLICT, RUN_IN_FLIGHT).await;
+        }
+        Err(error) => {
+            tracing::error!(%error, "starting a run failed");
+            return Err(AppError::Internal);
+        }
+    };
     transaction
         .commit()
         .await

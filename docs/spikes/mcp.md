@@ -32,6 +32,15 @@ The real tools should take a `ProjectScope` built from the principal, as in the 
   is acceptable for read-only tools. The token is checked on every request, not only at `initialize`, so a revoked
   token stops working at once even inside an existing session.
 
+## Follow-ups from the security review
+- Redacting *known* secrets (stored credentials, API keys) from tool output waits for the identity store; until then
+  only pattern-based cleaning of tool output applies.
+- `list_scan_runs` returns the short class `run_failed` instead of the stored run error, which may hold tool output.
+- The service runs rmcp statelessly (`legacy_session_mode = false`): no sessions are kept, so there is nothing to cap
+  per token, and every request passes the per-address limit and the token check.
+- `start_scan` and the web form share `limes_db::scans::ensure_can_start_run`: owned root domain only, one run in
+  flight per root (also a partial unique index, migration 0032).
+
 ## Not covered by the spike
 `limes mcp-stdio` (rmcp `transport-io`, no HTTP auth, runs as the token owner), audit logging of calls, rate
 limiting, the database-backed verifier, `Host`/`Origin` configuration, and graceful shutdown with the cancellation token.

@@ -13,7 +13,9 @@ mod overview;
 mod projects;
 mod review;
 mod scans;
+mod sso;
 mod support;
+mod tokens;
 
 use limes_core::role::Role;
 
@@ -29,6 +31,8 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
         .get("/healthz", Policy::Public, health::healthz)
         .get("/login", Policy::Public, login::form)
         .post("/login", Policy::Public, login::submit)
+        .get("/login/oidc", Policy::Public, sso::start)
+        .get("/login/oidc/callback", Policy::Public, sso::callback)
         .post("/logout", Policy::Authenticated, login::logout)
         .get("/", Policy::Authenticated, home::index)
         .post("/projects", Policy::GlobalAdmin, projects::create)
@@ -112,6 +116,13 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/projects/{slug}/members/{user_id}/remove",
             Policy::ProjectRole(Role::Admin),
             members::remove,
+        )
+        .get("/settings/tokens", Policy::Authenticated, tokens::list)
+        .post("/settings/tokens", Policy::Authenticated, tokens::create)
+        .post(
+            "/settings/tokens/{token_id}/revoke",
+            Policy::Authenticated,
+            tokens::revoke,
         )
         .get("/admin/users", Policy::GlobalAdmin, admin::users);
     router.public_static_files(STATIC_URL_PREFIX, STATIC_DIRECTORY)
