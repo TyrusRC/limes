@@ -1,7 +1,6 @@
 //! The finding sink that stores vigil findings through `limes_db::findings` and recomputes scores when a run ends.
 
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use limes_core::finding::{self, Category, Confidence, CoverageStatus, Severity, Source};
 use limes_db::DbError;
@@ -54,7 +53,7 @@ impl FindingSink for DatabaseFindingSink {
         _run_id: i64,
     ) -> BoxFuture<'a, Result<(), SinkError>> {
         Box::pin(async move {
-            recompute_scores(&self.pool, project_id)
+            findings::recompute_project_scores(&self.pool, project_id)
                 .await
                 .map_err(|error| {
                     tracing::error!(%error, project_id, "recomputing scores failed");
@@ -62,20 +61,6 @@ impl FindingSink for DatabaseFindingSink {
                 })
         })
     }
-}
-
-async fn recompute_scores(pool: &PgPool, project_id: i64) -> Result<(), DbError> {
-    let now = i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs()),
-    )
-    .unwrap_or(i64::MAX);
-    let mut transaction = pool.begin().await?;
-    let score = findings::recompute_asset_scores(&mut transaction, project_id, now).await?;
-    findings::write_score_snapshot(&mut transaction, project_id, now, &score).await?;
-    transaction.commit().await?;
-    Ok(())
 }
 
 /// Lower-cases a vigil class and keeps `[a-z0-9._-]`, so it is safe inside a definition id.

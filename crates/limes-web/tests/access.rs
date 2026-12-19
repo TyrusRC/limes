@@ -232,6 +232,16 @@ impl Fixture {
                 vec![],
             ),
             alpha("GET", "/projects/{slug}/issues", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/issues/waive",
+                vec![
+                    ("definition_id", "vigil:xss".into()),
+                    ("kind", "accepted_risk".into()),
+                    ("justification", "known and tracked".into()),
+                    ("expires_days", "30".into()),
+                ],
+            ),
             plain("POST", "/logout"),
             alpha("POST", "/projects/{slug}/members/{user_id}/remove", vec![]),
         ]

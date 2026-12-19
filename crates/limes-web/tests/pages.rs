@@ -595,6 +595,119 @@ async fn findings_filters_detail_waiving_and_reopening(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn waiving_a_whole_issue_is_validated_audited_scoped_and_rescores(pool: PgPool) {
+    let lab = lab(pool).await;
+    let waive = "/projects/alpha/issues/waive";
+    let fields = |definition: &'static str| {
+        vec![
+            ("definition_id", definition),
+            ("kind", "accepted_risk"),
+            ("justification", "tracked in the backlog"),
+            ("expires_days", "30"),
+        ]
+    };
+    let issues = text(lab.app.get(&lab.standard, "/projects/alpha/issues").await).await;
+    assert!(issues.contains("Waive this issue"));
+    let reader_view = text(lab.app.get(&lab.reader, "/projects/alpha/issues").await).await;
+    assert!(!reader_view.contains("Waive this issue"));
+
+    // Not open in this project, a bad expiry, and an empty justification all change nothing.
+    for bad in [
+        fields("no.such.definition"),
+        vec![
+            ("definition_id", "vigil:xss"),
+            ("kind", "accepted_risk"),
+            ("justification", " "),
+            ("expires_days", "30"),
+        ],
+        vec![
+            ("definition_id", "vigil:xss"),
+            ("kind", "accepted_risk"),
+            ("justification", "ok"),
+            ("expires_days", "1"),
+        ],
+    ] {
+        let response = lab.app.post(&lab.standard, waive, &bad).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{bad:?}"
+        );
+    }
+    // A definition that only the other project has open is refused for this project too.
+    sqlx::query("DELETE FROM findings WHERE project_id = $1")
+        .bind(lab.project)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let response = lab
+        .app
+        .post(&lab.standard, waive, &fields("vigil:xss"))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(count(&lab.pool, "SELECT count(*) FROM waivers").await, 0);
+    assert_eq!(
+        count(&lab.pool, "SELECT count(*) FROM score_snapshots").await,
+        0
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn waiving_an_issue_hides_it_records_an_audit_event_and_writes_a_score_snapshot(
+    pool: PgPool,
+) {
+    let lab = lab(pool).await;
+    let response = lab
+        .app
+        .post(
+            &lab.standard,
+            "/projects/alpha/issues/waive",
+            &[
+                ("definition_id", "vigil:xss"),
+                ("kind", "accepted_risk"),
+                ("justification", "tracked in the backlog"),
+                ("expires_days", "30"),
+            ],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(header_value(&response, "set-cookie").contains("issue_waived"));
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM waivers WHERE scope = 'definition_all_assets' AND definition_id = 'vigil:xss'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'issue_waived'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(count(&lab.pool, "SELECT count(*) FROM score_snapshots WHERE project_id = (SELECT id FROM projects WHERE slug = 'alpha')").await, 1);
+    let issues = text(lab.app.get(&lab.reader, "/projects/alpha/issues").await).await;
+    assert!(issues.contains("There are no open issues"));
+    // The other project's identical issue is untouched.
+    let beta = text(
+        lab.app
+            .get(&lab.admin, "/projects/alpha/findings?status=open")
+            .await,
+    )
+    .await;
+    assert!(!beta.contains("Cross-site scripting"));
+    let other_open = count(
+        &lab.pool,
+        "SELECT count(*) FROM findings f WHERE f.project_id <> (SELECT id FROM projects WHERE slug = 'alpha') AND f.status = 'open'",
+    )
+    .await;
+    assert_eq!(other_open, 1);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn hostile_text_renders_escaped_on_every_page(pool: PgPool) {
     let lab = lab(pool).await;
     // Values a scanner or a tool could report, stored as they would be.

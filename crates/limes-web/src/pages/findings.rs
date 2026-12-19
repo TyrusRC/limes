@@ -406,6 +406,7 @@ pub async fn waive(
         &format!("{finding_id}:{}", kind.as_str()),
     )
     .await?;
+    findings::recompute_project_scores(&state.pool, project_id).await?;
     Ok(flash::redirect(
         &format!("{}/findings/{finding_id}", base_url(&scope)),
         Flash::FindingWaived,
@@ -426,6 +427,7 @@ pub async fn reopen(
     let revoked =
         findings::reopen_finding(&state.pool, project_id, finding_id, principal.user_id()).await?;
     let notice = if revoked > 0 {
+        findings::recompute_project_scores(&state.pool, project_id).await?;
         record_audit_event(
             &state.pool,
             Some(principal.user_id()),

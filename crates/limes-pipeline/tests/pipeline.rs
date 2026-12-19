@@ -614,6 +614,14 @@ async fn a_lease_that_ran_out_too_often_ends_the_run_as_failed(pool: PgPool) {
     }
     assert_eq!(lab.job_states(run).await[0].1, "failed");
     assert_eq!(lab.run_status(run).await, "failed");
+    // The reaper ended the run, so it rescored the project like a worker would.
+    let snapshots: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM score_snapshots WHERE project_id = $1")
+            .bind(lab.project)
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+    assert_eq!(snapshots, 1);
 }
 
 /// 600 names with one the database refuses: the first batch of 500 is committed on its own, the second writes

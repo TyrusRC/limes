@@ -79,6 +79,7 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             findings::reopen,
         )
         .get("/projects/{slug}/issues", read_only, issues::list)
+        .post("/projects/{slug}/issues/waive", standard, issues::waive)
         .get(
             "/projects/{slug}/members",
             Policy::ProjectRole(Role::Admin),

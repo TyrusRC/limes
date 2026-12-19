@@ -3,12 +3,13 @@
 {% block content %}
 <h1>Issues</h1>
 <p>Open findings grouped by what was detected, worst first. Findings under an active waiver are not counted.</p>
+{% include "_errors.html" %}
 {% if rows.is_empty() %}
 <p>There are no open issues.</p>
 {% else %}
 <table>
   <caption class="visually-hidden">Open issues grouped by definition</caption>
-  <thead><tr><th scope="col">Severity</th><th scope="col">Issue</th><th scope="col">Category</th><th scope="col">Findings</th><th scope="col">Assets</th></tr></thead>
+  <thead><tr><th scope="col">Severity</th><th scope="col">Issue</th><th scope="col">Category</th><th scope="col">Findings</th><th scope="col">Assets</th>{% if can_waive %}<th scope="col">Decision</th>{% endif %}</tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>
@@ -17,6 +18,31 @@
       <td>{{ row.group.category }}</td>
       <td>{{ row.group.finding_count }}</td>
       <td>{{ row.group.asset_count }}</td>
+      {% if can_waive %}
+      <td>
+        <details>
+          <summary>Waive<span class="visually-hidden"> {{ row.group.title }}</span></summary>
+          <form method="post" action="{{ base }}/issues/waive">
+            <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+            <input type="hidden" name="definition_id" value="{{ row.group.definition_id }}">
+            <div class="field">
+              <label for="kind-{{ row.group.definition_id }}">Decision</label>
+              <select id="kind-{{ row.group.definition_id }}" name="kind"><option value="accepted_risk">Accepted risk</option><option value="false_positive">False positive</option></select>
+            </div>
+            <div class="field">
+              <label for="why-{{ row.group.definition_id }}">Justification</label>
+              <textarea id="why-{{ row.group.definition_id }}" name="justification" rows="3" maxlength="2000" required></textarea>
+            </div>
+            <div class="field">
+              <label for="days-{{ row.group.definition_id }}">Expires after</label>
+              <select id="days-{{ row.group.definition_id }}" name="expires_days">{% for days in expiry_choices %}<option value="{{ days }}">{{ days }} days</option>{% endfor %}</select>
+            </div>
+            <p class="hint">Applies to every asset with this issue, including ones found later.</p>
+            <button type="submit">Waive this issue</button>
+          </form>
+        </details>
+      </td>
+      {% endif %}
     </tr>
     {% endfor %}
   </tbody>

@@ -39,9 +39,10 @@ pub enum Flash {
     FindingWaived,
     FindingReopened,
     NothingToReopen,
+    IssueWaived,
 }
 
-const ALL: [Flash; 10] = [
+const ALL: [Flash; 11] = [
     Flash::AssetSaved,
     Flash::AssetAccepted,
     Flash::AssetRejected,
@@ -52,6 +53,7 @@ const ALL: [Flash; 10] = [
     Flash::FindingWaived,
     Flash::FindingReopened,
     Flash::NothingToReopen,
+    Flash::IssueWaived,
 ];
 
 impl Flash {
@@ -67,6 +69,7 @@ impl Flash {
             Self::FindingWaived => "finding_waived",
             Self::FindingReopened => "finding_reopened",
             Self::NothingToReopen => "nothing_to_reopen",
+            Self::IssueWaived => "issue_waived",
         }
     }
 
@@ -91,6 +94,9 @@ impl Flash {
             Self::RunStopping => "Stop requested. The scan ends when its current step has stopped.",
             Self::RunAlreadyFinished => "That scan has already finished.",
             Self::FindingWaived => "The decision was recorded.",
+            Self::IssueWaived => {
+                "The decision was recorded for every asset with this issue, and the score was updated."
+            }
             Self::FindingReopened => "The finding is open again.",
             Self::NothingToReopen => {
                 "Nothing was reopened: no decision names this finding on its own. A waiver that covers a whole issue is not changed here."
