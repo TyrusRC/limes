@@ -17,7 +17,7 @@ use tokio::task::JoinSet;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
-const WORKER_KIND_QUEUES: &[&str] = &["scan"];
+const WORKER_KIND_QUEUES: &[&str] = &["scan", "io"];
 const BACKOFF_AFTER_ERROR: Duration = Duration::from_secs(2);
 
 pub struct Worker<R> {
@@ -114,6 +114,9 @@ where
             env.config.housekeeping_interval,
             SchedulerOptions {
                 continuous_scans: env.config.continuous_scans,
+                monitor_jobs_per_project: env.config.monitor.jobs_per_project,
+                ct_interval: env.config.monitor.ct_interval,
+                dns_interval: env.config.monitor.dns_interval,
                 ..SchedulerOptions::default()
             },
             shutdown.clone(),
@@ -172,18 +175,22 @@ where
     }
 }
 
+/// Claims up to `batch` jobs: scan stages first, then the monitor jobs of the `io` queue with what is left.
 async fn claim<R>(env: &Env<R>, batch: i64) -> Result<Vec<Job>, PipelineError> {
-    Ok(limes_jobs::claim(
-        &env.pool,
-        Queue::Scan,
-        &ClaimOptions {
-            worker_id: env.worker_name.clone(),
-            batch,
-            lease_seconds: env.config.lease_seconds,
-            per_project_cap: env.config.per_project_cap,
-        },
-    )
-    .await?)
+    let mut options = ClaimOptions {
+        worker_id: env.worker_name.clone(),
+        batch,
+        lease_seconds: env.config.lease_seconds,
+        per_project_cap: env.config.per_project_cap,
+    };
+    let mut jobs = limes_jobs::claim(&env.pool, Queue::Scan, &options).await?;
+    let remaining = batch - i64::try_from(jobs.len()).unwrap_or(batch);
+    if remaining > 0 {
+        options.batch = remaining;
+        options.per_project_cap = env.config.monitor.jobs_per_project;
+        jobs.extend(limes_jobs::claim(&env.pool, Queue::Io, &options).await?);
+    }
+    Ok(jobs)
 }
 
 /// Runs a claimed job with its lease heartbeat.

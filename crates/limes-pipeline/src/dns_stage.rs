@@ -144,13 +144,9 @@ async fn txt_with_prefix<R: Resolve>(
     }
 }
 
-/// Looks the hosts up (bounded concurrency) and stores the facts, one transaction for the whole stage.
-pub(crate) async fn run<R>(
-    pool: &PgPool,
-    resolver: &Arc<R>,
-    project_id: i64,
-    targets: &VettedTargets,
-) -> Result<(), PipelineError>
+/// Looks the hosts up with bounded concurrency. A lookup that panics contributes nothing, which leaves that host's
+/// facts as they were.
+pub(crate) async fn collect_all<R>(resolver: &Arc<R>, targets: &VettedTargets) -> Vec<HostRecords>
 where
     R: Resolve + Send + Sync + 'static,
 {
@@ -165,15 +161,27 @@ where
             lookups.spawn(async move { collect(&resolver, &host, is_root).await });
         }
         if lookups.is_empty() {
-            break;
+            return collected;
         }
         while let Some(joined) = lookups.join_next().await {
-            // A panicked lookup contributes nothing, which leaves that host's facts as they were.
             if let Ok(records) = joined {
                 collected.push(records);
             }
         }
     }
+}
+
+/// Looks the hosts up and stores the facts, one transaction for the whole stage.
+pub(crate) async fn run<R>(
+    pool: &PgPool,
+    resolver: &Arc<R>,
+    project_id: i64,
+    targets: &VettedTargets,
+) -> Result<(), PipelineError>
+where
+    R: Resolve + Send + Sync + 'static,
+{
+    let collected = collect_all(resolver, targets).await;
     let mut transaction = pool.begin().await?;
     for records in &collected {
         store(&mut transaction, project_id, records).await?;
@@ -182,7 +190,7 @@ where
     Ok(())
 }
 
-async fn store(
+pub(crate) async fn store(
     connection: &mut sqlx::PgConnection,
     project_id: i64,
     records: &HostRecords,

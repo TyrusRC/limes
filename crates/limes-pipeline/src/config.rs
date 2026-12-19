@@ -1,6 +1,7 @@
 //! Worker settings, read from the environment and validated at start-up.
 
 use crate::error::PipelineError;
+use crate::monitor::MonitorConfig;
 use crate::stage::Stage;
 use limes_scanners::PortSpec;
 use std::fmt;
@@ -87,6 +88,8 @@ pub struct WorkerConfig {
     pub groma_ports: PortSpec,
     /// Keep the directory of a failed job for debugging (`LIMES_KEEP_FAILED_JOBS=1`, default off).
     pub keep_failed_jobs: bool,
+    /// Intervals, caps and the Cert Spotter settings of the monitor jobs.
+    pub monitor: MonitorConfig,
 }
 
 impl fmt::Debug for WorkerConfig {
@@ -123,6 +126,7 @@ impl WorkerConfig {
             nmap_fallback: false,
             groma_ports: default_groma_ports(),
             keep_failed_jobs: false,
+            monitor: MonitorConfig::default(),
         }
     }
 
@@ -201,10 +205,76 @@ impl WorkerConfig {
         }
         config.keep_failed_jobs = lookup("LIMES_KEEP_FAILED_JOBS")
             .is_some_and(|value| matches!(value.trim(), "1" | "true"));
+        config.monitor = load_monitor(&lookup, absolute)?;
         config.continuous_scans = lookup("LIMES_CONTINUOUS_SCANS")
             .is_none_or(|value| !value.trim().eq_ignore_ascii_case("false"));
         Ok(config)
     }
+}
+
+const MIN_MONITOR_INTERVAL_SECONDS: u64 = 300;
+const MAX_MONITOR_INTERVAL_SECONDS: u64 = 30 * 24 * 3600;
+const MAX_MONITOR_JOBS_PER_PROJECT: i64 = 20;
+const MAX_REQUESTS_PER_HOUR: i32 = 10_000;
+
+fn number_setting<T: std::str::FromStr + PartialOrd>(
+    lookup: &impl Fn(&str) -> Option<String>,
+    name: &'static str,
+    range: (T, T),
+) -> Result<Option<T>, ConfigError> {
+    let Some(text) = lookup(name).filter(|text| !text.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let value: T = text
+        .trim()
+        .parse()
+        .map_err(|_| ConfigError::Invalid(name, "expected a number"))?;
+    if value < range.0 || value > range.1 {
+        return Err(ConfigError::Invalid(name, "out of range"));
+    }
+    Ok(Some(value))
+}
+
+/// The monitor settings: intervals in seconds (300 s to 30 days), the per-project job cap, the Cert Spotter budget
+/// and the optional key file (absolute).
+fn load_monitor(
+    lookup: &impl Fn(&str) -> Option<String>,
+    absolute: impl Fn(&'static str, String) -> Result<PathBuf, ConfigError>,
+) -> Result<MonitorConfig, ConfigError> {
+    let mut monitor = MonitorConfig::default();
+    let interval_range = (MIN_MONITOR_INTERVAL_SECONDS, MAX_MONITOR_INTERVAL_SECONDS);
+    if let Some(seconds) =
+        number_setting(lookup, "LIMES_MONITOR_CT_INTERVAL_SECONDS", interval_range)?
+    {
+        monitor.ct_interval = Duration::from_secs(seconds);
+    }
+    if let Some(seconds) =
+        number_setting(lookup, "LIMES_MONITOR_DNS_INTERVAL_SECONDS", interval_range)?
+    {
+        monitor.dns_interval = Duration::from_secs(seconds);
+    }
+    if let Some(cap) = number_setting(
+        lookup,
+        "LIMES_MONITOR_JOBS_PER_PROJECT",
+        (1, MAX_MONITOR_JOBS_PER_PROJECT),
+    )? {
+        monitor.jobs_per_project = cap;
+    }
+    if let Some(budget) = number_setting(
+        lookup,
+        "LIMES_CERTSPOTTER_REQUESTS_PER_HOUR",
+        (1, MAX_REQUESTS_PER_HOUR),
+    )? {
+        monitor.certspotter_requests_per_hour = budget;
+    }
+    if let Some(path) = lookup("LIMES_CERTSPOTTER_KEY_FILE").filter(|text| !text.trim().is_empty())
+    {
+        monitor.certspotter_key_file = Some(absolute(
+            "LIMES_CERTSPOTTER_KEY_FILE",
+            path.trim().to_owned(),
+        )?);
+    }
+    Ok(monitor)
 }
 
 /// The well-known range plus the common service ports above it, including every port `limes-checks` judges.
@@ -370,6 +440,44 @@ mod tests {
         ] {
             let bad: &'static [(&'static str, &'static str)] = Box::leak(Box::new([bad]));
             assert!(WorkerConfig::load(lookup(bad)).is_err());
+        }
+    }
+
+    #[test]
+    fn monitor_settings_have_defaults_and_are_validated() {
+        let lookup = |extra: &'static [(&'static str, &'static str)]| {
+            move |name: &str| match name {
+                "DATABASE_URL" => Some("postgres://x".to_owned()),
+                "LIMES_TOOLS_DIR" => Some("/opt/tools".to_owned()),
+                other => extra
+                    .iter()
+                    .find(|(key, _)| *key == other)
+                    .map(|(_, value)| (*value).to_owned()),
+            }
+        };
+        let defaults = WorkerConfig::load(lookup(&[])).unwrap().monitor;
+        assert_eq!(defaults.ct_interval, Duration::from_secs(6 * 3600));
+        assert_eq!(defaults.dns_interval, Duration::from_secs(24 * 3600));
+        assert!(defaults.certspotter_key_file.is_none());
+        let custom = WorkerConfig::load(lookup(&[
+            ("LIMES_MONITOR_CT_INTERVAL_SECONDS", "900"),
+            ("LIMES_CERTSPOTTER_KEY_FILE", "/run/secrets/certspotter"),
+        ]))
+        .unwrap()
+        .monitor;
+        assert_eq!(custom.ct_interval, Duration::from_secs(900));
+        assert_eq!(
+            custom.certspotter_key_file,
+            Some(PathBuf::from("/run/secrets/certspotter"))
+        );
+        for bad in [
+            ("LIMES_MONITOR_CT_INTERVAL_SECONDS", "10"),
+            ("LIMES_MONITOR_DNS_INTERVAL_SECONDS", "soon"),
+            ("LIMES_MONITOR_JOBS_PER_PROJECT", "0"),
+            ("LIMES_CERTSPOTTER_KEY_FILE", "relative/key"),
+        ] {
+            let bad: &'static [(&'static str, &'static str)] = Box::leak(Box::new([bad]));
+            assert!(WorkerConfig::load(lookup(bad)).is_err(), "{bad:?}");
         }
     }
 

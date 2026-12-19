@@ -26,4 +26,8 @@ pub enum PipelineError {
     InvalidPayload,
     #[error("a target or identity header was refused by validation")]
     InvalidTarget,
+    #[error("a monitoring dependency is unavailable or rate limiting; retrying later")]
+    ProviderUnavailable,
+    #[error("the monitoring provider refused the request or sent an unusable answer")]
+    ProviderRejected,
 }

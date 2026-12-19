@@ -857,6 +857,7 @@ async fn due_scans_respect_cadence_in_flight_runs_and_caps(pool: PgPool) {
         max_new_runs: 10,
         per_project_runs_in_flight: 10,
         continuous_scans: true,
+        ..SchedulerOptions::default()
     };
     // The kill switch stops everything.
     let paused = SchedulerOptions {

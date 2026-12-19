@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Monitoring - Limes{% endblock %}
+{% block content %}
+<h1>Monitoring</h1>
+<p>Limes watches the certificates issued for your root domains (Certificate Transparency) and the DNS records of your owned hosts. New names are added as owned hosts and checked; changes and dangling CNAMEs are listed below.</p>
+
+<h2>Roots</h2>
+{% if roots.is_empty() %}
+<p>There are no owned root domains yet.</p>
+{% else %}
+<table>
+  <caption class="visually-hidden">Monitoring per root domain</caption>
+  <thead><tr><th scope="col">Root</th><th scope="col">Monitoring</th><th scope="col">Last run</th>{% if can_manage %}<th scope="col">Change</th>{% endif %}</tr></thead>
+  <tbody>
+    {% for root in roots %}
+    <tr>
+      <th scope="row"><a href="{{ base }}/assets/{{ root.asset_id }}">{{ root.value }}</a></th>
+      <td>{% if root.enabled %}On{% else %}Off{% endif %}</td>
+      <td>{% if let Some(at) = root.last_run_at %}{{ at }}{% else %}Not yet{% endif %}</td>
+      {% if can_manage %}
+      <td>
+        <form method="post" action="{{ base }}/monitoring/{{ root.asset_id }}">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          {% if root.enabled %}
+          <input type="hidden" name="enabled" value="off">
+          <button type="submit">Turn off</button>
+          {% else %}
+          <input type="hidden" name="enabled" value="on">
+          <button type="submit">Turn on</button>
+          {% endif %}
+        </form>
+      </td>
+      {% endif %}
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+<h2>Recent certificates</h2>
+{% if sightings.is_empty() %}
+<p>No certificates seen yet.</p>
+{% else %}
+<table>
+  <caption class="visually-hidden">Recent Certificate Transparency sightings</caption>
+  <thead><tr><th scope="col">Seen</th><th scope="col">Root</th><th scope="col">Names</th><th scope="col">Issuer</th></tr></thead>
+  <tbody>
+    {% for sighting in sightings %}
+    <tr>
+      <td>{{ sighting.first_seen_at }}</td>
+      <td>{{ sighting.root }}</td>
+      <td>{{ sighting.names }}{% if sighting.other_names > 0 %} (+{{ sighting.other_names }} more){% endif %}{% if sighting.wildcard %} <strong>wildcard</strong>{% endif %}</td>
+      <td>{{ sighting.issuer }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+<h2>Recent DNS changes</h2>
+{% if dns_changes.is_empty() %}
+<p>No DNS changes seen yet.</p>
+{% else %}
+<table>
+  <caption class="visually-hidden">Recent DNS changes</caption>
+  <thead><tr><th scope="col">Seen</th><th scope="col">Host</th><th scope="col">Change</th></tr></thead>
+  <tbody>
+    {% for change in dns_changes %}
+    <tr>
+      <td>{{ change.created_at }}</td>
+      <td>{{ change.host }}</td>
+      <td>{{ change.what }}{% if change.is_dangling %} <strong>dangling</strong>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

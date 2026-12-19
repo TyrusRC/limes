@@ -1,5 +1,5 @@
 use crate::{NetError, SystemResolver, host_matches_allowlist, resolve_vetted, vet_url};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, LOCATION};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, LOCATION, RETRY_AFTER};
 use reqwest::redirect::Policy;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
@@ -30,6 +30,8 @@ impl Default for FetchLimits {
 pub struct Fetched {
     pub status: u16,
     pub location: Option<String>,
+    /// The `Retry-After` header in seconds, when it was a plain number (an HTTP date is ignored).
+    pub retry_after_seconds: Option<u64>,
     pub body: Vec<u8>,
 }
 
@@ -202,6 +204,11 @@ pub(crate) async fn fetch_pinned(
             .get(LOCATION)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
+        let retry_after_seconds = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_retry_after);
         let mut body = Vec::new();
         while let Some(chunk) = response
             .chunk()
@@ -218,12 +225,22 @@ pub(crate) async fn fetch_pinned(
         Ok(Fetched {
             status,
             location,
+            retry_after_seconds,
             body,
         })
     };
     tokio::time::timeout(limits.deadline, work)
         .await
         .map_err(|_| NetError::Request("deadline exceeded".into()))?
+}
+
+/// Seconds from a `Retry-After` value; only plain digits (at most 10) count, so a hostile header cannot overflow
+/// or inject anything.
+fn parse_retry_after(text: &str) -> Option<u64> {
+    let text = text.trim();
+    (!text.is_empty() && text.len() <= 10 && text.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| text.parse().ok())
+        .flatten()
 }
 
 /// A short, value-free description of a transport error (the full error can embed the URL).
@@ -240,6 +257,21 @@ fn error_kind(error: &reqwest::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_after_accepts_only_plain_seconds() {
+        assert_eq!(parse_retry_after(" 120 "), Some(120));
+        for bad in [
+            "",
+            "-1",
+            "1e3",
+            "Wed, 21 Oct 2026 07:28:00 GMT",
+            "99999999999",
+            "12 3",
+        ] {
+            assert_eq!(parse_retry_after(bad), None, "{bad:?}");
+        }
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 

@@ -348,6 +348,13 @@ impl Fixture {
                 "/projects/{slug}/findings/{finding_id}/reopen",
                 vec![],
             ),
+            alpha("GET", "/projects/{slug}/monitoring", vec![]),
+            spec(
+                "POST",
+                "/projects/{slug}/monitoring/{asset_id}",
+                format!("/projects/alpha/monitoring/{}", ids.root),
+                vec![("enabled", "on".into())],
+            ),
             alpha("GET", "/projects/{slug}/issues", vec![]),
             alpha(
                 "POST",
