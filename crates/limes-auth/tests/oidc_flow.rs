@@ -2,18 +2,20 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use limes_auth::{HttpTransport, Identity, OidcError, OidcProvider, OidcSettings, TransportError};
 use openidconnect::http::{Request, Response};
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature as EcSignature, SigningKey as EcKey};
+use p256::elliptic_curve::Generate;
 use rand_core::OsRng;
 use rsa::RsaPrivateKey;
 use rsa::pkcs1v15::SigningKey as RsaSigner;
-use rsa::signature::SignatureEncoding;
+use rsa::signature::{SignatureEncoding, Signer as RsaSignerTrait};
 use rsa::traits::PublicKeyParts;
 use serde_json::{Value, json};
 use sha2::Sha256;
+use sha2_digest11::Sha256 as HmacSha256;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -80,7 +82,7 @@ fn rsa_jwks(key: &RsaPrivateKey) -> Value {
 }
 
 fn ec_jwks(key: &EcKey) -> Value {
-    let point = key.verifying_key().to_encoded_point(false);
+    let point = key.verifying_key().to_sec1_point(false);
     json!({"keys": [{
         "kty": "EC", "use": "sig", "alg": "ES256", "kid": "k1", "crv": "P-256",
         "x": B64.encode(point.x().unwrap()), "y": B64.encode(point.y().unwrap()),
@@ -127,7 +129,7 @@ fn es256(key: &EcKey, claims: &Value) -> String {
 
 fn hs256(claims: &Value) -> String {
     jwt("HS256", claims, |input| {
-        let mut mac = Hmac::<Sha256>::new_from_slice(CLIENT_SECRET.as_bytes()).unwrap();
+        let mut mac = Hmac::<HmacSha256>::new_from_slice(CLIENT_SECRET.as_bytes()).unwrap();
         mac.update(input);
         mac.finalize().into_bytes().to_vec()
     })
@@ -212,7 +214,7 @@ async fn a_valid_rs256_token_passes() {
 
 #[tokio::test]
 async fn a_valid_es256_token_passes() {
-    let key = EcKey::random(&mut OsRng);
+    let key = EcKey::generate();
     let identity = Scenario::with_jwks(ec_jwks(&key))
         .login(|nonce| es256(&key, &claims(nonce)))
         .await
