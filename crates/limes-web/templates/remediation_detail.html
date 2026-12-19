@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}{{ request.title }} - Limes{% endblock %}
+{% block content %}
+<nav aria-label="Breadcrumb"><a href="{{ base }}/remediation">Remediation</a></nav>
+<h1>{{ request.title }}</h1>
+{% include "_errors.html" %}
+<dl>
+  <dt>Status</dt><dd>{{ request.status }}</dd>
+  <dt>Owner</dt><dd>{% if request.owner.is_empty() %}Nobody yet{% else %}{{ request.owner }}{% endif %}</dd>
+  <dt>Due</dt><dd{% if request.is_overdue %} class="overdue"{% endif %}>{% if request.due_date.is_empty() %}No due date{% else %}{{ request.due_date }}{% endif %}{% if request.is_overdue %} <span class="badge sev-high">overdue</span>{% endif %}</dd>
+  <dt>Created</dt><dd>{{ request.created_at }}</dd>
+</dl>
+{% if is_ready_to_verify %}
+<p class="flash">Every linked finding is fixed: this request is ready to verify. It stays {{ request.status }} until a person changes it.</p>
+{% endif %}
+
+<h2>Findings</h2>
+<p>{{ request.fixed_count }} of {{ request.item_count }} fixed.</p>
+<table>
+  <caption class="visually-hidden">Findings in this request</caption>
+  <thead><tr><th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Asset</th><th scope="col">Location</th><th scope="col">Status</th></tr></thead>
+  <tbody>
+    {% for item in items %}
+    <tr>
+      <td><span class="badge sev-{{ item.severity }}">{{ item.severity }}</span></td>
+      <th scope="row"><a href="{{ base }}/findings/{{ item.finding_id }}">{{ item.title }}</a></th>
+      <td>{{ item.asset }}</td>
+      <td><code>{{ item.location }}</code></td>
+      <td>{{ item.status }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+{% if can_act %}
+<h2>Status</h2>
+{% if status_choices.is_empty() %}
+<p>No status change is available.</p>
+{% else %}
+<form method="post" action="{{ base }}/remediation/{{ request.id }}/status">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  {% for choice in status_choices %}<button type="submit" name="status" value="{{ choice.value }}">{{ choice.label }}</button> {% endfor %}
+</form>
+{% endif %}
+
+<h2>Owner and due date</h2>
+<form method="post" action="{{ base }}/remediation/{{ request.id }}/owner">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="owner-member">Member</label>
+    <select id="owner-member" name="assignee"><option value="">Nobody</option>{% for member in members %}<option value="{{ member.user_id }}"{% if member.is_selected %} selected{% endif %}>{{ member.username }}</option>{% endfor %}</select>
+  </div>
+  <div class="field">
+    <label for="owner-name">Or a name</label>
+    <input id="owner-name" name="owner_name" type="text" maxlength="100">
+  </div>
+  <div class="field">
+    <label for="owner-due">Due date (YYYY-MM-DD)</label>
+    <input id="owner-due" name="due_date" type="text" inputmode="numeric" maxlength="10" value="{{ request.due_date }}">
+  </div>
+  <button type="submit">Save owner and due date</button>
+</form>
+{% endif %}
+
+<h2>Messages</h2>
+{% if messages.is_empty() %}
+<p>No messages yet.</p>
+{% else %}
+<ul class="notes">
+  {% for message in messages %}<li><strong>{{ message.author }}</strong> <span class="muted">{{ message.created_at }}</span><br>{{ message.body }}</li>{% endfor %}
+</ul>
+{% endif %}
+{% if can_act %}
+<form method="post" action="{{ base }}/remediation/{{ request.id }}/messages">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="message-body">Write a message</label>
+    <textarea id="message-body" name="body" rows="3" maxlength="4000" required></textarea>
+  </div>
+  <button type="submit">Post message</button>
+</form>
+{% endif %}
+{% endblock %}

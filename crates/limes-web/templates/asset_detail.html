@@ -1,5 +1,24 @@
 {% extends "base.html" %}
-{% block title %}{{ asset.value }} - Limes{% endblock %}
+{% block title %}{{ asset.value }} - Limes
+<h2>Notes</h2>
+{% if notes.is_empty() %}
+<p>No notes yet.</p>
+{% else %}
+<ul class="notes">
+  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at }}</span><br>{{ note.body }}</li>{% endfor %}
+</ul>
+{% endif %}
+{% if can_manage %}
+<form method="post" action="{{ base }}/assets/{{ asset.id }}/notes">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="note-body">Add a note</label>
+    <textarea id="note-body" name="body" rows="3" maxlength="4000" required></textarea>
+  </div>
+  <button type="submit">Save note</button>
+</form>
+{% endif %}
+{% endblock %}
 {% block content %}
 <nav aria-label="Breadcrumb"><a href="{{ base }}/assets">Assets</a></nav>
 <h1>{{ asset.value }}</h1>
@@ -106,5 +125,24 @@
     {% endfor %}
   </tbody>
 </table>
+{% endif %}
+
+<h2>Notes</h2>
+{% if notes.is_empty() %}
+<p>No notes yet.</p>
+{% else %}
+<ul class="notes">
+  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at }}</span><br>{{ note.body }}</li>{% endfor %}
+</ul>
+{% endif %}
+{% if can_manage %}
+<form method="post" action="{{ base }}/assets/{{ asset.id }}/notes">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="note-body">Add a note</label>
+    <textarea id="note-body" name="body" rows="3" maxlength="4000" required></textarea>
+  </div>
+  <button type="submit">Save note</button>
+</form>
 {% endif %}
 {% endblock %}

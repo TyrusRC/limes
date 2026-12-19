@@ -229,6 +229,7 @@ impl Fixture {
                 .replace("{asset_id}", &ids.candidate.to_string())
                 .replace("{run_id}", &ids.run.to_string())
                 .replace("{finding_id}", &ids.finding.to_string())
+                .replace("{request_id}", &ids.request.to_string())
                 .replace("{integration_id}", &alert_ids.integration.to_string())
                 .replace("{rule_id}", &alert_ids.rule.to_string())
                 .replace("{notification_id}", &alert_ids.notification.to_string())
@@ -357,6 +358,41 @@ impl Fixture {
                     ("justification", "known and tracked".into()),
                     ("expires_days", "30".into()),
                 ],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/findings/{finding_id}/notes",
+                vec![("body", "looked at it".into())],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/assets/{asset_id}/notes",
+                vec![("body", "a note".into())],
+            ),
+            alpha("GET", "/projects/{slug}/remediation", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/remediation",
+                vec![
+                    ("title", "Fix it".into()),
+                    ("finding_id", ids.finding.to_string()),
+                ],
+            ),
+            alpha("GET", "/projects/{slug}/remediation/{request_id}", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/remediation/{request_id}/messages",
+                vec![("body", "working on it".into())],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/remediation/{request_id}/status",
+                vec![("status", "in_progress".into())],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/remediation/{request_id}/owner",
+                vec![("due_date", "2031-01-31".into())],
             ),
             alpha("GET", "/projects/{slug}/integrations", vec![]),
             alpha(

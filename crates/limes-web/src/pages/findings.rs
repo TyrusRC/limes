@@ -14,11 +14,15 @@ use limes_db::{
     findings::{
         self, ActiveWaiver, DefinitionText, FindingFilter, FindingRow, NewWaiver, WaiverScope,
     },
+    projects::{self, Member},
     record_audit_event,
+    remediation::{self, MessageRow, NoteTarget},
 };
 use serde::Deserialize;
 
-use super::support::{PAGE_SIZE, base_url, choice, query_string, severity_label, shorten};
+use super::support::{
+    PAGE_SIZE, base_url, choice, clean_body, query_string, severity_label, shorten,
+};
 use crate::{
     AppState,
     error::AppError,
@@ -61,6 +65,11 @@ pub struct WaiverForm {
     expires_days: String,
 }
 
+#[derive(Deserialize)]
+pub struct NoteForm {
+    body: String,
+}
+
 #[derive(Default)]
 struct Filters {
     severity: String,
@@ -91,6 +100,9 @@ struct FindingsPage {
     statuses: &'static [&'static str],
     categories: Vec<&'static str>,
     next_query: Option<String>,
+    can_request: bool,
+    members: Vec<Member>,
+    errors: Vec<String>,
 }
 
 struct EvidenceRow {
@@ -118,6 +130,8 @@ struct FindingPage {
     can_waive: bool,
     can_reopen: bool,
     expiry_choices: &'static [u32],
+    notes: Vec<MessageRow>,
+    can_note: bool,
     errors: Vec<String>,
 }
 
@@ -192,6 +206,12 @@ pub async fn list(
             last_seen: row.last_seen,
         })
         .collect();
+    let can_request = scope.role().allows(Role::Standard);
+    let members = if can_request {
+        projects::members(&state.pool, scope.project().id).await?
+    } else {
+        Vec::new()
+    };
     Ok(views::render(
         StatusCode::OK,
         &FindingsPage {
@@ -208,6 +228,9 @@ pub async fn list(
             statuses: &STATUSES,
             categories: category_names,
             next_query,
+            can_request,
+            members,
+            errors: Vec::new(),
         },
     ))
 }
@@ -288,6 +311,12 @@ async fn render_detail(
     let waivers =
         findings::active_waivers_for_finding(&state.pool, scope.project().id, finding_id).await?;
     let can_act = scope.role().allows(Role::Standard);
+    let notes = remediation::list_notes(
+        &state.pool,
+        scope.project().id,
+        NoteTarget::Finding(finding_id),
+    )
+    .await?;
     let is_unresolved = matches!(finding.effective_status.as_str(), "open" | "regressed");
     Ok(views::render(
         status,
@@ -300,6 +329,8 @@ async fn render_detail(
             can_reopen: can_act && waivers.iter().any(|waiver| waiver.scope == "finding"),
             waivers: waivers.into_iter().map(waiver_view).collect(),
             expiry_choices: &EXPIRY_CHOICES_DAYS,
+            notes,
+            can_note: can_act,
             text,
             finding,
             errors,
@@ -443,6 +474,42 @@ pub async fn reopen(
     Ok(flash::redirect(
         &format!("{}/findings/{finding_id}", base_url(&scope)),
         notice,
+        state.config.cookie_secure,
+    ))
+}
+
+pub async fn add_note(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, finding_id)): AppPath<(String, i64)>,
+    AppForm(form): AppForm<NoteForm>,
+) -> Result<Response, AppError> {
+    if find_row(&state, &scope, finding_id).await?.is_none() {
+        return Ok(views::not_found(principal.page()));
+    }
+    let Ok(body) = clean_body(&form.body) else {
+        return render_detail(
+            &state,
+            &principal,
+            &scope,
+            finding_id,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            vec!["Write a note of 1 to 4000 characters.".to_owned()],
+        )
+        .await;
+    };
+    remediation::add_note(
+        &state.pool,
+        scope.project().id,
+        principal.user_id(),
+        NoteTarget::Finding(finding_id),
+        body,
+    )
+    .await?;
+    Ok(flash::redirect(
+        &format!("{}/findings/{finding_id}", base_url(&scope)),
+        Flash::NoteSaved,
         state.config.cookie_secure,
     ))
 }

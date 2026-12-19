@@ -1017,7 +1017,36 @@ async fn hostile_text_renders_escaped_on_every_page(pool: PgPool) {
         )
         .await;
 
+    lab.app
+        .post(
+            &lab.admin,
+            &format!("/projects/alpha/findings/{}/notes", lab.ids.finding),
+            &[("body", HOSTILE)],
+        )
+        .await;
+    lab.app
+        .post(
+            &lab.admin,
+            &format!("/projects/alpha/assets/{}/notes", lab.ids.candidate),
+            &[("body", HOSTILE_IMG)],
+        )
+        .await;
+    lab.app
+        .post(
+            &lab.admin,
+            &format!("/projects/alpha/remediation/{}/messages", lab.ids.request),
+            &[("body", HOSTILE)],
+        )
+        .await;
+    sqlx::query("UPDATE remediation_requests SET title = $1, owner_name = $2")
+        .bind(HOSTILE)
+        .bind(HOSTILE_IMG)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
     let pages = [
+        "/projects/alpha/remediation".to_owned(),
+        format!("/projects/alpha/remediation/{}", lab.ids.request),
         "/projects/alpha".to_owned(),
         "/projects/alpha/assets".to_owned(),
         format!("/projects/alpha/assets/{}", lab.ids.candidate),
@@ -1106,4 +1135,328 @@ async fn error_pages_are_generic(pool: PgPool) {
     assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
     let html = text(forbidden).await;
     assert!(html.contains("You are not allowed to do this.") && !html.contains("assets"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn remediation_is_created_from_findings_with_roles_audit_and_the_ready_hint(pool: PgPool) {
+    let lab = lab(pool).await;
+    let finding = lab.ids.finding.to_string();
+    let findings_page = text(lab.app.get(&lab.standard, "/projects/alpha/findings").await).await;
+    assert!(findings_page.contains("name=\"finding_id\""));
+    let reader_page = text(lab.app.get(&lab.reader, "/projects/alpha/findings").await).await;
+    assert!(
+        !reader_page.contains("name=\"finding_id\""),
+        "read-only users get no selection form"
+    );
+
+    // A reader can look but not create; validation errors leave nothing behind.
+    let create = |client: &Client, fields: Vec<(&str, &str)>| {
+        let fields: Vec<(String, String)> = fields
+            .into_iter()
+            .map(|(n, v)| (n.to_owned(), v.to_owned()))
+            .collect();
+        let client = client.clone();
+        let app = &lab.app;
+        async move {
+            let borrowed: Vec<(&str, &str)> = fields
+                .iter()
+                .map(|(n, v)| (n.as_str(), v.as_str()))
+                .collect();
+            app.post(&client, "/projects/alpha/remediation", &borrowed)
+                .await
+        }
+    };
+    let before = count(&lab.pool, "SELECT count(*) FROM remediation_requests").await;
+    assert_eq!(
+        create(&lab.reader, vec![("title", "x"), ("finding_id", &finding)])
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    for fields in [
+        vec![("title", ""), ("finding_id", finding.as_str())],
+        vec![("title", "x")],
+        vec![
+            ("title", "x"),
+            ("finding_id", finding.as_str()),
+            ("due_date", "2030-02-31"),
+        ],
+        vec![
+            ("title", "x"),
+            ("finding_id", finding.as_str()),
+            ("assignee", "1"),
+            ("owner_name", "n"),
+        ],
+        vec![
+            ("title", "x"),
+            ("finding_id", finding.as_str()),
+            ("assignee", "999999"),
+        ],
+    ] {
+        assert_eq!(
+            create(&lab.standard, fields.clone()).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{fields:?}"
+        );
+    }
+    let foreign = lab.other.finding.to_string();
+    assert_eq!(
+        create(
+            &lab.standard,
+            vec![("title", "x"), ("finding_id", &foreign)]
+        )
+        .await
+        .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        count(&lab.pool, "SELECT count(*) FROM remediation_requests").await,
+        before
+    );
+
+    let response = create(
+        &lab.standard,
+        vec![
+            ("title", "Patch XSS"),
+            ("finding_id", &finding),
+            ("owner_name", "Vendor"),
+            ("due_date", "2000-01-01"),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let detail_url = location(&response);
+    let html = text(lab.app.get(&lab.standard, &detail_url).await).await;
+    assert!(
+        html.contains("Patch XSS") && html.contains("Vendor") && html.contains("class=\"overdue\"")
+    );
+    assert!(!html.contains("ready to verify"));
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'remediation_created'"
+        )
+        .await,
+        3,
+        "the two seeded requests and this one"
+    );
+
+    // Fixing the finding shows the hint but changes nothing by itself.
+    sqlx::query("UPDATE findings SET status = 'fixed', fixed_at = now() WHERE id = $1")
+        .bind(lab.ids.finding)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let html = text(lab.app.get(&lab.reader, &detail_url).await).await;
+    assert!(html.contains("ready to verify"));
+    assert!(!html.contains("/status\""), "a reader sees no status form");
+    let list = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/remediation?status=open")
+            .await,
+    )
+    .await;
+    assert!(list.contains("ready to verify") && list.contains("overdue"));
+    let status_url = format!("{detail_url}/status");
+
+    // Standard may progress and resolve, but verifying and closing are admin decisions.
+    assert_eq!(
+        lab.app
+            .post(&lab.standard, &status_url, &[("status", "resolved")])
+            .await
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    for status in ["verified", "wont_fix"] {
+        assert_eq!(
+            lab.app
+                .post(&lab.standard, &status_url, &[("status", status)])
+                .await
+                .status(),
+            StatusCode::FORBIDDEN,
+            "{status}"
+        );
+    }
+    assert_eq!(
+        lab.app
+            .post(&lab.reader, &status_url, &[("status", "open")])
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        lab.app
+            .post(&lab.admin, &status_url, &[("status", "bogus")])
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        lab.app
+            .post(&lab.admin, &status_url, &[("status", "open")])
+            .await
+            .status(),
+        StatusCode::CONFLICT,
+        "resolved cannot jump back to open"
+    );
+    assert_eq!(
+        lab.app
+            .post(&lab.admin, &status_url, &[("status", "verified")])
+            .await
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        lab.app
+            .post(&lab.admin, &status_url, &[("status", "in_progress")])
+            .await
+            .status(),
+        StatusCode::CONFLICT,
+        "verified is final"
+    );
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'remediation_status'"
+        )
+        .await,
+        2
+    );
+
+    // Messages and the owner.
+    let message_url = format!("{detail_url}/messages");
+    assert_eq!(
+        lab.app
+            .post(&lab.standard, &message_url, &[("body", "  ")])
+            .await
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let too_long = "x".repeat(4001);
+    assert_eq!(
+        lab.app
+            .post(&lab.standard, &message_url, &[("body", &too_long)])
+            .await
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        lab.app
+            .post(&lab.reader, &message_url, &[("body", "hi")])
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        lab.app
+            .post(&lab.standard, &message_url, &[("body", "deployed")])
+            .await
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    let html = text(lab.app.get(&lab.reader, &detail_url).await).await;
+    assert!(html.contains("deployed") && html.contains("standard"));
+    let owner_url = format!("{detail_url}/owner");
+    assert_eq!(
+        lab.app
+            .post(&lab.standard, &owner_url, &[("assignee", "999999")])
+            .await
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "an owner who is not a member"
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn remediation_and_notes_of_another_project_are_not_found_and_change_nothing(pool: PgPool) {
+    let lab = lab(pool).await;
+    let foreign = lab.other.request;
+    for path in [format!("/projects/alpha/remediation/{foreign}")] {
+        assert_eq!(
+            lab.app.get(&lab.admin, &path).await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    for (path, fields) in [
+        (
+            format!("/projects/alpha/remediation/{foreign}/messages"),
+            vec![("body", "x")],
+        ),
+        (
+            format!("/projects/alpha/remediation/{foreign}/status"),
+            vec![("status", "in_progress")],
+        ),
+        (
+            format!("/projects/alpha/remediation/{foreign}/owner"),
+            vec![("due_date", "2031-01-01")],
+        ),
+        (
+            format!("/projects/alpha/findings/{}/notes", lab.other.finding),
+            vec![("body", "x")],
+        ),
+        (
+            format!("/projects/alpha/assets/{}/notes", lab.other.candidate),
+            vec![("body", "x")],
+        ),
+    ] {
+        let response = lab.app.post(&lab.admin, &path, &fields).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    assert_eq!(
+        count(&lab.pool, "SELECT count(*) FROM remediation_messages").await,
+        0
+    );
+    assert_eq!(count(&lab.pool, "SELECT count(*) FROM notes").await, 0);
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM remediation_requests WHERE id = $1")
+            .bind(foreign)
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "open");
+    // The list never shows the other project's request.
+    let html = text(lab.app.get(&lab.admin, "/projects/alpha/remediation").await).await;
+    assert!(html.contains(&format!("/remediation/{}\"", lab.ids.request)));
+    assert!(!html.contains(&format!("/remediation/{foreign}\"")));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn notes_on_findings_and_assets_are_validated_audited_and_shown(pool: PgPool) {
+    let lab = lab(pool).await;
+    let finding_url = format!("/projects/alpha/findings/{}", lab.ids.finding);
+    let asset_url = format!("/projects/alpha/assets/{}", lab.ids.root);
+    for url in [&finding_url, &asset_url] {
+        let notes_url = format!("{url}/notes");
+        assert_eq!(
+            lab.app
+                .post(&lab.reader, &notes_url, &[("body", "hi")])
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            lab.app
+                .post(&lab.standard, &notes_url, &[("body", " ")])
+                .await
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            lab.app
+                .post(&lab.standard, &notes_url, &[("body", "checked in prod")])
+                .await
+                .status(),
+            StatusCode::SEE_OTHER
+        );
+        let html = text(lab.app.get(&lab.reader, url).await).await;
+        assert!(html.contains("checked in prod"), "{url}");
+    }
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'note_added'"
+        )
+        .await,
+        2
+    );
 }

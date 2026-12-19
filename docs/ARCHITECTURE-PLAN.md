@@ -94,7 +94,7 @@ under 1k each), 89 migrations, 50 templates, about 20 first-party JS files, and 
 
 ### 1.3 External tools (unchanged, still subprocesses)
 subfinder, amass v5, dnsx, groma (the network lane: port sweep, service fingerprinting and version-matched CVEs;
-replaces naabu and runs only as `groma scan --safe --offline`), nmap (`-sV` only, no NSE, and only as an optional
+runs only as `groma scan --safe --offline`), nmap (`-sV` only, no NSE, and only as an optional
 fallback for the services groma could not identify), httpx, katana, gau, vigil (the web lane: DAST, runs nuclei
 internally), certspotter. All are Go, C or Lua, so none adds Python. The image has no `pip`, no
 `whatportis --update`, no Python runtime, no mantis and no opengrep. curl is no longer needed: it only downloaded

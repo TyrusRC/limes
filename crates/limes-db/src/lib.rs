@@ -12,6 +12,7 @@ pub mod findings;
 pub mod oidc_identities;
 pub mod overview;
 pub mod projects;
+pub mod remediation;
 pub mod reports;
 pub mod scans;
 pub mod sessions;

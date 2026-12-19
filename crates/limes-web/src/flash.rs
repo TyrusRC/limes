@@ -45,6 +45,11 @@ pub enum Flash {
     NotCoBrand,
     CadenceSaved,
     ReviewSaved,
+    RemediationCreated,
+    RemediationUpdated,
+    RemediationStatusChanged,
+    MessagePosted,
+    NoteSaved,
     IntegrationSaved,
     IntegrationDeleted,
     TestQueued,
@@ -58,7 +63,7 @@ pub enum Flash {
     TestRateLimited,
 }
 
-const ALL: [Flash; 27] = [
+const ALL: [Flash; 32] = [
     Flash::AssetSaved,
     Flash::AssetAccepted,
     Flash::AssetRejected,
@@ -75,6 +80,11 @@ const ALL: [Flash; 27] = [
     Flash::NotCoBrand,
     Flash::CadenceSaved,
     Flash::ReviewSaved,
+    Flash::RemediationCreated,
+    Flash::RemediationUpdated,
+    Flash::RemediationStatusChanged,
+    Flash::MessagePosted,
+    Flash::NoteSaved,
     Flash::IntegrationSaved,
     Flash::IntegrationDeleted,
     Flash::TestQueued,
@@ -107,6 +117,11 @@ impl Flash {
             Self::NotCoBrand => "not_co_brand",
             Self::CadenceSaved => "cadence_saved",
             Self::ReviewSaved => "review_saved",
+            Self::RemediationCreated => "remediation_created",
+            Self::RemediationUpdated => "remediation_updated",
+            Self::RemediationStatusChanged => "remediation_status_changed",
+            Self::MessagePosted => "message_posted",
+            Self::NoteSaved => "note_saved",
             Self::IntegrationSaved => "integration_saved",
             Self::IntegrationDeleted => "integration_deleted",
             Self::TestQueued => "test_queued",
@@ -157,6 +172,11 @@ impl Flash {
                 "The decision was recorded for every asset with this issue, and the score was updated."
             }
             Self::FindingReopened => "The finding is open again.",
+            Self::RemediationCreated => "The remediation request was created.",
+            Self::RemediationUpdated => "The owner and due date were saved.",
+            Self::RemediationStatusChanged => "The status was changed.",
+            Self::MessagePosted => "The message was posted.",
+            Self::NoteSaved => "The note was saved.",
             Self::IntegrationSaved => "The integration was saved.",
             Self::IntegrationDeleted => "The integration and the rules that used it were deleted.",
             Self::TestQueued => {

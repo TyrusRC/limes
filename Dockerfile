@@ -32,7 +32,7 @@ ARG GAU_VERSION=2.2.4
 ARG GAU_SHA256=10e2e248c37cafb0be3f6d2931125296b95cd4186066d596d47fa417237529a9
 ARG VIGIL_VERSION=0.0.7
 ARG VIGIL_SHA256=5d2cb2eebfd1b879ddfb8be970e73cfd4d83b17397de52cccefc75c2b994b7a9
-# groma replaced naabu. SHA-256 of the v0.1.1 `groma_linux_amd64` asset, from its published `.sha256` file.
+# SHA-256 of the v0.1.1 `groma_linux_amd64` asset, from its published `.sha256` file.
 ARG GROMA_VERSION=0.1.1
 ARG GROMA_SHA256=dcaac5be2ad2532fd9006f5895af6ead920890ca5e5fd332836e61496f2d6e3f
 RUN apt-get update \
