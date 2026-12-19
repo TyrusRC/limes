@@ -83,7 +83,7 @@ impl Section {
         )
     }
 
-    const ALL: [(Self, &'static str, &'static str); 14] = [
+    const ALL: [(Self, &'static str, &'static str); 15] = [
         (Self::Overview, "Overview", ""),
         (Self::Assets, "Assets", "/assets"),
         (Self::Review, "Review", "/review"),
