@@ -15,10 +15,12 @@ mod secrets;
 pub mod transport;
 mod worker;
 
-pub use channels::{validate_config, validate_secret};
-pub use config::SmtpConfig;
+pub use channels::{
+    Attempt, MIN_SIGNING_KEY_CHARS, validate_config, validate_secret, webhook_storage,
+};
+pub use config::{SmtpConfig, parse_public_url};
 pub use error::{NotifyError, SendError};
 pub use message::{Item, Message, single_line};
-pub use secrets::{seal_secret, secret_context};
+pub use secrets::{MIN_SECRET_CHARS_FOR_TAIL, seal_secret, secret_context};
 pub use transport::{GuardedHttp, HttpTransport, MailTransport, SmtpMailer};
 pub use worker::{DEFAULT_HOURLY_CAP, Deps, Outcome, deliver, digest_tick, process_one, run};

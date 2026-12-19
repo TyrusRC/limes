@@ -174,7 +174,7 @@ async fn secrets_are_never_part_of_the_listing_and_digest_closes_once(pool: PgPo
     let (alpha, user) = project(&pool, "alpha").await;
     let hook = integration(&pool, alpha, user, "hook").await;
     let mut connection = pool.acquire().await.unwrap();
-    alerts::set_integration_secret(&mut connection, alpha, hook, b"sealed", "wxyz")
+    alerts::set_integration_secret(&mut connection, alpha, hook, b"sealed", Some("wxyz"))
         .await
         .unwrap();
     drop(connection);

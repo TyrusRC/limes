@@ -6,21 +6,29 @@ pub fn secret_context(project_id: i64, integration_id: i64) -> String {
     format!("alert_integrations.secret:{project_id}:{integration_id}")
 }
 
-/// Seals a secret and returns the ciphertext bytes with the last four characters to show.
+/// A tail is only shown for secrets at least this long, so it reveals a negligible part of them.
+pub const MIN_SECRET_CHARS_FOR_TAIL: usize = 32;
+
+/// Seals a secret. The second value is the last four characters of `tail_source`, shown in the UI, or `None`
+/// when there is no source or it is too short for a tail to be harmless (capability URLs and API tokens never
+/// pass a source).
 pub fn seal_secret(
     secrets: &SecretBox,
     project_id: i64,
     integration_id: i64,
     plaintext: &str,
-) -> Result<(Vec<u8>, String), SecretBoxError> {
+    tail_source: Option<&str>,
+) -> Result<(Vec<u8>, Option<String>), SecretBoxError> {
     let sealed = secrets.encrypt(
         plaintext.as_bytes(),
         &secret_context(project_id, integration_id),
     )?;
-    let characters: Vec<char> = plaintext.chars().collect();
-    let tail: String = characters[characters.len().saturating_sub(4)..]
-        .iter()
-        .collect();
+    let tail = tail_source
+        .filter(|text| text.chars().count() >= MIN_SECRET_CHARS_FOR_TAIL)
+        .map(|text| {
+            let characters: Vec<char> = text.chars().collect();
+            characters[characters.len() - 4..].iter().collect()
+        });
     Ok((sealed.into_bytes(), tail))
 }
 
@@ -36,8 +44,13 @@ mod tests {
     #[test]
     fn the_ciphertext_opens_only_for_its_own_row() {
         let secrets = secrets();
-        let (sealed, last4) = seal_secret(&secrets, 1, 2, "super-secret-token").unwrap();
-        assert_eq!(last4, "oken");
+        let long = "super-secret-token-with-enough-length";
+        let (sealed, last4) = seal_secret(&secrets, 1, 2, long, Some(long)).unwrap();
+        assert_eq!(last4.as_deref(), Some("ngth"));
+        let (_, short) = seal_secret(&secrets, 1, 2, "short-token", Some("short-token")).unwrap();
+        assert_eq!(short, None);
+        let (_, none) = seal_secret(&secrets, 1, 2, long, None).unwrap();
+        assert_eq!(none, None);
         let text = String::from_utf8(sealed).unwrap();
         assert!(!text.contains("super-secret"));
         assert!(secrets.decrypt(&text, &secret_context(1, 2)).is_ok());

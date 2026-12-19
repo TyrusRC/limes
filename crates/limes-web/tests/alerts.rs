@@ -11,7 +11,7 @@ use sqlx::PgPool;
 use support::*;
 
 const HOSTILE: &str = "<script>alert(1)</script>";
-const SECRET: &str = "super-secret-signing-key-9876";
+const SECRET: &str = "super-secret-signing-key-0123456789-9876";
 
 struct Setup {
     app: TestApp,
@@ -49,7 +49,7 @@ async fn a_secret_is_sealed_and_only_its_last_four_characters_are_shown(pool: Pg
             &[
                 ("kind", "webhook"),
                 ("name", HOSTILE),
-                ("url", "https://hooks.example.com/in"),
+                ("url", "https://hooks.example.com/in/TOKENPATH"),
                 ("secret", SECRET),
             ],
         )
@@ -58,12 +58,19 @@ async fn a_secret_is_sealed_and_only_its_last_four_characters_are_shown(pool: Pg
     let html = text(s.app.get(&s.admin, "/projects/alpha/integrations").await).await;
     assert!(html.contains("ends in 9876"));
     assert!(!html.contains(SECRET));
+    assert!(html.contains("hooks.example.com") && !html.contains("TOKENPATH"));
     assert!(!html.contains(HOSTILE) && html.contains("&#60;script&#62;"));
     let stored: Vec<u8> = sqlx::query_scalar("SELECT secret FROM alert_integrations")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert!(!String::from_utf8_lossy(&stored).contains(SECRET));
+    let stored = String::from_utf8_lossy(&stored);
+    assert!(!stored.contains(SECRET) && !stored.contains("TOKENPATH"));
+    let config: String = sqlx::query_scalar("SELECT config::text FROM alert_integrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(!config.contains("TOKENPATH"));
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
@@ -74,6 +81,11 @@ async fn unsafe_integrations_are_refused_and_non_admins_cannot_even_look(pool: P
         ("https://localhost/in", ""),
         ("https://user:pw@hooks.example.com/", ""),
         ("https://hooks.example.com/in", "short"),
+        ("https://hooks.example.com/in", ""),
+        (
+            "https://hooks.example.com/in",
+            "0123456789012345678901234567890",
+        ),
     ] {
         let fields = [
             ("kind", "webhook"),
@@ -302,4 +314,46 @@ async fn reports_render_escaped_and_csv_cells_cannot_start_formulas(pool: PgPool
             .status(),
         StatusCode::NOT_FOUND
     );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn jira_and_slack_secrets_show_no_tail_and_test_messages_are_rate_limited(pool: PgPool) {
+    let s = setup(pool.clone()).await;
+    let jira = [
+        ("kind", "jira"),
+        ("name", "jira"),
+        ("url", "https://acme.example.com"),
+        ("project_key", "SEC"),
+        (
+            "secret",
+            "me@example.com:very-long-api-token-value-1234567890-ABCD",
+        ),
+    ];
+    assert_eq!(
+        s.app
+            .post(&s.admin, "/projects/alpha/integrations", &jira)
+            .await
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    let html = text(s.app.get(&s.admin, "/projects/alpha/integrations").await).await;
+    assert!(html.contains("set") && !html.contains("ends in") && !html.contains("ABCD"));
+    let id: i64 = sqlx::query_scalar("SELECT id FROM alert_integrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    for _ in 0..8 {
+        s.app
+            .post(
+                &s.admin,
+                &format!("/projects/alpha/integrations/{id}/test"),
+                &[],
+            )
+            .await;
+    }
+    let tests: i64 = sqlx::query_scalar("SELECT count(*) FROM deliveries WHERE kind = 'test'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(tests, 5);
 }

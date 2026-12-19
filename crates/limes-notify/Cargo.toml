@@ -19,6 +19,7 @@ thiserror.workspace = true
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "sync"] }
 tokio-util = "0.7"
 tracing = "0.1.45"
+url = "2.5.9"
 
 [lints]
 workspace = true

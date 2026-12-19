@@ -65,6 +65,23 @@ impl SmtpConfig {
     }
 }
 
+/// `LIMES_PUBLIC_URL`: https, or http only for a loopback host (local development). No credentials, query or
+/// fragment: the value is the prefix of links in messages. Anything else is refused.
+pub fn parse_public_url(text: &str) -> Option<String> {
+    let url = url::Url::parse(text.trim()).ok()?;
+    let is_loopback = match url.host()? {
+        url::Host::Domain(name) => name.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(address) => address.is_loopback(),
+        url::Host::Ipv6(address) => address.is_loopback(),
+    };
+    let is_allowed_scheme = url.scheme() == "https" || (url.scheme() == "http" && is_loopback);
+    let is_plain = url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    (is_allowed_scheme && is_plain).then(|| url.as_str().trim_end_matches('/').to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,6 +92,25 @@ mod tests {
                 .iter()
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| (*value).to_owned())
+        }
+    }
+
+    #[test]
+    fn the_public_url_is_https_unless_it_is_loopback() {
+        assert_eq!(
+            parse_public_url("https://limes.example.com/").as_deref(),
+            Some("https://limes.example.com")
+        );
+        assert!(parse_public_url("http://localhost:8080").is_some());
+        assert!(parse_public_url("http://127.0.0.1:8080").is_some());
+        for bad in [
+            "http://limes.example.com",
+            "ftp://limes.example.com",
+            "https://u:p@limes.example.com",
+            "https://limes.example.com/?x=1",
+            "limes.example.com",
+        ] {
+            assert!(parse_public_url(bad).is_none(), "{bad}");
         }
     }
 

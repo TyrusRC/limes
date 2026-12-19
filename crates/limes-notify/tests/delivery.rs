@@ -7,7 +7,7 @@ use limes_db::users::{self, NewUser};
 use limes_notify::transport::BoxFuture;
 use limes_notify::{
     DEFAULT_HOURLY_CAP, Deps, HttpTransport, MailTransport, Outcome, SendError, deliver,
-    digest_tick, process_one, seal_secret,
+    digest_tick, process_one, seal_secret, webhook_storage,
 };
 use serde_json::json;
 use sqlx::PgPool;
@@ -20,7 +20,10 @@ struct Recorder {
     requests: Mutex<Vec<Request>>,
     mails: Mutex<Vec<(Vec<String>, String, String)>>,
     statuses: Mutex<Vec<u16>>,
+    delay: std::time::Duration,
 }
+
+const SIGNING: &str = "0123456789abcdef0123456789abcdef-signing";
 
 impl HttpTransport for Recorder {
     fn post<'a>(
@@ -30,6 +33,7 @@ impl HttpTransport for Recorder {
         body: &'a [u8],
     ) -> BoxFuture<'a, Result<u16, SendError>> {
         Box::pin(async move {
+            tokio::time::sleep(self.delay).await;
             self.requests.lock().unwrap().push((
                 url.to_owned(),
                 headers
@@ -129,8 +133,21 @@ async fn make_integration(
     .await
     .unwrap();
     if let Some(secret) = secret {
-        let (sealed, last4) = seal_secret(&secrets(), s.project, id, secret).unwrap();
-        alerts::set_integration_secret(&mut connection, s.project, id, &sealed, &last4)
+        let (sealed_text, tail_source) = if kind == IntegrationKind::Webhook {
+            let (plain, sealed) = webhook_storage(&config, secret).unwrap();
+            sqlx::query("UPDATE alert_integrations SET config = $2 WHERE id = $1")
+                .bind(id)
+                .bind(&plain)
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            (sealed, Some(secret))
+        } else {
+            (secret.to_owned(), None)
+        };
+        let (sealed, tail) =
+            seal_secret(&secrets(), s.project, id, &sealed_text, tail_source).unwrap();
+        alerts::set_integration_secret(&mut connection, s.project, id, &sealed, tail.as_deref())
             .await
             .unwrap();
     }
@@ -174,7 +191,7 @@ async fn a_signed_webhook_carries_titles_and_ids_but_never_evidence_or_secrets(p
         &s,
         IntegrationKind::Webhook,
         json!({"url": "https://hooks.example.com/in"}),
-        Some("signing-secret-1"),
+        Some(SIGNING),
     )
     .await;
     rule_for(&pool, &s, id, "immediate").await;
@@ -184,14 +201,30 @@ async fn a_signed_webhook_carries_titles_and_ids_but_never_evidence_or_secrets(p
     let requests = recorder.requests.lock().unwrap().clone();
     let (url, headers, body) = &requests[0];
     assert_eq!(url, "https://hooks.example.com/in");
-    let signature = &headers
-        .iter()
-        .find(|(n, _)| n == "x-limes-signature")
+    let header = |name: &str| headers.iter().find(|(n, _)| n == name).unwrap().1.clone();
+    let delivery_id: i64 = sqlx::query_scalar("SELECT id FROM deliveries")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(header("x-limes-delivery"), delivery_id.to_string());
+    let timestamp = header("x-limes-timestamp");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .1;
-    assert_eq!(signature, &sign_body(b"signing-secret-1", body.as_bytes()));
+        .as_secs();
+    assert!(now.abs_diff(timestamp.parse().unwrap()) < 60);
+    // The signature covers timestamp, delivery id and body, so none of them can be swapped in a replay.
+    let signed = format!("{timestamp}.{delivery_id}.{body}");
+    assert_eq!(
+        header("x-limes-signature"),
+        sign_body(SIGNING.as_bytes(), signed.as_bytes())
+    );
+    assert_ne!(
+        header("x-limes-signature"),
+        sign_body(SIGNING.as_bytes(), body.as_bytes())
+    );
     assert!(body.contains("Open admin panel"));
-    assert!(!body.contains("EVIDENCE-TOKEN-123") && !body.contains("signing-secret-1"));
+    assert!(!body.contains("EVIDENCE-TOKEN-123") && !body.contains(SIGNING));
     let status: String = sqlx::query_scalar("SELECT status FROM deliveries")
         .fetch_one(&pool)
         .await
@@ -256,7 +289,7 @@ async fn server_errors_retry_with_backoff_then_give_up_and_client_errors_fail_at
         &s,
         IntegrationKind::Webhook,
         json!({"url": "https://hooks.example.com/in"}),
-        None,
+        Some(SIGNING),
     )
     .await;
     rule_for(&pool, &s, id, "immediate").await;
@@ -308,7 +341,7 @@ async fn an_unreadable_secret_fails_closed_and_the_cap_defers(pool: PgPool) {
         &s,
         IntegrationKind::Webhook,
         json!({"url": "https://hooks.example.com/in"}),
-        Some("signing-secret-1"),
+        Some(SIGNING),
     )
     .await;
     // Move the ciphertext to a row it was not sealed for.
@@ -362,4 +395,205 @@ async fn email_and_the_daily_digest_use_the_same_path(pool: PgPool) {
     let mails = recorder.mails.lock().unwrap().clone();
     assert_eq!(mails[0].0, ["ops@example.com"]);
     assert!(mails[0].2.contains("Open admin panel") && !mails[0].2.contains("EVIDENCE-TOKEN-123"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn two_workers_never_send_the_same_delivery_twice(pool: PgPool) {
+    let s = setup(&pool).await;
+    let id = make_integration(
+        &pool,
+        &s,
+        IntegrationKind::Webhook,
+        json!({"url": "https://hooks.example.com/in"}),
+        Some(SIGNING),
+    )
+    .await;
+    rule_for(&pool, &s, id, "immediate").await;
+    secret_event(&pool, s.project).await;
+    let delivery: i64 = sqlx::query_scalar("SELECT id FROM deliveries")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let recorder = Arc::new(Recorder {
+        delay: std::time::Duration::from_millis(300),
+        ..Recorder::default()
+    });
+    let (first, second) = (deps(&pool, &recorder), deps(&pool, &recorder));
+    let (a, b) = tokio::join!(
+        deliver(&first, delivery, false),
+        deliver(&second, delivery, false)
+    );
+    let outcomes = [a.unwrap(), b.unwrap()];
+    assert!(
+        outcomes.contains(&Outcome::Sent) && outcomes.contains(&Outcome::Skipped),
+        "{outcomes:?}"
+    );
+    assert_eq!(recorder.requests.lock().unwrap().len(), 1);
+    // A delivery that is already sent is skipped, never sent again.
+    assert_eq!(
+        deliver(&first, delivery, false).await.unwrap(),
+        Outcome::Skipped
+    );
+    assert_eq!(recorder.requests.lock().unwrap().len(), 1);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn deferred_deliveries_count_attempts_and_expire_after_a_day(pool: PgPool) {
+    let s = setup(&pool).await;
+    let id = make_integration(
+        &pool,
+        &s,
+        IntegrationKind::Webhook,
+        json!({"url": "https://hooks.example.com/in"}),
+        Some(SIGNING),
+    )
+    .await;
+    let delivery: i64 = sqlx::query_scalar("INSERT INTO deliveries (project_id, integration_id, kind) VALUES ($1, $2, 'test') RETURNING id")
+        .bind(s.project).bind(id).fetch_one(&pool).await.unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let mut capped = deps(&pool, &recorder);
+    capped.hourly_cap = 0;
+    assert_eq!(
+        deliver(&capped, delivery, false).await.unwrap(),
+        Outcome::Deferred
+    );
+    let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM deliveries")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(attempts, 1);
+    sqlx::query("UPDATE deliveries SET created_at = now() - interval '25 hours'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        deliver(&capped, delivery, false).await.unwrap(),
+        Outcome::Failed("expired")
+    );
+    let (status, code): (String, String) =
+        sqlx::query_as("SELECT status, last_error_code FROM deliveries")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((status.as_str(), code.as_str()), ("failed", "expired"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn jira_text_is_sent_as_plain_text_nodes_so_wiki_markup_stays_literal(pool: PgPool) {
+    let s = setup(&pool).await;
+    let id = make_integration(
+        &pool,
+        &s,
+        IntegrationKind::Jira,
+        json!({"base_url": "https://acme.example.com", "project_key": "SEC", "issue_type": "Task"}),
+        Some("me@example.com:token-value"),
+    )
+    .await;
+    rule_for(&pool, &s, id, "immediate").await;
+    let hostile = "[x|http://evil] {code}boom{code} *bold*";
+    sqlx::query("INSERT INTO change_events (project_id, kind, severity, title) VALUES ($1, 'finding.new', 3, $2)")
+        .bind(s.project).bind(hostile).execute(&pool).await.unwrap();
+    let recorder = Arc::new(Recorder::default());
+    process_one(&deps(&pool, &recorder), "w").await.unwrap();
+    let requests = recorder.requests.lock().unwrap().clone();
+    let (url, headers, body) = &requests[0];
+    assert_eq!(url, "https://acme.example.com/rest/api/3/issue");
+    assert!(
+        headers
+            .iter()
+            .any(|(n, v)| n == "authorization" && v.starts_with("Basic "))
+    );
+    let json: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(json["fields"]["description"]["type"], "doc");
+    let nodes = json["fields"]["description"]["content"].to_string();
+    assert!(
+        nodes.contains(hostile),
+        "the text is carried verbatim in a text node: {nodes}"
+    );
+    assert_eq!(json["fields"]["summary"], hostile);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_flood_collapses_into_one_digest_and_the_events_are_neither_lost_nor_repeated(
+    pool: PgPool,
+) {
+    let s = setup(&pool).await;
+    let id = make_integration(
+        &pool,
+        &s,
+        IntegrationKind::Email,
+        json!({"recipients": ["ops@example.com"]}),
+        None,
+    )
+    .await;
+    rule_for(&pool, &s, id, "immediate").await;
+    for n in 0..33 {
+        sqlx::query("INSERT INTO change_events (project_id, kind, severity, title) VALUES ($1, 'finding.new', 3, $2)")
+            .bind(s.project).bind(format!("event {n}")).execute(&pool).await.unwrap();
+    }
+    let sent_alone: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM deliveries WHERE kind = 'event'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(sent_alone, 30, "the per-rule hourly cap");
+    // Not due yet: the overflow interval has not passed.
+    assert_eq!(digest_tick(&pool).await.unwrap(), 0);
+    sqlx::query("UPDATE alert_rules SET last_digest_at = now() - interval '1 hour'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(digest_tick(&pool).await.unwrap(), 1);
+    assert_eq!(digest_tick(&pool).await.unwrap(), 0);
+    let digested: i64 = sqlx::query_scalar("SELECT count(*) FROM alert_rule_digested")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(digested, 3);
+    let overlap: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM alert_rule_digested g JOIN deliveries d ON d.event_id = g.event_id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(overlap, 0);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_late_committing_event_is_still_in_the_next_digest(pool: PgPool) {
+    let s = setup(&pool).await;
+    let id = make_integration(
+        &pool,
+        &s,
+        IntegrationKind::Email,
+        json!({"recipients": ["ops@example.com"]}),
+        None,
+    )
+    .await;
+    rule_for(&pool, &s, id, "daily").await;
+    sqlx::query("UPDATE alert_rules SET last_digest_at = now() - interval '2 days'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Transaction one gets the lower event id but commits after transaction two.
+    let mut slow = pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO change_events (project_id, kind, severity, title) VALUES ($1, 'finding.new', 3, 'slow')")
+        .bind(s.project).execute(&mut *slow).await.unwrap();
+    sqlx::query("INSERT INTO change_events (project_id, kind, severity, title) VALUES ($1, 'finding.new', 3, 'fast')")
+        .bind(s.project).execute(&pool).await.unwrap();
+    assert_eq!(digest_tick(&pool).await.unwrap(), 1);
+    slow.commit().await.unwrap();
+    sqlx::query("UPDATE alert_rules SET last_digest_at = now() - interval '2 days'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        digest_tick(&pool).await.unwrap(),
+        1,
+        "the late event gets its own digest"
+    );
+    let titles: Vec<String> = sqlx::query_scalar(
+        "SELECT e.title FROM alert_rule_digested g JOIN change_events e ON e.id = g.event_id ORDER BY e.title",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(titles, ["fast", "slow"]);
 }

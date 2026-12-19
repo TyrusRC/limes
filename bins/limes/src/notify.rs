@@ -27,14 +27,13 @@ impl limes_notify::MailTransport for NoMail {
 
 fn public_url() -> Option<String> {
     let value = std::env::var("LIMES_PUBLIC_URL").ok()?;
-    let value = value.trim().trim_end_matches('/').to_owned();
-    let is_valid = (value.starts_with("https://") || value.starts_with("http://"))
-        && !value.contains(char::is_whitespace);
-    if !is_valid {
-        tracing::warn!("LIMES_PUBLIC_URL is not an http(s) address; alert messages carry no links");
-        return None;
+    let parsed = limes_notify::parse_public_url(&value);
+    if parsed.is_none() {
+        tracing::warn!(
+            "LIMES_PUBLIC_URL must be https (http only for localhost); alert messages carry no links"
+        );
     }
-    Some(value)
+    parsed
 }
 
 async fn build_deps() -> Result<Deps, String> {

@@ -13,7 +13,7 @@
       <th scope="row">{{ item.name }}</th>
       <td>{{ item.kind }}</td>
       <td>{{ item.target }}</td>
-      <td>{% if item.is_set %}set (ends in {{ item.last4 }}){% else %}not set{% endif %}</td>
+      <td>{% if item.is_set %}set{% if !item.last4.is_empty() %} (ends in {{ item.last4 }}){% endif %}{% else %}not set{% endif %}</td>
       <td>{% if item.last_status.is_empty() %}none yet{% else %}{{ item.last_status }}{% if !item.last_error.is_empty() %} ({{ item.last_error }}){% endif %}{% endif %}</td>
       <td>
         <form class="inline-form" method="post" action="{{ base }}/integrations/{{ item.id }}/test">
@@ -41,7 +41,7 @@
   <div class="field"><label for="i-rcpt">Email recipients (comma separated)</label><input id="i-rcpt" name="recipients" type="text" maxlength="500"></div>
   <div class="field"><label for="i-secret">Secret</label>
     <input id="i-secret" name="secret" type="password" maxlength="500" autocomplete="new-password">
-    <span class="hint">Webhook: signing secret. Slack: the incoming webhook URL. Jira: account-email:api-token. Email: none.</span></div>
+    <span class="hint">Webhook: signing secret of at least 32 characters (required). Slack: the incoming webhook URL. Jira: account-email:api-token. Email: none.</span></div>
   <button type="submit">Add integration</button>
 </form>
 {% endblock %}

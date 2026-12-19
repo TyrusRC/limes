@@ -1,7 +1,7 @@
 //! The delivery worker: claims `notify.deliver` jobs from the io queue, sends through the channel and records the
 //! outcome on the outbox row.
 
-use crate::channels::send;
+use crate::channels::{Attempt, send};
 use crate::message::{Item, Message};
 use crate::secrets::secret_context;
 use crate::transport::{HttpTransport, MailTransport};
@@ -10,20 +10,23 @@ use limes_core::finding::Severity;
 use limes_crypto::SecretBox;
 use limes_db::alerts::{self, DeliveryWork, EventSummary, IntegrationKind};
 use limes_jobs::{ClaimOptions, FailureKind, Job, Queue};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 pub const DELIVER_JOB_KIND: &str = "notify.deliver";
 const LEASE_SECONDS: i32 = 120;
-const CLAIM_BATCH: i64 = 8;
+/// One job per claim: a job's lease starts when it is claimed, so a batch could outlive the lease of its last job.
+const CLAIM_BATCH: i64 = 1;
 const PER_PROJECT_CAP: i64 = 4;
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const TICK_INTERVAL: Duration = Duration::from_secs(60);
 const RETRY_BASE_SECONDS: i32 = 30;
 const RETRY_MAX_SECONDS: i32 = 30 * 60;
 const CAP_DEFER_SECONDS: i32 = 5 * 60;
+/// A delivery that has not gone out after this long (caps, outages) is given up on, not retried forever.
+const MAX_DELIVERY_AGE_SECONDS: i64 = 24 * 60 * 60;
 /// Messages per integration per hour; the rest wait (invariant 16: sends are capped per channel).
 pub const DEFAULT_HOURLY_CAP: i64 = 60;
 
@@ -100,17 +103,11 @@ async fn build_message(deps: &Deps, work: &DeliveryWork) -> Result<Option<Messag
             })
         }
         "digest" => {
-            let (Some(rule_id), Some(from), Some(to)) =
-                (work.rule_id, &work.digest_from, &work.digest_to)
-            else {
-                return Ok(None);
-            };
-            let (events, total) =
-                alerts::digest_events(&deps.pool, project_id, rule_id, from, to).await?;
+            let (events, total) = alerts::digest_events(&deps.pool, project_id, work.id).await?;
             let slug = project_slug(&deps.pool, project_id).await?;
             Some(Message {
                 kind: "digest",
-                summary: format!("{total} events in the last day"),
+                summary: format!("{total} events were collapsed into this digest"),
                 items: events.iter().map(|event| item(public_url, event)).collect(),
                 total,
                 project: slug,
@@ -154,15 +151,14 @@ fn retry_delay(attempts: i32) -> i32 {
 }
 
 async fn record_failure(
-    deps: &Deps,
+    connection: &mut PgConnection,
     work: &DeliveryWork,
     error: SendError,
     is_last_attempt: bool,
 ) -> Result<Outcome, NotifyError> {
-    let mut connection = deps.pool.acquire().await?;
     if error.is_retryable && !is_last_attempt {
         alerts::mark_delivery_failed(
-            &mut connection,
+            connection,
             work.id,
             error.code,
             Some(retry_delay(work.attempts)),
@@ -170,30 +166,67 @@ async fn record_failure(
         .await?;
         Ok(Outcome::Retry(error.code))
     } else {
-        alerts::mark_delivery_failed(&mut connection, work.id, error.code, None).await?;
+        alerts::mark_delivery_failed(connection, work.id, error.code, None).await?;
         Ok(Outcome::Failed(error.code))
     }
 }
 
 /// Sends one delivery. `is_last_attempt` turns a retryable failure into a final one.
+///
+/// The delivery row stays locked from before the send until its outcome is stored, so two workers can never send
+/// the same delivery: the second one skips a row that is locked, and a row already `sent` is never sent again.
 pub async fn deliver(
     deps: &Deps,
+    delivery_id: i64,
+    is_last_attempt: bool,
+) -> Result<Outcome, NotifyError> {
+    let mut transaction = deps.pool.begin().await?;
+    let locked: Option<String> =
+        sqlx::query_scalar("SELECT status FROM deliveries WHERE id = $1 FOR UPDATE SKIP LOCKED")
+            .bind(delivery_id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+    if !matches!(locked.as_deref(), Some("pending" | "retrying")) {
+        return Ok(Outcome::Skipped);
+    }
+    let outcome = deliver_locked(deps, &mut transaction, delivery_id, is_last_attempt).await?;
+    transaction.commit().await?;
+    Ok(outcome)
+}
+
+fn unix_now() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs()),
+    )
+    .unwrap_or(i64::MAX)
+}
+
+async fn deliver_locked(
+    deps: &Deps,
+    transaction: &mut PgConnection,
     delivery_id: i64,
     is_last_attempt: bool,
 ) -> Result<Outcome, NotifyError> {
     let Some(work) = alerts::delivery_for_work(&deps.pool, delivery_id).await? else {
         return Ok(Outcome::Skipped);
     };
-    if matches!(work.status.as_str(), "sent" | "failed") {
-        return Ok(Outcome::Skipped);
+    if work.age_seconds > MAX_DELIVERY_AGE_SECONDS {
+        return record_failure(transaction, &work, SendError::permanent("expired"), true).await;
     }
     if alerts::sent_in_last_hour(&deps.pool, work.integration_id).await? >= deps.hourly_cap {
-        let mut connection = deps.pool.acquire().await?;
-        alerts::defer_delivery(&mut connection, work.id, CAP_DEFER_SECONDS).await?;
+        alerts::defer_delivery(transaction, work.id, CAP_DEFER_SECONDS).await?;
         return Ok(Outcome::Deferred);
     }
     let Some(kind) = IntegrationKind::parse(&work.integration_kind) else {
-        return record_failure(deps, &work, SendError::permanent("not_configured"), true).await;
+        return record_failure(
+            transaction,
+            &work,
+            SendError::permanent("not_configured"),
+            true,
+        )
+        .await;
     };
     // A secret that fails to open is an error, never "no secret" (invariant 16).
     let secret = match &work.secret {
@@ -204,51 +237,44 @@ pub async fn deliver(
                     .decrypt(text, &secret_context(work.project_id, work.integration_id))
                     .ok()
             });
-            let Some(opened) = opened else {
+            let text = opened.and_then(|bytes| String::from_utf8(bytes.to_vec()).ok());
+            let Some(text) = text else {
                 return record_failure(
-                    deps,
+                    transaction,
                     &work,
                     SendError::permanent("secret_unreadable"),
                     true,
                 )
                 .await;
             };
-            match String::from_utf8(opened.to_vec()) {
-                Ok(text) => Some(text),
-                Err(_) => {
-                    return record_failure(
-                        deps,
-                        &work,
-                        SendError::permanent("secret_unreadable"),
-                        true,
-                    )
-                    .await;
-                }
-            }
+            Some(text)
         }
     };
     let Some(message) = build_message(deps, &work).await? else {
         // The event was removed, or the row is malformed: nothing to say.
-        let mut connection = deps.pool.acquire().await?;
-        alerts::mark_delivery_failed(&mut connection, work.id, "event_gone", None).await?;
+        alerts::mark_delivery_failed(transaction, work.id, "event_gone", None).await?;
         return Ok(Outcome::Failed("event_gone"));
+    };
+    let attempt = Attempt {
+        delivery_id: work.id,
+        unix_seconds: unix_now(),
     };
     match send(
         kind,
         &work.config,
         secret.as_deref(),
         &message,
+        attempt,
         deps.http.as_ref(),
         deps.mail.as_ref(),
     )
     .await
     {
         Ok(()) => {
-            let mut connection = deps.pool.acquire().await?;
-            alerts::mark_delivery_sent(&mut connection, work.id).await?;
+            alerts::mark_delivery_sent(transaction, work.id).await?;
             Ok(Outcome::Sent)
         }
-        Err(error) => record_failure(deps, &work, error, is_last_attempt).await,
+        Err(error) => record_failure(transaction, &work, error, is_last_attempt).await,
     }
 }
 

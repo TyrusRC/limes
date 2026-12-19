@@ -120,7 +120,7 @@ pub async fn set_integration_secret(
     project_id: i64,
     integration_id: i64,
     ciphertext: &[u8],
-    last4: &str,
+    last4: Option<&str>,
 ) -> Result<(), DbError> {
     let result = sqlx::query(
         "UPDATE alert_integrations SET secret = $3, secret_last4 = $4 WHERE project_id = $1 AND id = $2",
@@ -231,8 +231,10 @@ pub async fn create_rule(
         return Err(DbError::Invalid);
     }
     Ok(sqlx::query_scalar(
-        "INSERT INTO alert_rules (project_id, name, min_severity, event_kinds, integration_id, digest_mode, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+        "INSERT INTO alert_rules (project_id, name, min_severity, event_kinds, integration_id, digest_mode, created_by,
+                                  start_event_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7,
+                 COALESCE((SELECT max(id) FROM change_events WHERE project_id = $1), 0)) RETURNING id",
     )
     .bind(project_id)
     .bind(rule.name)
@@ -394,27 +396,47 @@ pub async fn mark_all_read(pool: &PgPool, project_id: i64, user_id: i64) -> Resu
     Ok(result.rows_affected())
 }
 
-/// Queues a test message for one integration of the project, delivered by the worker like any other.
-/// `false` when the integration is not in this project.
+/// Test messages per integration per hour.
+pub const TEST_MESSAGES_PER_HOUR: i64 = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestQueued {
+    Queued,
+    /// The integration is not in this project.
+    NotFound,
+    RateLimited,
+}
+
+/// Queues a test message for one integration of the project, delivered by the worker like any other. At most
+/// [`TEST_MESSAGES_PER_HOUR`] per integration, so the button cannot be used to flood a channel.
 pub async fn enqueue_test_delivery(
     connection: &mut PgConnection,
     project_id: i64,
     integration_id: i64,
-) -> Result<bool, DbError> {
-    let delivery_id: Option<i64> = sqlx::query_scalar(
-        "INSERT INTO deliveries (project_id, integration_id, kind)
-         SELECT project_id, id, 'test' FROM alert_integrations WHERE project_id = $1 AND id = $2
-         RETURNING id",
+) -> Result<TestQueued, DbError> {
+    let recent: Option<i64> = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM deliveries d WHERE d.integration_id = i.id AND d.kind = 'test'
+                   AND d.created_at > now() - interval '1 hour')
+         FROM alert_integrations i WHERE i.project_id = $1 AND i.id = $2 FOR UPDATE",
     )
     .bind(project_id)
     .bind(integration_id)
     .fetch_optional(&mut *connection)
     .await?;
-    let Some(delivery_id) = delivery_id else {
-        return Ok(false);
-    };
+    match recent {
+        None => return Ok(TestQueued::NotFound),
+        Some(count) if count >= TEST_MESSAGES_PER_HOUR => return Ok(TestQueued::RateLimited),
+        Some(_) => {}
+    }
+    let delivery_id: i64 = sqlx::query_scalar(
+        "INSERT INTO deliveries (project_id, integration_id, kind) VALUES ($1, $2, 'test') RETURNING id",
+    )
+    .bind(project_id)
+    .bind(integration_id)
+    .fetch_one(&mut *connection)
+    .await?;
     enqueue_delivery_job(connection, project_id, delivery_id, 0).await?;
-    Ok(true)
+    Ok(TestQueued::Queued)
 }
 
 /// Queues the delivery job (one active job per delivery) and wakes the workers when the transaction commits.
@@ -458,6 +480,7 @@ pub struct DeliveryWork {
     pub integration_kind: String,
     pub config: Value,
     pub secret: Option<Vec<u8>>,
+    pub age_seconds: i64,
 }
 
 pub async fn delivery_for_work(
@@ -467,7 +490,8 @@ pub async fn delivery_for_work(
     Ok(sqlx::query_as(
         "SELECT d.id, d.project_id, d.integration_id, d.kind, d.status, d.attempts, d.event_id, d.report_run_id,
                 d.rule_id, d.digest_from::text AS digest_from, d.digest_to::text AS digest_to,
-                i.kind AS integration_kind, i.config, i.secret
+                i.kind AS integration_kind, i.config, i.secret,
+                extract(epoch FROM now() - d.created_at)::bigint AS age_seconds
          FROM deliveries d
          JOIN alert_integrations i ON i.project_id = d.project_id AND i.id = d.integration_id
          WHERE d.id = $1",
@@ -512,14 +536,14 @@ pub async fn mark_delivery_failed(
     Ok(())
 }
 
-/// Postpones a delivery without counting an attempt (the per-integration send cap was reached).
+/// Postpones a delivery (the per-integration send cap was reached); the postponement counts as an attempt.
 pub async fn defer_delivery(
     connection: &mut PgConnection,
     delivery_id: i64,
     delay_seconds: i32,
 ) -> Result<(), DbError> {
     sqlx::query(
-        "UPDATE deliveries SET status = 'retrying', last_error_code = 'rate_limited',
+        "UPDATE deliveries SET status = 'retrying', last_error_code = 'rate_limited', attempts = attempts + 1,
              next_attempt_at = now() + make_interval(secs => $2) WHERE id = $1",
     )
     .bind(delivery_id)
@@ -573,95 +597,83 @@ pub async fn event_summary(
 }
 
 const MAX_DIGEST_EVENTS: i64 = 200;
+const MAX_EVENTS_PER_DIGEST: i64 = 5000;
+/// How long after the last digest a rule that overflowed its cap sends its collapsed digest.
+pub const OVERFLOW_DIGEST_SECONDS: f64 = 600.0;
+const DAILY_DIGEST_SECONDS: f64 = 86_400.0;
 
-/// The events a daily rule matches in `[from, to)`, newest first, capped. Also returns the total matched.
+/// The events one digest delivery stands for (newest first, capped for display) and how many there are.
 pub async fn digest_events(
     pool: &PgPool,
     project_id: i64,
-    rule_id: i64,
-    from: &str,
-    to: &str,
+    delivery_id: i64,
 ) -> Result<(Vec<EventSummary>, i64), DbError> {
     let events = sqlx::query_as(
         "SELECT e.id, e.kind, e.severity, e.title, e.asset_id, e.finding_id,
                 to_char(e.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at,
                 p.slug AS project_slug
-         FROM alert_rules r
-         JOIN change_events e ON e.project_id = r.project_id AND alert_rule_matches(r, e)
+         FROM alert_rule_digested g
+         JOIN change_events e ON e.project_id = g.project_id AND e.id = g.event_id
          JOIN projects p ON p.id = e.project_id
-         WHERE r.project_id = $1 AND r.id = $2 AND e.created_at >= $3::timestamptz AND e.created_at < $4::timestamptz
-         ORDER BY e.id DESC LIMIT $5",
+         WHERE g.project_id = $1 AND g.delivery_id = $2
+         ORDER BY e.id DESC LIMIT $3",
     )
     .bind(project_id)
-    .bind(rule_id)
-    .bind(from)
-    .bind(to)
+    .bind(delivery_id)
     .bind(MAX_DIGEST_EVENTS)
     .fetch_all(pool)
     .await?;
     let total = sqlx::query_scalar(
-        "SELECT count(*) FROM alert_rules r
-         JOIN change_events e ON e.project_id = r.project_id AND alert_rule_matches(r, e)
-         WHERE r.project_id = $1 AND r.id = $2 AND e.created_at >= $3::timestamptz AND e.created_at < $4::timestamptz",
+        "SELECT count(*) FROM alert_rule_digested WHERE project_id = $1 AND delivery_id = $2",
     )
     .bind(project_id)
-    .bind(rule_id)
-    .bind(from)
-    .bind(to)
+    .bind(delivery_id)
     .fetch_one(pool)
     .await?;
     Ok((events, total))
 }
 
-/// Daily rules whose last digest is more than a day old: `(project_id, rule_id)`.
+const DUE_RULE_PREDICATE: &str = "enabled AND integration_id IS NOT NULL AND (
+        (digest_mode = 'daily' AND last_digest_at <= now() - make_interval(secs => $1))
+     OR (overflow_pending AND last_digest_at <= now() - make_interval(secs => $2)))";
+
+/// Rules whose digest is due: daily rules a day after their last digest, and rules that overflowed a cap once
+/// the overflow interval has passed. `(project_id, rule_id)`.
 pub async fn rules_due_for_digest(pool: &PgPool) -> Result<Vec<(i64, i64)>, DbError> {
-    Ok(sqlx::query_as(
-        "SELECT project_id, id FROM alert_rules
-         WHERE enabled AND digest_mode = 'daily' AND integration_id IS NOT NULL
-           AND last_digest_at <= now() - interval '1 day'",
-    )
-    .fetch_all(pool)
-    .await?)
+    let sql = format!("SELECT project_id, id FROM alert_rules WHERE {DUE_RULE_PREDICATE}");
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(DAILY_DIGEST_SECONDS)
+        .bind(OVERFLOW_DIGEST_SECONDS)
+        .fetch_all(pool)
+        .await?)
 }
 
-/// Closes the digest window of a due rule: advances `last_digest_at` and, when events matched, creates the digest
-/// delivery and its job, all in the caller's transaction. Returns the delivery id when one was created.
+/// Turns the rule's pending events into one digest delivery, in the caller's transaction. Pending means: matching,
+/// newer than the rule, not digested before, and not already sent on their own. Selection is by event, not by time
+/// window, so an event that committed late is simply pending at the next call. Returns the delivery id, or `None`
+/// when the rule is not due or nothing is pending.
 pub async fn close_digest_window(
     connection: &mut PgConnection,
     project_id: i64,
     rule_id: i64,
 ) -> Result<Option<i64>, DbError> {
-    let window: Option<(String, String, i64)> = sqlx::query_as(
-        "UPDATE alert_rules SET last_digest_at = now()
-         FROM (SELECT id, last_digest_at FROM alert_rules
-               WHERE project_id = $1 AND id = $2 AND enabled AND digest_mode = 'daily'
-                 AND integration_id IS NOT NULL AND last_digest_at <= now() - interval '1 day'
+    let sql = format!(
+        "UPDATE alert_rules SET overflow_pending = false, last_digest_at = now()
+         FROM (SELECT id, last_digest_at FROM alert_rules WHERE project_id = $3 AND id = $4 AND {DUE_RULE_PREDICATE}
                FOR UPDATE) old
          WHERE alert_rules.id = old.id
-         RETURNING old.last_digest_at::text, alert_rules.last_digest_at::text, alert_rules.integration_id",
-    )
-    .bind(project_id)
-    .bind(rule_id)
-    .fetch_optional(&mut *connection)
-    .await?;
+         RETURNING old.last_digest_at::text, alert_rules.last_digest_at::text, alert_rules.integration_id"
+    );
+    let window: Option<(String, String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(DAILY_DIGEST_SECONDS)
+        .bind(OVERFLOW_DIGEST_SECONDS)
+        .bind(project_id)
+        .bind(rule_id)
+        .fetch_optional(&mut *connection)
+        .await?;
     let Some((from, to, integration_id)) = window else {
         return Ok(None);
     };
-    let has_events: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM alert_rules r
-                        JOIN change_events e ON e.project_id = r.project_id AND alert_rule_matches(r, e)
-                        WHERE r.project_id = $1 AND r.id = $2
-                          AND e.created_at >= $3::timestamptz AND e.created_at < $4::timestamptz)",
-    )
-    .bind(project_id)
-    .bind(rule_id)
-    .bind(&from)
-    .bind(&to)
-    .fetch_one(&mut *connection)
-    .await?;
-    if !has_events {
-        return Ok(None);
-    }
     let delivery_id: i64 = sqlx::query_scalar(
         "INSERT INTO deliveries (project_id, integration_id, rule_id, kind, digest_from, digest_to)
          VALUES ($1, $2, $3, 'digest', $4::timestamptz, $5::timestamptz) RETURNING id",
@@ -673,6 +685,30 @@ pub async fn close_digest_window(
     .bind(&to)
     .fetch_one(&mut *connection)
     .await?;
+    let marked = sqlx::query(
+        "INSERT INTO alert_rule_digested (project_id, rule_id, event_id, delivery_id)
+         SELECT r.project_id, r.id, e.id, $3
+         FROM alert_rules r
+         JOIN change_events e ON e.project_id = r.project_id AND e.id > r.start_event_id AND alert_rule_matches(r, e)
+         WHERE r.project_id = $1 AND r.id = $2
+           AND NOT EXISTS (SELECT 1 FROM alert_rule_digested g WHERE g.rule_id = r.id AND g.event_id = e.id)
+           AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.event_id = e.id AND d.integration_id = r.integration_id)
+         ORDER BY e.id LIMIT $4",
+    )
+    .bind(project_id)
+    .bind(rule_id)
+    .bind(delivery_id)
+    .bind(MAX_EVENTS_PER_DIGEST)
+    .execute(&mut *connection)
+    .await?
+    .rows_affected();
+    if marked == 0 {
+        sqlx::query("DELETE FROM deliveries WHERE id = $1")
+            .bind(delivery_id)
+            .execute(&mut *connection)
+            .await?;
+        return Ok(None);
+    }
     enqueue_delivery_job(connection, project_id, delivery_id, 0).await?;
     Ok(Some(delivery_id))
 }

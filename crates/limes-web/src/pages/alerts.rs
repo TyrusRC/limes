@@ -56,7 +56,7 @@ struct IntegrationsPage {
 fn target_of(kind: &str, config: &Value) -> String {
     let text = |key: &str| config.get(key).and_then(Value::as_str).unwrap_or_default();
     match kind {
-        "webhook" => host_of(text("url")),
+        "webhook" => text("host").to_owned(),
         "jira" => format!("{} ({})", host_of(text("base_url")), text("project_key")),
         "email" => config
             .get("recipients")
@@ -193,7 +193,18 @@ pub async fn create_integration(
     if let Err(message) = limes_notify::validate_secret(kind, secret) {
         return refuse(problem(message)).await;
     }
-    if secret.is_some() && state.secrets.is_none() {
+    // What is stored in the plain config, what is sealed, and which text may show its tail (only a long signing
+    // secret does; capability URLs and API tokens never do).
+    let (config, sealed_text, tail_source) = match (kind, secret) {
+        (IntegrationKind::Webhook, Some(signing)) => {
+            match limes_notify::webhook_storage(&config, signing) {
+                Ok((plain, sealed)) => (plain, Some(sealed), Some(signing)),
+                Err(message) => return refuse(problem(message)).await,
+            }
+        }
+        (_, secret) => (config, secret.map(str::to_owned), None),
+    };
+    if sealed_text.is_some() && state.secrets.is_none() {
         tracing::error!("an integration secret was submitted but no secret box is configured");
         return Err(AppError::Internal);
     }
@@ -218,13 +229,14 @@ pub async fn create_integration(
         }
         Err(error) => return Err(error.into()),
     };
-    if let (Some(secret), Some(secrets)) = (secret, state.secrets.as_ref()) {
-        let (sealed, last4) =
-            limes_notify::seal_secret(secrets, project_id, id, secret).map_err(|error| {
+    if let (Some(text), Some(secrets)) = (sealed_text.as_deref(), state.secrets.as_ref()) {
+        let (sealed, tail) = limes_notify::seal_secret(secrets, project_id, id, text, tail_source)
+            .map_err(|error| {
                 tracing::error!(%error, "sealing an integration secret failed");
                 AppError::Internal
             })?;
-        alerts::set_integration_secret(&mut transaction, project_id, id, &sealed, &last4).await?;
+        alerts::set_integration_secret(&mut transaction, project_id, id, &sealed, tail.as_deref())
+            .await?;
     }
     transaction.commit().await.map_err(DbError::from)?;
     record_audit_event(
@@ -248,18 +260,16 @@ pub async fn test_integration(
     AppPath((_, integration_id)): AppPath<(String, i64)>,
 ) -> Result<Response, AppError> {
     let mut transaction = state.pool.begin().await.map_err(DbError::from)?;
-    let queued =
+    let outcome =
         alerts::enqueue_test_delivery(&mut transaction, scope.project().id, integration_id).await?;
     transaction.commit().await.map_err(DbError::from)?;
     let target = format!("{}/integrations", base_url(&scope));
-    if queued {
-        return Ok(flash::redirect(
-            &target,
-            Flash::TestQueued,
-            state.config.cookie_secure,
-        ));
-    }
-    Ok(Redirect::to(&target).into_response())
+    let secure = state.config.cookie_secure;
+    Ok(match outcome {
+        alerts::TestQueued::Queued => flash::redirect(&target, Flash::TestQueued, secure),
+        alerts::TestQueued::RateLimited => flash::redirect(&target, Flash::TestRateLimited, secure),
+        alerts::TestQueued::NotFound => Redirect::to(&target).into_response(),
+    })
 }
 
 pub async fn delete_integration(

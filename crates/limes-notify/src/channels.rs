@@ -13,8 +13,11 @@ const MAX_URL_CHARS: usize = 500;
 const SLACK_HOST: &str = "hooks.slack.com";
 const MAX_RECIPIENTS: usize = 5;
 const MAX_SECRET_CHARS: usize = 500;
-const MIN_SIGNING_KEY_CHARS: usize = 8;
+/// A webhook signing secret must be long enough to resist guessing.
+pub const MIN_SIGNING_KEY_CHARS: usize = 32;
 const SIGNATURE_HEADER: &str = "x-limes-signature";
+const TIMESTAMP_HEADER: &str = "x-limes-timestamp";
+const DELIVERY_HEADER: &str = "x-limes-delivery";
 const DEFAULT_ISSUE_TYPE: &str = "Task";
 
 /// An https URL of at most 500 characters that the guarded client would accept (no credentials, no internal host).
@@ -97,6 +100,22 @@ pub fn validate_config(kind: IntegrationKind, config: &Value) -> Result<Value, &
     }
 }
 
+/// What is stored for a webhook: the endpoint URL embeds capability tokens, so it is sealed together with the
+/// signing secret; the plain config keeps only the host, for display. `config` is the output of
+/// [`validate_config`]. Returns `(config to store, text to seal)`.
+pub fn webhook_storage(
+    config: &Value,
+    signing_secret: &str,
+) -> Result<(Value, String), &'static str> {
+    let url = config
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or("A webhook URL is required.")?;
+    let parts = vetted_https_url(url)?;
+    let sealed = json!({ "url": url, "signing_secret": signing_secret }).to_string();
+    Ok((json!({ "host": parts.host }), sealed))
+}
+
 fn is_mailbox(text: &str) -> bool {
     text.len() <= 254
         && !text
@@ -114,9 +133,11 @@ pub fn validate_secret(kind: IntegrationKind, secret: Option<&str>) -> Result<()
         return Err("The secret has unexpected characters or is too long.");
     }
     match (kind, secret) {
-        (IntegrationKind::Webhook, None) | (IntegrationKind::Email, None) => Ok(()),
+        (IntegrationKind::Email, None) => Ok(()),
         (IntegrationKind::Webhook, Some(s)) if s.chars().count() >= MIN_SIGNING_KEY_CHARS => Ok(()),
-        (IntegrationKind::Webhook, Some(_)) => Err("A signing secret needs at least 8 characters."),
+        (IntegrationKind::Webhook, _) => {
+            Err("A signing secret of at least 32 characters is required.")
+        }
         (IntegrationKind::Email, Some(_)) => Err("Email takes no secret."),
         (IntegrationKind::Slack, Some(s)) => {
             let parts = vetted_https_url(s).map_err(|_| "Enter the Slack incoming webhook URL.")?;
@@ -145,6 +166,14 @@ fn status_result(status: u16) -> Result<(), SendError> {
     }
 }
 
+/// Identifies one attempt: the delivery (stable across retries) and the time of this attempt, both signed into a
+/// webhook so a captured request cannot be replayed later or as another delivery.
+#[derive(Debug, Clone, Copy)]
+pub struct Attempt {
+    pub delivery_id: i64,
+    pub unix_seconds: i64,
+}
+
 /// Sends `message` through an integration. `config` and `secret` were validated when they were stored, but the
 /// URL rules are enforced again by the transport at send time.
 pub async fn send(
@@ -152,20 +181,33 @@ pub async fn send(
     config: &Value,
     secret: Option<&str>,
     message: &Message,
+    attempt: Attempt,
     http: &dyn HttpTransport,
     mail: &dyn MailTransport,
 ) -> Result<(), SendError> {
     let text = |key: &str| config.get(key).and_then(Value::as_str);
     match kind {
         IntegrationKind::Webhook => {
-            let url = text("url").ok_or(SendError::permanent("not_configured"))?;
+            let sealed: Value =
+                serde_json::from_str(secret.ok_or(SendError::permanent("secret_missing"))?)
+                    .map_err(|_| SendError::permanent("secret_unreadable"))?;
+            let field = |key: &str| sealed.get(key).and_then(Value::as_str);
+            let (Some(url), Some(key)) = (field("url"), field("signing_secret")) else {
+                return Err(SendError::permanent("secret_unreadable"));
+            };
             let body = message.json().to_string();
-            let signature =
-                secret.map(|key| limes_crypto::sign_body(key.as_bytes(), body.as_bytes()));
-            let mut headers = vec![("content-type", "application/json")];
-            if let Some(signature) = &signature {
-                headers.push((SIGNATURE_HEADER, signature));
-            }
+            let timestamp = attempt.unix_seconds.to_string();
+            let delivery = attempt.delivery_id.to_string();
+            let signature = limes_crypto::sign_body(
+                key.as_bytes(),
+                format!("{timestamp}.{delivery}.{body}").as_bytes(),
+            );
+            let headers = [
+                ("content-type", "application/json"),
+                (TIMESTAMP_HEADER, timestamp.as_str()),
+                (DELIVERY_HEADER, delivery.as_str()),
+                (SIGNATURE_HEADER, signature.as_str()),
+            ];
             status_result(http.post(url, &headers, body.as_bytes()).await?)
         }
         IntegrationKind::Slack => {
@@ -183,14 +225,22 @@ pub async fn send(
             let credentials = secret.ok_or(SendError::permanent("secret_missing"))?;
             let authorization = format!("Basic {}", STANDARD.encode(credentials));
             let summary: String = single_line(&message.summary).chars().take(250).collect();
+            // API v3 takes the description as a document of text nodes, which Jira never interprets as wiki markup
+            // (`[x|http://evil]`, `{code}` and `*bold*` stay literal text).
+            let paragraphs: Vec<Value> = message
+                .lines(single_line)
+                .into_iter()
+                .filter(|line| !line.is_empty())
+                .map(|line| json!({ "type": "paragraph", "content": [{ "type": "text", "text": line }] }))
+                .collect();
             let body = json!({ "fields": {
                 "project": { "key": text("project_key").unwrap_or_default() },
                 "issuetype": { "name": text("issue_type").unwrap_or(DEFAULT_ISSUE_TYPE) },
                 "summary": summary,
-                "description": message.lines(single_line).join("\n"),
+                "description": { "type": "doc", "version": 1, "content": paragraphs },
             }})
             .to_string();
-            let url = format!("{base}/rest/api/2/issue");
+            let url = format!("{base}/rest/api/3/issue");
             let headers = [
                 ("content-type", "application/json"),
                 ("authorization", authorization.as_str()),

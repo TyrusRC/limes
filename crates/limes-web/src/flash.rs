@@ -55,9 +55,10 @@ pub enum Flash {
     ReportQueued,
     ScheduleSaved,
     ScheduleDeleted,
+    TestRateLimited,
 }
 
-const ALL: [Flash; 26] = [
+const ALL: [Flash; 27] = [
     Flash::AssetSaved,
     Flash::AssetAccepted,
     Flash::AssetRejected,
@@ -84,6 +85,7 @@ const ALL: [Flash; 26] = [
     Flash::ReportQueued,
     Flash::ScheduleSaved,
     Flash::ScheduleDeleted,
+    Flash::TestRateLimited,
 ];
 
 impl Flash {
@@ -115,6 +117,7 @@ impl Flash {
             Self::ReportQueued => "report_queued",
             Self::ScheduleSaved => "schedule_saved",
             Self::ScheduleDeleted => "schedule_deleted",
+            Self::TestRateLimited => "test_rate_limited",
         }
     }
 
@@ -123,7 +126,8 @@ impl Flash {
             Self::AssetNotACandidate
             | Self::RunAlreadyFinished
             | Self::NothingToReopen
-            | Self::NotCoBrand => FlashKind::Problem,
+            | Self::NotCoBrand
+            | Self::TestRateLimited => FlashKind::Problem,
             _ => FlashKind::Success,
         }
     }
@@ -165,6 +169,9 @@ impl Flash {
             Self::ReportQueued => "The report is being generated. Reload this page in a moment.",
             Self::ScheduleSaved => "The report schedule was saved.",
             Self::ScheduleDeleted => "The report schedule was deleted.",
+            Self::TestRateLimited => {
+                "Too many test messages for this integration. Try again later."
+            }
 
             Self::NothingToReopen => {
                 "Nothing was reopened: no decision names this finding on its own. A waiver that covers a whole issue is not changed here."

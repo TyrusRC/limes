@@ -33,7 +33,7 @@ The worker also delivers alerts (webhook, Slack, Jira, email) when it can read t
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
-| `LIMES_PUBLIC_URL` | no | none | Site address used for links in alert messages and report emails (`https://limes.example.com`). Without it messages carry no links. |
+| `LIMES_PUBLIC_URL` | no | none | Site address used for links in alert messages and report emails. Must be `https://`, except `http://` for localhost. Without a valid value messages carry no links. |
 | `LIMES_SMTP_HOST` | no | none | Mail relay host. Unset turns email off. TLS is always required (STARTTLS, or implicit TLS on port 465). |
 | `LIMES_SMTP_PORT` | no | `587` | Relay port. |
 | `LIMES_SMTP_USERNAME`, `LIMES_SMTP_PASSWORD` | no | none | Relay credentials. |
