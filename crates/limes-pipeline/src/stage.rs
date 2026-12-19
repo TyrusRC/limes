@@ -6,6 +6,8 @@ use limes_db::scans::RunMode;
 pub enum Stage {
     Discovery,
     Resolve,
+    /// TXT, MX, CNAME and NS lookups through the guarded resolver; runs no tool.
+    Dns,
     Ports,
     Probe,
     /// Evaluates the stored facts; runs no tool.
@@ -17,6 +19,7 @@ pub enum Stage {
 const ASM_STAGES: &[Stage] = &[
     Stage::Discovery,
     Stage::Resolve,
+    Stage::Dns,
     Stage::Ports,
     Stage::Probe,
     Stage::Checks,
@@ -24,6 +27,7 @@ const ASM_STAGES: &[Stage] = &[
 const FULL_STAGES: &[Stage] = &[
     Stage::Discovery,
     Stage::Resolve,
+    Stage::Dns,
     Stage::Ports,
     Stage::Probe,
     Stage::Checks,
@@ -37,6 +41,7 @@ impl Stage {
         match self {
             Self::Discovery => "discovery",
             Self::Resolve => "resolve",
+            Self::Dns => "dns",
             Self::Ports => "ports",
             Self::Probe => "probe",
             Self::Checks => "checks",
@@ -70,7 +75,7 @@ impl Stage {
     }
 }
 
-/// asm = discovery, resolve, ports, probe, checks; full = asm + crawl, dast; check = probe, checks.
+/// asm = discovery, resolve, dns, ports, probe, checks; full = asm + crawl, dast; check = probe, checks.
 pub fn stages_for(mode: RunMode) -> &'static [Stage] {
     match mode {
         RunMode::Asm => ASM_STAGES,
@@ -100,13 +105,14 @@ mod tests {
             [
                 Stage::Discovery,
                 Stage::Resolve,
+                Stage::Dns,
                 Stage::Ports,
                 Stage::Probe,
                 Stage::Checks
             ]
         );
         assert_eq!(stages_for(RunMode::Check), [Stage::Probe, Stage::Checks]);
-        assert_eq!(stages_for(RunMode::Full).len(), 7);
+        assert_eq!(stages_for(RunMode::Full).len(), 8);
         assert_eq!(next_stage(RunMode::Asm, Stage::Probe), Some(Stage::Checks));
         assert_eq!(next_stage(RunMode::Asm, Stage::Checks), None);
         assert_eq!(next_stage(RunMode::Full, Stage::Checks), Some(Stage::Crawl));

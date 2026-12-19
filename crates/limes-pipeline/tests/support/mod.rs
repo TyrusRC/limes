@@ -7,7 +7,7 @@ use limes_core::asset::AssetKind;
 use limes_db::scans::{RunMode, RunTrigger};
 use limes_db::users::{self, NewUser};
 use limes_db::{assets, projects};
-use limes_net::Resolve;
+use limes_net::{RecordAnswer, RecordKind, Resolve};
 use limes_pipeline::{
     FindingBatch, FindingSink, IdentityError, IdentityHeader, IdentityProvider, LoggingFindingSink,
     NoIdentity, SinkError, Worker, WorkerConfig, start_run,
@@ -31,13 +31,21 @@ pub const PUBLIC_IP: &str = "93.184.216.34";
 /// Answers from a table; any other name resolves to a public address.
 pub struct FakeResolver {
     answers: HashMap<String, Vec<IpAddr>>,
+    records: HashMap<(String, RecordKind), RecordAnswer>,
 }
 
 impl FakeResolver {
     pub fn public() -> Self {
         Self {
             answers: HashMap::new(),
+            records: HashMap::new(),
         }
+    }
+
+    /// The answer to a record query; a query that is not listed fails like an unreachable server.
+    pub fn with_record(mut self, name: &str, kind: RecordKind, answer: RecordAnswer) -> Self {
+        self.records.insert((name.to_owned(), kind), answer);
+        self
     }
 
     pub fn with(mut self, host: &str, addresses: &[&str]) -> Self {
@@ -50,6 +58,13 @@ impl FakeResolver {
 }
 
 impl Resolve for FakeResolver {
+    async fn records(&self, name: &str, kind: RecordKind) -> io::Result<RecordAnswer> {
+        self.records
+            .get(&(name.to_owned(), kind))
+            .cloned()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))
+    }
+
     async fn lookup(&self, host: &str) -> io::Result<Vec<IpAddr>> {
         Ok(self
             .answers

@@ -614,6 +614,23 @@ pub async fn reopen_finding(
     Ok(result.rows_affected())
 }
 
+/// Whether the project has an open or regressed finding of this definition. A waiver for a whole definition is only
+/// offered for an issue the project actually has, so a made-up id cannot create a standing waiver.
+pub async fn has_unresolved_finding_of_definition(
+    pool: &PgPool,
+    project_id: i64,
+    definition_id: &str,
+) -> Result<bool, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM findings
+                        WHERE project_id = $1 AND definition_id = $2 AND status IN ('open', 'regressed'))",
+    )
+    .bind(project_id)
+    .bind(definition_id)
+    .fetch_one(pool)
+    .await?)
+}
+
 /// Open issues of one definition: how many findings on how many assets.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct IssueGroup {
@@ -966,6 +983,22 @@ pub async fn recompute_asset_scores(
         output,
         definitions: loaded.definitions,
     })
+}
+
+/// Rescores the whole project at the current time and stores the asset scores and today's snapshot in one
+/// transaction. Call it whenever something that feeds the score changed outside a run: a waiver, a reaped run.
+pub async fn recompute_project_scores(pool: &PgPool, project_id: i64) -> Result<(), DbError> {
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs()),
+    )
+    .unwrap_or(i64::MAX);
+    let mut transaction = pool.begin().await?;
+    let score = recompute_asset_scores(&mut transaction, project_id, now).await?;
+    write_score_snapshot(&mut transaction, project_id, now, &score).await?;
+    transaction.commit().await?;
+    Ok(())
 }
 
 /// Stores the project's score for the UTC day of `now`, replacing an earlier snapshot of the same day. The same

@@ -94,6 +94,8 @@ fn classify(status: StatusCode, location: Option<&str>) -> Outcome {
 
 struct Fixture {
     app: TestApp,
+    /// One browser that opened the login page; the page is rate limited per address, so the matrix reuses it.
+    anonymous: Client,
     users: [i64; 5],
     target_id: i64,
     ids: ProjectIds,
@@ -116,8 +118,11 @@ async fn fixture(pool: PgPool) -> Fixture {
         alpha: seed_project(&pool, alpha, admin).await,
         beta: seed_project(&pool, beta, other).await,
     };
+    let app = app(pool);
+    let anonymous = app.anonymous().await;
     Fixture {
-        app: app(pool),
+        app,
+        anonymous,
         users: [reader, standard, admin, global, other],
         target_id: target,
         ids,
@@ -127,7 +132,7 @@ async fn fixture(pool: PgPool) -> Fixture {
 impl Fixture {
     async fn client(&self, actor: Actor) -> Client {
         match actor {
-            Actor::Anonymous => self.app.anonymous().await,
+            Actor::Anonymous => self.anonymous.clone(),
             Actor::ReadOnly => self.app.signed_in(self.users[0]).await,
             Actor::Standard => self.app.signed_in(self.users[1]).await,
             Actor::Admin => self.app.signed_in(self.users[2]).await,
@@ -225,6 +230,25 @@ impl Fixture {
             alpha("GET", "/projects/{slug}/assets/{asset_id}", vec![]),
             alpha("POST", "/projects/{slug}/assets/{asset_id}/accept", vec![]),
             alpha("POST", "/projects/{slug}/assets/{asset_id}/reject", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/assets/{asset_id}/active-testing",
+                vec![("action", "revoke".into())],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/assets/{asset_id}/cadence",
+                vec![("tier", "standard".into())],
+            ),
+            alpha("GET", "/projects/{slug}/review", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/review",
+                vec![
+                    ("asset_id", ids.candidate.to_string()),
+                    ("decision", "accept".into()),
+                ],
+            ),
             alpha("GET", "/projects/{slug}/scans", vec![]),
             alpha(
                 "POST",
@@ -251,6 +275,16 @@ impl Fixture {
                 vec![],
             ),
             alpha("GET", "/projects/{slug}/issues", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/issues/waive",
+                vec![
+                    ("definition_id", "vigil:xss".into()),
+                    ("kind", "accepted_risk".into()),
+                    ("justification", "known and tracked".into()),
+                    ("expires_days", "30".into()),
+                ],
+            ),
             plain("POST", "/logout"),
             alpha("POST", "/projects/{slug}/members/{user_id}/remove", vec![]),
         ]

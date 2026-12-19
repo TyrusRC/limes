@@ -595,6 +595,368 @@ async fn findings_filters_detail_waiving_and_reopening(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn waiving_a_whole_issue_is_validated_audited_scoped_and_rescores(pool: PgPool) {
+    let lab = lab(pool).await;
+    let waive = "/projects/alpha/issues/waive";
+    let fields = |definition: &'static str| {
+        vec![
+            ("definition_id", definition),
+            ("kind", "accepted_risk"),
+            ("justification", "tracked in the backlog"),
+            ("expires_days", "30"),
+        ]
+    };
+    let issues = text(lab.app.get(&lab.standard, "/projects/alpha/issues").await).await;
+    assert!(issues.contains("Waive this issue"));
+    let reader_view = text(lab.app.get(&lab.reader, "/projects/alpha/issues").await).await;
+    assert!(!reader_view.contains("Waive this issue"));
+
+    // Not open in this project, a bad expiry, and an empty justification all change nothing.
+    for bad in [
+        fields("no.such.definition"),
+        vec![
+            ("definition_id", "vigil:xss"),
+            ("kind", "accepted_risk"),
+            ("justification", " "),
+            ("expires_days", "30"),
+        ],
+        vec![
+            ("definition_id", "vigil:xss"),
+            ("kind", "accepted_risk"),
+            ("justification", "ok"),
+            ("expires_days", "1"),
+        ],
+    ] {
+        let response = lab.app.post(&lab.standard, waive, &bad).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{bad:?}"
+        );
+    }
+    // A definition that only the other project has open is refused for this project too.
+    sqlx::query("DELETE FROM findings WHERE project_id = $1")
+        .bind(lab.project)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let response = lab
+        .app
+        .post(&lab.standard, waive, &fields("vigil:xss"))
+        .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(count(&lab.pool, "SELECT count(*) FROM waivers").await, 0);
+    assert_eq!(
+        count(&lab.pool, "SELECT count(*) FROM score_snapshots").await,
+        0
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn waiving_an_issue_hides_it_records_an_audit_event_and_writes_a_score_snapshot(
+    pool: PgPool,
+) {
+    let lab = lab(pool).await;
+    let response = lab
+        .app
+        .post(
+            &lab.standard,
+            "/projects/alpha/issues/waive",
+            &[
+                ("definition_id", "vigil:xss"),
+                ("kind", "accepted_risk"),
+                ("justification", "tracked in the backlog"),
+                ("expires_days", "30"),
+            ],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(header_value(&response, "set-cookie").contains("issue_waived"));
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM waivers WHERE scope = 'definition_all_assets' AND definition_id = 'vigil:xss'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'issue_waived'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(count(&lab.pool, "SELECT count(*) FROM score_snapshots WHERE project_id = (SELECT id FROM projects WHERE slug = 'alpha')").await, 1);
+    let issues = text(lab.app.get(&lab.reader, "/projects/alpha/issues").await).await;
+    assert!(issues.contains("There are no open issues"));
+    // The other project's identical issue is untouched.
+    let beta = text(
+        lab.app
+            .get(&lab.admin, "/projects/alpha/findings?status=open")
+            .await,
+    )
+    .await;
+    assert!(!beta.contains("Cross-site scripting"));
+    let other_open = count(
+        &lab.pool,
+        "SELECT count(*) FROM findings f WHERE f.project_id <> (SELECT id FROM projects WHERE slug = 'alpha') AND f.status = 'open'",
+    )
+    .await;
+    assert_eq!(other_open, 1);
+}
+
+async fn asset_state(pool: &PgPool, id: i64) -> (String, bool, String) {
+    sqlx::query_as("SELECT scope_tier, active_authorized, cadence_tier FROM assets WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn active_testing_and_cadence_are_confirmed_audited_and_project_scoped(pool: PgPool) {
+    let lab = lab(pool).await;
+    let candidate = lab.ids.candidate;
+    let path = format!("/projects/alpha/assets/{candidate}");
+    let testing = format!("{path}/active-testing");
+    // A candidate (and any non-co-brand asset) can never be authorised.
+    let refused = lab
+        .app
+        .post(
+            &lab.standard,
+            &testing,
+            &[("action", "authorise"), ("confirm", "yes")],
+        )
+        .await;
+    assert!(header_value(&refused, "set-cookie").contains("not_co_brand"));
+    assert!(!asset_state(&lab.pool, candidate).await.1);
+
+    lab.app
+        .post(&lab.standard, &format!("{path}/accept"), &[])
+        .await;
+    assert_eq!(asset_state(&lab.pool, candidate).await.0, "co_brand");
+    let page = text(lab.app.get(&lab.standard, &path).await).await;
+    assert!(page.contains("Authorise active testing"));
+    assert!(
+        !text(lab.app.get(&lab.reader, &path).await)
+            .await
+            .contains("Authorise active testing")
+    );
+
+    // Without the confirmation nothing changes.
+    let unconfirmed = lab
+        .app
+        .post(&lab.standard, &testing, &[("action", "authorise")])
+        .await;
+    assert_eq!(unconfirmed.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!asset_state(&lab.pool, candidate).await.1);
+    assert_eq!(
+        lab.app
+            .post(&lab.standard, &testing, &[("action", "bogus")])
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let confirmed = lab
+        .app
+        .post(
+            &lab.standard,
+            &testing,
+            &[("action", "authorise"), ("confirm", "yes")],
+        )
+        .await;
+    assert_eq!(confirmed.status(), StatusCode::SEE_OTHER);
+    assert!(asset_state(&lab.pool, candidate).await.1);
+    lab.app
+        .post(&lab.standard, &testing, &[("action", "revoke")])
+        .await;
+    assert!(!asset_state(&lab.pool, candidate).await.1);
+    assert_eq!(
+        count(&lab.pool, "SELECT count(*) FROM audit_events WHERE action IN ('active_testing_authorised', 'active_testing_revoked')").await,
+        2
+    );
+
+    // Cadence: allowlisted tiers only, audited.
+    let cadence = format!("{path}/cadence");
+    assert_eq!(
+        lab.app
+            .post(&lab.standard, &cadence, &[("tier", "hourly")])
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let saved = lab
+        .app
+        .post(&lab.standard, &cadence, &[("tier", "crown_jewel")])
+        .await;
+    assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+    assert_eq!(asset_state(&lab.pool, candidate).await.2, "crown_jewel");
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'cadence_changed'"
+        )
+        .await,
+        1
+    );
+
+    // Another project's asset is not found and unchanged.
+    let foreign = lab.other.candidate;
+    for (route, fields) in [
+        (
+            "active-testing",
+            vec![("action", "authorise"), ("confirm", "yes")],
+        ),
+        ("cadence", vec![("tier", "off")]),
+    ] {
+        let response = lab
+            .app
+            .post(
+                &lab.admin,
+                &format!("/projects/alpha/assets/{foreign}/{route}"),
+                &fields,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{route}");
+    }
+    assert_eq!(
+        asset_state(&lab.pool, foreign).await,
+        ("candidate".to_owned(), false, "standard".to_owned())
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_review_queue_decides_candidates_in_bulk_and_owned_needs_the_checkbox(pool: PgPool) {
+    use limes_core::asset::AssetKind;
+    let lab = lab(pool).await;
+    let admin_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin'")
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    let mut ids = vec![lab.ids.candidate];
+    for name in ["one.other.org", "two.other.org", "three.other.org"] {
+        ids.push(
+            limes_db::assets::add_manual(
+                &lab.pool,
+                lab.project,
+                AssetKind::Hostname,
+                name,
+                admin_id,
+            )
+            .await
+            .unwrap()
+            .id,
+        );
+    }
+    let page = text(lab.app.get(&lab.reader, "/projects/alpha/review").await).await;
+    assert!(page.contains("one.other.org") && !page.contains("Accept selected"));
+    assert!(
+        text(lab.app.get(&lab.standard, "/projects/alpha/review").await)
+            .await
+            .contains("Accept selected")
+    );
+
+    let ids_text: Vec<String> = ids.iter().map(ToString::to_string).collect();
+    let post = |fields: Vec<(&str, String)>| {
+        let owned: Vec<(String, String)> =
+            fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+        let lab = &lab;
+        async move {
+            let borrowed: Vec<(&str, &str)> = owned
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            lab.app
+                .post(&lab.standard, "/projects/alpha/review", &borrowed)
+                .await
+        }
+    };
+    // Nothing selected, an unknown decision and a non-numeric id change nothing.
+    assert_eq!(
+        post(vec![("decision", "accept".into())]).await.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        post(vec![
+            ("asset_id", ids_text[0].clone()),
+            ("decision", "maybe".into())
+        ])
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post(vec![
+            ("asset_id", "x".into()),
+            ("decision", "accept".into())
+        ])
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Accept two without the checkbox: co_brand, not testable. Reject one.
+    let response = post(vec![
+        ("asset_id", ids_text[0].clone()),
+        ("asset_id", ids_text[1].clone()),
+        ("decision", "accept".into()),
+    ])
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    // Accept one with the ownership checkbox: owned_host, testable. A foreign id in the list is ignored.
+    post(vec![
+        ("asset_id", ids_text[2].clone()),
+        ("asset_id", lab.other.candidate.to_string()),
+        ("decision", "accept".into()),
+        ("confirm_ownership", "yes".into()),
+    ])
+    .await;
+    post(vec![
+        ("asset_id", ids_text[3].clone()),
+        ("decision", "reject".into()),
+    ])
+    .await;
+    let tiers: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT scope_tier, active_authorized FROM assets WHERE id = ANY($1) ORDER BY id",
+    )
+    .bind(&ids)
+    .fetch_all(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        tiers,
+        [
+            ("co_brand".to_owned(), false),
+            ("co_brand".to_owned(), false),
+            ("owned_host".to_owned(), true),
+            ("rejected".to_owned(), false)
+        ]
+    );
+    let foreign: String = sqlx::query_scalar("SELECT scope_tier FROM assets WHERE id = $1")
+        .bind(lab.other.candidate)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(foreign, "candidate");
+    assert_eq!(
+        count(&lab.pool, "SELECT count(*) FROM audit_events WHERE action IN ('asset_accepted', 'asset_accepted_owned', 'asset_rejected')").await,
+        4
+    );
+    // Decided assets leave the queue; a repeated decision changes nothing.
+    let again = post(vec![
+        ("asset_id", ids_text[3].clone()),
+        ("decision", "accept".into()),
+    ])
+    .await;
+    assert!(header_value(&again, "set-cookie").contains("asset_not_a_candidate"));
+    let page = text(lab.app.get(&lab.standard, "/projects/alpha/review").await).await;
+    assert!(page.contains("Nothing is waiting for review"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn hostile_text_renders_escaped_on_every_page(pool: PgPool) {
     let lab = lab(pool).await;
     // Values a scanner or a tool could report, stored as they would be.

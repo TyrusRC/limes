@@ -12,6 +12,7 @@ mod evidence;
 mod facts;
 mod http;
 mod ports;
+mod surface;
 pub mod takeover;
 mod time;
 mod tls;
@@ -63,6 +64,7 @@ pub fn evaluate(asset: &AssetFacts) -> Vec<CheckFinding> {
     findings.extend(dns::check(asset));
     findings.extend(http::check(asset));
     findings.extend(ports::check(asset));
+    findings.extend(surface::check(asset));
     findings.sort_by(|left, right| {
         (left.definition_id, &left.location).cmp(&(right.definition_id, &right.location))
     });

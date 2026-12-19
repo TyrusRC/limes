@@ -1,0 +1,188 @@
+//! The review queue: candidate assets (found outside the owned domains) with bulk accept and reject. Accepting
+//! makes an asset a monitored `co_brand` asset; it only becomes an owned host when the person ticks the ownership
+//! confirmation. Every decided asset gets its own audit event.
+
+use askama::Template;
+use axum::{body::Bytes, extract::State, http::StatusCode, response::Response};
+use limes_core::role::Role;
+use limes_db::{
+    assets::{self, Asset, AssetFilter, BulkDecision},
+    record_audit_event,
+};
+
+use super::support::{PAGE_SIZE, base_url, query_string};
+use crate::{
+    AppState,
+    error::AppError,
+    extract::AppQuery,
+    flash::{self, Flash},
+    policy::{Principal, ProjectScope},
+    views::{self, Page, Section},
+};
+use serde::Deserialize;
+
+const MAX_BULK_ASSETS: usize = 200;
+const MAX_REASON_CHARS: usize = 500;
+const ASSET_ACCEPTED_ACTION: &str = "asset_accepted";
+const ASSET_ACCEPTED_OWNED_ACTION: &str = "asset_accepted_owned";
+const ASSET_REJECTED_ACTION: &str = "asset_rejected";
+
+#[derive(Deserialize, Default)]
+pub struct ReviewQuery {
+    after: Option<i64>,
+}
+
+#[derive(Template)]
+#[template(path = "review.html")]
+struct ReviewPage {
+    page: Page,
+    base: String,
+    rows: Vec<Asset>,
+    next_query: Option<String>,
+    can_act: bool,
+    errors: Vec<String>,
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppQuery(query): AppQuery<ReviewQuery>,
+) -> Result<Response, AppError> {
+    render(
+        &state,
+        &principal,
+        &scope,
+        StatusCode::OK,
+        query.after.unwrap_or(0).max(0),
+        Vec::new(),
+    )
+    .await
+}
+
+async fn render(
+    state: &AppState,
+    principal: &Principal,
+    scope: &ProjectScope,
+    status: StatusCode,
+    after: i64,
+    errors: Vec<String>,
+) -> Result<Response, AppError> {
+    let filter = AssetFilter {
+        scope_tier: Some("candidate".to_owned()),
+        ..AssetFilter::default()
+    };
+    let mut rows = assets::list_filtered(
+        &state.pool,
+        scope.project().id,
+        &filter,
+        after,
+        PAGE_SIZE + 1,
+    )
+    .await?;
+    let has_more = rows.len() > PAGE_SIZE as usize;
+    rows.truncate(PAGE_SIZE as usize);
+    let next_query = match (has_more, rows.last()) {
+        (true, Some(last)) => Some(query_string(&[("after", &last.id.to_string())])),
+        _ => None,
+    };
+    Ok(views::render(
+        status,
+        &ReviewPage {
+            page: principal.page_in(scope, Section::Review),
+            base: base_url(scope),
+            rows,
+            next_query,
+            can_act: scope.role().allows(Role::Standard),
+            errors,
+        },
+    ))
+}
+
+/// What the form said, read from the raw urlencoded body because `asset_id` repeats.
+struct BulkForm {
+    asset_ids: Vec<i64>,
+    decision: String,
+    confirm_ownership: bool,
+    reason: String,
+}
+
+fn parse_form(body: &[u8]) -> Result<BulkForm, AppError> {
+    let bad = || AppError::BadRequest(StatusCode::BAD_REQUEST);
+    let mut form = BulkForm {
+        asset_ids: Vec::new(),
+        decision: String::new(),
+        confirm_ownership: false,
+        reason: String::new(),
+    };
+    for (name, value) in form_urlencoded::parse(body) {
+        match name.as_ref() {
+            "asset_id" => {
+                if form.asset_ids.len() >= MAX_BULK_ASSETS {
+                    return Err(bad());
+                }
+                form.asset_ids.push(value.parse().map_err(|_| bad())?);
+            }
+            "decision" => form.decision = value.into_owned(),
+            "confirm_ownership" => form.confirm_ownership = true,
+            "reason" => form.reason = value.into_owned(),
+            _ => {}
+        }
+    }
+    Ok(form)
+}
+
+pub async fn decide(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    body: Bytes,
+) -> Result<Response, AppError> {
+    let form = parse_form(&body)?;
+    let refuse = |message: &str| {
+        render(
+            &state,
+            &principal,
+            &scope,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            0,
+            vec![message.to_owned()],
+        )
+    };
+    let reason = form.reason.trim();
+    if reason.chars().count() > MAX_REASON_CHARS || reason.chars().any(char::is_control) {
+        return refuse("Keep the reason to 500 characters, without control characters.").await;
+    }
+    if form.asset_ids.is_empty() {
+        return refuse("Select at least one asset.").await;
+    }
+    let (decision, action) = match (form.decision.as_str(), form.confirm_ownership) {
+        ("accept", true) => (BulkDecision::AcceptOwned, ASSET_ACCEPTED_OWNED_ACTION),
+        ("accept", false) => (BulkDecision::AcceptCoBrand, ASSET_ACCEPTED_ACTION),
+        ("reject", _) => (BulkDecision::Reject, ASSET_REJECTED_ACTION),
+        _ => return Err(AppError::BadRequest(StatusCode::BAD_REQUEST)),
+    };
+    let project_id = scope.project().id;
+    let decided =
+        assets::decide_candidates(&state.pool, project_id, &form.asset_ids, decision, reason)
+            .await?;
+    for asset_id in &decided {
+        record_audit_event(
+            &state.pool,
+            Some(principal.user_id()),
+            Some(project_id),
+            action,
+            &asset_id.to_string(),
+        )
+        .await?;
+    }
+    Ok(flash::redirect(
+        &format!("{}/review", base_url(&scope)),
+        if decided.is_empty() {
+            Flash::AssetNotACandidate
+        } else {
+            Flash::ReviewSaved
+        },
+        state.config.cookie_secure,
+    ))
+}

@@ -11,6 +11,7 @@ mod login;
 mod members;
 mod overview;
 mod projects;
+mod review;
 mod scans;
 mod sso;
 mod support;
@@ -53,6 +54,18 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             standard,
             assets::reject,
         )
+        .post(
+            "/projects/{slug}/assets/{asset_id}/active-testing",
+            standard,
+            assets::active_testing,
+        )
+        .post(
+            "/projects/{slug}/assets/{asset_id}/cadence",
+            standard,
+            assets::cadence,
+        )
+        .get("/projects/{slug}/review", read_only, review::list)
+        .post("/projects/{slug}/review", standard, review::decide)
         .get("/projects/{slug}/scans", read_only, scans::list)
         .post("/projects/{slug}/scans", standard, scans::start)
         .get("/projects/{slug}/scans/{run_id}", read_only, scans::show)
@@ -83,6 +96,7 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             findings::reopen,
         )
         .get("/projects/{slug}/issues", read_only, issues::list)
+        .post("/projects/{slug}/issues/waive", standard, issues::waive)
         .get(
             "/projects/{slug}/members",
             Policy::ProjectRole(Role::Admin),
