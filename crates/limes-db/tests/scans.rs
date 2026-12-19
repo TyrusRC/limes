@@ -367,3 +367,52 @@ async fn workers_register_once_per_name(pool: PgPool) {
         .unwrap();
     assert_eq!(slots, 4);
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn one_run_per_root_and_only_owned_roots(pool: PgPool) {
+    let (project, user, root) = project(&pool, "gamma").await;
+    let mut connection = pool.acquire().await.unwrap();
+    assert!(
+        scans::ensure_can_start_run(&mut connection, project, root)
+            .await
+            .is_ok()
+    );
+    let host = assets::add_manual(&pool, project, AssetKind::Hostname, "www.example.com", user)
+        .await
+        .unwrap()
+        .id;
+    assert!(matches!(
+        scans::ensure_can_start_run(&mut connection, project, host).await,
+        Err(ScanError::NotScannableRoot)
+    ));
+    assert!(matches!(
+        scans::ensure_can_start_run(&mut connection, project, i64::MAX).await,
+        Err(ScanError::NotFound)
+    ));
+    let run = new_run(&pool, project, root).await;
+    assert!(matches!(
+        scans::ensure_can_start_run(&mut connection, project, root).await,
+        Err(ScanError::RunInFlight)
+    ));
+    // The index refuses a racing insert that slipped past the check.
+    let racing = scans::create_run(
+        &mut connection,
+        project,
+        Some(root),
+        RunMode::Asm,
+        RunTrigger::Manual,
+        None,
+    )
+    .await;
+    assert!(matches!(racing, Err(ScanError::RunInFlight)));
+    sqlx::query("UPDATE scan_runs SET status = 'cancelled' WHERE id = $1")
+        .bind(run)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        scans::ensure_can_start_run(&mut connection, project, root)
+            .await
+            .is_ok()
+    );
+}

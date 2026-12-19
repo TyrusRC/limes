@@ -201,8 +201,15 @@ async fn world(pool: PgPool, writes_enabled: bool, limits: LimitConfig) -> World
     let app = router(
         McpContext::with_limits(pool.clone(), writes_enabled, limits),
         vec![HOST.to_owned()],
+        vec!["127.0.0.1/32".parse().unwrap()],
     );
-    tokio::spawn(async move { axum::serve(listener, app).await });
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+    });
     World {
         pool,
         addr,
@@ -273,6 +280,18 @@ async fn post(addr: SocketAddr, headers: &[(&str, &str)], uri: &str) -> reqwest:
     request.send().await.unwrap().status()
 }
 
+async fn status_from(addr: SocketAddr, client_address: &str, token: &str) -> reqwest::StatusCode {
+    post(
+        addr,
+        &[
+            ("authorization", &format!("Bearer {token}")),
+            ("x-real-ip", client_address),
+        ],
+        "/mcp",
+    )
+    .await
+}
+
 async fn audit(pool: &PgPool, action: &str) -> Vec<String> {
     sqlx::query_scalar("SELECT target FROM audit_events WHERE action = $1 ORDER BY id")
         .bind(action)
@@ -282,6 +301,27 @@ async fn audit(pool: &PgPool, action: &str) -> Vec<String> {
 }
 
 // ---- authentication -------------------------------------------------------------------------------------------
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn guessing_token_ids_is_limited_per_address_and_never_throttles_a_real_token(pool: PgPool) {
+    let world = world(pool, true, LimitConfig::default()).await;
+    let flooder = "203.0.113.9";
+    let mut refused = 0;
+    for _ in 0..350 {
+        let guess = limes_crypto::new_api_token().unwrap().token;
+        match status_from(world.addr, flooder, &guess).await.as_u16() {
+            401 => {}
+            429 => refused += 1,
+            other => panic!("unexpected status {other}"),
+        }
+    }
+    assert!(refused > 0, "the flooding address was never limited");
+    // The real token, from another address, is untouched by the flood.
+    assert_eq!(
+        status_from(world.addr, "198.51.100.1", &world.tokens.standard_read).await,
+        200
+    );
+}
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn every_kind_of_bad_credential_is_the_same_401(pool: PgPool) {
@@ -728,6 +768,43 @@ async fn run_count(pool: &PgPool) -> i64 {
         .unwrap()
 }
 
+/// The seeded run of the alpha root is still queued; finish it so a new scan may start.
+async fn finish_seeded_run(pool: &PgPool, run_id: i64) {
+    sqlx::query("UPDATE scan_runs SET status = 'cancelled' WHERE id = $1")
+        .bind(run_id)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_second_scan_of_a_root_in_flight_is_refused(pool: PgPool) {
+    let world = default_world(pool.clone()).await;
+    let start = json!({"project": "alpha", "asset_id": world.alpha.root_asset});
+    // The seeded run is still queued.
+    let reply = call_as(
+        &world,
+        &world.tokens.standard_rw,
+        "start_scan",
+        start.clone(),
+    )
+    .await;
+    assert!(reply.is_error && reply.text.contains("already queued or running"));
+    assert_eq!(run_count(&pool).await, 0);
+    finish_seeded_run(&pool, world.alpha.run).await;
+    let reply = call_as(
+        &world,
+        &world.tokens.standard_rw,
+        "start_scan",
+        start.clone(),
+    )
+    .await;
+    assert_eq!(reply.data()["status"], "queued");
+    let again = call_as(&world, &world.tokens.standard_rw, "start_scan", start).await;
+    assert!(again.is_error && again.text.contains("already queued or running"));
+    assert_eq!(run_count(&pool).await, 1);
+}
+
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn a_read_token_cannot_write_however_senior_its_user_is(pool: PgPool) {
     let world = default_world(pool.clone()).await;
@@ -797,6 +874,7 @@ async fn the_project_role_and_the_global_role_must_allow_writes(pool: PgPool) {
     assert!(reply.is_error && reply.text == "not permitted");
     assert_eq!(run_count(&pool).await, 0);
     // All four keys: standard member, read_write token, writes enabled, no auditor role.
+    finish_seeded_run(&pool, world.alpha.run).await;
     let reply = call_as(&world, &world.tokens.standard_rw, "start_scan", start).await;
     let data = reply.data();
     assert_eq!(data["status"], "queued");
@@ -816,6 +894,7 @@ async fn the_project_role_and_the_global_role_must_allow_writes(pool: PgPool) {
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn start_refuses_assets_that_may_not_be_scanned_and_stop_works(pool: PgPool) {
     let world = default_world(pool.clone()).await;
+    finish_seeded_run(&pool, world.alpha.run).await;
     let session = Session::open(world.addr, &world.tokens.standard_rw).await;
     let candidate = session
         .call(
@@ -823,7 +902,7 @@ async fn start_refuses_assets_that_may_not_be_scanned_and_stop_works(pool: PgPoo
             json!({"project": "alpha", "asset_id": world.alpha.candidate_asset}),
         )
         .await;
-    assert!(candidate.is_error && candidate.text.contains("may not be actively scanned"));
+    assert!(candidate.is_error && candidate.text.contains("owned root domain"));
     assert_eq!(run_count(&pool).await, 0);
 
     let started = session
@@ -883,6 +962,7 @@ async fn writes_have_a_tighter_limit_than_reads(pool: PgPool) {
         },
     )
     .await;
+    finish_seeded_run(&pool, world.alpha.run).await;
     let session = Session::open(world.addr, &world.tokens.standard_rw).await;
     let start = json!({"project": "alpha", "asset_id": world.alpha.root_asset});
     assert!(!session.call("start_scan", start.clone()).await.is_error);

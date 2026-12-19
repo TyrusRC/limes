@@ -11,7 +11,7 @@ use limes_db::{
     projects::{self, Project},
     scans::{self, RunMode, RunTrigger, ScanError},
 };
-use limes_pipeline::start_run;
+use limes_pipeline::{PipelineError, start_run};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -358,6 +358,9 @@ pub async fn get_finding(scope: &Scope, params: &FindingParams) -> Result<Value,
     Ok(data)
 }
 
+/// Stored run errors can carry tool output, so only this short class leaves through MCP.
+const RUN_FAILED_CODE: &str = "run_failed";
+
 pub async fn list_scan_runs(scope: &Scope, params: &ListRunsParams) -> Result<Value, ToolFailure> {
     let limit = page_size(params.limit)?;
     let before = optional_cursor(params.before_id)?.unwrap_or(i64::MAX);
@@ -371,12 +374,15 @@ pub async fn list_scan_runs(scope: &Scope, params: &ListRunsParams) -> Result<Va
             json!({
                 "id": run.id, "root_asset_id": run.root_asset_id, "mode": run.mode, "status": run.status,
                 "trigger": run.trigger, "created_at": run.created_at, "started_at": run.started_at,
-                "finished_at": run.finished_at, "error": run.error,
+                "finished_at": run.finished_at, "error": run.error.as_deref().map(|_| RUN_FAILED_CODE),
             })
         })
         .collect();
     Ok(clean_value(&json!({"runs": items, "next_before_id": next})))
 }
+
+const RUN_IN_FLIGHT: ToolFailure =
+    ToolFailure::Invalid("a scan of this domain is already queued or running");
 
 pub async fn start_scan(scope: &Scope, params: &StartScanParams) -> Result<Value, ToolFailure> {
     let project_id = scope.project_id()?;
@@ -390,13 +396,16 @@ pub async fn start_scan(scope: &Scope, params: &StartScanParams) -> Result<Value
         .begin()
         .await
         .map_err(|_| ToolFailure::Internal)?;
-    let asset = scans::find_scan_asset(&mut transaction, project_id, asset_id)
-        .await?
-        .ok_or(ToolFailure::NotFound)?;
-    if !asset.is_actively_scannable() {
-        return Err(ToolFailure::Invalid(
-            "this asset may not be actively scanned",
-        ));
+    match scans::ensure_can_start_run(&mut transaction, project_id, asset_id).await {
+        Ok(_) => {}
+        Err(ScanError::NotFound) => return Err(ToolFailure::NotFound),
+        Err(ScanError::NotScannableRoot) => {
+            return Err(ToolFailure::Invalid(
+                "a scan starts from an owned root domain",
+            ));
+        }
+        Err(ScanError::RunInFlight) => return Err(RUN_IN_FLIGHT),
+        Err(other) => return Err(other.into()),
     }
     let run_id = start_run(
         &mut transaction,
@@ -407,7 +416,10 @@ pub async fn start_scan(scope: &Scope, params: &StartScanParams) -> Result<Value
         Some(scope.caller.user_id),
     )
     .await
-    .map_err(|_| ToolFailure::Internal)?;
+    .map_err(|error| match error {
+        PipelineError::Scans(ScanError::RunInFlight) => RUN_IN_FLIGHT,
+        _ => ToolFailure::Internal,
+    })?;
     transaction
         .commit()
         .await
