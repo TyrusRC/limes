@@ -9,7 +9,12 @@ What is built, and how it is protected.
   verification is always on.
 - **Scope gate.** Before each scan stage the worker re-checks the assets: they must be in the project, have a
   scannable scope tier, be a domain or host, and resolve to public addresses only. Any failure, including a DNS
-  error, refuses the job (fail closed). Scanners run as subprocesses with argument arrays, an explicit environment
+  error, refuses the job (fail closed). Active scanners never follow a redirect to another host: httpx runs with `-fhr`
+  (same host only, never `-fr`) and katana with `-dr`, with or without secret headers; tests assert both argv forms.
+  Residual risk: the tools resolve names themselves, so DNS rebinding between the gate's check and the tool's own
+  lookup is not closed in-process. Production deployments should filter the worker's egress at the network level
+  (block private, loopback, link-local and cloud-metadata ranges). The Compose file keeps the worker on a separate
+  network from the web service; it only reaches postgres. Scanners run as subprocesses with argument arrays, an explicit environment
   and absolute binary paths.
 - **Network scanner (groma).** groma runs only as `groma scan --safe --offline` (a unit test asserts both flags in every
   argv, and that `--auth`, `--compliance`, `--webhook` and the flags that enable credentialed audits or default-credential

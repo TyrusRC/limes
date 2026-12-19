@@ -348,3 +348,31 @@ async fn one_cve_reported_by_groma_and_vigil_is_one_finding_closed_only_when_bot
     assert_eq!(state[0].2, "regressed");
     assert_eq!(state[0].4["attested_by"], serde_json::json!(["groma"]));
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_network_stage_skips_addresses_of_cdn_fronted_hosts(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.groma_tool("groma_report.json");
+    let mut connection = lab.pool.acquire().await.unwrap();
+    assets::record_fact(
+        &mut connection,
+        lab.project,
+        lab.root,
+        "cdn",
+        "cloudflare",
+        &serde_json::json!({ "name": "cloudflare" }),
+        "test",
+    )
+    .await
+    .unwrap();
+    drop(connection);
+    let worker = lab.worker(FakeResolver::public());
+    let run = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+    assert!(
+        !lab.tools_dir().join("groma.argv").exists(),
+        "groma must not run against a CDN-fronted address"
+    );
+}

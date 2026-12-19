@@ -3,7 +3,7 @@
 //! httpx's `-H` is inline-only (no `@file` form), so identity headers, secret ones included, are passed as
 //! `-H "Name: value"`. Known, accepted exposure: the values are readable in the process table by the same OS user
 //! while the tool runs. Mitigation: `redacted_argv` is the only form to log or store, and the runner redacts
-//! stdout and stderr. With secrets, redirects are limited to the same host (`-fhr`).
+//! stdout and stderr. Redirects are always limited to the same host (`-fhr`), with or without secrets.
 
 use std::ffi::OsString;
 use std::net::IpAddr;
@@ -28,10 +28,14 @@ pub enum HttpxTargets {
     List(FilePath),
 }
 
+/// The only redirect flag httpx is ever given: follow redirects on the same host. Following any host (`-fr`) would
+/// let an active scanner reach hosts the claim-time scope gate never vetted.
+const SAME_HOST_REDIRECTS: &str = "-fhr";
+
 #[derive(Debug, Clone)]
 pub struct HttpxInput {
     pub targets: HttpxTargets,
-    /// Secret headers force `-fhr` (same-host redirects only) instead of `-fr`.
+    /// When set, httpx follows same-host redirects only (`-fhr`), never `-fr`.
     pub headers: InlineHeaders,
     pub follow_redirects: bool,
     pub threads: Option<NonZeroU32>,
@@ -72,13 +76,8 @@ fn argv(input: &HttpxInput, redact: bool) -> Vec<OsString> {
         HttpxTargets::Single(url) => argv.option("-u", url),
         HttpxTargets::List(file) => argv.option("-l", file),
     };
-    let redirect_flag = if input.headers.has_secrets() {
-        "-fhr"
-    } else {
-        "-fr"
-    };
     argv.flag("-silent")
-        .flag_if(input.follow_redirects, redirect_flag)
+        .flag_if(input.follow_redirects, SAME_HOST_REDIRECTS)
         .build()
 }
 
@@ -262,10 +261,10 @@ mod tests {
     }
 
     #[test]
-    fn argv_without_headers_follows_redirects_normally() {
+    fn argv_without_headers_follows_same_host_redirects_only() {
         let argv = build_argv(&input(InlineHeaders::None, true));
         let mut want = BASE.to_vec();
-        want.extend(["-json", "-l", "/work/urls.txt", "-silent", "-fr"]);
+        want.extend(["-json", "-l", "/work/urls.txt", "-silent", "-fhr"]);
         assert_eq!(argv_strings(&argv), want);
     }
 
@@ -309,6 +308,21 @@ mod tests {
     }
 
     #[test]
+    fn no_builder_input_can_produce_follow_any_host() {
+        for headers in [
+            InlineHeaders::None,
+            InlineHeaders::Plain(vec![Header::new("User-Agent", "limes").unwrap()]),
+            InlineHeaders::Secret(vec![secret_header()]),
+        ] {
+            for follow_redirects in [true, false] {
+                let built = input(headers.clone(), follow_redirects);
+                assert!(!argv_strings(&build_argv(&built)).contains(&"-fr"));
+                assert!(!argv_strings(&redacted_argv(&built)).contains(&"-fr"));
+            }
+        }
+    }
+
+    #[test]
     fn redirects_off_adds_no_redirect_flag_even_with_secrets() {
         for headers in [
             InlineHeaders::None,
@@ -341,7 +355,7 @@ mod tests {
             "-u",
             "https://app.example.com",
             "-silent",
-            "-fr",
+            "-fhr",
         ]);
         assert_eq!(argv_strings(&build_argv(&full)), want);
     }
