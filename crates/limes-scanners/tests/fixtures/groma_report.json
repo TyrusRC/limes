@@ -1,0 +1,87 @@
+{
+  "version": "1.0.0",
+  "tool": "groma",
+  "generated_at": "2026-12-19T08:40:59.955784146+07:00",
+  "targets": ["198.51.100.7"],
+  "duration_ms": 3505,
+  "findings": [
+    {
+      "id": "f23ae0fc-032b-47d0-bd79-5ecbcf77a11d",
+      "tool": "groma",
+      "type": "open_port",
+      "severity": "info",
+      "title": "Port 18080/tcp open",
+      "host": "198.51.100.7",
+      "port": 18080,
+      "protocol": "tcp",
+      "service": "http",
+      "product": "Python http.server",
+      "version": "3.14.10",
+      "evidence": "Banner: Server: SimpleHTTP/0.6 Python/3.14.10; service http; title \"Directory listing for /\"",
+      "timestamp": "2026-12-19T08:40:57.952586175+07:00"
+    },
+    {
+      "id": "0b5d6c4e-8c1f-4f0e-9a52-1c3f1d5a0001",
+      "tool": "groma",
+      "type": "open_port",
+      "severity": "info",
+      "title": "Port 6379/tcp open",
+      "host": "198.51.100.7",
+      "port": 6379,
+      "protocol": "tcp",
+      "timestamp": "2026-12-19T08:40:57.952586175+07:00"
+    },
+    {
+      "id": "0b5d6c4e-8c1f-4f0e-9a52-1c3f1d5a0002",
+      "tool": "groma",
+      "type": "os-detected",
+      "severity": "info",
+      "title": "OS guess: Linux (confidence 70/100)",
+      "host": "198.51.100.7",
+      "evidence": "ttl 64",
+      "timestamp": "2026-12-19T08:40:58.000000000+07:00"
+    },
+    {
+      "id": "0b5d6c4e-8c1f-4f0e-9a52-1c3f1d5a0003",
+      "tool": "groma",
+      "type": "CVE-2021-23017",
+      "severity": "high",
+      "title": "nginx resolver off-by-one",
+      "host": "198.51.100.7",
+      "port": 18080,
+      "protocol": "tcp",
+      "service": "http",
+      "product": "nginx",
+      "version": "1.18.0",
+      "cvss": 7.7,
+      "cvss_vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H",
+      "cvss_version": "3.1",
+      "kev": true,
+      "kev_due_date": "2026-02-01",
+      "epss": 0.91,
+      "epss_percentile": 0.99,
+      "references": ["https://nvd.nist.gov/vuln/detail/CVE-2021-23017"],
+      "timestamp": "2026-12-19T08:40:58.500000000+07:00"
+    },
+    {
+      "id": "0b5d6c4e-8c1f-4f0e-9a52-1c3f1d5a0004",
+      "tool": "groma",
+      "type": "open_port",
+      "severity": "info",
+      "title": "Port 22/tcp open",
+      "host": "203.0.113.9",
+      "port": 22,
+      "protocol": "tcp",
+      "service": "ssh"
+    }
+  ],
+  "summary": {
+    "total_findings": 5,
+    "critical": 0,
+    "high": 1,
+    "medium": 0,
+    "low": 0,
+    "info": 4
+  },
+  "kev_checked": true
+}

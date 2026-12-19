@@ -1,0 +1,51 @@
+{
+  "version": "1.0.0",
+  "tool": "groma",
+  "targets": [
+    "198.51.100.7"
+  ],
+  "findings": [
+    {
+      "id": "b0000000-0000-4000-8000-000000000001",
+      "tool": "groma",
+      "type": "open_port",
+      "severity": "info",
+      "title": "Port 443/tcp open",
+      "host": "198.51.100.7",
+      "port": 443,
+      "protocol": "tcp",
+      "service": "https",
+      "product": "nginx",
+      "version": "1.18.0"
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000002",
+      "tool": "groma",
+      "type": "open_port",
+      "severity": "info",
+      "title": "Port 8080/tcp open",
+      "host": "198.51.100.7",
+      "port": 8080,
+      "protocol": "tcp",
+      "service": "http",
+      "product": "Jetty"
+    },
+    {
+      "id": "b0000000-0000-4000-8000-000000000003",
+      "tool": "groma",
+      "type": "os-detected",
+      "severity": "info",
+      "title": "OS guess: Linux (confidence 70/100)",
+      "host": "198.51.100.7"
+    }
+  ],
+  "summary": {
+    "total_findings": 3,
+    "critical": 0,
+    "high": 0,
+    "medium": 0,
+    "low": 0,
+    "info": 3
+  },
+  "kev_checked": true
+}
