@@ -204,7 +204,10 @@ async fn the_login_form_token_must_be_genuine_and_fresh(pool: PgPool) {
     user(&pool, "alice", false).await;
     let app = app(pool);
     let genuine = app.anonymous().await.csrf.unwrap();
-    let forged_signature = format!("{}0", &genuine[..genuine.len() - 1]);
+    // Change the last character to a different one; a fixed replacement would sometimes equal the real signature.
+    let last = genuine.chars().last().unwrap();
+    let replacement = if last == '0' { '1' } else { '0' };
+    let forged_signature = format!("{}{replacement}", &genuine[..genuine.len() - 1]);
     let expired = signer().issue(0).unwrap();
     let other_key = limes_crypto::LoginTokenSigner::new(b"another master key, 32 bytes....")
         .issue(unix_now_for_tests())
