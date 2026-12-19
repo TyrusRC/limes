@@ -379,6 +379,7 @@ fn finding_of(
         url: location,
         evidence,
         references: clean_list(&finding.references.unwrap_or_default(), MAX_URL_CHARS),
+        cves: Vec::new(),
         network: Some(Box::new(detail)),
     }
 }

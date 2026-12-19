@@ -145,6 +145,9 @@ pub enum Observation {
         url: String,
         evidence: String,
         references: Vec<String>,
+        /// CVE identifiers (`CVE-YYYY-N`, upper case) the tool attaches to the finding besides its id and class,
+        /// for instance a nuclei template's classification. Empty when it names none.
+        cves: Vec<String>,
         /// Set by network scanners; `None` for web findings, whose location is the URL.
         network: Option<Box<NetworkDetail>>,
     },

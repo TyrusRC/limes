@@ -9,7 +9,7 @@ use limes_pipeline::{DatabaseFindingSink, NoIdentity};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
-use support::{FakeResolver, Lab, PUBLIC_IP};
+use support::{FIXTURES, FakeResolver, Lab, PUBLIC_IP};
 
 const NMAP_REDIS_XML: &str = r#"<?xml version="1.0"?><nmaprun><host><address addr="93.184.216.34" addrtype="ipv4"/><ports><port protocol="tcp" portid="6379"><state state="open"/><service name="redis" product="Redis key-value store" version="7.0.5"/></port></ports></host></nmaprun>"#;
 
@@ -238,6 +238,17 @@ async fn a_failed_or_incomplete_network_stage_removes_nothing(pool: PgPool) {
     assert!(ports_of(&lab, lab.root).await.is_empty());
 }
 
+/// httpx finds the web service on app.example.com:18080 that vigil then tests, as in a real run (a probe that sees
+/// no web service on a host closes the web findings it has).
+fn serve_web_on_the_cve_port(lab: &Lab) {
+    lab.tool(
+        "httpx",
+        &format!(
+            "cat '{FIXTURES}/httpx.jsonl'\necho '{{\"url\":\"http://app.example.com:18080\",\"input\":\"app.example.com\",\"scheme\":\"http\",\"status_code\":200,\"host_ip\":\"{PUBLIC_IP}\"}}'"
+        ),
+    );
+}
+
 fn vigil_reporting(cve: &str) -> String {
     format!(
         "echo '{{\"scan_result\":{{\"findings\":[{{\"id\":\"{cve}\",\"type\":\"cve\",\"severity\":\"critical\",\"title\":\"t\",\"url\":\"http://app.example.com:18080/x?y=1\"}}]}}}}'"
@@ -270,6 +281,7 @@ async fn one_cve_reported_by_groma_and_vigil_is_one_finding_closed_only_when_bot
     let lab = Lab::new(pool).await;
     lab.install_fixture_tools();
     lab.groma_tool("groma_report.json");
+    serve_web_on_the_cve_port(&lab);
     lab.tool("vigil", &vigil_reporting(CVE));
     let worker = lab.worker_with(
         lab.config(),
@@ -375,4 +387,40 @@ async fn the_network_stage_skips_addresses_of_cdn_fronted_hosts(pool: PgPool) {
         !lab.tools_dir().join("groma.argv").exists(),
         "groma must not run against a CDN-fronted address"
     );
+}
+
+/// A nuclei template whose id and class are not a CVE but whose classification names one still merges with groma's
+/// finding of that CVE on the same port.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_cve_only_named_in_the_nuclei_metadata_merges_with_groma_s_finding(pool: PgPool) {
+    const CVE: &str = "CVE-2021-23017";
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.groma_tool("groma_report.json");
+    lab.tool(
+        "vigil",
+        r#"echo '{"scan_result":{"findings":[{"id":"nginx-resolver-overflow","type":"nuclei","severity":"high","title":"t","url":"http://app.example.com:18080/x","metadata":{"nuclei.cve":["CVE-2021-23017"],"nuclei.tags":["cve","nginx"]}}]}}'"#,
+    );
+    let worker = lab.worker_with(
+        lab.config(),
+        FakeResolver::public(),
+        Arc::new(NoIdentity),
+        Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+    );
+    let run = lab.start(RunMode::Full).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+
+    let state = cve_state(&lab, CVE).await;
+    assert_eq!(state.len(), 1, "{state:?}");
+    assert_eq!(
+        state[0].4["attested_by"],
+        serde_json::json!(["groma", "vigil"])
+    );
+    let vigil_definitions: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM finding_definitions WHERE id = 'vigil:nuclei'")
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+    assert_eq!(vigil_definitions, 0);
 }

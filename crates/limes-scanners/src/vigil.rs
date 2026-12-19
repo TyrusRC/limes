@@ -113,6 +113,9 @@ struct RawFinding {
     evidence: Option<String>,
     #[serde(default)]
     references: Vec<String>,
+    /// vigil keeps what nuclei knew about a template here (`nuclei.cve`, `nuclei.tags`, `nuclei.template-id`).
+    /// Read as loose JSON: its shape belongs to vigil, so a surprise there must not fail the whole report.
+    metadata: Option<serde_json::Value>,
 }
 
 /// Findings whose URL is outside the scope, or that have no URL, are dropped.
@@ -130,7 +133,7 @@ pub fn parse_report(document: &str, scope: &Scope) -> Result<Vec<Observation>, P
 }
 
 fn observation_of(finding: RawFinding, scope: &Scope) -> Option<Observation> {
-    let url = scope.admit_url(&finding.url?)?;
+    let url = scope.admit_url(finding.url.as_deref()?)?;
     let class = clean_text(
         finding.class.as_deref().unwrap_or_default(),
         MAX_LABEL_CHARS,
@@ -157,9 +160,74 @@ fn observation_of(finding: RawFinding, scope: &Scope) -> Option<Observation> {
             finding.evidence.as_deref().unwrap_or_default(),
             MAX_EVIDENCE_CHARS,
         ),
+        cves: cve_identifiers(&finding),
         references: clean_list(&finding.references, MAX_URL_CHARS),
         network: None,
     })
+}
+
+const MAX_CVES_PER_FINDING: usize = 8;
+const METADATA_CVE: &str = "nuclei.cve";
+const METADATA_TAGS: &str = "nuclei.tags";
+const METADATA_TEMPLATE: &str = "nuclei.template-id";
+
+/// The CVE ids a finding carries beyond its own id and class, most reliable first: the template's classification,
+/// its id and tags, then the reference URLs (which can mention related CVEs, so they come last).
+fn cve_identifiers(finding: &RawFinding) -> Vec<String> {
+    let metadata = finding.metadata.as_ref();
+    let strings_of = |key: &str| -> Vec<&str> {
+        match metadata.and_then(|metadata| metadata.get(key)) {
+            Some(serde_json::Value::String(text)) => vec![text.as_str()],
+            Some(serde_json::Value::Array(items)) => {
+                items.iter().filter_map(|item| item.as_str()).collect()
+            }
+            _ => Vec::new(),
+        }
+    };
+    let mut found: Vec<String> = Vec::new();
+    let sources = strings_of(METADATA_CVE)
+        .into_iter()
+        .chain(strings_of(METADATA_TEMPLATE))
+        .chain(strings_of(METADATA_TAGS))
+        .chain(finding.references.iter().map(String::as_str));
+    for text in sources {
+        for id in cve_ids_in(text) {
+            if found.len() < MAX_CVES_PER_FINDING && !found.contains(&id) {
+                found.push(id);
+            }
+        }
+    }
+    found
+}
+
+/// Every `CVE-YYYY-NNNN+` in `text`, upper case, when it stands alone (not inside a longer word or number).
+fn cve_ids_in(text: &str) -> Vec<String> {
+    let upper = text.to_ascii_uppercase();
+    let bytes = upper.as_bytes();
+    let mut ids = Vec::new();
+    let mut from = 0;
+    while let Some(offset) = upper[from..].find("CVE-") {
+        let start = from + offset;
+        from = start + 4;
+        let standalone_before = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let year_end = start + 8;
+        let has_year = bytes.len() > year_end
+            && bytes[start + 4..year_end].iter().all(u8::is_ascii_digit)
+            && bytes[year_end] == b'-';
+        if !standalone_before || !has_year {
+            continue;
+        }
+        let digits = bytes[year_end + 1..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        let end = year_end + 1 + digits;
+        let standalone_after = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if digits >= 4 && standalone_after {
+            ids.push(upper[start..end].to_owned());
+        }
+    }
+    ids
 }
 
 #[cfg(test)]
@@ -267,12 +335,61 @@ mod tests {
                 url: "https://app.example.com/a?id=1".into(),
                 evidence: "error".into(),
                 references: vec!["https://cwe.mitre.org/89".into()],
+                cves: Vec::new(),
                 network: None,
             }
         );
         assert!(
             matches!(&observations[1], Observation::Finding { severity: Severity::Unknown, id, title, .. } if id == "info-leak" && title == "info-leak")
         );
+    }
+
+    fn cves_of(document: &str) -> Vec<String> {
+        match parse_report(document, &example_scope()).unwrap().remove(0) {
+            Observation::Finding { cves, .. } => cves,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cve_ids_come_from_nuclei_metadata_template_id_tags_and_references() {
+        let classified = r#"{"scan_result":{"findings":[{"id":"f","type":"nuclei","url":"https://app.example.com/",
+            "metadata":{"nuclei.cve":["cve-2021-44228"],"nuclei.template-id":"log4j-rce","nuclei.tags":["cve","rce"]}}]}}"#;
+        assert_eq!(cves_of(classified), ["CVE-2021-44228"]);
+        let template = r#"{"scan_result":{"findings":[{"id":"f","type":"nuclei","url":"https://app.example.com/",
+            "metadata":{"nuclei.template-id":"CVE-2022-22965","nuclei.tags":["spring","cve-2022-22963"]}}]}}"#;
+        assert_eq!(cves_of(template), ["CVE-2022-22965", "CVE-2022-22963"]);
+        let reference = r#"{"scan_result":{"findings":[{"id":"f","type":"nuclei","url":"https://app.example.com/",
+            "references":["https://nvd.nist.gov/vuln/detail/CVE-2019-11510","https://example.org/CVE-2019-11510x"]}]}}"#;
+        assert_eq!(cves_of(reference), ["CVE-2019-11510"]);
+    }
+
+    #[test]
+    fn odd_metadata_never_fails_the_report_and_yields_no_cves() {
+        for metadata in [
+            r#"null"#,
+            r#"[]"#,
+            r#"{"nuclei.cve":5}"#,
+            r#"{"nuclei.cve":[1,{"a":2}],"nuclei.tags":"nope"}"#,
+            r#"{"nuclei.cve":["CVE-21-1","XCVE-2021-1234","CVE-2021-123"]}"#,
+        ] {
+            let document = format!(
+                r#"{{"scan_result":{{"findings":[{{"id":"f","type":"x","url":"https://app.example.com/","metadata":{metadata}}}]}}}}"#
+            );
+            assert!(cves_of(&document).is_empty(), "{metadata}");
+        }
+    }
+
+    #[test]
+    fn a_hostile_metadata_list_is_capped() {
+        let ids: Vec<String> = (0..50)
+            .map(|n| format!("\"CVE-2020-{:04}\"", 1000 + n))
+            .collect();
+        let document = format!(
+            r#"{{"scan_result":{{"findings":[{{"id":"f","type":"x","url":"https://app.example.com/","metadata":{{"nuclei.cve":[{}]}}}}]}}}}"#,
+            ids.join(",")
+        );
+        assert_eq!(cves_of(&document).len(), MAX_CVES_PER_FINDING);
     }
 
     #[test]
