@@ -991,6 +991,21 @@ async fn the_openapi_document_lists_every_route_and_only_those(pool: PgPool) {
         assert!(names.contains(&expected), "{expected} in {names:?}");
     }
     assert!(!names.contains(&"project"));
+    let issues = &document["paths"]["/api/v1/projects/{slug}/issues"]["get"];
+    let names: Vec<&str> = issues["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "after_severity",
+        "after_finding_count",
+        "after_definition_id",
+        "limit",
+    ] {
+        assert!(names.contains(&expected), "{expected} in {names:?}");
+    }
     let start = &document["paths"]["/api/v1/projects/{slug}/scan-runs"]["post"];
     assert_eq!(
         start["requestBody"]["content"]["application/json"]["schema"]["required"],
@@ -1070,4 +1085,126 @@ async fn malformed_authorities_are_refused(pool: PgPool) {
         )
         .await;
     assert_eq!(fine.status, StatusCode::OK);
+}
+
+async fn add_issue(pool: &PgPool, project: &str, id: &str, severity: Severity, locations: usize) {
+    let project_id: i64 = sqlx::query_scalar("SELECT id FROM projects WHERE slug = $1")
+        .bind(project)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let asset: i64 =
+        sqlx::query_scalar("SELECT id FROM assets WHERE project_id = $1 AND kind = 'root_domain'")
+            .bind(project_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    let no_text: &[String] = &[];
+    findings::upsert_definition(
+        &mut connection,
+        &findings::NewDefinition {
+            id,
+            source: Source::Check,
+            category: Category::Website,
+            labels: no_text,
+            title: id,
+            description: "",
+            why_it_matters: "",
+            remediation: "",
+            default_severity: severity,
+            scored: true,
+            provisional: false,
+            informational: false,
+            cwe: no_text,
+            cve: no_text,
+            version: 1,
+        },
+    )
+    .await
+    .unwrap();
+    for index in 0..locations {
+        findings::record_finding(
+            &mut connection,
+            project_id,
+            &findings::Observation {
+                asset_id: asset,
+                definition_id: id,
+                location: &format!("/p{index}"),
+                severity,
+                confidence: Confidence::Verified,
+                evidence: &json!({}),
+                run_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn issues_are_paged_by_a_keyset_cursor_without_gaps_or_repeats(pool: PgPool) {
+    let world = world(pool).await;
+    let token = &world.tokens.reader_rw;
+    // Ties on severity and on count must still give one stable order.
+    for (id, severity, count) in [
+        ("check:a.one", Severity::Medium, 2),
+        ("check:b.two", Severity::Medium, 2),
+        ("check:c.three", Severity::Medium, 1),
+        ("check:d.four", Severity::Critical, 1),
+        ("check:e.five", Severity::Low, 3),
+    ] {
+        add_issue(&world.pool, "alpha", id, severity, count).await;
+    }
+    let all = world
+        .get(token, "/api/v1/projects/alpha/issues?limit=100")
+        .await
+        .data();
+    assert!(all["next_after_definition_id"].is_null());
+    let expected: Vec<String> = all["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["definition_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(expected.len(), 6, "{expected:?}");
+    assert_eq!(expected[0], "check:d.four");
+
+    let mut seen = Vec::new();
+    let mut path = "/api/v1/projects/alpha/issues?limit=2".to_owned();
+    loop {
+        let page = world.get(token, &path).await.data();
+        seen.extend(
+            page["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|issue| issue["definition_id"].as_str().unwrap().to_owned()),
+        );
+        match page["next_after_definition_id"].as_str() {
+            Some(id) => {
+                path = format!(
+                    "/api/v1/projects/alpha/issues?limit=2&after_severity={}&after_finding_count={}&after_definition_id={id}",
+                    page["next_after_severity"], page["next_after_finding_count"]
+                )
+            }
+            None => break,
+        }
+    }
+    assert_eq!(seen, expected);
+
+    for bad in [
+        "after_severity=1",
+        "after_severity=1&after_finding_count=1",
+        "after_severity=9&after_finding_count=1&after_definition_id=x",
+        "after_severity=1&after_finding_count=0&after_definition_id=x",
+        "after_severity=1&after_finding_count=1&after_definition_id=",
+        "limit=0",
+        "limit=101",
+    ] {
+        let reply = world
+            .get(token, &format!("/api/v1/projects/alpha/issues?{bad}"))
+            .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
 }
