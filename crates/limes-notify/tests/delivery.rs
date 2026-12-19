@@ -13,9 +13,11 @@ use serde_json::json;
 use sqlx::PgPool;
 use std::sync::{Arc, Mutex};
 
+type Request = (String, Vec<(String, String)>, String);
+
 #[derive(Default)]
 struct Recorder {
-    requests: Mutex<Vec<(String, Vec<(String, String)>, String)>>,
+    requests: Mutex<Vec<Request>>,
     mails: Mutex<Vec<(Vec<String>, String, String)>>,
     statuses: Mutex<Vec<u16>>,
 }
@@ -179,7 +181,7 @@ async fn a_signed_webhook_carries_titles_and_ids_but_never_evidence_or_secrets(p
     secret_event(&pool, s.project).await;
     let recorder = Arc::new(Recorder::default());
     assert!(process_one(&deps(&pool, &recorder), "w").await.unwrap());
-    let requests = recorder.requests.lock().unwrap();
+    let requests = recorder.requests.lock().unwrap().clone();
     let (url, headers, body) = &requests[0];
     assert_eq!(url, "https://hooks.example.com/in");
     let signature = &headers
@@ -213,7 +215,7 @@ async fn slack_gets_an_escaped_message_and_is_pinned_to_hooks_slack_com(pool: Pg
         .bind(s.project).execute(&pool).await.unwrap();
     let recorder = Arc::new(Recorder::default());
     process_one(&deps(&pool, &recorder), "w").await.unwrap();
-    let requests = recorder.requests.lock().unwrap();
+    let requests = recorder.requests.lock().unwrap().clone();
     assert_eq!(requests[0].0, "https://hooks.slack.com/services/T0/B0/abcd");
     assert!(
         requests[0]
@@ -222,7 +224,6 @@ async fn slack_gets_an_escaped_message_and_is_pinned_to_hooks_slack_com(pool: Pg
     );
 
     // A tampered integration pointing elsewhere is refused before anything is sent.
-    drop(requests);
     let other = make_integration(
         &pool,
         &s,
@@ -358,7 +359,7 @@ async fn email_and_the_daily_digest_use_the_same_path(pool: PgPool) {
     assert_eq!(digest_tick(&pool).await.unwrap(), 0);
     let recorder = Arc::new(Recorder::default());
     assert!(process_one(&deps(&pool, &recorder), "w").await.unwrap());
-    let mails = recorder.mails.lock().unwrap();
+    let mails = recorder.mails.lock().unwrap().clone();
     assert_eq!(mails[0].0, ["ops@example.com"]);
     assert!(mails[0].2.contains("Open admin panel") && !mails[0].2.contains("EVIDENCE-TOKEN-123"));
 }
