@@ -12,6 +12,7 @@ workspace = true
 thiserror.workspace = true
 argon2 = "0.6.0"
 base64 = "0.23"
+http = "1"
 limes-crypto = { version = "0.1.0", path = "../limes-crypto" }
 limes-db = { version = "0.1.0", path = "../limes-db" }
 limes-net = { version = "0.1.0", path = "../limes-net" }

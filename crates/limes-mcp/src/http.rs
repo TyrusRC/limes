@@ -4,7 +4,7 @@
 //! proxy and browser logs. A malformed token is refused before any database work, every refusal is the same 401,
 //! and websocket upgrades are refused.
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc};
 
 use axum::{
     Router,
@@ -14,7 +14,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use limes_auth::{
-    KeyedRateLimiter,
     api_tokens::{VerifyError, burn_if_leaked},
     client_ip::{Cidr, client_ip},
     request_guard,
@@ -31,16 +30,12 @@ use crate::server::{McpContext, McpServer};
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
 const MCP_PATH: &str = "/mcp";
 const X_REAL_IP: &str = "x-real-ip";
-/// Requests one client address may send to `/mcp` per minute, counted before any token is looked at.
-const REQUESTS_PER_MINUTE_PER_ADDRESS: usize = 300;
-const ADDRESS_WINDOW: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 struct Guard {
     context: McpContext,
     allowed_hosts: Arc<Vec<String>>,
     trusted_proxies: Arc<Vec<Cidr>>,
-    address_limiter: Arc<KeyedRateLimiter>,
 }
 
 /// The router that serves `/mcp`. `allowed_hosts` are the host names (no port) the server answers to; it is the
@@ -65,10 +60,6 @@ pub fn router(
         context,
         allowed_hosts: Arc::new(allowed_hosts),
         trusted_proxies: Arc::new(trusted_proxies),
-        address_limiter: Arc::new(KeyedRateLimiter::new(
-            REQUESTS_PER_MINUTE_PER_ADDRESS,
-            ADDRESS_WINDOW,
-        )),
     };
     Router::new()
         .route_service(MCP_PATH, service)
@@ -129,7 +120,7 @@ fn admit_address(guard: &Guard, request: &Request) -> bool {
         .get(X_REAL_IP)
         .and_then(|value| value.to_str().ok());
     let address = client_ip(peer.ip(), real_ip, &guard.trusted_proxies);
-    guard.address_limiter.allow(&address.to_string())
+    guard.context.address_limiter().allow(&address.to_string())
 }
 
 async fn authenticate(State(guard): State<Guard>, mut request: Request, next: Next) -> Response {

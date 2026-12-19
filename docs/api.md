@@ -18,7 +18,8 @@ both `404`. Your role and the token are re-read on every call.
 
 ## Limits
 300 requests per minute per client address (counted before the token is checked); per token 60 calls, 10 writes per
-minute and 4 in flight (`429 rate_limited`). Query strings are at most 2 KiB, bodies 4 KiB.
+minute and 4 in flight (`429 rate_limited`). These budgets are shared with `/mcp`: one token has one budget, whether it
+calls the API, MCP or both. Query strings are at most 2 KiB, bodies 4 KiB.
 
 ## Responses
 Success: `{"untrusted_text": true, "truncated": false, "data": {...}}`. Every string in `data` (titles, hostnames,
@@ -46,3 +47,8 @@ curl -H "Authorization: Bearer $LIMES_TOKEN" \
 curl -X POST -H "Authorization: Bearer $LIMES_TOKEN" -H "Content-Type: application/json" \
   -d '{"asset_id": 12}' https://limes.example.com/api/v1/projects/acme/scan-runs
 ```
+
+## Scaling note
+`/search` matches with `ILIKE '%text%'`, which scans the project's assets and findings. It is bounded by the project
+and the 2 to 100 character query, and fine for normal projects. For very large projects add a `pg_trgm` GIN index on
+`assets.value` and `finding_definitions.title`; it is deliberately not part of the schema yet.

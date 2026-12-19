@@ -113,24 +113,25 @@ pub struct ListRunsParams {
 
 pub async fn list_projects(scope: &Scope) -> Result<Value, ToolFailure> {
     let caller = &scope.caller;
-    let listed = if caller.is_global_admin {
-        projects::list_all(&scope.pool).await?
+    let listed: Vec<(projects::Project, Option<Role>)> = if caller.is_global_admin {
+        projects::list_all(&scope.pool)
+            .await?
+            .into_iter()
+            .map(|project| (project, Some(Role::Admin)))
+            .collect()
     } else {
-        projects::list_for_user(&scope.pool, caller.user_id).await?
+        projects::list_with_roles_for_user(&scope.pool, caller.user_id).await?
     };
-    let mut rows = Vec::with_capacity(listed.len());
-    for project in listed {
-        let role = if caller.is_global_admin {
-            Some(Role::Admin)
-        } else {
-            projects::role_in_project(&scope.pool, project.id, caller.user_id).await?
-        };
-        rows.push(json!({
-            "slug": project.slug,
-            "name": project.name,
-            "role": role.map(Role::as_str),
-        }));
-    }
+    let rows: Vec<Value> = listed
+        .into_iter()
+        .map(|(project, role)| {
+            json!({
+                "slug": project.slug,
+                "name": project.name,
+                "role": role.map(Role::as_str),
+            })
+        })
+        .collect();
     Ok(clean_value(&json!({"projects": rows})))
 }
 

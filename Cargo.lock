@@ -2027,6 +2027,7 @@ dependencies = [
  "limes-mcp",
  "limes-notify",
  "limes-pipeline",
+ "limes-query",
  "limes-web",
  "rpassword",
  "secrecy",
@@ -2065,6 +2066,7 @@ dependencies = [
  "argon2",
  "base64 0.23.1",
  "hmac 0.12.1",
+ "http",
  "limes-crypto",
  "limes-db",
  "limes-net",
@@ -2187,6 +2189,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "http",
+ "limes-api",
  "limes-auth",
  "limes-core",
  "limes-crypto",

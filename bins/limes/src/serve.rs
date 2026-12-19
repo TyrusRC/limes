@@ -82,8 +82,10 @@ pub async fn run() -> Result<(), String> {
         });
     }
     let mut app = limes_web::router(state);
+    // One set of limits for both machine interfaces: a token has a single budget, whichever one it calls.
+    let shared = limes_query::Shared::new(limes_query::LimitConfig::default());
     if config.mcp_enabled {
-        let context = McpContext::new(mcp_pool, config.mcp_writes_enabled);
+        let context = McpContext::with_shared(mcp_pool, config.mcp_writes_enabled, shared.clone());
         app = app.merge(limes_mcp::router(
             context,
             config.allowed_hosts.clone(),
@@ -91,7 +93,8 @@ pub async fn run() -> Result<(), String> {
         ));
     }
     if config.api_enabled {
-        let context = limes_api::ApiContext::new(api_pool, config.api_writes_enabled);
+        let context =
+            limes_api::ApiContext::with_shared(api_pool, config.api_writes_enabled, shared);
         app = app.merge(limes_api::router(
             context,
             config.allowed_hosts.clone(),

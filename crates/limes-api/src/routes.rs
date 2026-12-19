@@ -4,7 +4,7 @@
 
 use std::{future::Future, pin::Pin};
 
-use limes_query::{Kind, Scope, ToolFailure, briefing, feeds, read, write};
+use limes_query::{Kind, Scope, Surface, ToolFailure, briefing, feeds, read, write};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -85,6 +85,23 @@ macro_rules! with_params {
                     Box::pin(async move {
                         let params: $params = input.parse()?;
                         $function(&scope, &params).await
+                    })
+                }) as Runner,
+            ),
+        )
+    };
+}
+
+/// A write that takes parameters, `function(&scope, &params, Surface::Api)`.
+macro_rules! write_params {
+    ($params:ty, $function:path) => {
+        (
+            Some(schema_of::<$params> as fn() -> Value),
+            Some(
+                (|scope: Scope, input: Input| -> RunFuture {
+                    Box::pin(async move {
+                        let params: $params = input.parse()?;
+                        $function(&scope, &params, Surface::Api).await
                     })
                 }) as Runner,
             ),
@@ -269,7 +286,7 @@ pub fn route_table() -> Vec<Route> {
             "Start a scan of an owned root domain. Needs a read_write token, the standard role and writes enabled.",
             Write,
             None,
-            with_params!(write::StartScanParams, write::start_scan),
+            write_params!(write::StartScanParams, write::start_scan),
         ),
         route(
             Post,
@@ -278,7 +295,7 @@ pub fn route_table() -> Vec<Route> {
             "Stop a running scan. Needs a read_write token, the standard role and writes enabled.",
             Write,
             Some("run_id"),
-            with_params!(write::StopScanParams, write::stop_scan),
+            write_params!(write::StopScanParams, write::stop_scan),
         ),
         route(
             Get,

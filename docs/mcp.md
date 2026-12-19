@@ -9,7 +9,8 @@ claude mcp add --transport http limes https://<host>/mcp --header "Authorization
 claude mcp add limes --env LIMES_MCP_TOKEN=<token> -- limes mcp
 ```
 
-Auth, scopes, project scoping, rate limits (60 calls, 10 writes per minute, 4 in flight per token), the 48 KiB
+Auth, scopes, project scoping, rate limits (60 calls, 10 writes per minute, 4 in flight per token, shared with the
+JSON API so one token has one budget across both), the 48 KiB
 response budget and redaction are identical to the JSON API (`docs/api.md`): both run the same query code.
 
 ## Tools
@@ -24,8 +25,9 @@ Also: `list_projects`, `get_project`, `get_score`, `list_assets`, `get_asset`, `
 
 ## Resources and prompts
 Resources `limes://project/{slug}/summary` and `limes://project/{slug}/findings/open`. Prompts `triage_project`
-(`project`, optional `focus`) and `explain_finding` (`project`, `finding_id`); they embed the data inside an
-untrusted-data envelope.
+(`project`, optional `focus`) and `explain_finding` (`project`, `finding_id`); they embed the data between
+`BEGIN DATA` and `END DATA` markers after an instruction that it is untrusted data; marker text inside the data is
+neutralised so it cannot close the fence.
 
 ## Prompt-injection note
 Everything returned (hostnames, titles, banners, evidence) comes from the internet and may contain text written to

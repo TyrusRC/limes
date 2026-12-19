@@ -127,6 +127,24 @@ pub async fn list_for_user(
     Ok(projects)
 }
 
+/// The projects the user is a member of with their role in each, in name order (one query).
+pub async fn list_with_roles_for_user(
+    executor: impl PgExecutor<'_>,
+    user_id: i64,
+) -> Result<Vec<(Project, Option<Role>)>, DbError> {
+    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
+        "SELECT p.id, p.slug, p.name, m.role FROM projects p JOIN project_members m ON m.project_id = p.id
+         WHERE m.user_id = $1 ORDER BY p.name, p.slug",
+    )
+    .bind(user_id)
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, slug, name, role)| (Project { id, slug, name }, role.parse().ok()))
+        .collect())
+}
+
 /// Every project (for global admins), in name order.
 pub async fn list_all(executor: impl PgExecutor<'_>) -> Result<Vec<Project>, DbError> {
     let projects = sqlx::query_as("SELECT id, slug, name FROM projects ORDER BY name, slug")

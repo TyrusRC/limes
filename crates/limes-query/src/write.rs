@@ -1,13 +1,13 @@
 //! The two write operations: start and stop a scan. The caller has already passed the write keys (see
 //! [`crate::engine::Engine`]); the validation is shared with the web form through `limes_db::scans`.
 
-use limes_db::scans::{self, RunMode, RunTrigger, ScanError};
+use limes_db::scans::{self, RunMode, ScanError};
 use limes_pipeline::{PipelineError, start_run};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{failure::ToolFailure, read::positive_id, scope::Scope};
+use crate::{engine::Surface, failure::ToolFailure, read::positive_id, scope::Scope};
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -31,7 +31,11 @@ pub struct StopScanParams {
 const RUN_IN_FLIGHT: ToolFailure =
     ToolFailure::Invalid("a scan of this domain is already queued or running");
 
-pub async fn start_scan(scope: &Scope, params: &StartScanParams) -> Result<Value, ToolFailure> {
+pub async fn start_scan(
+    scope: &Scope,
+    params: &StartScanParams,
+    surface: Surface,
+) -> Result<Value, ToolFailure> {
     let project_id = scope.project_id()?;
     let asset_id = positive_id(params.asset_id)?;
     let mode = match params.mode.as_deref() {
@@ -59,7 +63,7 @@ pub async fn start_scan(scope: &Scope, params: &StartScanParams) -> Result<Value
         project_id,
         asset_id,
         mode,
-        RunTrigger::Mcp,
+        surface.trigger(),
         Some(scope.caller.user_id),
     )
     .await
@@ -73,16 +77,20 @@ pub async fn start_scan(scope: &Scope, params: &StartScanParams) -> Result<Value
         .map_err(|_| ToolFailure::Internal)?;
     Ok(json!({
         "run_id": run_id, "status": "queued", "mode": mode.as_str(),
-        "message": "Scan queued (via MCP)",
+        "message": format!("Scan queued {}", surface.label()),
     }))
 }
 
-pub async fn stop_scan(scope: &Scope, params: &StopScanParams) -> Result<Value, ToolFailure> {
+pub async fn stop_scan(
+    scope: &Scope,
+    params: &StopScanParams,
+    surface: Surface,
+) -> Result<Value, ToolFailure> {
     let run_id = positive_id(params.run_id)?;
     match scans::request_stop(&scope.pool, scope.project_id()?, run_id).await {
         Ok(summary) => Ok(json!({
             "run_id": run_id, "status": summary.status.as_str(),
-            "message": "Stop requested (via MCP)",
+            "message": format!("Stop requested {}", surface.label()),
         })),
         Err(ScanError::NotFound) => Err(ToolFailure::NotFound),
         Err(ScanError::IllegalTransition { .. }) => {

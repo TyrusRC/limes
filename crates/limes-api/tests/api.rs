@@ -727,6 +727,13 @@ async fn writes_need_all_four_keys(pool: PgPool) {
         .await;
     assert_eq!(started.status, StatusCode::CREATED, "{}", started.text);
     assert_eq!(started.json()["data"]["status"], "queued");
+    assert_eq!(started.json()["data"]["message"], "Scan queued (via API)");
+    let trigger: String =
+        sqlx::query_scalar("SELECT trigger FROM scan_runs ORDER BY id DESC LIMIT 1")
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+    assert_eq!(trigger, "api");
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
@@ -1021,4 +1028,46 @@ async fn every_documented_route_is_served_by_the_router(pool: PgPool) {
             route.operation
         );
     }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn malformed_authorities_are_refused(pool: PgPool) {
+    let world = world(pool).await;
+    let token = &world.tokens.reader_rw;
+    let bad_port = world
+        .send(
+            Method::GET,
+            "/api/v1/projects",
+            Some(token),
+            &[("host", "127.0.0.1:anything")],
+            None,
+        )
+        .await;
+    assert_eq!(bad_port.status, StatusCode::MISDIRECTED_REQUEST);
+    for origin in [
+        "http://127.0.0.1:@evil.com",
+        "http://127.0.0.1@evil.com",
+        "http://127.0.0.1/evil",
+    ] {
+        let reply = world
+            .send(
+                Method::GET,
+                "/api/v1/projects",
+                Some(token),
+                &[("origin", origin)],
+                None,
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{origin}");
+    }
+    let fine = world
+        .send(
+            Method::GET,
+            "/api/v1/projects",
+            Some(token),
+            &[("origin", "http://127.0.0.1:8080")],
+            None,
+        )
+        .await;
+    assert_eq!(fine.status, StatusCode::OK);
 }

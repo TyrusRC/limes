@@ -27,6 +27,8 @@ tower-http = { version = "0.7.1", features = ["limit"] }
 tracing = "0.1.45"
 
 [dev-dependencies]
+limes-api = { version = "0.1.0", path = "../limes-api" }
+limes-query = { version = "0.1.0", path = "../limes-query" }
 reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
 rmcp = { version = "3.15.0", features = ["client", "transport-streamable-http-client-reqwest"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "migrate", "macros"] }

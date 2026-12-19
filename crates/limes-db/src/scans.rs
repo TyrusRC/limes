@@ -75,6 +75,7 @@ pub enum RunTrigger {
     Cadence,
     Event,
     Mcp,
+    Api,
 }
 
 impl RunTrigger {
@@ -84,6 +85,7 @@ impl RunTrigger {
             Self::Cadence => "cadence",
             Self::Event => "event",
             Self::Mcp => "mcp",
+            Self::Api => "api",
         }
     }
 }

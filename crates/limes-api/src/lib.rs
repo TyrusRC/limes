@@ -14,7 +14,7 @@ mod error;
 mod openapi;
 pub mod routes;
 
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 
 use axum::{
     Json, Router,
@@ -26,13 +26,12 @@ use axum::{
     routing::{any, get, post},
 };
 use limes_auth::{
-    KeyedRateLimiter,
-    api_tokens::{TokenVerifier, VerifyError, burn_if_leaked},
+    api_tokens::{VerifyError, burn_if_leaked},
     client_ip::{Cidr, client_ip},
     request_guard,
 };
 use limes_crypto::find_api_token;
-use limes_query::{Caller, Engine, LimitConfig, ToolFailure, output};
+use limes_query::{Caller, Engine, LimitConfig, Shared, Surface, ToolFailure, output};
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -45,9 +44,6 @@ use crate::{
 pub const MAX_BODY_BYTES: usize = 4 * 1024;
 /// Longest query string accepted.
 const MAX_QUERY_BYTES: usize = 2048;
-/// Requests one client address may send to the API per minute, counted before any token is looked at.
-const REQUESTS_PER_MINUTE_PER_ADDRESS: usize = 300;
-const ADDRESS_WINDOW: Duration = Duration::from_secs(60);
 const X_REAL_IP: &str = "x-real-ip";
 const JSON_CONTENT_TYPE: &str = "application/json";
 const NOT_JSON: &str = "send the body as application/json";
@@ -56,7 +52,7 @@ const NOT_JSON: &str = "send the body as application/json";
 #[derive(Clone)]
 pub struct ApiContext {
     engine: Engine,
-    verifier: Arc<TokenVerifier>,
+    shared: Shared,
 }
 
 impl ApiContext {
@@ -66,9 +62,15 @@ impl ApiContext {
     }
 
     pub fn with_limits(pool: PgPool, writes_enabled: bool, limits: LimitConfig) -> Self {
+        Self::with_shared(pool, writes_enabled, Shared::new(limits))
+    }
+
+    /// Uses the limits, verifier and address limiter that the MCP router also uses, so a token has one budget
+    /// across both interfaces.
+    pub fn with_shared(pool: PgPool, writes_enabled: bool, shared: Shared) -> Self {
         Self {
-            engine: Engine::new(pool, writes_enabled, limits),
-            verifier: Arc::new(TokenVerifier::default()),
+            engine: Engine::with_limits(pool, writes_enabled, shared.limits.clone()),
+            shared,
         }
     }
 }
@@ -78,7 +80,6 @@ struct ApiState {
     context: ApiContext,
     allowed_hosts: Arc<Vec<String>>,
     trusted_proxies: Arc<Vec<Cidr>>,
-    address_limiter: Arc<KeyedRateLimiter>,
     openapi: Arc<Value>,
 }
 
@@ -104,10 +105,6 @@ pub fn router(
         context,
         allowed_hosts: Arc::new(allowed_hosts),
         trusted_proxies: Arc::new(trusted_proxies),
-        address_limiter: Arc::new(KeyedRateLimiter::new(
-            REQUESTS_PER_MINUTE_PER_ADDRESS,
-            ADDRESS_WINDOW,
-        )),
         openapi: Arc::new(openapi::document(&table)),
     };
     let mut router = Router::new();
@@ -204,7 +201,11 @@ fn admit_address(state: &ApiState, request: &Request) -> bool {
         .get(X_REAL_IP)
         .and_then(|value| value.to_str().ok());
     let address = client_ip(peer.ip(), real_ip, &state.trusted_proxies);
-    state.address_limiter.allow(&address.to_string())
+    state
+        .context
+        .shared
+        .address_limiter
+        .allow(&address.to_string())
 }
 
 async fn authenticate(State(state): State<ApiState>, mut request: Request, next: Next) -> Response {
@@ -240,7 +241,7 @@ async fn authenticate(State(state): State<ApiState>, mut request: Request, next:
     else {
         return ApiError::unauthenticated().into_response();
     };
-    match state.context.verifier.verify(pool, token).await {
+    match state.context.shared.verifier.verify(pool, token).await {
         Ok(caller) => {
             request.extensions_mut().insert(caller);
             next.run(request).await
@@ -361,7 +362,7 @@ async fn run_route(
         .engine
         .call(
             &caller,
-            "api",
+            Surface::Api,
             route.operation,
             route.kind,
             slug.as_deref(),

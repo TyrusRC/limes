@@ -5,7 +5,7 @@
 use std::{future::Future, sync::Arc};
 
 use limes_core::role::Role;
-use limes_db::record_audit_event;
+use limes_db::{record_audit_event, scans::RunTrigger};
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -22,6 +22,37 @@ pub enum Kind {
     Write,
 }
 
+/// Which interface a call came from. It names the audit action and the text of write results.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Surface {
+    Mcp,
+    Api,
+}
+
+impl Surface {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mcp => "mcp",
+            Self::Api => "api",
+        }
+    }
+
+    /// The suffix of a write result, for example "(via API)".
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mcp => "(via MCP)",
+            Self::Api => "(via API)",
+        }
+    }
+
+    pub fn trigger(self) -> RunTrigger {
+        match self {
+            Self::Mcp => RunTrigger::Mcp,
+            Self::Api => RunTrigger::Api,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Engine {
     pool: PgPool,
@@ -32,9 +63,14 @@ pub struct Engine {
 impl Engine {
     /// `writes_enabled` is the instance switch: without it no token can use a write operation.
     pub fn new(pool: PgPool, writes_enabled: bool, limits: LimitConfig) -> Self {
+        Self::with_limits(pool, writes_enabled, Limits::new(limits))
+    }
+
+    /// An engine that counts against `limits`, which other engines (the other interface) share.
+    pub fn with_limits(pool: PgPool, writes_enabled: bool, limits: Arc<Limits>) -> Self {
         Self {
             pool,
-            limits: Limits::new(limits),
+            limits,
             writes_enabled,
         }
     }
@@ -59,11 +95,11 @@ impl Engine {
         }
     }
 
-    /// Runs `body` for `caller`. `surface` ("mcp" or "api") and `operation` name the audit action.
+    /// Runs `body` for `caller`. `surface` and `operation` name the audit action.
     pub async fn call<F, Fut>(
         &self,
         caller: &Caller,
-        surface: &str,
+        surface: Surface,
         operation: &str,
         kind: Kind,
         project: Option<&str>,
@@ -74,7 +110,7 @@ impl Engine {
         Fut: Future<Output = Result<Value, ToolFailure>>,
     {
         let Some(_slot) = self.limits.admit(&caller.public_id, kind == Kind::Write) else {
-            tracing::warn!(operation, token = %caller.public_id, surface, "rate limit reached");
+            tracing::warn!(operation, token = %caller.public_id, surface = surface.as_str(), "rate limit reached");
             return Err(ToolFailure::RateLimited);
         };
         let (project_id, outcome) = self.execute(caller, kind, project, body).await;
@@ -86,7 +122,7 @@ impl Engine {
             &self.pool,
             Some(caller.user_id),
             project_id,
-            &format!("{surface}.{operation}"),
+            &format!("{}.{operation}", surface.as_str()),
             &format!("{} {code}", caller.public_id),
         )
         .await;

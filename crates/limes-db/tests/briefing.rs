@@ -136,3 +136,19 @@ async fn coverage_counts_start_empty(pool: PgPool) {
         .unwrap();
     assert_eq!((total, rows.len()), (0, 0));
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn projects_come_with_their_roles_in_one_query(pool: PgPool) {
+    let (alpha, _) = project_with_root(&pool, "alpha").await;
+    let user: i64 = sqlx::query_scalar("SELECT user_id FROM project_members WHERE project_id = $1")
+        .bind(alpha)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let listed = projects::list_with_roles_for_user(&pool, user)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].0.slug, "alpha");
+    assert_eq!(listed[0].1, Some(limes_core::role::Role::Admin));
+}
