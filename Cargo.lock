@@ -2170,8 +2170,10 @@ dependencies = [
 name = "limes-pipeline"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "limes-checks",
  "limes-core",
+ "limes-crypto",
  "limes-db",
  "limes-exec",
  "limes-graph",

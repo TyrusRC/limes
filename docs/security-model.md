@@ -16,6 +16,29 @@ What is built, and how it is protected.
   (block private, loopback, link-local and cloud-metadata ranges). The Compose file keeps the worker on a separate
   network from the web service; it only reaches postgres. Scanners run as subprocesses with argument arrays, an explicit environment
   and absolute binary paths.
+- **Scan identity (secret headers).** A project admin sets a User-Agent and request headers under Scan identity.
+  Secret values are sealed with AES-GCM, bound to the project and row id, and the page, audit trail and every log show
+  only the name, that it is set and (for values of 32 or more characters) the last four characters. The worker opens
+  them at job start and hands them over only as follows: katana reads a `0600` `@file` in `job_dir/secrets/` that is
+  deleted when the job ends (success, failure or stop); httpx has no file option, so its `-H` values are inline (visible
+  in the process table to the same OS user while it runs, an accepted exposure) and the stored argv is redacted; vigil
+  reads them from its documented `--config` YAML (`headers`, `user_agent`) in the same secrets directory. groma, nmap,
+  subfinder, dnsx and gau never receive an identity. Hosts with a per-asset override are scanned in their own tool
+  invocation, so a header meant for one host is not sent to another; redirects stay on the same host (`-fhr`, `-dr`,
+  vigil's default scope). The redactor is seeded with every secret value and its URL-encoded, JSON-escaped and base64
+  forms, so a tool that echoes a header has it removed from stored output. Without the instance secret key a project
+  that has secret headers does not scan. vigil: its cloud, subdomain-takeover and dependency-confusion detectors (and its
+  out-of-band callbacks) use an unscoped HTTP client that attaches the configured headers to requests to third-party
+  hosts. So whenever a group of hosts has any header other than the User-Agent, vigil is started with
+  `--skip cloud,subdomain-takeover,dep-confusion --no-oob` (a test asserts the argv); those checks do not run for
+  authenticated scans. vigil's report directory, which can quote request headers, is deleted when the stage ends on every
+  path, and stale `secrets` and `vigil-out*` directories are removed when a worker starts. Header names that carry
+  credentials (`Authorization`, `Cookie`, names containing token, secret, key, auth, password or session) can only be saved
+  as secrets. Known exposure: while httpx runs, its inline `-H` values are readable in `/proc/<pid>/cmdline` by
+  the same OS user (and by others unless `/proc` is mounted with `hidepid=2`). Run the worker as a dedicated user, in a
+  container or with `hidepid`, so nothing else on the host can read it. Even if a tool echoes a secret, the redactor
+  removes its raw, URL-encoded (upper and lower case hex, and `+` for space), JSON-escaped (Go and serde forms) and
+  base64 forms from its output, and every parsed finding and fact field is redacted again after decoding.
 - **Network scanner (groma).** groma runs only as `groma scan --safe --offline` (a unit test asserts both flags in every
   argv, and that `--auth`, `--compliance`, `--webhook` and the flags that enable credentialed audits or default-credential
   checks can never be built). `--safe` skips default-credential checks, SNMP community guessing, the other UDP probes,
@@ -70,13 +93,13 @@ What is built, and how it is protected.
   shell tooling beyond the base image, Postgres not published to the host, HTTP bound to loopback by default.
 
 ## Out of scope / not built
-There is no per-worker identity, no remote workers, no automatic data retention, and no WAF or header-read timeout
+There is no per-worker identity, no remote workers, no object-store or raw-output retention (database rows are swept daily, see `docs/operations.md`), and no WAF or header-read timeout
 (put a reverse proxy in front, see `docs/web-deployment.md`). The attack-path pages and graph explorer of the plan are
 not built: combination findings appear as ordinary findings. Scan targets are third-party systems: only scan assets
 you are authorised to test. The container isolates the scanners from the host but a compromised scanner can still reach
 the network the worker can reach; run the worker on a network without access to internal services.
 OIDC login and the MCP server are not enabled in the running server; there is no per-worker identity, no remote
-workers, no automatic data retention, and no WAF or header-read timeout (put a reverse proxy in front, see
+workers, no object-store or raw-output retention (database rows are swept daily, see `docs/operations.md`), and no WAF or header-read timeout (put a reverse proxy in front, see
 `docs/web-deployment.md`). Scan targets are third-party systems: only scan assets you are authorised to test.
 The container isolates the scanners from the host but a compromised scanner can still reach the network the
 worker can reach; run the worker on a network without access to internal services.

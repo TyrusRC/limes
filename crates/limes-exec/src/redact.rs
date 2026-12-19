@@ -93,12 +93,61 @@ fn variants(secret: &str) -> Vec<String> {
     ];
     let json = serde_json::to_string(secret).unwrap_or_default();
     forms.push(json.trim_matches('"').to_owned());
+    forms.push(go_json_escaped(secret));
+    // Encoders that write lowercase hex, and form encoding that writes a space as `+`.
+    let lowercase_hex = lowercase_percent_hex(&forms[1]);
+    forms.push(lowercase_hex);
+    let lowercase_hex_literal = lowercase_percent_hex(&forms[2]);
+    forms.push(lowercase_hex_literal);
+    forms.push(forms[2].replace("%20", "+"));
     for padded in [STANDARD.encode(secret), URL_SAFE.encode(secret)] {
         forms.push(padded.trim_end_matches('=').to_owned());
         forms.push(padded);
     }
     forms.retain(|form| form.len() >= MIN_SECRET_LEN);
     forms
+}
+
+/// How Go's `encoding/json` writes a string by default: it also escapes `&`, `<` and `>` (as `\u0026`, `\u003c`,
+/// `\u003e`) and the line separators U+2028 and U+2029, and writes control characters as `\u00XX` except `\n`, `\r`
+/// and `\t`. The result has no surrounding quotes.
+fn go_json_escaped(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len() + 8);
+    for character in text.chars() {
+        match character {
+            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str("\\\\"),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            '&' | '<' | '>' | '\u{2028}' | '\u{2029}' => {
+                escaped.push_str(&format!("\\u{:04x}", u32::from(character)));
+            }
+            control if control.is_control() => {
+                escaped.push_str(&format!("\\u{:04x}", u32::from(control)));
+            }
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+/// `%2F` becomes `%2f`: only the two characters after each `%` change.
+fn lowercase_percent_hex(encoded: &str) -> String {
+    let mut lowered = String::with_capacity(encoded.len());
+    let mut remaining_hex = 0;
+    for character in encoded.chars() {
+        if remaining_hex > 0 {
+            lowered.push(character.to_ascii_lowercase());
+            remaining_hex -= 1;
+        } else {
+            lowered.push(character);
+            if character == '%' {
+                remaining_hex = 2;
+            }
+        }
+    }
+    lowered
 }
 
 #[cfg(test)]
@@ -121,11 +170,8 @@ mod tests {
     fn redacts_url_encoded_forms() {
         let r = redactor("a b&c=d/é");
         assert_eq!(r.redact("q=a%20b%26c%3Dd%2F%C3%A9"), "q=[REDACTED]");
-        assert_eq!(
-            r.redact("q=a%20b%26c%3dd%2f%c3%a9"),
-            "q=a%20b%26c%3dd%2f%c3%a9",
-            "lowercase hex is not seeded"
-        );
+        assert_eq!(r.redact("q=a%20b%26c%3dd%2f%c3%a9"), "q=[REDACTED]");
+        assert_eq!(r.redact("q=a+b%26c%3Dd%2F%C3%A9"), "q=[REDACTED]");
         assert_eq!(redactor("tok-en_1.~").redact("tok-en_1.~"), "[REDACTED]");
     }
 
@@ -133,6 +179,17 @@ mod tests {
     fn redacts_json_escaped_form() {
         let r = redactor("sec\"ret\\\n");
         assert_eq!(r.redact(r#"{"k":"sec\"ret\\\n"}"#), r#"{"k":"[REDACTED]"}"#);
+    }
+
+    #[test]
+    fn redacts_the_form_go_json_writes() {
+        // Go escapes & < > as \u0026 \u003c \u003e, which serde_json does not.
+        let r = redactor("k=1&a<b>\"c\\");
+        assert_eq!(
+            r.redact(r#"{"h":"k=1\u0026a\u003cb\u003e\"c\\"}"#),
+            r#"{"h":"[REDACTED]"}"#
+        );
+        assert_eq!(go_json_escaped("a\u{1}\u{2028}"), "a\\u0001\\u2028");
     }
 
     #[test]

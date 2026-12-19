@@ -2,6 +2,7 @@
 
 use crate::error::PipelineError;
 use crate::ingest::{self, BATCH_SIZE, IngestContext};
+use crate::observation_redaction::redact_observation;
 use crate::plan::Parser;
 use limes_scanners::{Observation, Scope};
 use sqlx::PgPool;
@@ -29,6 +30,7 @@ pub(crate) struct StreamSettings<'a> {
     pub batch_interval: Duration,
     /// Cancelled when a batch fails, so the tool stops instead of producing output nobody stores.
     pub abort_tool: &'a CancellationToken,
+    pub redactor: &'a limes_exec::Redactor,
 }
 
 /// Applies a batch every [`BATCH_SIZE`] observations or `batch_interval`, each in its own transaction. A failing
@@ -62,7 +64,10 @@ pub(crate) async fn consume(
             continue;
         }
         match settings.parser.parse_line(&line, settings.scope) {
-            Ok(Some(observation)) => batch.push(observation),
+            Ok(Some(mut observation)) => {
+                redact_observation(settings.redactor, &mut observation);
+                batch.push(observation);
+            }
             Ok(None) => {}
             Err(_) => parse_errors += 1,
         }

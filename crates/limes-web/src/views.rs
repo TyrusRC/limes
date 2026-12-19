@@ -71,15 +71,19 @@ pub enum Section {
     Reports,
     Integrations,
     AlertRules,
+    ScanIdentity,
     Members,
 }
 
 impl Section {
     fn is_admin_only(self) -> bool {
-        matches!(self, Self::Members | Self::Integrations | Self::AlertRules)
+        matches!(
+            self,
+            Self::Members | Self::Integrations | Self::AlertRules | Self::ScanIdentity
+        )
     }
 
-    const ALL: [(Self, &'static str, &'static str); 14] = [
+    const ALL: [(Self, &'static str, &'static str); 15] = [
         (Self::Overview, "Overview", ""),
         (Self::Assets, "Assets", "/assets"),
         (Self::Review, "Review", "/review"),
@@ -93,6 +97,7 @@ impl Section {
         (Self::Reports, "Reports", "/reports"),
         (Self::Integrations, "Integrations", "/integrations"),
         (Self::AlertRules, "Alert rules", "/alert-rules"),
+        (Self::ScanIdentity, "Scan identity", "/scan-identity"),
         (Self::Members, "Members", "/members"),
     ];
 

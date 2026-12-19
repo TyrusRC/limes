@@ -38,6 +38,13 @@ fn public_url() -> Option<String> {
     parsed
 }
 
+/// The instance secret box, or `None` when the key is missing or unusable.
+pub fn secret_box_from_env() -> Option<SecretBox> {
+    let config = Config::from_env().ok()?;
+    let key = config.secret_box_key().ok()?;
+    SecretBox::new(vec![key]).ok()
+}
+
 async fn build_deps() -> Result<Deps, String> {
     let config = Config::from_env().map_err(|error| error.to_string())?;
     let secrets = config

@@ -241,6 +241,11 @@ pub(crate) async fn housekeeping_loop(
             Ok(_) => {}
             Err(error) => tracing::error!(%error, "scheduling monitor jobs failed"),
         }
+        match crate::retention::enqueue_retention_sweep(&pool).await {
+            Ok(Some(job_id)) => tracing::info!(job_id, "queued the retention sweep"),
+            Ok(None) => {}
+            Err(error) => tracing::error!(%error, "scheduling the retention sweep failed"),
+        }
         tokio::select! {
             () = shutdown.cancelled() => return,
             () = tokio::time::sleep(interval) => {}

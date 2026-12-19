@@ -38,6 +38,27 @@ dump first. `limes migrate` can also be run by hand: `docker compose run --rm mi
 - Rust: `rust-toolchain.toml` and the `rust:` tag in `Dockerfile` must match.
 
 ## Retention
-No automatic retention exists yet except expiry of sessions (deleted every 10 minutes by `limes serve`; idle
-timeout 12 hours, absolute lifetime 7 days). Findings, scans and the append-only `audit_events` table are kept
-until you remove them by hand. The planned retention periods in `ARCHITECTURE-PLAN.md` are not implemented.
+A worker queues a `retention.sweep` job about once a day (one job, whichever worker ticks first); any worker runs it.
+It deletes expired rows in batches of 5,000 per statement, so it never holds a long lock, and logs one line per class
+(`retention sweep`, fields `class` and `count`). It is idempotent: a second run, or one that was interrupted, finds
+only what is left.
+
+| Class | Deleted when |
+|---|---|
+| `finding_sightings` | older than 180 days |
+| `change_events` (with their notifications and deliveries) | older than 400 days |
+| `command_logs` | older than 90 days |
+| `call_audit`: the `mcp.*` and `api.*` records of `audit_events` | older than 90 days |
+| `asset_fact_history` (closed intervals) | ended more than 24 months ago |
+| `sent_deliveries` | sent more than 30 days ago |
+| `report_runs` | generated more than 400 days ago |
+| `expired_sessions` | past their expiry |
+
+Never deleted: the current state of assets, facts and findings, and every other `audit_events` action (sign-ins, token
+events, membership and role changes, scan and finding decisions). `audit_events` stays append-only for those: a
+database trigger refuses to delete anything except `mcp.*` and `api.*` records at least 30 days old. The periods are
+constants (`crates/limes-db/src/retention.rs`), not settings; the plan does not call for overrides. Raw tool output
+is not stored beyond `command_logs.tail` (64 KB per call) and the job directory (deleted when a job ends), so there is
+no artifact retention to run.
+
+To see what the last sweep did: `docker compose logs worker | grep "retention sweep"`.

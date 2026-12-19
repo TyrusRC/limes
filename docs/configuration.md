@@ -124,6 +124,12 @@ until enabled:
   event, and a call whose audit event cannot be written returns nothing. Output passes a fixed pipeline (window,
   normalise, redact, cap) and is marked `untrusted_text`, because it contains data collected from the internet.
 
+## Retention
+Retention has no settings: the periods (finding sightings 180 days, change events 400 days, command logs and MCP and
+API call records 90 days, fact history 24 months, sent deliveries 30 days, report runs 400 days) are constants and the
+sweep runs daily on any worker. See "Retention" in `docs/operations.md`. Workers also need `LIMES_SECRET_KEY_FILE` to
+open the secret scan-identity headers of a project (a project with secret headers does not scan without it).
+
 ## Compose-only variables (`compose.yaml`, `.env`)
 
 Compose passes into the containers only the variables written in `compose.yaml`: the web settings above, the API, MCP

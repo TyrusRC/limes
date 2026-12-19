@@ -5,7 +5,7 @@ use crate::checks::{CheckContext, evaluate_checks};
 use crate::config::{ToolPaths, WorkerConfig};
 use crate::error::PipelineError;
 use crate::ingest::{IngestContext, Removal};
-use crate::plan::{self, Invocation, PlanInput};
+use crate::plan::{self, IdentityGroup, Invocation, PlanInput};
 use crate::run::{StagePayload, enqueue_stage, priority_for};
 use crate::scope::{self, VettedTargets};
 use crate::sink::{FindingBatch, FindingSink, IdentityProvider};
@@ -17,7 +17,7 @@ use limes_jobs::{FailureKind, Job};
 use limes_net::Resolve;
 use limes_scanners::{Observation, Scope, parse_groma_report, parse_nmap_xml, parse_vigil_report};
 use sqlx::PgPool;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::IpAddr;
 use std::os::unix::fs::DirBuilderExt;
@@ -148,6 +148,10 @@ where
 {
     if crate::monitor::is_monitor_kind(&job.kind) {
         crate::monitor::run_monitor_job(env, &job).await;
+        return;
+    }
+    if crate::retention::is_retention_kind(&job.kind) {
+        crate::retention::run_retention_job(&env.pool, &env.worker_name, &job).await;
         return;
     }
     if job.kind == limes_graph::EVALUATE_JOB_KIND {
@@ -323,13 +327,17 @@ where
         return run_checks(env, info, &targets, control).await;
     }
     let job_dir = prepare_job_dir(env, info).await?;
-    let headers = match env.identity.headers(info.project_id).await {
-        Ok(headers) => headers,
+    let identity_groups = match identity_groups(env, info.project_id, &targets).await {
+        Ok(groups) => groups,
         Err(error) => return Ok(Finish::failed(error.to_string(), FailureKind::Transient)),
     };
-    let redactor = Arc::new(Redactor::new(
-        headers.iter().map(|header| header.value.as_str()),
-    )?);
+    let secret_values: BTreeSet<&str> = identity_groups
+        .iter()
+        .flat_map(|group| &group.headers)
+        .filter(|header| header.is_secret)
+        .map(|header| header.value.as_str())
+        .collect();
+    let redactor = Arc::new(Redactor::new(secret_values)?);
     let secrets = SecretFiles::new(&job_dir)?;
     let (service_urls, crawled_urls) = load_urls(env, info, &targets).await?;
     let unidentified_ports = load_unidentified_ports(env, info, &targets).await?;
@@ -337,7 +345,7 @@ where
         stage: info.stage,
         targets: &targets,
         job_dir: &job_dir,
-        headers: &headers,
+        identity_groups: &identity_groups,
         secrets: &secrets,
         service_urls: &service_urls,
         crawled_urls: &crawled_urls,
@@ -345,6 +353,13 @@ where
         groma_cache_dir: env.config.groma_cache_dir.as_deref(),
         unidentified_ports: &unidentified_ports,
     })?;
+    // Tool output that may quote the identity headers goes when the stage ends, on every path including a panic.
+    let _scratch = ScratchDirs(
+        invocations
+            .iter()
+            .flat_map(|invocation| invocation.scratch_dirs.clone())
+            .collect(),
+    );
     // A missing binary fails the job before any tool of the stage has run.
     let programs = invocations
         .iter()
@@ -390,7 +405,10 @@ where
                 pending.observations = streamed.leftover;
                 match read_tool_report(invocation, &streamed.document, &job_dir).await {
                     Ok(Report::None) => {}
-                    Ok(Report::Vigil(found)) => findings.extend(found),
+                    Ok(Report::Vigil(mut found)) => {
+                        crate::observation_redaction::redact_observations(&redactor, &mut found);
+                        findings.extend(found);
+                    }
                     Ok(Report::Groma(report)) => {
                         incomplete_hosts.extend(
                             report
@@ -398,7 +416,11 @@ where
                                 .iter()
                                 .filter_map(|host| host.parse::<IpAddr>().ok()),
                         );
-                        for observation in report.observations {
+                        for mut observation in report.observations {
+                            crate::observation_redaction::redact_observation(
+                                &redactor,
+                                &mut observation,
+                            );
                             if matches!(observation, Observation::Finding { .. }) {
                                 findings.push(observation);
                             } else {
@@ -406,7 +428,10 @@ where
                             }
                         }
                     }
-                    Ok(Report::Nmap(found)) => pending.observations.extend(found),
+                    Ok(Report::Nmap(mut found)) => {
+                        crate::observation_redaction::redact_observations(&redactor, &mut found);
+                        pending.observations.extend(found);
+                    }
                     Err(()) => {
                         return Ok(Finish::Failed {
                             error: "the scanner report could not be read".to_owned(),
@@ -606,6 +631,7 @@ async fn run_invocation<R>(
             scope: &invocation.scope,
             batch_interval: env.config.batch_interval,
             abort_tool: &tool_cancel,
+            redactor,
         },
     );
     let started = Instant::now();
@@ -1114,4 +1140,40 @@ async fn set_scan_job_final(
         .await?;
     }
     Ok(())
+}
+
+/// Splits the vetted hosts by the identity that applies to each, so a header meant for one host (an asset override)
+/// is never sent to another. Hosts with the same identity share a group; with no hosts there is one empty group.
+async fn identity_groups<R>(
+    env: &Env<R>,
+    project_id: i64,
+    targets: &VettedTargets,
+) -> Result<Vec<IdentityGroup>, crate::sink::IdentityError> {
+    let mut groups: Vec<IdentityGroup> = Vec::new();
+    for host in &targets.hosts {
+        let headers = env.identity.headers(project_id, host.asset_id).await?;
+        match groups.iter_mut().find(|group| group.headers == headers) {
+            Some(group) => group.host_names.push(host.name.clone()),
+            None => groups.push(IdentityGroup {
+                host_names: vec![host.name.clone()],
+                headers,
+            }),
+        }
+    }
+    if groups.is_empty() {
+        groups.push(IdentityGroup::default());
+    }
+    Ok(groups)
+}
+
+/// Removes its directories when dropped.
+struct ScratchDirs(Vec<PathBuf>);
+
+impl Drop for ScratchDirs {
+    fn drop(&mut self) {
+        for dir in &self.0 {
+            // Nothing useful can be done with a failure here (possibly while unwinding).
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
 }

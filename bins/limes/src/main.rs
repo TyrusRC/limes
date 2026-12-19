@@ -121,7 +121,10 @@ fn run_worker() -> ExitCode {
         .and_then(|config| {
             let runtime = tokio::runtime::Runtime::new().map_err(|error| error.to_string())?;
             runtime
-                .block_on(notify::run_with_alerts(limes_pipeline::run_worker(config)))
+                .block_on(notify::run_with_alerts(limes_pipeline::run_worker(
+                    config,
+                    notify::secret_box_from_env().map(std::sync::Arc::new),
+                )))
                 .map_err(|error| error.to_string())
         });
     match outcome {

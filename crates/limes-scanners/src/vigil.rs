@@ -73,7 +73,14 @@ pub struct VigilInput {
     pub config_file: FilePath,
     pub output_dir: FilePath,
     pub disabled_detectors: Vec<DetectorName>,
+    /// Set when the config file carries request headers other than the User-Agent. vigil's cloud, subdomain-takeover
+    /// and dependency-confusion detectors, and its out-of-band callbacks, use an unscoped client that attaches the
+    /// configured headers to requests to third-party hosts, so they are switched off whenever headers are present.
+    pub has_identity_headers: bool,
 }
+
+/// vigil detector classes (`--skip`, see `vigil scan --list-detectors`) that reach hosts other than the target.
+pub const THIRD_PARTY_DETECTORS: [&str; 3] = ["cloud", "subdomain-takeover", "dep-confusion"];
 
 /// Always `vigil scan`; `vigil serve` is never built. vigil exits 0 (clean) or 2 (findings over a threshold) on
 /// success.
@@ -87,6 +94,11 @@ pub fn build_argv(input: &VigilInput) -> Vec<OsString> {
         .flag("--json");
     for detector in &input.disabled_detectors {
         argv = argv.positional(format!("--no-{}", detector.0));
+    }
+    if input.has_identity_headers {
+        argv = argv
+            .option("--skip", THIRD_PARTY_DETECTORS.join(","))
+            .flag("--no-oob");
     }
     argv.build()
 }
@@ -249,6 +261,7 @@ mod tests {
             config_file: path("/work/secrets/vigil.yaml"),
             output_dir: path("/work/out"),
             disabled_detectors,
+            has_identity_headers: false,
         }
     }
 
@@ -271,6 +284,23 @@ mod tests {
                 "--no-sqli-time"
             ]
         );
+    }
+
+    #[test]
+    fn identity_headers_switch_off_the_detectors_that_reach_third_parties() {
+        let mut built = input(Vec::new());
+        built.has_identity_headers = true;
+        let built_argv = build_argv(&built);
+        let argv = argv_strings(&built_argv);
+        let skip = argv
+            .iter()
+            .position(|argument| *argument == "--skip")
+            .unwrap();
+        assert_eq!(argv[skip + 1], "cloud,subdomain-takeover,dep-confusion");
+        assert!(argv.contains(&"--no-oob"));
+        let plain_argv = build_argv(&input(Vec::new()));
+        let plain = argv_strings(&plain_argv);
+        assert!(!plain.contains(&"--skip") && !plain.contains(&"--no-oob"));
     }
 
     #[test]

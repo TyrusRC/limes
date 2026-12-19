@@ -2,7 +2,9 @@
 
 use crate::config::{ToolPaths, WorkerConfig};
 use crate::error::PipelineError;
-use crate::job_dirs::{STALE_JOB_DIR_AGE, sweep_stale_job_dirs};
+use crate::job_dirs::{
+    STALE_JOB_DIR_AGE, STALE_SCRATCH_AGE, sweep_stale_job_dirs, sweep_stale_scratch,
+};
 use crate::runner::{Env, JobControl, process_job};
 use crate::scheduler::{SchedulerOptions, housekeeping_loop};
 use crate::sink::{FindingSink, IdentityProvider};
@@ -74,6 +76,15 @@ where
     /// Removes job directories a crashed worker left behind.
     async fn sweep_stale_job_dirs(&self) {
         let work_dir = self.env.config.work_dir.clone();
+        let scratch_dir = work_dir.clone();
+        let scratch = tokio::task::spawn_blocking(move || {
+            sweep_stale_scratch(&scratch_dir, STALE_SCRATCH_AGE)
+        })
+        .await
+        .unwrap_or(0);
+        if scratch > 0 {
+            tracing::info!(scratch, "removed stale secret scratch directories");
+        }
         let swept =
             tokio::task::spawn_blocking(move || sweep_stale_job_dirs(&work_dir, STALE_JOB_DIR_AGE))
                 .await

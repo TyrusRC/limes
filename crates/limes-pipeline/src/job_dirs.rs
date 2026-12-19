@@ -56,6 +56,40 @@ pub(crate) fn sweep_stale_job_dirs(work_dir: &Path, max_age: Duration) -> usize 
     removed
 }
 
+/// A scratch directory that can hold header values older than this belongs to a dead worker.
+pub(crate) const STALE_SCRATCH_AGE: Duration = Duration::from_secs(60 * 60);
+const SECRET_SCRATCH_NAMES: [&str; 2] = ["secrets", "vigil-out"];
+
+/// Removes `secrets` and `vigil-out*` directories left inside job directories (kept after a failure, or by a crash)
+/// once they are `max_age` old. Returns how many were removed. Symlinks are never followed.
+pub(crate) fn sweep_stale_scratch(work_dir: &Path, max_age: Duration) -> usize {
+    let now = SystemTime::now();
+    let mut removed = 0;
+    for project in real_subdirectories(work_dir) {
+        for run in real_subdirectories(&project) {
+            for job in real_subdirectories(&run) {
+                for dir in real_subdirectories(&job) {
+                    let is_scratch =
+                        dir.file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| {
+                                SECRET_SCRATCH_NAMES.iter().any(|prefix| {
+                                    name == *prefix || name.starts_with(&format!("{prefix}-"))
+                                })
+                            });
+                    if is_scratch
+                        && is_older_than(&dir, now, max_age)
+                        && fs::remove_dir_all(&dir).is_ok()
+                    {
+                        removed += 1;
+                    }
+                }
+            }
+        }
+    }
+    removed
+}
+
 fn real_subdirectories(parent: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(parent) else {
         return Vec::new();
@@ -110,6 +144,22 @@ mod tests {
         assert!(job.exists());
         assert_eq!(sweep_stale_job_dirs(work.path(), Duration::ZERO), 1);
         assert!(!job.exists());
+    }
+
+    #[test]
+    fn stale_secret_scratch_goes_while_the_rest_of_the_job_dir_stays() {
+        let work = tempfile::tempdir().unwrap();
+        let job = make_job(work.path(), 1, 2, "3-1");
+        fs::create_dir_all(job.join("vigil-out-1")).unwrap();
+        fs::create_dir_all(job.join("secrets")).unwrap();
+        fs::create_dir_all(job.join("other")).unwrap();
+        assert_eq!(
+            sweep_stale_scratch(work.path(), Duration::from_secs(3600)),
+            0
+        );
+        assert_eq!(sweep_stale_scratch(work.path(), Duration::ZERO), 3);
+        assert!(job.join("other").exists() && job.join("stdout.jsonl").exists());
+        assert!(!job.join("vigil-out").exists() && !job.join("secrets").exists());
     }
 
     #[test]

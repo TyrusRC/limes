@@ -62,13 +62,15 @@ pub enum Flash {
     ScheduleSaved,
     ScheduleDeleted,
     TestRateLimited,
+    IdentitySaved,
+    IdentityHeaderDeleted,
     TagSaved,
     TagApplied,
     TagRemoved,
     TagNotApplied,
 }
 
-const ALL: [Flash; 37] = [
+const ALL: [Flash; 39] = [
     Flash::AssetSaved,
     Flash::AssetAccepted,
     Flash::AssetRejected,
@@ -102,6 +104,8 @@ const ALL: [Flash; 37] = [
     Flash::ScheduleSaved,
     Flash::ScheduleDeleted,
     Flash::TestRateLimited,
+    Flash::IdentitySaved,
+    Flash::IdentityHeaderDeleted,
     Flash::TagSaved,
     Flash::TagApplied,
     Flash::TagRemoved,
@@ -144,6 +148,8 @@ impl Flash {
             Self::ScheduleSaved => "schedule_saved",
             Self::ScheduleDeleted => "schedule_deleted",
             Self::TestRateLimited => "test_rate_limited",
+            Self::IdentitySaved => "identity_saved",
+            Self::IdentityHeaderDeleted => "identity_header_deleted",
             Self::TagSaved => "tag_saved",
             Self::TagApplied => "tag_applied",
             Self::TagRemoved => "tag_removed",
@@ -206,6 +212,8 @@ impl Flash {
             Self::ReportQueued => "The report is being generated. Reload this page in a moment.",
             Self::ScheduleSaved => "The report schedule was saved.",
             Self::ScheduleDeleted => "The report schedule was deleted.",
+            Self::IdentitySaved => "The scan identity was saved.",
+            Self::IdentityHeaderDeleted => "The header was removed from the scan identity.",
             Self::TestRateLimited => {
                 "Too many test messages for this integration. Try again later."
             }
