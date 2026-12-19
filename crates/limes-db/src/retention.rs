@@ -7,9 +7,6 @@
 
 use crate::DbError;
 use sqlx::PgPool;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-const SECONDS_PER_DAY: u64 = 86_400;
 
 /// `finding_sightings` ("found again in run N"): plan 4.2.
 pub const FINDING_SIGHTINGS_DAYS: u64 = 180;
@@ -35,7 +32,8 @@ struct Class {
     name: &'static str,
     /// Rows older than this are deleted; `None` for sessions, which carry their own expiry.
     days: Option<u64>,
-    /// `$1` is the cutoff (epoch seconds), `$2` the batch size.
+    /// `$1` is the age in days (0 for sessions), `$2` the batch size. Age is measured against the database clock,
+    /// so a worker with a skewed clock cannot delete early.
     sql: &'static str,
 }
 
@@ -44,52 +42,52 @@ const CLASSES: &[Class] = &[
         name: "finding_sightings",
         days: Some(FINDING_SIGHTINGS_DAYS),
         sql: "DELETE FROM finding_sightings WHERE id IN (
-                  SELECT id FROM finding_sightings WHERE seen_at < to_timestamp($1) ORDER BY seen_at LIMIT $2)",
+                  SELECT id FROM finding_sightings WHERE seen_at < (now() - make_interval(days => $1)) ORDER BY seen_at LIMIT $2)",
     },
     Class {
         name: "change_events",
         days: Some(CHANGE_EVENTS_DAYS),
         sql: "DELETE FROM change_events WHERE id IN (
-                  SELECT id FROM change_events WHERE created_at < to_timestamp($1) ORDER BY created_at LIMIT $2)",
+                  SELECT id FROM change_events WHERE created_at < (now() - make_interval(days => $1)) ORDER BY created_at LIMIT $2)",
     },
     Class {
         name: "command_logs",
         days: Some(COMMAND_LOGS_DAYS),
         sql: "DELETE FROM command_logs WHERE id IN (
-                  SELECT id FROM command_logs WHERE started_at < to_timestamp($1) ORDER BY started_at LIMIT $2)",
+                  SELECT id FROM command_logs WHERE started_at < (now() - make_interval(days => $1)) ORDER BY started_at LIMIT $2)",
     },
     Class {
         name: "call_audit",
         days: Some(CALL_AUDIT_DAYS),
         sql: "DELETE FROM audit_events WHERE id IN (
                   SELECT id FROM audit_events
-                  WHERE (action LIKE 'mcp.%' OR action LIKE 'api.%') AND at < to_timestamp($1)
+                  WHERE (action LIKE 'mcp.%' OR action LIKE 'api.%') AND at < (now() - make_interval(days => $1))
                   ORDER BY at LIMIT $2)",
     },
     Class {
         name: "asset_fact_history",
         days: Some(FACT_HISTORY_DAYS),
         sql: "DELETE FROM asset_fact_history WHERE id IN (
-                  SELECT id FROM asset_fact_history WHERE valid_to < to_timestamp($1) ORDER BY valid_to LIMIT $2)",
+                  SELECT id FROM asset_fact_history WHERE valid_to < (now() - make_interval(days => $1)) ORDER BY valid_to LIMIT $2)",
     },
     Class {
         name: "sent_deliveries",
         days: Some(SENT_DELIVERIES_DAYS),
         sql: "DELETE FROM deliveries WHERE id IN (
-                  SELECT id FROM deliveries WHERE status = 'sent' AND sent_at < to_timestamp($1)
+                  SELECT id FROM deliveries WHERE status = 'sent' AND sent_at < (now() - make_interval(days => $1))
                   ORDER BY sent_at LIMIT $2)",
     },
     Class {
         name: "report_runs",
         days: Some(REPORT_RUNS_DAYS),
         sql: "DELETE FROM report_runs WHERE id IN (
-                  SELECT id FROM report_runs WHERE generated_at < to_timestamp($1) ORDER BY generated_at LIMIT $2)",
+                  SELECT id FROM report_runs WHERE generated_at < (now() - make_interval(days => $1)) ORDER BY generated_at LIMIT $2)",
     },
     Class {
         name: "expired_sessions",
         days: None,
         sql: "DELETE FROM sessions WHERE id_hash IN (
-                  SELECT id_hash FROM sessions WHERE expires_at < to_timestamp($1) LIMIT $2)",
+                  SELECT id_hash FROM sessions WHERE expires_at < (now() - make_interval(days => $1)) LIMIT $2)",
     },
 ];
 
@@ -105,25 +103,15 @@ impl SweepReport {
     }
 }
 
-fn epoch_seconds(time: SystemTime) -> f64 {
-    time.duration_since(UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO)
-        .as_secs_f64()
-}
-
-/// Deletes every class's expired rows as of `now`.
-pub async fn sweep(pool: &PgPool, now: SystemTime) -> Result<SweepReport, DbError> {
-    let now_seconds = epoch_seconds(now);
+/// Deletes every class's expired rows, ageing them by the database clock.
+pub async fn sweep(pool: &PgPool) -> Result<SweepReport, DbError> {
     let mut deleted = Vec::with_capacity(CLASSES.len());
     for class in CLASSES {
-        let cutoff = match class.days {
-            Some(days) => now_seconds - (days * SECONDS_PER_DAY) as f64,
-            None => now_seconds,
-        };
+        let days = i32::try_from(class.days.unwrap_or(0)).unwrap_or(i32::MAX);
         let mut total = 0_u64;
         for _ in 0..MAX_BATCHES_PER_CLASS {
             let removed = sqlx::query(class.sql)
-                .bind(cutoff)
+                .bind(days)
                 .bind(BATCH_SIZE)
                 .execute(pool)
                 .await?

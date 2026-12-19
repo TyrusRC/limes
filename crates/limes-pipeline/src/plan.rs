@@ -84,6 +84,9 @@ pub struct Invocation {
     pub scope: Scope,
     /// The file the tool writes its report to, for [`Parser::GromaReport`].
     pub report_file: Option<PathBuf>,
+    /// Directories the tool fills with output that may hold request headers (vigil reports quote them). They are
+    /// deleted when the stage ends, whatever the outcome.
+    pub scratch_dirs: Vec<PathBuf>,
 }
 
 pub struct PlanInput<'a> {
@@ -194,6 +197,7 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                     parser: Parser::Httpx,
                     scope: target_scope.clone(),
                     report_file: None,
+                    scratch_dirs: Vec::new(),
                 });
             }
             Ok(invocations)
@@ -255,6 +259,7 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                     urls.iter().map(ToString::to_string),
                 )?;
                 let config_file = vigil_config(input, index, group)?;
+                let output_path = input.job_dir.join(indexed(VIGIL_OUTPUT_DIR, "", index));
                 let output_dir = job_subdir(input.job_dir, &indexed(VIGIL_OUTPUT_DIR, "", index))?;
                 let argv = build_vigil_argv(&VigilInput {
                     targets_file,
@@ -262,13 +267,15 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                     config_file,
                     output_dir,
                     disabled_detectors: Vec::new(),
+                    has_identity_headers: group
+                        .headers
+                        .iter()
+                        .any(|header| !header.name.eq_ignore_ascii_case("user-agent")),
                 });
-                invocations.push(plain(
-                    Tool::Vigil,
-                    argv,
-                    Parser::VigilReport,
-                    target_scope.clone(),
-                ));
+                invocations.push(Invocation {
+                    scratch_dirs: vec![output_path],
+                    ..plain(Tool::Vigil, argv, Parser::VigilReport, target_scope.clone())
+                });
             }
             Ok(invocations)
         }
@@ -297,6 +304,7 @@ fn plain(tool: Tool, args: Vec<OsString>, parser: Parser, scope: Scope) -> Invoc
         parser,
         scope,
         report_file: None,
+        scratch_dirs: Vec::new(),
     }
 }
 

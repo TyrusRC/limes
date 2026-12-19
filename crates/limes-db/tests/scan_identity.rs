@@ -92,20 +92,24 @@ async fn replacing_a_header_keeps_one_row_and_names_are_case_insensitive(pool: P
     let first = put(&pool, alpha, None, "X-Api-Key", sealed(b"one"), user)
         .await
         .unwrap();
-    let second = put(
-        &pool,
-        alpha,
-        None,
-        "x-api-key",
-        StoredValue::Plain("now plain"),
-        user,
-    )
-    .await
-    .unwrap();
+    let second = put(&pool, alpha, None, "x-api-key", sealed(b"two"), user)
+        .await
+        .unwrap();
     assert_eq!(first, second);
     let view = scan_identity::project_view(&pool, alpha).await.unwrap();
     assert_eq!(view.headers.len(), 1);
-    assert!(!view.headers[0].is_secret);
+    assert!(view.headers[0].is_secret);
+    // A credential name cannot be stored in the clear.
+    let plain = put(
+        &pool,
+        alpha,
+        None,
+        "Authorization",
+        StoredValue::Plain("Bearer x"),
+        user,
+    )
+    .await;
+    assert!(matches!(plain, Err(DbError::Invalid)));
     // A second row with the same name is refused by the database even when the id differs.
     let mut connection = pool.acquire().await.unwrap();
     let other = scan_identity::reserve_header_id(&mut *connection)
@@ -117,7 +121,7 @@ async fn replacing_a_header_keeps_one_row_and_names_are_case_insensitive(pool: P
         None,
         other,
         "X-API-KEY",
-        StoredValue::Plain("dup"),
+        sealed(b"dup"),
         user,
     )
     .await;

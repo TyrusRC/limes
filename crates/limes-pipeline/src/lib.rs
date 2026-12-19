@@ -21,6 +21,7 @@ mod identity;
 mod ingest;
 mod job_dirs;
 pub mod monitor;
+mod observation_redaction;
 mod plan;
 mod retention;
 mod run;

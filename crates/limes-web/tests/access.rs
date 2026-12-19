@@ -457,6 +457,30 @@ impl Fixture {
                 "/projects/{slug}/scan-identity/headers/{header_id}/delete",
                 vec![],
             ),
+            spec(
+                "GET",
+                "/projects/{slug}/scan-identity/override",
+                format!(
+                    "/projects/alpha/scan-identity/override?asset_id={}",
+                    ids.candidate
+                ),
+                vec![],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/scan-identity/override/headers",
+                vec![
+                    ("asset_id", ids.candidate.to_string()),
+                    ("name", "X-Override".into()),
+                    ("kind", "plain".into()),
+                    ("value", "override".into()),
+                ],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/scan-identity/override/headers/{header_id}/delete",
+                vec![("asset_id", ids.candidate.to_string())],
+            ),
             alpha("GET", "/projects/{slug}/alert-rules", vec![]),
             alpha(
                 "POST",

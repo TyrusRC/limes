@@ -3,7 +3,7 @@
 use crate::error::PipelineError;
 use limes_jobs::{FailureKind, Job, NewJob, Queue};
 use sqlx::PgPool;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 pub const RETENTION_JOB_KIND: &str = "retention.sweep";
 /// The job belongs to no project; the queue needs a project id, so it carries this one.
@@ -48,7 +48,7 @@ pub async fn enqueue_retention_sweep(pool: &PgPool) -> Result<Option<i64>, Pipel
 
 /// Runs one claimed sweep and completes or fails its queue row.
 pub(crate) async fn run_retention_job(pool: &PgPool, worker_name: &str, job: &Job) {
-    let outcome = match limes_db::retention::sweep(pool, SystemTime::now()).await {
+    let outcome = match limes_db::retention::sweep(pool).await {
         Ok(report) => {
             for (class, count) in &report.deleted {
                 tracing::info!(class, count, "retention sweep");

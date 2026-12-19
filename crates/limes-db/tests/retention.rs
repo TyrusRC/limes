@@ -7,7 +7,6 @@ use limes_db::retention::{self, BATCH_SIZE};
 use limes_db::users::{self, NewUser};
 use limes_db::{assets, projects};
 use sqlx::PgPool;
-use std::time::SystemTime;
 
 struct Seed {
     project: i64,
@@ -189,7 +188,7 @@ async fn old_rows_go_and_fresh_and_kept_rows_stay_in_every_project(pool: PgPool)
     seed_rows(&pool, &alpha, "alpha").await;
     seed_rows(&pool, &beta, "beta").await;
 
-    let report = retention::sweep(&pool, SystemTime::now()).await.unwrap();
+    let report = retention::sweep(&pool).await.unwrap();
     let deleted = |class: &str| {
         report
             .deleted
@@ -278,7 +277,7 @@ async fn old_rows_go_and_fresh_and_kept_rows_stay_in_every_project(pool: PgPool)
     }
 
     // A second sweep finds nothing: the sweep is idempotent.
-    let again = retention::sweep(&pool, SystemTime::now()).await.unwrap();
+    let again = retention::sweep(&pool).await.unwrap();
     assert_eq!(again.total(), 0);
 }
 
@@ -380,7 +379,7 @@ async fn expired_sessions_and_sent_deliveries_and_cascades(pool: PgPool) {
         .await
         .unwrap();
 
-    let report = retention::sweep(&pool, SystemTime::now()).await.unwrap();
+    let report = retention::sweep(&pool).await.unwrap();
     let removed = |class: &str| report.deleted.iter().find(|(n, _)| *n == class).unwrap().1;
     assert_eq!(removed("expired_sessions"), 10);
     assert_eq!(removed("sent_deliveries"), 1);
@@ -433,7 +432,7 @@ async fn large_classes_are_deleted_in_batches(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let report = retention::sweep(&pool, SystemTime::now()).await.unwrap();
+    let report = retention::sweep(&pool).await.unwrap();
     let removed = report
         .deleted
         .iter()
@@ -441,11 +440,5 @@ async fn large_classes_are_deleted_in_batches(pool: PgPool) {
         .unwrap()
         .1;
     assert_eq!(removed, rows as u64);
-    assert_eq!(
-        retention::sweep(&pool, SystemTime::now())
-            .await
-            .unwrap()
-            .total(),
-        0
-    );
+    assert_eq!(retention::sweep(&pool).await.unwrap().total(), 0);
 }

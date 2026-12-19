@@ -58,6 +58,19 @@ pub fn is_valid_header_name(name: &str) -> bool {
             .any(|forbidden| name.eq_ignore_ascii_case(forbidden))
 }
 
+/// Words that mark a header as carrying a credential. Such a header can only be stored sealed, so a page, log or
+/// export never shows its value, whatever the operator chose in the form.
+const CREDENTIAL_WORDS: &[&str] = &[
+    "token", "secret", "key", "auth", "cookie", "password", "session",
+];
+
+/// Whether `name` must be a secret header: `Authorization`, `Proxy-Authorization`, `Cookie`, `X-Api-Key` and any
+/// name containing a credential word.
+pub fn requires_secret(name: &str) -> bool {
+    let lowered = name.to_ascii_lowercase();
+    CREDENTIAL_WORDS.iter().any(|word| lowered.contains(word))
+}
+
 fn is_clean_text(value: &str, max_chars: usize, min_chars: usize) -> bool {
     (min_chars..=max_chars).contains(&value.chars().count()) && !value.chars().any(char::is_control)
 }
@@ -85,6 +98,19 @@ pub struct HeaderView {
     /// Always true for a listed header: a row exists only while it holds a value.
     pub is_set: bool,
     pub last4: Option<String>,
+}
+
+impl HeaderView {
+    fn from_row(row: HeaderViewRow) -> Self {
+        Self {
+            id: row.id,
+            name: row.name,
+            is_set: true,
+            is_secret: row.is_secret,
+            plain_value: row.plain_value,
+            last4: row.value_last4,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -119,18 +145,52 @@ pub async fn project_view(pool: &PgPool, project_id: i64) -> Result<IdentityView
     .await?;
     Ok(IdentityView {
         user_agent,
-        headers: rows
-            .into_iter()
-            .map(|row| HeaderView {
-                id: row.id,
-                name: row.name,
-                is_set: true,
-                is_secret: row.is_secret,
-                plain_value: row.plain_value,
-                last4: row.value_last4,
-            })
-            .collect(),
+        headers: rows.into_iter().map(HeaderView::from_row).collect(),
     })
+}
+
+/// The headers of one asset's override, as a page may show them. Empty when the asset is in another project.
+pub async fn override_view(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+) -> Result<Vec<HeaderView>, DbError> {
+    let rows: Vec<HeaderViewRow> = sqlx::query_as(
+        "SELECT id, name, is_secret, plain_value, value_last4 FROM scan_identity_headers
+         WHERE project_id = $1 AND asset_id = $2 ORDER BY lower(name)",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(HeaderView::from_row).collect())
+}
+
+/// An asset that can carry an override.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct OverrideTarget {
+    pub asset_id: i64,
+    pub value: String,
+    pub header_count: i64,
+}
+
+/// Assets that have overrides, then other domains and hosts of the owned tiers, up to `limit` in all.
+pub async fn override_targets(
+    pool: &PgPool,
+    project_id: i64,
+    limit: i64,
+) -> Result<Vec<OverrideTarget>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT a.id AS asset_id, a.value, count(h.id) AS header_count
+         FROM assets a LEFT JOIN scan_identity_headers h ON h.project_id = a.project_id AND h.asset_id = a.id
+         WHERE a.project_id = $1 AND a.kind IN ('root_domain', 'hostname') AND a.scope_tier IN ('owned_root', 'owned_host')
+         GROUP BY a.id, a.value
+         ORDER BY count(h.id) DESC, a.value LIMIT $2",
+    )
+    .bind(project_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?)
 }
 
 /// Sets or clears (`None`) the project's User-Agent.
@@ -221,7 +281,9 @@ pub async fn put_header(
     value: StoredValue<'_>,
     updated_by: i64,
 ) -> Result<(), DbError> {
-    if !is_valid_header_name(name) {
+    if !is_valid_header_name(name)
+        || (matches!(value, StoredValue::Plain(_)) && requires_secret(name))
+    {
         return Err(DbError::Invalid);
     }
     ensure_room(connection, project_id, asset_id, header_id).await?;
@@ -356,6 +418,25 @@ mod tests {
         assert!(!is_valid_header_name(
             &"a".repeat(MAX_HEADER_NAME_CHARS + 1)
         ));
+    }
+
+    #[test]
+    fn credential_names_must_be_secret() {
+        for name in [
+            "Authorization",
+            "proxy-authorization",
+            "Cookie",
+            "X-Api-Key",
+            "X-Auth-Thing",
+            "My-Token",
+            "X-Client-Secret",
+            "X-Session-Id",
+        ] {
+            assert!(requires_secret(name), "{name}");
+        }
+        for name in ["X-Scan-Marker", "Accept-Language", "X-Team"] {
+            assert!(!requires_secret(name), "{name}");
+        }
     }
 
     #[test]

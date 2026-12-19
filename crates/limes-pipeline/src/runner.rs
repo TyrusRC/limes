@@ -352,6 +352,13 @@ where
         groma_ports: &env.config.groma_ports,
         unidentified_ports: &unidentified_ports,
     })?;
+    // Tool output that may quote the identity headers goes when the stage ends, on every path including a panic.
+    let _scratch = ScratchDirs(
+        invocations
+            .iter()
+            .flat_map(|invocation| invocation.scratch_dirs.clone())
+            .collect(),
+    );
     // A missing binary fails the job before any tool of the stage has run.
     let programs = invocations
         .iter()
@@ -397,7 +404,10 @@ where
                 pending.observations = streamed.leftover;
                 match read_tool_report(invocation, &streamed.document, &job_dir).await {
                     Ok(Report::None) => {}
-                    Ok(Report::Vigil(found)) => findings.extend(found),
+                    Ok(Report::Vigil(mut found)) => {
+                        crate::observation_redaction::redact_observations(&redactor, &mut found);
+                        findings.extend(found);
+                    }
                     Ok(Report::Groma(report)) => {
                         incomplete_hosts.extend(
                             report
@@ -405,7 +415,11 @@ where
                                 .iter()
                                 .filter_map(|host| host.parse::<IpAddr>().ok()),
                         );
-                        for observation in report.observations {
+                        for mut observation in report.observations {
+                            crate::observation_redaction::redact_observation(
+                                &redactor,
+                                &mut observation,
+                            );
                             if matches!(observation, Observation::Finding { .. }) {
                                 findings.push(observation);
                             } else {
@@ -413,7 +427,10 @@ where
                             }
                         }
                     }
-                    Ok(Report::Nmap(found)) => pending.observations.extend(found),
+                    Ok(Report::Nmap(mut found)) => {
+                        crate::observation_redaction::redact_observations(&redactor, &mut found);
+                        pending.observations.extend(found);
+                    }
                     Err(()) => {
                         return Ok(Finish::Failed {
                             error: "the scanner report could not be read".to_owned(),
@@ -606,6 +623,7 @@ async fn run_invocation<R>(
             scope: &invocation.scope,
             batch_interval: env.config.batch_interval,
             abort_tool: &tool_cancel,
+            redactor,
         },
     );
     let started = Instant::now();
@@ -1138,4 +1156,16 @@ async fn identity_groups<R>(
         groups.push(IdentityGroup::default());
     }
     Ok(groups)
+}
+
+/// Removes its directories when dropped.
+struct ScratchDirs(Vec<PathBuf>);
+
+impl Drop for ScratchDirs {
+    fn drop(&mut self) {
+        for dir in &self.0 {
+            // Nothing useful can be done with a failure here (possibly while unwinding).
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
 }

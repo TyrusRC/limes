@@ -126,19 +126,27 @@ async fn a_secret_is_sealed_bound_to_its_row_and_never_shown(pool: PgPool) {
 async fn replacing_and_removing_a_header(pool: PgPool) {
     let s = setup(pool.clone()).await;
     add_header(&s, "X-Api-Key", "secret", LONG_SECRET).await;
-    add_header(&s, "x-api-key", "plain", "now-plain-value").await;
+    add_header(&s, "x-api-key", "secret", "replacement-secret-value").await;
+    assert_eq!(
+        add_header(&s, "Authorization", "plain", "Bearer abcdefgh").await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a credential name cannot be plain"
+    );
+    add_header(&s, "X-Marker", "plain", "now-plain-value").await;
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM scan_identity_headers")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(rows, 1);
+    assert_eq!(rows, 2);
     let html = page(&s).await;
-    assert!(html.contains("now-plain-value") && !html.contains("currently set"));
+    assert!(html.contains("now-plain-value") && html.contains("currently set"));
+    assert!(!html.contains("replacement-secret-value"));
 
-    let id: i64 = sqlx::query_scalar("SELECT id FROM scan_identity_headers")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let id: i64 =
+        sqlx::query_scalar("SELECT id FROM scan_identity_headers WHERE name = 'X-Marker'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     let response = s
         .app
         .post(
@@ -295,4 +303,145 @@ async fn page_of(s: &Setup, slug: &str) -> String {
             .await,
     )
     .await
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_asset_override_is_sealed_scoped_to_its_asset_and_project(pool: PgPool) {
+    let s = setup(pool.clone()).await;
+    let admin = user_id(&pool, "admin").await;
+    limes_db::assets::add_manual(
+        &pool,
+        s.alpha,
+        limes_core::asset::AssetKind::RootDomain,
+        "example.com",
+        admin,
+    )
+    .await
+    .unwrap();
+    let asset = limes_db::assets::add_manual(
+        &pool,
+        s.alpha,
+        limes_core::asset::AssetKind::Hostname,
+        "www.example.com",
+        admin,
+    )
+    .await
+    .unwrap()
+    .id;
+    let other = user_id(&pool, "other").await;
+    let beta: i64 = sqlx::query_scalar("SELECT id FROM projects WHERE slug = 'beta'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let beta_asset = limes_db::assets::add_manual(
+        &pool,
+        beta,
+        limes_core::asset::AssetKind::RootDomain,
+        "beta.example",
+        other,
+    )
+    .await
+    .unwrap()
+    .id;
+
+    let post = |client: &Client, path: &'static str, fields: Vec<(&'static str, String)>| {
+        let app = &s.app;
+        let client = client.clone();
+        async move {
+            let borrowed: Vec<(&str, &str)> =
+                fields.iter().map(|(n, v)| (*n, v.as_str())).collect();
+            app.post(&client, path, &borrowed).await
+        }
+    };
+    let fields = |asset: i64, value: &str| {
+        vec![
+            ("asset_id", asset.to_string()),
+            ("name", "X-Api-Key".to_owned()),
+            ("kind", "secret".to_owned()),
+            ("value", value.to_owned()),
+        ]
+    };
+    let saved = post(
+        &s.admin,
+        "/projects/alpha/scan-identity/override/headers",
+        fields(asset, LONG_SECRET),
+    )
+    .await;
+    assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+    let html = text(
+        s.app
+            .get(
+                &s.admin,
+                &format!("/projects/alpha/scan-identity/override?asset_id={asset}"),
+            )
+            .await,
+    )
+    .await;
+    assert!(html.contains("www.example.com") && html.contains("currently set (ends in WXYZ)"));
+    assert!(!html.contains(LONG_SECRET));
+    // The override row belongs to the asset, and the project page lists the asset without any value.
+    let row: (Option<i64>, i64) = sqlx::query_as(
+        "SELECT asset_id, project_id FROM scan_identity_headers WHERE name = 'X-Api-Key'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row, (Some(asset), s.alpha));
+    let project_page = page(&s).await;
+    assert!(
+        project_page.contains("www.example.com (1 set)") && !project_page.contains(LONG_SECRET)
+    );
+    let audit: String = sqlx::query_scalar(
+        "SELECT string_agg(to_jsonb(a)::text, ' ') FROM audit_events a WHERE action LIKE 'scan_identity%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!audit.contains(LONG_SECRET));
+
+    // Another project's asset cannot be named, and another project's admin cannot reach this one.
+    let foreign = post(
+        &s.admin,
+        "/projects/alpha/scan-identity/override/headers",
+        fields(beta_asset, LONG_SECRET),
+    )
+    .await;
+    assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+    let view = s
+        .app
+        .get(
+            &s.admin,
+            &format!("/projects/alpha/scan-identity/override?asset_id={beta_asset}"),
+        )
+        .await;
+    assert_eq!(view.status(), StatusCode::NOT_FOUND);
+    let outsider = s
+        .app
+        .get(
+            &s.other_admin,
+            &format!("/projects/alpha/scan-identity/override?asset_id={asset}"),
+        )
+        .await;
+    assert_eq!(outsider.status(), StatusCode::NOT_FOUND);
+    let reader = s
+        .app
+        .get(
+            &s.reader,
+            &format!("/projects/alpha/scan-identity/override?asset_id={asset}"),
+        )
+        .await;
+    assert_eq!(reader.status(), StatusCode::FORBIDDEN);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM scan_identity_headers")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+async fn user_id(pool: &PgPool, name: &str) -> i64 {
+    sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }

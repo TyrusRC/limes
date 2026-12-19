@@ -27,8 +27,18 @@ What is built, and how it is protected.
   invocation, so a header meant for one host is not sent to another; redirects stay on the same host (`-fhr`, `-dr`,
   vigil's default scope). The redactor is seeded with every secret value and its URL-encoded, JSON-escaped and base64
   forms, so a tool that echoes a header has it removed from stored output. Without the instance secret key a project
-  that has secret headers does not scan. Residual risk: vigil's cross-host detectors use a separate unscoped client
-  whose treatment of custom headers is vigil's own.
+  that has secret headers does not scan. vigil: its cloud, subdomain-takeover and dependency-confusion detectors (and its
+  out-of-band callbacks) use an unscoped HTTP client that attaches the configured headers to requests to third-party
+  hosts. So whenever a group of hosts has any header other than the User-Agent, vigil is started with
+  `--skip cloud,subdomain-takeover,dep-confusion --no-oob` (a test asserts the argv); those checks do not run for
+  authenticated scans. vigil's report directory, which can quote request headers, is deleted when the stage ends on every
+  path, and stale `secrets` and `vigil-out*` directories are removed when a worker starts. Header names that carry
+  credentials (`Authorization`, `Cookie`, names containing token, secret, key, auth, password or session) can only be saved
+  as secrets. Known exposure: while httpx runs, its inline `-H` values are readable in `/proc/<pid>/cmdline` by
+  the same OS user (and by others unless `/proc` is mounted with `hidepid=2`). Run the worker as a dedicated user, in a
+  container or with `hidepid`, so nothing else on the host can read it. Even if a tool echoes a secret, the redactor
+  removes its raw, URL-encoded (upper and lower case hex, and `+` for space), JSON-escaped (Go and serde forms) and
+  base64 forms from its output, and every parsed finding and fact field is redacted again after decoding.
 - **Network scanner (groma).** groma runs only as `groma scan --safe --offline` (a unit test asserts both flags in every
   argv, and that `--auth`, `--compliance`, `--webhook` and the flags that enable credentialed audits or default-credential
   checks can never be built). `--safe` skips default-credential checks, SNMP community guessing, the other UDP probes,

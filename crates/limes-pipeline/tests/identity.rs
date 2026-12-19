@@ -213,6 +213,17 @@ async fn identity_headers_reach_only_the_tools_that_may_have_them_and_leave_no_t
     // vigil takes its documented --config file: headers as "Name: value" strings, the User-Agent as its own key.
     let vigil_argv = read(&record.join("vigil.argv"));
     assert!(!vigil_argv.contains(SECRET), "{vigil_argv}");
+    // With headers present the detectors that reach third-party hosts are off, so the headers cannot leak there.
+    for expected in [
+        "--skip",
+        "cloud,subdomain-takeover,dep-confusion",
+        "--no-oob",
+    ] {
+        assert!(
+            vigil_argv.lines().any(|line| line == expected),
+            "{vigil_argv}"
+        );
+    }
     let config: serde_json::Value =
         serde_json::from_str(&read(&record.join("vigil.config"))).unwrap();
     let headers: Vec<&str> = config["headers"]
@@ -503,4 +514,91 @@ async fn the_secrets_directory_is_gone_after_a_stop(pool: PgPool) {
     .await;
     shutdown.cancel();
     running.await.unwrap().unwrap();
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_secret_reflected_in_vigil_evidence_never_reaches_the_findings(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    let record = lab.dir.path().join("record");
+    std::fs::create_dir(&record).unwrap();
+    install_recording_tools(&lab, &record);
+    let secret = "Sec&ret<tok>\"AbCd/1234 xyz";
+    // Go's encoder, a URL-encoded copy, and a copy whose first character is a \u escape: the last one only shows
+    // the secret once the JSON is decoded.
+    let evidence = "go=Sec\\u0026ret\\u003ctok\\u003e\\\"AbCd/1234 xyz url=Sec%26ret%3Ctok%3E%22AbCd%2F1234%20xyz decoded=\\u0053ec&ret<tok>\\\"AbCd/1234 xyz";
+    let report = format!(
+        "{{\"scan_result\":{{\"findings\":[{{\"id\":\"f1\",\"type\":\"sql-injection\",\"severity\":\"high\",\"title\":\"SQLi\",\"url\":\"https://www.example.com/a?id=1\",\"evidence\":\"{evidence}\"}}]}}}}"
+    );
+    lab.tool(
+        "vigil",
+        &format!("cat <<'EOF_REPORT'\n{report}\nEOF_REPORT"),
+    );
+    let secrets = secret_box();
+    put_secret(&lab, &secrets, None, "X-Api-Key", secret).await;
+    let sink = Arc::new(support::CollectingSink(std::sync::Mutex::new(Vec::new())));
+    let worker = lab.worker_with(
+        lab.config(),
+        FakeResolver::public(),
+        Arc::new(DatabaseIdentity::new(lab.pool.clone(), Some(secrets))),
+        sink.clone(),
+    );
+    let run = lab.start(RunMode::Full).await;
+    lab.drain(&worker).await;
+    assert_eq!(
+        lab.run_status(run).await,
+        "succeeded",
+        "{:?}",
+        lab.job_states(run).await
+    );
+    let batches = sink.0.lock().unwrap();
+    let text = format!("{batches:?}");
+    assert!(
+        text.contains("sql-injection"),
+        "the finding arrived: {text}"
+    );
+    for form in [
+        secret,
+        "Sec&ret",
+        "Sec\\\\u0026ret",
+        "Sec%26ret",
+        "AbCd%2F1234",
+    ] {
+        assert!(!text.contains(form), "{form} survived in {text}");
+    }
+    assert!(text.contains("[REDACTED]"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn vigil_output_that_quotes_the_headers_is_deleted_even_when_the_job_fails(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    let record = lab.dir.path().join("record");
+    std::fs::create_dir(&record).unwrap();
+    install_recording_tools(&lab, &record);
+    lab.tool(
+        "vigil",
+        &format!(
+            "while [ $# -gt 0 ]; do if [ \"$1\" = --output-dir ]; then echo \"$2\" > '{0}/out.path'; \
+             echo 'X-Api-Key: {SECRET}' > \"$2/report.txt\"; fi; shift; done\nexit 3",
+            record.display()
+        ),
+    );
+    let secrets = secret_box();
+    configure_identity(&lab, &secrets).await;
+    let worker = worker_with_identity(
+        &lab,
+        DatabaseIdentity::new(lab.pool.clone(), Some(secrets)),
+        true,
+    );
+    let run = lab.start(RunMode::Full).await;
+    lab.drain(&worker).await;
+    assert_ne!(lab.run_status(run).await, "succeeded");
+    let out = read(&record.join("out.path"));
+    assert!(!out.trim().is_empty(), "vigil ran");
+    assert!(
+        !Path::new(out.trim()).exists(),
+        "vigil's output outlived the job"
+    );
+    for entry in walk(&lab.work_dir()) {
+        assert!(!read(&entry).contains(SECRET), "{entry:?}");
+    }
 }

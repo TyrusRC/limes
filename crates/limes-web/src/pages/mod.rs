@@ -213,6 +213,21 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             scan_identity::delete_header,
         )
         .get(
+            "/projects/{slug}/scan-identity/override",
+            Policy::ProjectRole(Role::Admin),
+            scan_identity::override_page,
+        )
+        .post(
+            "/projects/{slug}/scan-identity/override/headers",
+            Policy::ProjectRole(Role::Admin),
+            scan_identity::save_override_header,
+        )
+        .post(
+            "/projects/{slug}/scan-identity/override/headers/{header_id}/delete",
+            Policy::ProjectRole(Role::Admin),
+            scan_identity::delete_override_header,
+        )
+        .get(
             "/projects/{slug}/alert-rules",
             Policy::ProjectRole(Role::Admin),
             alerts::rules,
