@@ -6,13 +6,17 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use limes_core::asset::{self, AssetError, AssetKind};
+use limes_core::{
+    asset::{self, AssetError, AssetKind},
+    tag::{self as tag_rules, TagError},
+};
 use limes_db::{
     DbError,
     assets::{self, Asset, AssetFilter, CandidateDecision, FactVersion},
     findings::{self, FindingFilter, FindingRow},
     record_audit_event,
     remediation::{self, MessageRow, NoteTarget},
+    tags::{self, Assigned, Tag, TagCount},
 };
 use serde::Deserialize;
 
@@ -34,6 +38,9 @@ const ASSET_REJECTED_ACTION: &str = "asset_rejected";
 const ACTIVE_TESTING_AUTHORISED_ACTION: &str = "active_testing_authorised";
 const ACTIVE_TESTING_REVOKED_ACTION: &str = "active_testing_revoked";
 const CADENCE_CHANGED_ACTION: &str = "cadence_changed";
+const TAG_CREATED_ACTION: &str = "tag_created";
+const ASSET_TAGGED_ACTION: &str = "asset_tagged";
+const ASSET_UNTAGGED_ACTION: &str = "asset_untagged";
 const SCOPES: [&str; 5] = [
     "owned_root",
     "owned_host",
@@ -52,6 +59,7 @@ pub struct AssetQuery {
     scope: Option<String>,
     state: Option<String>,
     kind: Option<String>,
+    tag: Option<String>,
     after: Option<i64>,
 }
 
@@ -59,6 +67,16 @@ pub struct AssetQuery {
 pub struct NewAsset {
     kind: String,
     value: String,
+}
+
+#[derive(Deserialize)]
+pub struct NewTag {
+    name: String,
+}
+
+#[derive(Deserialize)]
+pub struct TagChoice {
+    tag_id: i64,
 }
 
 #[derive(Deserialize, Default)]
@@ -90,11 +108,13 @@ struct Filters {
     scope: String,
     state: String,
     kind: String,
+    tag: String,
 }
 
 struct AssetRow {
     asset: Asset,
     is_candidate: bool,
+    tags: Vec<String>,
 }
 
 #[derive(Template)]
@@ -107,6 +127,7 @@ struct AssetsPage {
     scopes: &'static [&'static str],
     states: &'static [&'static str],
     kinds: &'static [&'static str],
+    tags: Vec<TagCount>,
     next_query: Option<String>,
     can_act: bool,
     errors: Vec<String>,
@@ -143,7 +164,23 @@ struct AssetPage {
     is_active_authorized: bool,
     cadence_tiers: &'static [&'static str],
     notes: Vec<MessageRow>,
+    tags: Vec<Tag>,
+    addable_tags: Vec<Tag>,
     errors: Vec<String>,
+}
+
+fn tag_error_message(error: &TagError) -> String {
+    match error {
+        TagError::Empty => "Enter a tag name.".to_owned(),
+        TagError::TooLong => format!(
+            "That tag name is too long (at most {} characters).",
+            tag_rules::MAX_TAG_LEN
+        ),
+        TagError::BadCharacter => {
+            "Use letters, digits, dashes and underscores, starting with a letter or digit."
+                .to_owned()
+        }
+    }
 }
 
 fn asset_error_message(error: &AssetError) -> String {
@@ -198,10 +235,18 @@ async fn render_list(
     let scope_filter = choice(query.scope.as_deref(), &SCOPES)?;
     let state_filter = choice(query.state.as_deref(), &STATES)?;
     let kind_filter = choice(query.kind.as_deref(), &KINDS)?;
+    let tag_filter = match query.tag.as_deref() {
+        None | Some("") => None,
+        Some(name) => Some(
+            tag_rules::normalise(name)
+                .map_err(|_| AppError::BadRequest(StatusCode::BAD_REQUEST))?,
+        ),
+    };
     let filter = AssetFilter {
         scope_tier: scope_filter.map(str::to_owned),
         state: state_filter.map(str::to_owned),
         kind: kind_filter.map(str::to_owned),
+        tag: tag_filter.clone(),
     };
     let mut found = assets::list_filtered(
         &state.pool,
@@ -218,14 +263,18 @@ async fn render_list(
             ("scope", scope_filter.unwrap_or_default()),
             ("state", state_filter.unwrap_or_default()),
             ("kind", kind_filter.unwrap_or_default()),
+            ("tag", tag_filter.as_deref().unwrap_or_default()),
             ("after", &last.id.to_string()),
         ])),
         _ => None,
     };
+    let ids: Vec<i64> = found.iter().map(|asset| asset.id).collect();
+    let mut tag_names = tags::names_for_assets(&state.pool, scope.project().id, &ids).await?;
     let rows = found
         .into_iter()
         .map(|asset| AssetRow {
             is_candidate: asset.scope_tier == "candidate",
+            tags: tag_names.remove(&asset.id).unwrap_or_default(),
             asset,
         })
         .collect();
@@ -239,10 +288,12 @@ async fn render_list(
                 scope: scope_filter.unwrap_or_default().to_owned(),
                 state: state_filter.unwrap_or_default().to_owned(),
                 kind: kind_filter.unwrap_or_default().to_owned(),
+                tag: tag_filter.unwrap_or_default(),
             },
             scopes: &SCOPES,
             states: &STATES,
             kinds: &KINDS,
+            tags: tags::list(&state.pool, scope.project().id).await?,
             next_query,
             can_act: scope.role().allows(limes_core::role::Role::Standard),
             errors,
@@ -356,6 +407,16 @@ async fn render_detail(
         findings::list_findings(&state.pool, project_id, &filter, None, MAX_FINDINGS_SHOWN).await?;
     let notes =
         remediation::list_notes(&state.pool, project_id, NoteTarget::Asset(asset_id)).await?;
+    let asset_tags = tags::for_asset(&state.pool, project_id, asset_id).await?;
+    let addable_tags = tags::list(&state.pool, project_id)
+        .await?
+        .into_iter()
+        .filter(|tag| asset_tags.iter().all(|held| held.id != tag.id))
+        .map(|tag| Tag {
+            id: tag.id,
+            name: tag.name,
+        })
+        .collect();
     let version_row = |version: FactVersion| FactRow {
         value: fact_text(&version.value),
         kind: version.kind,
@@ -384,6 +445,8 @@ async fn render_detail(
                 .collect(),
             history: history.into_iter().map(version_row).collect(),
             notes,
+            tags: asset_tags,
+            addable_tags,
             findings: open.into_iter().map(asset_finding).collect(),
             asset,
             errors,
@@ -619,6 +682,135 @@ pub async fn add_note(
     Ok(flash::redirect(
         &format!("{}/assets/{asset_id}", base_url(&scope)),
         Flash::NoteSaved,
+        state.config.cookie_secure,
+    ))
+}
+
+/// Creates a tag (or finds the one with that name). Tags only matter once they are on an asset.
+pub async fn create_tag(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppForm(form): AppForm<NewTag>,
+) -> Result<Response, AppError> {
+    let project_id = scope.project().id;
+    let name = match tag_rules::normalise(&form.name) {
+        Ok(name) => name,
+        Err(error) => {
+            return render_list(
+                &state,
+                &principal,
+                &scope,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &AssetQuery::default(),
+                vec![tag_error_message(&error)],
+                ("", ""),
+            )
+            .await;
+        }
+    };
+    let created =
+        match tags::create(&state.pool, project_id, &name, Some(principal.user_id())).await {
+            Ok(created) => created,
+            Err(DbError::Invalid) => {
+                return render_list(
+                    &state,
+                    &principal,
+                    &scope,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    &AssetQuery::default(),
+                    vec![format!(
+                        "A project can have at most {} tags.",
+                        tag_rules::MAX_TAGS_PER_PROJECT
+                    )],
+                    ("", ""),
+                )
+                .await;
+            }
+            Err(error) => return Err(error.into()),
+        };
+    if created.is_new {
+        record_audit_event(
+            &state.pool,
+            Some(principal.user_id()),
+            Some(project_id),
+            TAG_CREATED_ACTION,
+            &created.tag.id.to_string(),
+        )
+        .await?;
+    }
+    Ok(flash::redirect(
+        &format!("{}/assets", base_url(&scope)),
+        Flash::TagSaved,
+        state.config.cookie_secure,
+    ))
+}
+
+pub async fn add_tag(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, asset_id)): AppPath<(String, i64)>,
+    AppForm(form): AppForm<TagChoice>,
+) -> Result<Response, AppError> {
+    let project_id = scope.project().id;
+    let outcome = tags::assign(
+        &state.pool,
+        project_id,
+        asset_id,
+        form.tag_id,
+        Some(principal.user_id()),
+    )
+    .await?;
+    let notice = match outcome {
+        Assigned::Missing => return Ok(views::not_found(principal.page())),
+        Assigned::Added => {
+            record_audit_event(
+                &state.pool,
+                Some(principal.user_id()),
+                Some(project_id),
+                ASSET_TAGGED_ACTION,
+                &format!("{asset_id}:{}", form.tag_id),
+            )
+            .await?;
+            Flash::TagApplied
+        }
+        Assigned::AlreadyThere | Assigned::TooMany => Flash::TagNotApplied,
+    };
+    Ok(flash::redirect(
+        &format!("{}/assets/{asset_id}", base_url(&scope)),
+        notice,
+        state.config.cookie_secure,
+    ))
+}
+
+pub async fn remove_tag(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, asset_id, tag_id)): AppPath<(String, i64, i64)>,
+) -> Result<Response, AppError> {
+    let project_id = scope.project().id;
+    if assets::find(&state.pool, project_id, asset_id)
+        .await?
+        .is_none()
+    {
+        return Ok(views::not_found(principal.page()));
+    }
+    // Removing a tag that is not there is not an error: a repeated click changes nothing and is not audited.
+    if tags::unassign(&state.pool, project_id, asset_id, tag_id).await? {
+        record_audit_event(
+            &state.pool,
+            Some(principal.user_id()),
+            Some(project_id),
+            ASSET_UNTAGGED_ACTION,
+            &format!("{asset_id}:{tag_id}"),
+        )
+        .await?;
+    }
+    Ok(flash::redirect(
+        &format!("{}/assets/{asset_id}", base_url(&scope)),
+        Flash::TagRemoved,
         state.config.cookie_secure,
     ))
 }

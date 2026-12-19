@@ -9,6 +9,7 @@ mod derive;
 mod edge;
 mod evaluate;
 mod job;
+mod path;
 mod rules;
 pub mod sql;
 mod technology;
@@ -18,6 +19,7 @@ pub use derive::{DeriveStats, derive_edges};
 pub use edge::{EdgeKind, NodeKind};
 pub use evaluate::{EvaluateStats, MAX_ANCHORS, evaluate_combinations, seed_rule_definitions};
 pub use job::{EVALUATE_JOB_KIND, GraphJobPayload, enqueue_evaluate, run_evaluate_job};
+pub use path::{PathEdgeView, PathFinding, PathNodeView, PathView, attack_path_view};
 pub use rules::{Anchor, Condition, Escalation, Rule, builtin_rules, parse_rules};
 pub use technology::labels_for as technology_labels;
 

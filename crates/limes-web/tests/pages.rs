@@ -14,6 +14,8 @@ struct Lab {
     app: TestApp,
     pool: PgPool,
     project: i64,
+    other_project: i64,
+    other_admin: i64,
     ids: SeededIds,
     other: SeededIds,
     admin: Client,
@@ -40,6 +42,8 @@ async fn lab(pool: PgPool) -> Lab {
         app,
         pool,
         project: alpha,
+        other_project: beta,
+        other_admin,
         ids,
         other,
     }
@@ -1567,6 +1571,321 @@ async fn monitoring_page_lists_events_and_the_toggle_is_confirmed_audited_and_pr
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{asset}");
     }
     assert_eq!(count(&lab.pool, "SELECT count(*) FROM schedules").await, 2);
+}
+
+/// Two nodes joined by a `cname` edge and an attack path over them, stored on `finding`.
+async fn seed_path(pool: &PgPool, project: i64, finding: i64, from: i64, to: i64) {
+    let mut nodes = Vec::new();
+    for asset in [from, to] {
+        let node: i64 = sqlx::query_scalar(
+            "INSERT INTO graph_nodes (project_id, kind, asset_id) VALUES ($1, 'asset', $2) RETURNING id",
+        )
+        .bind(project)
+        .bind(asset)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        nodes.push(node);
+    }
+    let edge: i64 = sqlx::query_scalar(
+        "INSERT INTO graph_edges (project_id, src_node_id, dst_node_id, kind, source)
+         VALUES ($1, $2, $3, 'cname', 'test') RETURNING id",
+    )
+    .bind(project)
+    .bind(nodes[0])
+    .bind(nodes[1])
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO attack_paths (project_id, finding_id, rule_id, rule_version, node_ids, edge_ids, contributing_finding_ids)
+         VALUES ($1, $2, 'combo.test', 1, $3, $4, $5)",
+    )
+    .bind(project)
+    .bind(finding)
+    .bind(&nodes)
+    .bind(vec![edge])
+    .bind(vec![finding])
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_attack_paths_page_shows_chains_and_blast_radius_escaped_and_scoped(pool: PgPool) {
+    let lab = lab(pool).await;
+    seed_path(
+        &lab.pool,
+        lab.project,
+        lab.ids.finding,
+        lab.ids.root,
+        lab.ids.candidate,
+    )
+    .await;
+    // A path of the other project must never show up.
+    seed_path(
+        &lab.pool,
+        lab.other_project,
+        lab.other.finding,
+        lab.other.root,
+        lab.other.candidate,
+    )
+    .await;
+    sqlx::query("UPDATE assets SET value = $2 WHERE id = $1")
+        .bind(lab.ids.candidate)
+        .bind(HOSTILE)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE finding_definitions SET title = $1")
+        .bind(HOSTILE_IMG)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+
+    let uri = format!(
+        "/projects/alpha/attack-paths?asset={}&depth=2",
+        lab.ids.root
+    );
+    let response = lab.app.get(&lab.reader, &uri).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = text(response).await;
+    assert!(html.contains("combo.test") && html.contains("example.com"));
+    assert!(html.contains("cname"), "the edge kind is shown");
+    assert!(html.contains("Reached from"), "the blast radius is shown");
+    assert!(
+        html.contains("&#60;script&#62;"),
+        "hostile node label is escaped"
+    );
+    assert!(!html.contains(HOSTILE) && !html.contains(HOSTILE_IMG));
+    assert!(!html.contains("<img src=x"));
+
+    // The detail pages link to it.
+    let finding = text(
+        lab.app
+            .get(
+                &lab.reader,
+                &format!("/projects/alpha/findings/{}", lab.ids.finding),
+            )
+            .await,
+    )
+    .await;
+    assert!(finding.contains("/projects/alpha/attack-paths#finding-"));
+    let asset = text(
+        lab.app
+            .get(
+                &lab.reader,
+                &format!("/projects/alpha/assets/{}", lab.ids.root),
+            )
+            .await,
+    )
+    .await;
+    assert!(asset.contains(&format!(
+        "/projects/alpha/attack-paths?asset={}",
+        lab.ids.root
+    )));
+
+    // An asset of another project shows nothing, and a bad depth is refused.
+    let foreign = text(
+        lab.app
+            .get(
+                &lab.reader,
+                &format!("/projects/alpha/attack-paths?asset={}", lab.other.root),
+            )
+            .await,
+    )
+    .await;
+    assert!(foreign.contains("not found in this project") && !foreign.contains("Reached from"));
+    let bad = lab
+        .app
+        .get(&lab.reader, "/projects/alpha/attack-paths?depth=9")
+        .await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+    // The other project's page lists only its own path, and an outsider sees a 404 for alpha's.
+    let beta_admin = lab.app.signed_in(lab.other_admin).await;
+    let beta = text(
+        lab.app
+            .get(&beta_admin, "/projects/beta/attack-paths")
+            .await,
+    )
+    .await;
+    assert!(beta.contains("combo.test") && beta.contains("cname"));
+    assert_eq!(
+        lab.app
+            .get(&beta_admin, "/projects/alpha/attack-paths")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+async fn audit_targets(pool: &PgPool, action: &str) -> Vec<String> {
+    sqlx::query_scalar("SELECT target FROM audit_events WHERE action = $1 ORDER BY id")
+        .bind(action)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn tags_are_created_applied_filtered_shown_audited_and_project_scoped(pool: PgPool) {
+    let lab = lab(pool).await;
+    let root = lab.ids.root;
+
+    // A reader cannot create or apply tags; a standard member can.
+    let denied = lab
+        .app
+        .post(
+            &lab.reader,
+            "/projects/alpha/tags",
+            &[("name", "production")],
+        )
+        .await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+
+    for bad in ["", "has space", "<script>", &"a".repeat(33)] {
+        let response = lab
+            .app
+            .post(&lab.standard, "/projects/alpha/tags", &[("name", bad)])
+            .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        assert!(!text(response).await.contains("<script>"));
+    }
+    let created = lab
+        .app
+        .post(
+            &lab.standard,
+            "/projects/alpha/tags",
+            &[("name", "  Production ")],
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::SEE_OTHER);
+    // The same name again changes nothing and is not audited twice.
+    lab.app
+        .post(
+            &lab.standard,
+            "/projects/alpha/tags",
+            &[("name", "production")],
+        )
+        .await;
+    assert_eq!(audit_targets(&lab.pool, "tag_created").await.len(), 1);
+    let tag_id: i64 =
+        sqlx::query_scalar("SELECT id FROM tags WHERE project_id = $1 AND name = 'production'")
+            .bind(lab.project)
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+
+    // Apply, and a second time (refused with a notice, not audited again).
+    let apply = format!("/projects/alpha/assets/{root}/tags");
+    let tag_field = tag_id.to_string();
+    let applied = lab
+        .app
+        .post(&lab.standard, &apply, &[("tag_id", &tag_field)])
+        .await;
+    assert_eq!(applied.status(), StatusCode::SEE_OTHER);
+    lab.app
+        .post(&lab.standard, &apply, &[("tag_id", &tag_field)])
+        .await;
+    assert_eq!(
+        audit_targets(&lab.pool, "asset_tagged").await,
+        vec![format!("{root}:{tag_id}")]
+    );
+    let reader_apply = lab
+        .app
+        .post(&lab.reader, &apply, &[("tag_id", &tag_field)])
+        .await;
+    assert_eq!(reader_apply.status(), StatusCode::FORBIDDEN);
+
+    // Shown on the detail page and the list; filtered by tag.
+    let detail = text(
+        lab.app
+            .get(&lab.reader, &format!("/projects/alpha/assets/{root}"))
+            .await,
+    )
+    .await;
+    assert!(detail.contains("production"));
+    let filtered = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/assets?tag=production")
+            .await,
+    )
+    .await;
+    assert!(filtered.contains("example.com") && !filtered.contains("cand.other.org"));
+    let none = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/assets?tag=staging")
+            .await,
+    )
+    .await;
+    assert!(none.contains("No assets match"));
+    let bad = lab
+        .app
+        .get(&lab.reader, "/projects/alpha/assets?tag=%3Cscript%3E")
+        .await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+    // Another project's asset and tag are not found and nothing changes.
+    let foreign_asset = lab
+        .app
+        .post(
+            &lab.standard,
+            &format!("/projects/alpha/assets/{}/tags", lab.other.root),
+            &[("tag_id", &tag_field)],
+        )
+        .await;
+    assert_eq!(foreign_asset.status(), StatusCode::NOT_FOUND);
+    let foreign_tag: i64 = sqlx::query_scalar(
+        "INSERT INTO tags (project_id, name) VALUES ($1, 'beta-only') RETURNING id",
+    )
+    .bind(lab.other_project)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let foreign_tag_field = foreign_tag.to_string();
+    let response = lab
+        .app
+        .post(&lab.standard, &apply, &[("tag_id", &foreign_tag_field)])
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let beta_assets = text(lab.app.get(&lab.admin, "/projects/alpha/assets").await).await;
+    assert!(!beta_assets.contains("beta-only"));
+
+    // Remove: audited once; the repeat changes nothing.
+    let remove = format!("/projects/alpha/assets/{root}/tags/{tag_id}/remove");
+    assert_eq!(
+        lab.app.post(&lab.standard, &remove, &[]).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    lab.app.post(&lab.standard, &remove, &[]).await;
+    assert_eq!(audit_targets(&lab.pool, "asset_untagged").await.len(), 1);
+    let unknown_asset = lab
+        .app
+        .post(
+            &lab.standard,
+            &format!(
+                "/projects/alpha/assets/{}/tags/{tag_id}/remove",
+                lab.other.root
+            ),
+            &[],
+        )
+        .await;
+    assert_eq!(unknown_asset.status(), StatusCode::NOT_FOUND);
+    let count: i64 = count(&lab.pool, "SELECT count(*) FROM asset_tags").await;
+    assert_eq!(count, 0);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn hostile_tag_names_cannot_exist_so_pages_stay_escaped(pool: PgPool) {
+    let lab = lab(pool).await;
+    // The database check refuses markup in a name even if a handler were to forget to validate.
+    let direct = sqlx::query("INSERT INTO tags (project_id, name) VALUES ($1, $2)")
+        .bind(lab.project)
+        .bind(HOSTILE)
+        .execute(&lab.pool)
+        .await;
+    assert!(direct.is_err());
 }
 
 async fn pending_waiver(lab: &Lab, project: i64, finding: i64, user: i64) -> i64 {

@@ -298,6 +298,15 @@ pub fn route_table() -> Vec<Route> {
             write_params!(write::StopScanParams, write::stop_scan),
         ),
         route(
+            Post,
+            "/api/v1/projects/{slug}/assets",
+            "add_assets",
+            "Add up to 50 assets as candidates for review. Needs a read_write token, the standard role and writes enabled.",
+            Write,
+            None,
+            write_params!(write::AddAssetsParams, write::add_assets),
+        ),
+        route(
             Get,
             "/api/v1/projects/{slug}/attack-paths",
             "list_attack_paths",

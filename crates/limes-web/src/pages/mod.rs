@@ -4,6 +4,7 @@
 mod admin;
 mod alerts;
 mod assets;
+mod attack_paths;
 mod findings;
 mod health;
 mod home;
@@ -71,6 +72,17 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             standard,
             assets::cadence,
         )
+        .post("/projects/{slug}/tags", standard, assets::create_tag)
+        .post(
+            "/projects/{slug}/assets/{asset_id}/tags",
+            standard,
+            assets::add_tag,
+        )
+        .post(
+            "/projects/{slug}/assets/{asset_id}/tags/{tag_id}/remove",
+            standard,
+            assets::remove_tag,
+        )
         .get("/projects/{slug}/review", read_only, review::list)
         .post("/projects/{slug}/review", standard, review::decide)
         .get("/projects/{slug}/scans", read_only, scans::list)
@@ -101,6 +113,11 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/projects/{slug}/findings/{finding_id}/reopen",
             standard,
             findings::reopen,
+        )
+        .get(
+            "/projects/{slug}/attack-paths",
+            read_only,
+            attack_paths::list,
         )
         .get("/projects/{slug}/issues", read_only, issues::list)
         .post("/projects/{slug}/issues/waive", standard, issues::waive)

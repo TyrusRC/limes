@@ -17,6 +17,10 @@
     <label for="filter-kind">Kind</label>
     <select id="filter-kind" name="kind"><option value="">Any</option>{% for option in kinds %}<option value="{{ option }}"{% if **option == filters.kind %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
   </div>
+  <div class="field">
+    <label for="filter-tag">Tag</label>
+    <select id="filter-tag" name="tag"><option value="">Any</option>{% for option in tags %}<option value="{{ option.name }}"{% if option.name == filters.tag %} selected{% endif %}>{{ option.name }} ({{ option.asset_count }})</option>{% endfor %}</select>
+  </div>
   <button type="submit">Apply filters</button>
 </form>
 {% if rows.is_empty() %}
@@ -24,7 +28,7 @@
 {% else %}
 <table>
   <caption class="visually-hidden">Assets</caption>
-  <thead><tr><th scope="col">Value</th><th scope="col">Kind</th><th scope="col">Scope</th><th scope="col">State</th><th scope="col">Last seen</th>{% if can_act %}<th scope="col">Decision</th>{% endif %}</tr></thead>
+  <thead><tr><th scope="col">Value</th><th scope="col">Kind</th><th scope="col">Scope</th><th scope="col">State</th><th scope="col">Tags</th><th scope="col">Last seen</th>{% if can_act %}<th scope="col">Decision</th>{% endif %}</tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>
@@ -32,6 +36,7 @@
       <td>{{ row.asset.kind }}</td>
       <td>{{ row.asset.scope_tier }}</td>
       <td>{{ row.asset.state }}</td>
+      <td>{% for tag in row.tags %}<span class="badge">{{ tag }}</span> {% endfor %}</td>
       <td>{{ row.asset.last_seen }}</td>
       {% if can_act %}
       <td>
@@ -67,6 +72,16 @@
     <p id="value-hint" class="hint">A domain such as example.com, a host name, a public IP address or a public network (CIDR).</p>
   </div>
   <button type="submit">Add asset</button>
+</form>
+<h2>Create a tag</h2>
+<form method="post" action="{{ base }}/tags">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="new-tag">Tag name</label>
+    <input id="new-tag" name="name" type="text" maxlength="32" required aria-describedby="tag-hint">
+    <p id="tag-hint" class="hint">Letters, digits, dashes and underscores. A host tagged <code>production</code> or <code>crown-jewel</code> counts as critical in attack-path rules.</p>
+  </div>
+  <button type="submit">Create tag</button>
 </form>
 {% endif %}
 {% endblock %}

@@ -64,9 +64,13 @@ pub enum Flash {
     TestRateLimited,
     IdentitySaved,
     IdentityHeaderDeleted,
+    TagSaved,
+    TagApplied,
+    TagRemoved,
+    TagNotApplied,
 }
 
-const ALL: [Flash; 35] = [
+const ALL: [Flash; 39] = [
     Flash::AssetSaved,
     Flash::AssetAccepted,
     Flash::AssetRejected,
@@ -102,6 +106,10 @@ const ALL: [Flash; 35] = [
     Flash::TestRateLimited,
     Flash::IdentitySaved,
     Flash::IdentityHeaderDeleted,
+    Flash::TagSaved,
+    Flash::TagApplied,
+    Flash::TagRemoved,
+    Flash::TagNotApplied,
 ];
 
 impl Flash {
@@ -142,6 +150,10 @@ impl Flash {
             Self::TestRateLimited => "test_rate_limited",
             Self::IdentitySaved => "identity_saved",
             Self::IdentityHeaderDeleted => "identity_header_deleted",
+            Self::TagSaved => "tag_saved",
+            Self::TagApplied => "tag_applied",
+            Self::TagRemoved => "tag_removed",
+            Self::TagNotApplied => "tag_not_applied",
         }
     }
 
@@ -151,7 +163,8 @@ impl Flash {
             | Self::RunAlreadyFinished
             | Self::NothingToReopen
             | Self::NotCoBrand
-            | Self::TestRateLimited => FlashKind::Problem,
+            | Self::TestRateLimited
+            | Self::TagNotApplied => FlashKind::Problem,
             _ => FlashKind::Success,
         }
     }
@@ -203,6 +216,12 @@ impl Flash {
             Self::IdentityHeaderDeleted => "The header was removed from the scan identity.",
             Self::TestRateLimited => {
                 "Too many test messages for this integration. Try again later."
+            }
+            Self::TagSaved => "The tag was saved.",
+            Self::TagApplied => "The tag was added to the asset.",
+            Self::TagRemoved => "The tag was removed from the asset.",
+            Self::TagNotApplied => {
+                "The tag was not added: the asset already has it or has the most tags it may have."
             }
 
             Self::NothingToReopen => {

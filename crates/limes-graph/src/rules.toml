@@ -37,16 +37,16 @@ all = [
 
 [[rule]]
 id = "combo.expired_cert_login"
-version = 1
+version = 2
 severity = "high"
 category = "encryption"
 anchor = "hostname"
 title = "A critical host shows a login page behind an expired or invalid certificate"
-description = "A crown-jewel host has an expired, self-signed or mismatched certificate and a login surface."
+description = "A host in the crown-jewel cadence tier, or tagged production or crown-jewel, has an expired, self-signed or mismatched certificate and a login surface."
 why_it_matters = "Users type credentials on a page their browser flags as untrustworthy, which trains them to click through warnings and makes a man-in-the-middle capture easy."
 remediation = "Install a valid certificate on the host and enable automatic renewal."
 all = [
-  { cadence_tier = "crown_jewel" },
+  { critical_host = true },
   { finding_label = "invalid_cert" },
   { finding_label = "login_surface" },
 ]

@@ -261,6 +261,7 @@ impl Fixture {
                 .replace("{slug}", "alpha")
                 .replace("{user_id}", &target.to_string())
                 .replace("{asset_id}", &ids.candidate.to_string())
+                .replace("{tag_id}", "1")
                 .replace("{run_id}", &ids.run.to_string())
                 .replace("{finding_id}", &ids.finding.to_string())
                 .replace("{request_id}", &ids.request.to_string())
@@ -327,6 +328,18 @@ impl Fixture {
                 "POST",
                 "/projects/{slug}/members/{user_id}/role",
                 vec![("role", "standard".into())],
+            ),
+            alpha("GET", "/projects/{slug}/attack-paths", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/tags",
+                vec![("name", "matrix-tag".into())],
+            ),
+            alpha("POST", "/projects/{slug}/assets/{asset_id}/tags", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/assets/{asset_id}/tags/{tag_id}/remove",
+                vec![],
             ),
             alpha("GET", "/projects/{slug}/assets", vec![]),
             alpha(

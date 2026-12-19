@@ -20,6 +20,7 @@ pub mod retention;
 pub mod scan_identity;
 pub mod scans;
 pub mod sessions;
+pub mod tags;
 pub mod users;
 
 pub use audit::record_audit_event;
