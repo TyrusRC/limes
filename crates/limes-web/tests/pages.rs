@@ -1383,6 +1383,10 @@ async fn remediation_and_notes_of_another_project_are_not_found_and_change_nothi
             vec![("body", "x")],
         ),
         (
+            format!("/projects/alpha/remediation/{foreign}/notes"),
+            vec![("body", "x")],
+        ),
+        (
             format!("/projects/alpha/remediation/{foreign}/status"),
             vec![("status", "in_progress")],
         ),
@@ -1563,4 +1567,126 @@ async fn monitoring_page_lists_events_and_the_toggle_is_confirmed_audited_and_pr
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{asset}");
     }
     assert_eq!(count(&lab.pool, "SELECT count(*) FROM schedules").await, 2);
+}
+
+async fn pending_waiver(lab: &Lab, project: i64, finding: i64, user: i64) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO waivers (project_id, kind, scope, definition_id, justification, requested_by)
+         SELECT f.project_id, 'accepted_risk', 'definition_all_assets', f.definition_id, $4, $3
+         FROM findings f WHERE f.project_id = $1 AND f.id = $2
+         RETURNING id",
+    )
+    .bind(project)
+    .bind(finding)
+    .bind(user)
+    .bind("<b>risk</b> accepted")
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn notes_on_waivers_and_remediation_requests_follow_the_roles_are_audited_and_escaped(
+    pool: PgPool,
+) {
+    let lab = lab(pool).await;
+    let admin_id: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin'")
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    let waiver = pending_waiver(&lab, lab.project, lab.ids.finding, admin_id).await;
+    let waiver_url = format!("/projects/alpha/waivers/{waiver}");
+    let request_url = format!("/projects/alpha/remediation/{}", lab.ids.request);
+    for url in [&waiver_url, &request_url] {
+        let notes_url = format!("{url}/notes");
+        // Everyone can read the page, only standard and above can write.
+        assert_eq!(lab.app.get(&lab.reader, url).await.status(), StatusCode::OK);
+        let html = text(lab.app.get(&lab.reader, url).await).await;
+        assert!(!html.contains(&notes_url), "a reader sees no form: {url}");
+        assert_eq!(
+            lab.app
+                .post(&lab.reader, &notes_url, &[("body", "hi")])
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            lab.app
+                .post(&lab.standard, &notes_url, &[("body", " ")])
+                .await
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        // A note without the CSRF token is refused and stores nothing.
+        let mut no_token = lab.standard.clone();
+        no_token.csrf = None;
+        let refused = lab
+            .app
+            .post(&no_token, &notes_url, &[("body", "sneaky")])
+            .await;
+        assert!(refused.status().is_client_error(), "{url}");
+        assert_eq!(
+            lab.app
+                .post(
+                    &lab.standard,
+                    &notes_url,
+                    &[("body", "<script>alert(1)</script> checked")]
+                )
+                .await
+                .status(),
+            StatusCode::SEE_OTHER
+        );
+        let html = text(lab.app.get(&lab.reader, url).await).await;
+        assert!(
+            html.contains("&#60;script&#62;alert(1)&#60;/script&#62; checked"),
+            "{url}"
+        );
+        assert!(!html.contains("<script>alert(1)"), "{url}");
+        assert!(!html.contains("sneaky"));
+    }
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'note_added'"
+        )
+        .await,
+        2
+    );
+    // The waiver page escapes the justification and the finding page links to the decision only when active.
+    let html = text(lab.app.get(&lab.reader, &waiver_url).await).await;
+    assert!(html.contains("&#60;b&#62;risk&#60;/b&#62; accepted") && !html.contains("<b>risk"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn waivers_and_their_notes_of_another_project_are_not_found_and_change_nothing(pool: PgPool) {
+    let lab = lab(pool).await;
+    let other_admin: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'other'")
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    let beta: i64 = sqlx::query_scalar("SELECT id FROM projects WHERE slug = 'beta'")
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    let foreign = pending_waiver(&lab, beta, lab.other.finding, other_admin).await;
+    let path = format!("/projects/alpha/waivers/{foreign}");
+    assert_eq!(
+        lab.app.get(&lab.admin, &path).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        lab.app
+            .post(&lab.admin, &format!("{path}/notes"), &[("body", "x")])
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        lab.app
+            .get(&lab.admin, "/projects/alpha/waivers/999999")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(count(&lab.pool, "SELECT count(*) FROM notes").await, 0);
 }

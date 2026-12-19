@@ -342,6 +342,7 @@ where
         service_urls: &service_urls,
         crawled_urls: &crawled_urls,
         groma_ports: &env.config.groma_ports,
+        groma_cache_dir: env.config.groma_cache_dir.as_deref(),
         unidentified_ports: &unidentified_ports,
     })?;
     // A missing binary fails the job before any tool of the stage has run.
@@ -452,7 +453,14 @@ where
             pending: Pending::empty(),
         });
     }
-    crate::dns_stage::run(&env.pool, &env.resolver, info.project_id, targets).await?;
+    crate::dns_stage::run(
+        &env.pool,
+        &env.resolver,
+        info.project_id,
+        info.run_id,
+        targets,
+    )
+    .await?;
     Ok(Finish::Succeeded {
         pending: Pending::empty(),
         findings: Vec::new(),

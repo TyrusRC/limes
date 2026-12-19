@@ -31,8 +31,10 @@ dump first. `limes migrate` can also be run by hand: `docker compose run --rm mi
 - Scanner tools: edit the `*_VERSION` and `*_SHA256` build args in `Dockerfile`. The checksum is the linux/amd64
   asset's line in the project's release checksums file. `scripts/fetch-tools.sh` fails on a mismatch or on a
   missing value. Only linux/amd64 is supported. groma's checksum is the content of the `groma_linux_amd64.sha256` asset
-  of its release (also shown as the asset digest by `gh release view`). nmap is the distribution package of the pinned
-  base image, so refreshing the base image digest refreshes nmap.
+  of its release (also shown as the asset digest by `gh release view`). nmap is the Debian package, pinned by the
+  `NMAP_VERSION` build arg (look the version up with `curl 'https://api.ftp-master.debian.org/madison?package=nmap&s=trixie&text=on'`
+  after changing the base image). apt takes it from the live archive, so the build fails, on purpose, once a point
+  release replaces that version; nmap's own library dependencies are not pinned.
 - Rust: `rust-toolchain.toml` and the `rust:` tag in `Dockerfile` must match.
 
 ## Retention

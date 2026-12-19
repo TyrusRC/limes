@@ -39,7 +39,7 @@
   {% if let Some(project) = page.project %}
   <nav class="section-nav" aria-label="{{ project.name }}">
     <ul>
-      {% for item in project.items %}<li><a href="{{ item.href }}"{% if item.is_current %} aria-current="page"{% endif %}>{{ item.label }}</a></li>{% endfor %}
+      {% for item in project.items %}<li><a href="{{ item.href }}"{% if item.is_current %} aria-current="page"{% endif %}>{{ item.label }}{% if let Some(badge) = item.badge %} <span class="badge nav-badge" title="Unread notifications">{{ badge }}<span class="visually-hidden"> unread</span></span>{% endif %}</a></li>{% endfor %}
     </ul>
   </nav>
   {% endif %}

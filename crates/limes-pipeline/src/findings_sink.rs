@@ -143,6 +143,7 @@ struct Incoming<'a> {
     url: &'a str,
     evidence: &'a str,
     references: &'a [String],
+    cves: &'a [String],
     network: Option<&'a NetworkDetail>,
 }
 
@@ -164,6 +165,7 @@ async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError>
             url,
             evidence,
             references,
+            cves,
             network,
         } = observation
         else {
@@ -177,6 +179,7 @@ async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError>
             url,
             evidence,
             references,
+            cves,
             network: network.as_deref(),
         };
         match *tool {
@@ -247,7 +250,10 @@ async fn store_vigil(
         return Ok(());
     };
     // A nuclei template for a CVE is the same finding as groma's version match of that CVE on the same port.
-    if let Some(cve) = cve_identifier(incoming.id).or_else(|| cve_identifier(incoming.class)) {
+    if let Some(cve) = cve_identifier(incoming.id)
+        .or_else(|| cve_identifier(incoming.class))
+        .or_else(|| incoming.cves.iter().find_map(|text| cve_identifier(text)))
+    {
         let evidence = json!({
             "id": incoming.id,
             "title": incoming.title,

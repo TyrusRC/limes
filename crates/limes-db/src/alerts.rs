@@ -342,6 +342,28 @@ pub async fn list_notifications(
     .await?)
 }
 
+/// Like [`unread_count`], but stops counting at `cap`, so the cost stays bounded however many are unread.
+pub async fn unread_count_up_to(
+    pool: &PgPool,
+    project_id: i64,
+    user_id: i64,
+    cap: i64,
+) -> Result<i64, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM (
+             SELECT 1 FROM in_app_notifications n
+             WHERE n.project_id = $1
+               AND NOT EXISTS (SELECT 1 FROM notification_reads r WHERE r.notification_id = n.id AND r.user_id = $2)
+             LIMIT $3
+         ) AS unread",
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .bind(cap)
+    .fetch_one(pool)
+    .await?)
+}
+
 pub async fn unread_count(pool: &PgPool, project_id: i64, user_id: i64) -> Result<i64, DbError> {
     Ok(sqlx::query_scalar(
         "SELECT count(*) FROM in_app_notifications n

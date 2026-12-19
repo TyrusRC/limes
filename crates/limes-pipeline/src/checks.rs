@@ -26,7 +26,7 @@ pub struct CheckOutcome {
 ///
 /// A finding disappears (becomes `fixed`) only in a category this evaluation assessed; a category the facts say
 /// nothing about is left alone. A category that does not apply (no HTTP service, no MX) is recorded as
-/// `not_applicable` and closes nothing. An asset of another project is `DbError::Invalid`.
+/// `not_applicable` and closes what was open in it. An asset of another project is `DbError::Invalid`.
 pub async fn evaluate_checks(
     pool: &PgPool,
     project_id: i64,
@@ -88,9 +88,9 @@ pub async fn evaluate_in_transaction(
             context.scan_job_id,
         )
         .await?;
-        if status == CoverageStatus::Assessed {
-            assessed.push(category);
-        }
+        // A category that does not apply any more (no HTTP service, no MX) has nothing left to see: what was open
+        // there is closed, exactly as for an assessed category with no findings.
+        assessed.push(category);
     }
     outcome.fixed = findings::mark_fixed_in_categories(
         connection,

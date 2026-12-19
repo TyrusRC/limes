@@ -2,7 +2,7 @@
 //! so a batch is applied completely or not at all.
 
 use crate::error::PipelineError;
-use limes_db::assets;
+use limes_db::{assets, findings};
 use limes_scanners::{HttpService, Observation, PortService, Protocol};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -189,7 +189,8 @@ pub(crate) async fn remove_unreported(
 ) -> Result<u64, PipelineError> {
     use crate::stage::Stage;
     let kinds: &[&str] = match stage {
-        Stage::Network => &["ports"],
+        // `tech` facts are the OS guesses groma reports alongside the ports.
+        Stage::Network => &["ports", "tech"],
         Stage::Probe => &["http", "tls", "cdn"],
         _ => return Ok(0),
     };
@@ -217,7 +218,88 @@ pub(crate) async fn remove_unreported(
             .await?;
         }
     }
+    if stage == Stage::Probe {
+        for asset_id in &removal.asset_ids {
+            close_vanished_web_services(connection, project_id, *asset_id).await?;
+        }
+    }
     Ok(removed)
+}
+
+/// A successful probe that left an asset with no HTTP service (or no TLS) proves the categories do not apply any
+/// more: records `not_applicable` and closes the open findings of that category, which can no longer be seen.
+/// Vigil only tests HTTP services, so its findings go with the last one.
+async fn close_vanished_web_services(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+) -> Result<(), PipelineError> {
+    use limes_core::finding::{Category, CoverageStatus, Source};
+    let remaining: Vec<String> = sqlx::query_scalar(
+        "SELECT kind FROM asset_facts
+         WHERE project_id = $1 AND asset_id = $2 AND kind IN ('http', 'tls') AND key NOT LIKE 'url:%'",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .fetch_all(&mut *connection)
+    .await?;
+    let has_http = remaining.iter().any(|kind| kind == "http");
+    let has_tls = has_http && remaining.iter().any(|kind| kind == "tls");
+    if !has_http {
+        findings::upsert_coverage(
+            connection,
+            project_id,
+            asset_id,
+            Category::Website,
+            CoverageStatus::NotApplicable,
+            None,
+        )
+        .await?;
+        findings::mark_fixed_in_categories(
+            connection,
+            project_id,
+            asset_id,
+            Source::Check,
+            &[Category::Website],
+            &[],
+        )
+        .await?;
+        findings::mark_fixed_in_categories(
+            connection,
+            project_id,
+            asset_id,
+            Source::Vigil,
+            &[
+                Category::Website,
+                Category::Vulnerabilities,
+                Category::Leakage,
+            ],
+            &[],
+        )
+        .await?;
+        findings::withdraw_attestations(connection, project_id, asset_id, "vigil", &[]).await?;
+    }
+    if !has_tls {
+        findings::upsert_coverage(
+            connection,
+            project_id,
+            asset_id,
+            Category::Encryption,
+            CoverageStatus::NotApplicable,
+            None,
+        )
+        .await?;
+        findings::mark_fixed_in_categories(
+            connection,
+            project_id,
+            asset_id,
+            Source::Check,
+            &[Category::Encryption],
+            &[],
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// The `ports` fact value: the address, plus the service name, product and version when the scanner identified it.

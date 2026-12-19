@@ -7,7 +7,7 @@
 //! flag, which needs no history).
 
 use super::MonitorConfig;
-use crate::dns_stage::{self, HostRecords};
+use crate::dns_stage::{self, Addresses, HostRecords};
 use crate::error::PipelineError;
 use crate::scope::{self, ScopeRefusal, VettedTargets};
 use crate::stage::Stage;
@@ -184,8 +184,12 @@ where
                 return Ok(outcome);
             }
         };
-    let records = dns_stage::collect_all(resolver, &targets).await;
     let addresses = lookup_addresses(resolver, &targets).await;
+    let reusable: HashMap<i64, Addresses> = addresses
+        .iter()
+        .map(|(asset_id, texts)| (*asset_id, Addresses::from_texts(texts)))
+        .collect();
+    let records = dns_stage::collect_all(resolver, &targets, &reusable).await;
     outcome.hosts = targets.hosts.len();
     let mut transaction = pool.begin().await?;
     for host in &records {

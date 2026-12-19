@@ -59,7 +59,7 @@
   <thead><tr><th scope="col">Decision</th><th scope="col">Applies to</th><th scope="col">Justification</th><th scope="col">Expires</th></tr></thead>
   <tbody>
     {% for waiver in waivers %}
-    <tr><th scope="row">{{ waiver.kind }}</th><td>{{ waiver.scope }}</td><td>{{ waiver.justification }}</td><td>{{ waiver.expires_at }}</td></tr>
+    <tr><th scope="row"><a href="{{ base }}/waivers/{{ waiver.id }}">{{ waiver.kind }}</a></th><td>{{ waiver.scope }}</td><td>{{ waiver.justification }}</td><td>{{ waiver.expires_at }}</td></tr>
     {% endfor %}
   </tbody>
 </table>
