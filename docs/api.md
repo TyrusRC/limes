@@ -30,7 +30,8 @@ Errors: `{"error": {"code": "not_found", "message": "not found"}}` with a fixed 
 
 ## Pagination
 Keyset: pass the `next_*` value of a page back as the matching parameter (`after_id`, `before_id`,
-`after_severity` + `after_id` for findings, `after_finding_id`); it is `null` on the last page. `limit` is 1 to 100.
+`after_severity` + `after_id` for findings, `after_severity` + `after_finding_count` + `after_definition_id` for
+issues, `after_finding_id`); it is `null` on the last page. `limit` is 1 to 100.
 
 ## Endpoints
 `GET /projects`, `/projects/{slug}`, `/score`, `/context?since=`, `/assets` (optional `tag`), `/assets/{id}`, `/assets/{id}/context`,

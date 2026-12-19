@@ -10,7 +10,7 @@ use limes_db::{
     projects::{self, Member},
     remediation::{
         self, Change, ItemRow, MAX_ITEMS_PER_REQUEST, MAX_OWNER_NAME_CHARS, MAX_TITLE_CHARS,
-        MessageRow, NewRequest, Owner, RequestRow, RequestStatus,
+        MessageRow, NewRequest, NoteTarget, Owner, RequestRow, RequestStatus,
     },
 };
 use serde::Deserialize;
@@ -109,6 +109,7 @@ struct RequestPage {
     is_ready_to_verify: bool,
     items: Vec<ItemView>,
     messages: Vec<MessageRow>,
+    notes: Vec<MessageRow>,
     members: Vec<MemberChoice>,
     status_choices: Vec<StatusChoice>,
     can_act: bool,
@@ -388,6 +389,8 @@ async fn render_detail(
         .collect();
     let items = remediation::list_items(&state.pool, project_id, request_id).await?;
     let messages = remediation::list_messages(&state.pool, project_id, request_id).await?;
+    let notes =
+        remediation::list_notes(&state.pool, project_id, NoteTarget::Request(request_id)).await?;
     let members = if can_act {
         projects::members(&state.pool, project_id).await?
     } else {
@@ -410,6 +413,7 @@ async fn render_detail(
             request,
             items: items.into_iter().map(ItemView::from).collect(),
             messages,
+            notes,
             members,
             status_choices,
             can_act,
@@ -451,6 +455,49 @@ pub async fn add_message(
         request_id,
         posted,
         Flash::MessagePosted,
+    )
+}
+
+pub async fn add_note(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, request_id)): AppPath<(String, i64)>,
+    AppForm(form): AppForm<MessageForm>,
+) -> Result<Response, AppError> {
+    let project_id = scope.project().id;
+    if remediation::find_request(&state.pool, project_id, request_id)
+        .await?
+        .is_none()
+    {
+        return Ok(views::not_found(principal.page()));
+    }
+    let Ok(body) = clean_body(&form.body) else {
+        return render_detail(
+            &state,
+            &principal,
+            &scope,
+            request_id,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            vec!["Write a note of 1 to 4000 characters.".to_owned()],
+        )
+        .await;
+    };
+    remediation::add_note(
+        &state.pool,
+        project_id,
+        principal.user_id(),
+        NoteTarget::Request(request_id),
+        body,
+    )
+    .await?;
+    finish(
+        &state,
+        &principal,
+        &scope,
+        request_id,
+        Change::Done,
+        Flash::NoteSaved,
     )
 }
 

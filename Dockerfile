@@ -52,8 +52,14 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 # ca-certificates: TLS verification for outbound requests. nmap: the optional fallback that identifies services groma
 # could not (`LIMES_NMAP_FALLBACK`); it is the distribution package of the pinned base image, linked into the tools
 # directory so every scanner is run by one absolute path.
+# nmap is pinned to the version the trixie archive holds for this base image (checked against
+# api.ftp-master.debian.org/madison?package=nmap&s=trixie: 7.95+dfsg-3). Limits: apt resolves it from the live
+# archive, not from the base image digest, so a trixie point release that replaces this version makes the build fail
+# until the pin is bumped here on purpose (the failure is the intended signal); the libraries nmap depends on are
+# not pinned individually, and apt's signature check is the only integrity guarantee for the package itself.
+ARG NMAP_VERSION=7.95+dfsg-3
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates nmap \
+    && apt-get install -y --no-install-recommends ca-certificates "nmap=${NMAP_VERSION}" \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --user-group --no-create-home --home-dir /nonexistent \
         --shell /usr/sbin/nologin limes

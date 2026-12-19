@@ -331,6 +331,15 @@ async fn dns_records_become_email_and_dangling_cname_findings(pool: PgPool) {
     .unwrap();
     assert_eq!(email["spf"], "v=spf1 +all");
     assert!(email["dmarc"].is_null());
+    let addresses: serde_json::Value = sqlx::query_scalar(
+        "SELECT value FROM asset_facts WHERE asset_id = $1 AND kind = 'dns' AND key = 'addresses'",
+    )
+    .bind(lab.root)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(addresses["a"], serde_json::json!([support::PUBLIC_IP]));
+    assert_eq!(addresses["aaaa"], serde_json::json!([]));
     let open = open_definitions(&lab, lab.root).await;
     assert!(
         open.contains(&"email.spf_permissive".to_owned()),

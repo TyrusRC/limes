@@ -256,10 +256,10 @@ pub fn route_table() -> Vec<Route> {
             Get,
             "/api/v1/projects/{slug}/issues",
             "list_issues",
-            "Open issues grouped by finding definition.",
+            "Open issues grouped by finding definition, worst first, in pages.",
             Read,
             None,
-            project_only!(feeds::list_issues),
+            with_params!(feeds::ListIssuesParams, feeds::list_issues),
         ),
         route(
             Get,

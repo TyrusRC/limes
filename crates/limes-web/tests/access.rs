@@ -99,6 +99,7 @@ struct AlertIds {
     notification: i64,
     report: i64,
     schedule: i64,
+    waiver: i64,
 }
 
 struct Fixture {
@@ -187,7 +188,20 @@ async fn seed_alerts(pool: &PgPool, project: i64, user: i64) -> AlertIds {
     let schedule = limes_db::reports::upsert_schedule(pool, project, "monthly", Some(integration))
         .await
         .unwrap();
+    // A pending waiver changes no finding's status, so the other rows of the matrix are unaffected.
+    let waiver: i64 = sqlx::query_scalar(
+        "INSERT INTO waivers (project_id, kind, scope, definition_id, justification, requested_by)
+         SELECT f.project_id, 'accepted_risk', 'definition_all_assets', f.definition_id, 'matrix', $2
+         FROM findings f WHERE f.project_id = $1 LIMIT 1
+         RETURNING id",
+    )
+    .bind(project)
+    .bind(user)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     AlertIds {
+        waiver,
         integration,
         rule,
         notification,
@@ -232,6 +246,7 @@ impl Fixture {
                 .replace("{finding_id}", &ids.finding.to_string())
                 .replace("{request_id}", &ids.request.to_string())
                 .replace("{integration_id}", &alert_ids.integration.to_string())
+                .replace("{waiver_id}", &alert_ids.waiver.to_string())
                 .replace("{rule_id}", &alert_ids.rule.to_string())
                 .replace("{notification_id}", &alert_ids.notification.to_string())
                 .replace("{report_id}", &alert_ids.report.to_string())
@@ -399,6 +414,17 @@ impl Fixture {
                 ],
             ),
             alpha("GET", "/projects/{slug}/remediation/{request_id}", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/remediation/{request_id}/notes",
+                vec![("body", "a request note".into())],
+            ),
+            alpha("GET", "/projects/{slug}/waivers/{waiver_id}", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/waivers/{waiver_id}/notes",
+                vec![("body", "a waiver note".into())],
+            ),
             alpha(
                 "POST",
                 "/projects/{slug}/remediation/{request_id}/messages",

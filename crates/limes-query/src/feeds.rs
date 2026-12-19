@@ -21,7 +21,7 @@ const DEFAULT_SEARCH_HITS: u32 = 20;
 const MAX_SEARCH_HITS: u32 = 50;
 const MAX_TIMESTAMP_CHARS: usize = 40;
 /// Issue groups returned at most: the worst ones, since groups have no stable keyset.
-const MAX_ISSUES: usize = 100;
+const MAX_DEFINITION_ID_CHARS: usize = 200;
 const MAX_JOBS_SHOWN: usize = 50;
 
 #[derive(Deserialize, JsonSchema)]
@@ -30,6 +30,20 @@ pub struct RunParams {
     /// The project's slug.
     pub project: String,
     pub run_id: i64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListIssuesParams {
+    /// The project's slug.
+    pub project: String,
+    /// Cursor from the previous page: all of `next_after_severity`, `next_after_finding_count` and
+    /// `next_after_definition_id`, or none of them.
+    pub after_severity: Option<i16>,
+    pub after_finding_count: Option<i64>,
+    pub after_definition_id: Option<String>,
+    /// Page size, 1 to 100 (default 50).
+    pub limit: Option<u32>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -146,12 +160,40 @@ pub async fn get_scan_run(scope: &Scope, params: &RunParams) -> Result<Value, To
     })))
 }
 
-pub async fn list_issues(scope: &Scope) -> Result<Value, ToolFailure> {
-    let groups = findings::list_issue_groups(&scope.pool, scope.project_id()?).await?;
-    let total = groups.len();
+pub async fn list_issues(scope: &Scope, params: &ListIssuesParams) -> Result<Value, ToolFailure> {
+    let limit = page_size(params.limit)?;
+    let after = match (
+        params.after_severity,
+        params.after_finding_count,
+        params.after_definition_id.as_deref(),
+    ) {
+        (None, None, None) => None,
+        (Some(severity), Some(count), Some(definition_id))
+            if (0..=4).contains(&severity)
+                && count > 0
+                && !definition_id.is_empty()
+                && definition_id.len() <= MAX_DEFINITION_ID_CHARS =>
+        {
+            Some(findings::IssueCursor {
+                severity,
+                finding_count: count,
+                definition_id: definition_id.to_owned(),
+            })
+        }
+        _ => {
+            return Err(ToolFailure::Invalid(
+                "send all of after_severity (0 to 4), after_finding_count and after_definition_id, or none",
+            ));
+        }
+    };
+    let groups =
+        findings::list_issue_groups_page(&scope.pool, scope.project_id()?, after.as_ref(), limit)
+            .await?;
+    let next = (groups.len() as i64 == limit)
+        .then(|| groups.last().map(findings::IssueGroup::cursor))
+        .flatten();
     let items: Vec<Value> = groups
         .into_iter()
-        .take(MAX_ISSUES)
         .map(|group| {
             json!({
                 "definition_id": group.definition_id, "title": group.title, "category": group.category,
@@ -161,9 +203,12 @@ pub async fn list_issues(scope: &Scope) -> Result<Value, ToolFailure> {
             })
         })
         .collect();
-    Ok(clean_value(
-        &json!({"issues": items, "issues_total": total}),
-    ))
+    Ok(clean_value(&json!({
+        "issues": items,
+        "next_after_severity": next.as_ref().map(|cursor| cursor.severity),
+        "next_after_finding_count": next.as_ref().map(|cursor| cursor.finding_count),
+        "next_after_definition_id": next.as_ref().map(|cursor| cursor.definition_id.as_str()),
+    })))
 }
 
 pub async fn list_attack_paths(

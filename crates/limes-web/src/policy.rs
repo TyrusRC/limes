@@ -16,7 +16,7 @@ use axum::{
 };
 use limes_core::role::Role;
 use limes_db::{
-    DbError,
+    DbError, alerts,
     projects::{self, Project},
     users,
 };
@@ -95,11 +95,15 @@ impl Principal {
                 &project.name,
                 &project.slug,
                 scope.role().allows(Role::Admin),
+                scope.unread_notifications,
             )),
             ..self.page()
         }
     }
 }
+
+/// Counting stops here: the badge shows `99+` beyond it, so a flood of notifications never makes the count slow.
+const NAV_BADGE_CAP: i64 = 100;
 
 /// Proof that the caller may act on one project with at least the role the route asked for. The fields are
 /// private and [`authorize`] is the only constructor.
@@ -107,6 +111,9 @@ impl Principal {
 pub struct ProjectScope {
     project: Project,
     role: Role,
+    /// The caller's unread in-app notifications in this project, for the navigation badge. Zero until the guard
+    /// has loaded it (only page requests do).
+    unread_notifications: i64,
 }
 
 impl ProjectScope {
@@ -117,6 +124,11 @@ impl ProjectScope {
     /// The caller's effective role (`Admin` for a global admin).
     pub fn role(&self) -> Role {
         self.role
+    }
+
+    fn with_unread_notifications(mut self, count: i64) -> Self {
+        self.unread_notifications = count;
+        self
     }
 }
 
@@ -145,7 +157,11 @@ pub async fn authorize(
         member_role
     };
     Ok(match (project, effective) {
-        (Some(project), Some(role)) if role.allows(required) => Ok(ProjectScope { project, role }),
+        (Some(project), Some(role)) if role.allows(required) => Ok(ProjectScope {
+            project,
+            role,
+            unread_notifications: 0,
+        }),
         (Some(_), Some(_)) => Err(Denied::Forbidden),
         _ => Err(Denied::NotFound),
     })
@@ -195,6 +211,23 @@ pub async fn enforce(State(guard): State<Guard>, request: Request, next: Next) -
             };
             match authorize(&guard.state.pool, &principal, &slug, required).await {
                 Ok(Ok(scope)) => {
+                    // One indexed count per page view feeds the navigation badge; writes do not render it.
+                    let scope = if parts.method == Method::GET {
+                        let unread = alerts::unread_count_up_to(
+                            &guard.state.pool,
+                            scope.project().id,
+                            principal.user_id,
+                            NAV_BADGE_CAP,
+                        )
+                        .await
+                        .unwrap_or_else(|error| {
+                            tracing::warn!(%error, "could not count unread notifications");
+                            0
+                        });
+                        scope.with_unread_notifications(unread)
+                    } else {
+                        scope
+                    };
                     parts.extensions.insert(scope);
                 }
                 Ok(Err(Denied::NotFound)) => return views::not_found(principal.page()),
