@@ -247,9 +247,15 @@ async fn a_port_that_is_no_longer_reported_is_removed_and_its_finding_closes(poo
 
     // A failed port stage removes nothing.
     lab.tool("naabu", "exit 3");
-    lab.start(RunMode::Asm).await;
+    let failing = lab.start(RunMode::Asm).await;
     lab.drain(&worker).await;
     assert_eq!(port_facts(&lab).await, 1);
+    // The failed stage waits for a retry; end the run so that the next one may start (one active run per root).
+    sqlx::query("UPDATE scan_runs SET status = 'failed', finished_at = now() WHERE id = $1")
+        .bind(failing)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
 
     lab.tool("naabu", "true");
     lab.start(RunMode::Asm).await;

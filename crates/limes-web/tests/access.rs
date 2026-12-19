@@ -94,6 +94,8 @@ fn classify(status: StatusCode, location: Option<&str>) -> Outcome {
 
 struct Fixture {
     app: TestApp,
+    /// One browser that opened the login page; the page is rate limited per address, so the matrix reuses it.
+    anonymous: Client,
     users: [i64; 5],
     target_id: i64,
     ids: ProjectIds,
@@ -116,8 +118,11 @@ async fn fixture(pool: PgPool) -> Fixture {
         alpha: seed_project(&pool, alpha, admin).await,
         beta: seed_project(&pool, beta, other).await,
     };
+    let app = app(pool);
+    let anonymous = app.anonymous().await;
     Fixture {
-        app: app(pool),
+        app,
+        anonymous,
         users: [reader, standard, admin, global, other],
         target_id: target,
         ids,
@@ -127,7 +132,7 @@ async fn fixture(pool: PgPool) -> Fixture {
 impl Fixture {
     async fn client(&self, actor: Actor) -> Client {
         match actor {
-            Actor::Anonymous => self.app.anonymous().await,
+            Actor::Anonymous => self.anonymous.clone(),
             Actor::ReadOnly => self.app.signed_in(self.users[0]).await,
             Actor::Standard => self.app.signed_in(self.users[1]).await,
             Actor::Admin => self.app.signed_in(self.users[2]).await,
