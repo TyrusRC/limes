@@ -201,7 +201,7 @@ pub async fn record_finding(
     .bind(observation.confidence.as_str())
     .bind(observation.evidence)
     .bind(observation.run_id)
-    .fetch_optional(connection)
+    .fetch_optional(&mut *connection)
     .await?;
     let (id, inserted) = row.ok_or(DbError::Invalid)?;
     let change = match (inserted, prior_status.as_deref()) {
@@ -209,6 +209,27 @@ pub async fn record_finding(
         (false, Some("fixed")) => FindingChange::Regressed,
         (false, _) => FindingChange::Seen,
     };
+    let event_kind = match change {
+        FindingChange::New => Some("finding.new"),
+        FindingChange::Regressed => Some("finding.regressed"),
+        FindingChange::Seen => None,
+    };
+    if let Some(event_kind) = event_kind {
+        // The title is the definition title and the asset value only: alert payloads never carry evidence.
+        sqlx::query(
+            "INSERT INTO change_events (project_id, kind, asset_id, finding_id, severity, title)
+             SELECT f.project_id, $3, f.asset_id, f.id, f.severity, left(d.title || ' on ' || a.value, 300)
+             FROM findings f
+             JOIN finding_definitions d ON d.id = f.definition_id
+             JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
+             WHERE f.project_id = $1 AND f.id = $2",
+        )
+        .bind(project_id)
+        .bind(id)
+        .bind(event_kind)
+        .execute(&mut *connection)
+        .await?;
+    }
     Ok(RecordedFinding {
         id,
         change,

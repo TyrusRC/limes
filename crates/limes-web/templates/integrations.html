@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Integrations - Limes{% endblock %}
+{% block content %}
+<h1>Integrations</h1>
+<p class="muted">Where alerts are sent. Secrets are stored encrypted and are never shown again; only the last four characters are.</p>
+{% include "_errors.html" %}
+<table>
+  <caption class="visually-hidden">Integrations</caption>
+  <thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">Target</th><th scope="col">Secret</th><th scope="col">Last delivery</th><th scope="col">Actions</th></tr></thead>
+  <tbody>
+    {% for item in integrations %}
+    <tr>
+      <th scope="row">{{ item.name }}</th>
+      <td>{{ item.kind }}</td>
+      <td>{{ item.target }}</td>
+      <td>{% if item.is_set %}set{% if !item.last4.is_empty() %} (ends in {{ item.last4 }}){% endif %}{% else %}not set{% endif %}</td>
+      <td>{% if item.last_status.is_empty() %}none yet{% else %}{{ item.last_status }}{% if !item.last_error.is_empty() %} ({{ item.last_error }}){% endif %}{% endif %}</td>
+      <td>
+        <form class="inline-form" method="post" action="{{ base }}/integrations/{{ item.id }}/test">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit">Send test<span class="visually-hidden"> to {{ item.name }}</span></button>
+        </form>
+        <form class="inline-form" method="post" action="{{ base }}/integrations/{{ item.id }}/delete">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit">Delete<span class="visually-hidden"> {{ item.name }}</span></button>
+        </form>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+<h2>Add an integration</h2>
+<form method="post" action="{{ base }}/integrations" autocomplete="off">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field"><label for="i-kind">Kind</label>
+    <select id="i-kind" name="kind">{% for kind in kinds %}<option value="{{ kind }}">{{ kind }}</option>{% endfor %}</select></div>
+  <div class="field"><label for="i-name">Name</label><input id="i-name" name="name" type="text" maxlength="100" required></div>
+  <div class="field"><label for="i-url">URL (webhook endpoint, or Jira site address)</label><input id="i-url" name="url" type="text" maxlength="500"></div>
+  <div class="field"><label for="i-key">Jira project key</label><input id="i-key" name="project_key" type="text" maxlength="20"></div>
+  <div class="field"><label for="i-type">Jira issue type</label><input id="i-type" name="issue_type" type="text" maxlength="50"></div>
+  <div class="field"><label for="i-rcpt">Email recipients (comma separated)</label><input id="i-rcpt" name="recipients" type="text" maxlength="500"></div>
+  <div class="field"><label for="i-secret">Secret</label>
+    <input id="i-secret" name="secret" type="password" maxlength="500" autocomplete="new-password">
+    <span class="hint">Webhook: signing secret of at least 32 characters (required). Slack: the incoming webhook URL. Jira: account-email:api-token. Email: none.</span></div>
+  <button type="submit">Add integration</button>
+</form>
+{% endblock %}

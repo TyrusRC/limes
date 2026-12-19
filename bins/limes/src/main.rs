@@ -1,6 +1,7 @@
 mod admin;
 mod mcp;
 mod migrate;
+mod notify;
 mod serve;
 
 use clap::{Parser, Subcommand};
@@ -121,7 +122,7 @@ fn run_worker() -> ExitCode {
         .and_then(|config| {
             let runtime = tokio::runtime::Runtime::new().map_err(|error| error.to_string())?;
             runtime
-                .block_on(limes_pipeline::run_worker(config))
+                .block_on(notify::run_with_alerts(limes_pipeline::run_worker(config)))
                 .map_err(|error| error.to_string())
         });
     match outcome {

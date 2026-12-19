@@ -40,3 +40,12 @@ workers, no automatic data retention, and no WAF or header-read timeout (put a r
 `docs/web-deployment.md`). Scan targets are third-party systems: only scan assets you are authorised to test.
 The container isolates the scanners from the host but a compromised scanner can still reach the network the
 worker can reach; run the worker on a network without access to internal services.
+
+## Verifying alert webhooks
+
+Every webhook request carries three headers: `x-limes-timestamp` (Unix seconds of this attempt), `x-limes-delivery`
+(the delivery id, the same across retries) and `x-limes-signature` (`sha256=` and the hex HMAC-SHA256 of the string
+`{timestamp}.{delivery}.{body}` under the integration's signing secret, which must be at least 32 characters).
+A receiver must recompute the signature over the raw body with a constant-time comparison, reject a timestamp more
+than 5 minutes from its own clock, and remember delivery ids it has already processed for that long, so a captured
+request cannot be replayed. The endpoint URL and the signing secret are stored encrypted and never shown again.

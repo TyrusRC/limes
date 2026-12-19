@@ -6,6 +6,7 @@
 mod api_token;
 mod login_token;
 mod secret_box;
+mod signature;
 mod token;
 
 pub use api_token::{
@@ -13,4 +14,5 @@ pub use api_token::{
 };
 pub use login_token::{LOGIN_TOKEN_LIFETIME_SECONDS, LoginTokenSigner};
 pub use secret_box::{KEY_LEN, Key, SecretBox, SecretBoxError};
+pub use signature::sign_body;
 pub use token::{RandomFailed, hash_token, hash_token_bytes, new_token, token_matches};

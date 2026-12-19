@@ -2,6 +2,7 @@
 //! `Router::route` directly (a test enforces that).
 
 mod admin;
+mod alerts;
 mod assets;
 mod findings;
 mod health;
@@ -10,8 +11,10 @@ mod issues;
 mod login;
 mod members;
 mod monitoring;
+mod notifications;
 mod overview;
 mod projects;
+mod reports;
 mod review;
 mod scans;
 mod sso;
@@ -130,6 +133,88 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/settings/tokens/{token_id}/revoke",
             Policy::Authenticated,
             tokens::revoke,
+        )
+        .get(
+            "/projects/{slug}/integrations",
+            Policy::ProjectRole(Role::Admin),
+            alerts::integrations,
+        )
+        .post(
+            "/projects/{slug}/integrations",
+            Policy::ProjectRole(Role::Admin),
+            alerts::create_integration,
+        )
+        .post(
+            "/projects/{slug}/integrations/{integration_id}/test",
+            Policy::ProjectRole(Role::Admin),
+            alerts::test_integration,
+        )
+        .post(
+            "/projects/{slug}/integrations/{integration_id}/delete",
+            Policy::ProjectRole(Role::Admin),
+            alerts::delete_integration,
+        )
+        .get(
+            "/projects/{slug}/alert-rules",
+            Policy::ProjectRole(Role::Admin),
+            alerts::rules,
+        )
+        .post(
+            "/projects/{slug}/alert-rules",
+            Policy::ProjectRole(Role::Admin),
+            alerts::create_rule,
+        )
+        .post(
+            "/projects/{slug}/alert-rules/{rule_id}/toggle",
+            Policy::ProjectRole(Role::Admin),
+            alerts::toggle_rule,
+        )
+        .post(
+            "/projects/{slug}/alert-rules/{rule_id}/delete",
+            Policy::ProjectRole(Role::Admin),
+            alerts::delete_rule,
+        )
+        .get(
+            "/projects/{slug}/notifications",
+            read_only,
+            notifications::list,
+        )
+        .post(
+            "/projects/{slug}/notifications/read-all",
+            read_only,
+            notifications::read_all,
+        )
+        .post(
+            "/projects/{slug}/notifications/{notification_id}/read",
+            read_only,
+            notifications::read_one,
+        )
+        .get("/projects/{slug}/reports", read_only, reports::list)
+        .post("/projects/{slug}/reports", standard, reports::generate)
+        .get(
+            "/projects/{slug}/reports/findings.csv",
+            read_only,
+            reports::findings_csv,
+        )
+        .get(
+            "/projects/{slug}/reports/assets.csv",
+            read_only,
+            reports::assets_csv,
+        )
+        .get(
+            "/projects/{slug}/reports/{report_id}",
+            read_only,
+            reports::show,
+        )
+        .post(
+            "/projects/{slug}/reports/schedules",
+            Policy::ProjectRole(Role::Admin),
+            reports::save_schedule,
+        )
+        .post(
+            "/projects/{slug}/reports/schedules/{schedule_id}/delete",
+            Policy::ProjectRole(Role::Admin),
+            reports::delete_schedule,
         )
         .get("/admin/users", Policy::GlobalAdmin, admin::users);
     router.public_static_files(STATIC_URL_PREFIX, STATIC_DIRECTORY)
