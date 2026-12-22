@@ -8,14 +8,13 @@ use openidconnect::http::{Request, Response};
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature as EcSignature, SigningKey as EcKey};
 use p256::elliptic_curve::Generate;
-use rand_core::OsRng;
-use rsa::RsaPrivateKey;
+
+use rsa::PrivateKey;
 use rsa::pkcs1v15::SigningKey as RsaSigner;
-use rsa::signature::{SignatureEncoding, Signer as RsaSignerTrait};
+use rsa::signature::SignatureEncoding;
 use rsa::traits::PublicKeyParts;
 use serde_json::{Value, json};
 use sha2::Sha256;
-use sha2_digest11::Sha256 as HmacSha256;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -67,17 +66,17 @@ fn discovery_document() -> Value {
     })
 }
 
-fn rsa_key(bits: usize) -> &'static RsaPrivateKey {
-    static KEYS: OnceLock<Mutex<HashMap<usize, &'static RsaPrivateKey>>> = OnceLock::new();
+fn rsa_key(bits: usize) -> &'static PrivateKey {
+    static KEYS: OnceLock<Mutex<HashMap<usize, &'static PrivateKey>>> = OnceLock::new();
     let mut keys = KEYS.get_or_init(Mutex::default).lock().unwrap();
     keys.entry(bits)
-        .or_insert_with(|| Box::leak(Box::new(RsaPrivateKey::new(&mut OsRng, bits).unwrap())))
+        .or_insert_with(|| Box::leak(Box::new(PrivateKey::new(&mut rand::rng(), bits).unwrap())))
 }
 
-fn rsa_jwks(key: &RsaPrivateKey) -> Value {
+fn rsa_jwks(key: &PrivateKey) -> Value {
     json!({"keys": [{
         "kty": "RSA", "use": "sig", "alg": "RS256", "kid": "k1",
-        "n": B64.encode(key.n().to_bytes_be()), "e": B64.encode(key.e().to_bytes_be()),
+        "n": B64.encode(key.n().to_be_bytes()), "e": B64.encode(key.e().to_be_bytes()),
     }]})
 }
 
@@ -114,7 +113,7 @@ fn jwt(alg: &str, claims: &Value, sign: impl FnOnce(&[u8]) -> Vec<u8>) -> String
     format!("{signing_input}.{}", B64.encode(signature))
 }
 
-fn rs256(key: &RsaPrivateKey, claims: &Value) -> String {
+fn rs256(key: &PrivateKey, claims: &Value) -> String {
     jwt("RS256", claims, |input| {
         RsaSigner::<Sha256>::new(key.clone()).sign(input).to_vec()
     })
@@ -129,7 +128,7 @@ fn es256(key: &EcKey, claims: &Value) -> String {
 
 fn hs256(claims: &Value) -> String {
     jwt("HS256", claims, |input| {
-        let mut mac = Hmac::<HmacSha256>::new_from_slice(CLIENT_SECRET.as_bytes()).unwrap();
+        let mut mac = Hmac::<Sha256>::new_from_slice(CLIENT_SECRET.as_bytes()).unwrap();
         mac.update(input);
         mac.finalize().into_bytes().to_vec()
     })
