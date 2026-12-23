@@ -24,11 +24,10 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::IpAddr;
 use std::num::NonZeroU32;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 const FILE_MODE: u32 = 0o600;
-const DIR_MODE: u32 = 0o700;
 const SUBFINDER_TIMEOUT_SECONDS: u32 = 30;
 const NMAP_MAX_RATE: u32 = 100;
 /// Ports handed to one nmap run; the rest wait for the next run.
@@ -38,7 +37,6 @@ const NMAP_MAX_PORTS_PER_HOST: usize = 256;
 const GROMA_BATCH_ADDRESSES: usize = 8;
 const HTTPX_THREADS: u32 = 25;
 const CRAWL_DEPTH: u8 = 2;
-const VIGIL_OUTPUT_DIR: &str = "vigil-out";
 const KATANA_HEADERS_FILE: &str = "katana-headers";
 const NUCLEI_HEADERS_FILE: &str = "nuclei-headers";
 /// Services handed to one nuclei run. At the default rate the CVE templates take about two minutes per service.
@@ -265,13 +263,10 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                     urls.iter().map(ToString::to_string),
                 )?;
                 let config_file = vigil_config(input, index, group)?;
-                let output_path = input.job_dir.join(indexed(VIGIL_OUTPUT_DIR, "", index));
-                let output_dir = job_subdir(input.job_dir, &indexed(VIGIL_OUTPUT_DIR, "", index))?;
                 let argv = build_vigil_argv(&VigilInput {
                     targets_file,
                     profile: VigilProfile::Normal,
                     config_file,
-                    output_dir,
                     disabled_detectors: Vec::new(),
                     // A host outside the owned roots is tested alone: nothing at third parties is probed for it.
                     skips_third_parties: input.targets.web_only
@@ -281,7 +276,11 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                             .any(|header| !header.name.eq_ignore_ascii_case("user-agent")),
                 });
                 invocations.push(Invocation {
-                    scratch_dirs: vec![output_path],
+                    // vigil keeps its history under HOME and its work files under TMPDIR; both can quote the headers.
+                    scratch_dirs: vec![
+                        input.job_dir.join(".vigil"),
+                        input.job_dir.join(crate::runner::TOOL_TMP_DIR),
+                    ],
                     ..plain(Tool::Vigil, argv, Parser::VigilReport, target_scope.clone())
                 });
             }
@@ -589,12 +588,6 @@ pub(crate) fn write_lines(
         writeln!(file, "{line}")?;
     }
     Ok(())
-}
-
-fn job_subdir(job_dir: &Path, name: &str) -> Result<FilePath, PipelineError> {
-    let path: PathBuf = job_dir.join(name);
-    std::fs::DirBuilder::new().mode(DIR_MODE).create(&path)?;
-    FilePath::parse(&path).map_err(invalid)
 }
 
 /// Where the system says which resolvers to ask; the guarded lookups use the same ones.

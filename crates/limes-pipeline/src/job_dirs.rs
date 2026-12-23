@@ -58,9 +58,9 @@ pub(crate) fn sweep_stale_job_dirs(work_dir: &Path, max_age: Duration) -> usize 
 
 /// A scratch directory that can hold header values older than this belongs to a dead worker.
 pub(crate) const STALE_SCRATCH_AGE: Duration = Duration::from_secs(60 * 60);
-const SECRET_SCRATCH_NAMES: [&str; 2] = ["secrets", "vigil-out"];
+const SECRET_SCRATCH_NAMES: [&str; 3] = ["secrets", "tmp", ".vigil"];
 
-/// Removes `secrets` and `vigil-out*` directories left inside job directories (kept after a failure, or by a crash)
+/// Removes `secrets`, `tmp*` and `.vigil` directories left inside job directories (kept after a failure, or by a crash)
 /// once they are `max_age` old. Returns how many were removed. Symlinks are never followed.
 pub(crate) fn sweep_stale_scratch(work_dir: &Path, max_age: Duration) -> usize {
     let now = SystemTime::now();
@@ -116,7 +116,7 @@ mod tests {
 
     fn make_job(work: &Path, project: i64, run: i64, job: &str) -> PathBuf {
         let dir = job_dir_path(work, project, run, job);
-        fs::create_dir_all(dir.join("vigil-out")).unwrap();
+        fs::create_dir_all(dir.join(".vigil")).unwrap();
         fs::write(dir.join("stdout.jsonl"), b"x").unwrap();
         dir
     }
@@ -150,7 +150,7 @@ mod tests {
     fn stale_secret_scratch_goes_while_the_rest_of_the_job_dir_stays() {
         let work = tempfile::tempdir().unwrap();
         let job = make_job(work.path(), 1, 2, "3-1");
-        fs::create_dir_all(job.join("vigil-out-1")).unwrap();
+        fs::create_dir_all(job.join("tmp")).unwrap();
         fs::create_dir_all(job.join("secrets")).unwrap();
         fs::create_dir_all(job.join("other")).unwrap();
         assert_eq!(
@@ -159,7 +159,7 @@ mod tests {
         );
         assert_eq!(sweep_stale_scratch(work.path(), Duration::ZERO), 3);
         assert!(job.join("other").exists() && job.join("stdout.jsonl").exists());
-        assert!(!job.join("vigil-out").exists() && !job.join("secrets").exists());
+        assert!(!job.join(".vigil").exists() && !job.join("secrets").exists());
     }
 
     #[test]
