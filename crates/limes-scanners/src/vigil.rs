@@ -73,10 +73,11 @@ pub struct VigilInput {
     pub config_file: FilePath,
     pub output_dir: FilePath,
     pub disabled_detectors: Vec<DetectorName>,
-    /// Set when the config file carries request headers other than the User-Agent. vigil's cloud, subdomain-takeover
+    /// Set when the config file carries request headers other than the User-Agent, and for hosts outside the owned
+    /// roots. vigil's cloud, subdomain-takeover
     /// and dependency-confusion detectors use an unscoped client that attaches the configured headers to requests
-    /// to third-party hosts, so they are switched off whenever headers are present.
-    pub has_identity_headers: bool,
+    /// to third-party hosts, so they are switched off then.
+    pub skips_third_parties: bool,
 }
 
 /// vigil detector classes (`--skip`, see `vigil scan --list-detectors`) that reach hosts other than the target.
@@ -103,7 +104,7 @@ pub fn build_argv(input: &VigilInput) -> Vec<OsString> {
     for detector in &input.disabled_detectors {
         argv = argv.positional(format!("--no-{}", detector.0));
     }
-    if input.has_identity_headers {
+    if input.skips_third_parties {
         argv = argv.option("--skip", THIRD_PARTY_DETECTORS.join(","));
     }
     argv.build()
@@ -267,7 +268,7 @@ mod tests {
             config_file: path("/work/secrets/vigil.yaml"),
             output_dir: path("/work/out"),
             disabled_detectors,
-            has_identity_headers: false,
+            skips_third_parties: false,
         }
     }
 
@@ -298,7 +299,7 @@ mod tests {
     #[test]
     fn identity_headers_switch_off_the_detectors_that_reach_third_parties() {
         let mut built = input(Vec::new());
-        built.has_identity_headers = true;
+        built.skips_third_parties = true;
         let built_argv = build_argv(&built);
         let argv = argv_strings(&built_argv);
         let skip = argv

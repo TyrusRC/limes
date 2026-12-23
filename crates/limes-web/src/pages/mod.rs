@@ -5,6 +5,7 @@ mod admin;
 mod alerts;
 mod assets;
 mod attack_paths;
+mod changes;
 mod findings;
 mod graph;
 mod health;
@@ -23,6 +24,7 @@ mod scan_identity;
 mod scans;
 mod sso;
 mod support;
+mod targets;
 mod tokens;
 mod vulnerabilities;
 mod waivers;
@@ -49,6 +51,8 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
         .get("/projects/{slug}", read_only, overview::show)
         .get("/projects/{slug}/assets", read_only, assets::list)
         .post("/projects/{slug}/assets", standard, assets::add)
+        .post("/projects/{slug}/assets/bulk", standard, targets::add_bulk)
+        .get("/projects/{slug}/changes", read_only, changes::list)
         .get(
             "/projects/{slug}/assets/{asset_id}",
             read_only,
@@ -87,6 +91,11 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
         )
         .get("/projects/{slug}/review", read_only, review::list)
         .post("/projects/{slug}/review", standard, review::decide)
+        .post(
+            "/projects/{slug}/review/auto-approval",
+            Policy::ProjectRole(Role::Admin),
+            review::set_auto_approval,
+        )
         .get("/projects/{slug}/scans", read_only, scans::list)
         .post("/projects/{slug}/scans", standard, scans::start)
         .get("/projects/{slug}/scans/{run_id}", read_only, scans::show)

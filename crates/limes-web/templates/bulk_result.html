@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Add several assets - Limes{% endblock %}
+{% block content %}
+<h1>Add several assets</h1>
+{% include "_errors.html" %}
+{% if !lines.is_empty() %}
+<p role="status">{{ added }} added, {{ problems }} not accepted, {{ lines.len() }} lines read.</p>
+<table>
+  <caption class="visually-hidden">Result of each line</caption>
+  <thead><tr><th scope="col">Line</th><th scope="col">Value</th><th scope="col">Result</th></tr></thead>
+  <tbody>
+    {% for line in lines %}
+    <tr>
+      <td>{{ line.line }}</td>
+      <th scope="row">{{ line.value }}</th>
+      <td>{% if line.is_problem %}<strong>Not added.</strong> {% endif %}{{ line.result }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+<p><a href="{{ base }}/assets">Back to assets</a></p>
+{% endblock %}

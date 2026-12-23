@@ -1413,3 +1413,57 @@ async fn issues_are_paged_by_a_keyset_cursor_without_gaps_or_repeats(pool: PgPoo
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{bad}");
     }
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn automatic_approval_applies_to_names_under_an_owned_root_over_rest(pool: PgPool) {
+    let world = world(pool.clone()).await;
+    let project: i64 = sqlx::query_scalar("SELECT id FROM projects WHERE slug = 'alpha'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    limes_db::assets::set_auto_approval(&pool, project, true)
+        .await
+        .unwrap();
+    let body = r#"{"assets":[{"kind":"hostname","value":"auto.example.com"},{"kind":"hostname","value":"demo.vercel.app"},{"kind":"ip","value":"8.8.8.8"},{"kind":"root_domain","value":"vercel.app"}]}"#;
+    let reply = world
+        .post_json(
+            &world.tokens.standard_rw,
+            "/api/v1/projects/alpha/assets",
+            body,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.text);
+    let results = reply.json()["data"]["results"].clone();
+    assert_eq!(results[0]["scope_tier"], "owned_host");
+    assert_eq!(results[1]["scope_tier"], "candidate");
+    assert_eq!(results[2]["scope_tier"], "candidate");
+    assert_eq!(results[3]["status"], "rejected");
+    let audited: Vec<String> =
+        sqlx::query_scalar("SELECT target FROM audit_events WHERE action = 'asset_auto_approved'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(audited, [results[0]["asset_id"].to_string()]);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn assets_are_tagged_over_rest_with_the_write_keys(pool: PgPool) {
+    let world = world(pool.clone()).await;
+    let path = "/api/v1/projects/alpha/assets/tags";
+    let id: i64 = sqlx::query_scalar(
+        "SELECT a.id FROM assets a JOIN projects p ON p.id = a.project_id WHERE p.slug = 'alpha' ORDER BY a.id LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let body = json!({"asset_ids": [id], "add": ["demo"]}).to_string();
+    let refused = world
+        .post_json(&world.tokens.standard_read, path, &body)
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    let reply = world
+        .post_json(&world.tokens.standard_rw, path, &body)
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(reply.json()["data"]["results"][0]["tags"], json!(["demo"]));
+}

@@ -2,7 +2,7 @@
 //! job and its queue row appear together or not at all (the outbox rule of plan 4.4).
 
 use crate::error::PipelineError;
-use crate::stage::{Stage, first_stage};
+use crate::stage::{Stage, first_stage_for};
 use limes_db::scans::{self, RunMode, RunTrigger};
 use limes_jobs::{NewJob, Queue};
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,8 @@ pub fn priority_for(trigger: &str) -> i16 {
     }
 }
 
-/// Creates a run for `root_asset_id` and enqueues its first stage. Returns the run id.
+/// Creates a run for `root_asset_id` and enqueues its first stage. Returns the run id. A run of a host outside the
+/// owned roots starts at the first stage that is allowed there.
 pub async fn start_run(
     connection: &mut PgConnection,
     project_id: i64,
@@ -48,16 +49,29 @@ pub async fn start_run(
         initiated_by,
     )
     .await?;
+    let web_only = is_web_only(connection, project_id, root_asset_id).await?;
     enqueue_stage(
         connection,
         project_id,
         run_id,
         root_asset_id,
-        first_stage(mode),
+        first_stage_for(mode, web_only),
         priority_for(trigger.as_str()),
     )
     .await?;
     Ok(run_id)
+}
+
+/// Whether the run of this asset is limited to web testing. An asset that is gone counts as limited.
+pub(crate) async fn is_web_only(
+    connection: &mut PgConnection,
+    project_id: i64,
+    root_asset_id: i64,
+) -> Result<bool, PipelineError> {
+    match scans::find_scan_asset(connection, project_id, root_asset_id).await? {
+        Some(root) => Ok(scans::is_web_only(connection, project_id, &root.value).await?),
+        None => Ok(true),
+    }
 }
 
 /// Adds the stage's domain record and its queue job.

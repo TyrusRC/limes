@@ -55,7 +55,10 @@ pub use sink::{
     BoxFuture, FindingBatch, FindingSink, IdentityError, IdentityHeader, IdentityProvider,
     LoggingFindingSink, NoIdentity, NucleiCoverage, SinkError,
 };
-pub use stage::{OptionalStages, Stage, first_stage, next_stage, next_stage_after, stages_for};
+pub use stage::{
+    OptionalStages, Stage, first_stage, first_stage_for, next_stage, next_stage_after,
+    next_stage_for, stages_for,
+};
 pub use worker::Worker;
 
 use limes_net::SystemResolver;

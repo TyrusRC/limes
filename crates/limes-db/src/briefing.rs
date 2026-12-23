@@ -393,3 +393,13 @@ pub async fn asset_findings(
     .fetch_all(pool)
     .await?)
 }
+
+/// The distinct event kinds the project has produced, for the filter of the change list.
+pub async fn known_event_kinds(pool: &PgPool, project_id: i64) -> Result<Vec<String>, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT kind FROM change_events WHERE project_id = $1 ORDER BY kind LIMIT 100",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?)
+}

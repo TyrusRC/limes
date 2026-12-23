@@ -4,7 +4,7 @@
 //!   cookie session to forge and no CSRF surface. A token in the URL is burned, as on `/mcp`.
 //! * Order of checks: host and origin, cookie refusal, per-address limit (before any token is looked at), token
 //!   verification, per-token limits, project scoping (an unknown project and one you cannot see are both 404), the
-//!   write keys for the two write routes, then the operation, which is the same function an MCP tool runs.
+//!   write keys for the write routes, then the operation, which is the same function an MCP tool runs.
 //! * Every response is JSON, uncacheable, with the same untrusted-data envelope as MCP; every error is
 //!   `{"error": {"code", "message"}}` with a fixed message.
 //!
@@ -56,7 +56,7 @@ pub struct ApiContext {
 }
 
 impl ApiContext {
-    /// `writes_enabled` is the instance switch for the two write routes (`LIMES_API_WRITES_ENABLED`).
+    /// `writes_enabled` is the instance switch for the write routes (`LIMES_API_WRITES_ENABLED`).
     pub fn new(pool: PgPool, writes_enabled: bool) -> Self {
         Self::with_limits(pool, writes_enabled, LimitConfig::default())
     }

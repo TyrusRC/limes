@@ -3,7 +3,7 @@
 mod support;
 
 use axum::http::StatusCode;
-use limes_core::role::Role;
+use limes_core::{asset::AssetKind, role::Role};
 use sqlx::PgPool;
 use support::*;
 
@@ -2130,4 +2130,288 @@ async fn the_waivers_page_lists_the_ones_in_force_first_and_only_this_project(po
     let expired = html.find("expired decision").expect("the expired one too");
     assert!(live < expired);
     assert!(!html.contains("someone else"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_add_form_authorises_a_host_outside_the_roots_and_sets_its_category(pool: PgPool) {
+    let lab = lab(pool).await;
+    let add = async |value: &str, extra: &[(&'static str, &'static str)]| {
+        let mut fields = vec![("kind", "hostname"), ("value", value)];
+        fields.extend_from_slice(extra);
+        lab.app
+            .post(&lab.standard, "/projects/alpha/assets", &fields)
+            .await
+    };
+    let added = add(
+        "demo.vercel.app",
+        &[("authorised", "yes"), ("category", "Demo")],
+    )
+    .await;
+    assert_eq!(added.status(), StatusCode::SEE_OTHER);
+    let id: i64 = sqlx::query_scalar("SELECT id FROM assets WHERE value = 'demo.vercel.app'")
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    let (tier, authorised, _) = asset_state(&lab.pool, id).await;
+    assert_eq!((tier.as_str(), authorised), ("co_brand", true));
+    for action in ["asset_added", "active_testing_authorised"] {
+        assert_eq!(audit_targets(&lab.pool, action).await, [id.to_string()]);
+    }
+    let filtered = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/assets?tag=demo")
+            .await,
+    )
+    .await;
+    assert!(filtered.contains(">demo.vercel.app</a>") && !filtered.contains(">example.com</a>"));
+    let detail = text(
+        lab.app
+            .get(&lab.standard, &format!("/projects/alpha/assets/{id}"))
+            .await,
+    )
+    .await;
+    assert!(detail.contains("web site only"));
+
+    // It can be scanned on its own, and without the statement a host waits for review as before.
+    let scans = text(lab.app.get(&lab.standard, "/projects/alpha/scans").await).await;
+    assert!(scans.contains("Hosts outside your root domains") && scans.contains("demo.vercel.app"));
+    let started = lab
+        .app
+        .post(
+            &lab.standard,
+            "/projects/alpha/scans",
+            &[("asset_id", &id.to_string()), ("mode", "asm")],
+        )
+        .await;
+    assert_eq!(started.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM scan_jobs WHERE stage = 'resolve'"
+        )
+        .await,
+        1
+    );
+    add("other.vercel.app", &[]).await;
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM assets WHERE value = 'other.vercel.app' AND scope_tier = 'candidate' AND NOT active_authorized"
+        )
+        .await,
+        1
+    );
+
+    for (kind, value, category) in [
+        ("root_domain", "vercel.app", ""),
+        ("root_domain", "demo.lovable.app", ""),
+        ("hostname", "vercel.app", ""),
+        ("hostname", "fine.customer.org", "<b>"),
+    ] {
+        let refused = lab
+            .app
+            .post(
+                &lab.standard,
+                "/projects/alpha/assets",
+                &[
+                    ("kind", kind),
+                    ("value", value),
+                    ("category", category),
+                    ("authorised", "yes"),
+                ],
+            )
+            .await;
+        assert_eq!(
+            refused.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{kind} {value}"
+        );
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_pasted_list_gets_one_result_per_line_and_is_capped(pool: PgPool) {
+    let lab = lab(pool).await;
+    let bulk = async |fields: &[(&str, &str)]| {
+        lab.app
+            .post(&lab.standard, "/projects/alpha/assets/bulk", fields)
+            .await
+    };
+    let values = "app.example.com\r\n\r\n8.8.8.8\r\n93.184.216.0/24\r\nbrand.customer.org\r\n10.0.0.1\r\n<script>x</script>\r\nhttps://a.example.com/x\r\napp.example.com";
+    let response = bulk(&[
+        ("kind", "auto"),
+        ("values", values),
+        ("category", "cobrand"),
+        ("authorised", "yes"),
+    ])
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = text(response).await;
+    assert!(
+        html.contains("4 added, 3 not accepted, 8 lines read."),
+        "{html}"
+    );
+    assert!(html.contains("<td>9</td>") && !html.contains("<td>2</td>"));
+    assert!(
+        html.contains("Web testing is authorised.") && html.contains("Already in the inventory.")
+    );
+    assert!(!html.contains("<script>x"));
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM asset_tags l JOIN tags t ON t.id = l.tag_id WHERE t.name = 'cobrand'"
+        )
+        .await,
+        4
+    );
+    assert_eq!(audit_targets(&lab.pool, "asset_added").await.len(), 4);
+
+    let roots = text(
+        bulk(&[
+            ("kind", "root_domain"),
+            ("values", "second.org\nworkers.dev\nwww.second.org"),
+        ])
+        .await,
+    )
+    .await;
+    assert!(roots.contains("1 added, 2 not accepted"));
+
+    let before = count(&lab.pool, "SELECT count(*) FROM assets").await;
+    let lines = |n: usize| {
+        (0..n)
+            .map(|i| format!("h{i}.example.com"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for refused in [lines(501), "\n \n".to_owned()] {
+        let response = bulk(&[("kind", "auto"), ("values", &refused)]).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert_eq!(
+        bulk(&[("kind", "cidr"), ("values", "x")]).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        count(&lab.pool, "SELECT count(*) FROM assets").await,
+        before
+    );
+    assert_eq!(
+        bulk(&[("kind", "auto"), ("values", &lines(500))])
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        count(&lab.pool, "SELECT count(*) FROM assets").await,
+        before + 500
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn automatic_approval_is_switched_by_admins_only_and_audited(pool: PgPool) {
+    let lab = lab(pool).await;
+    let waiting = limes_db::assets::add_candidate(
+        &lab.pool,
+        lab.project,
+        AssetKind::Hostname,
+        "api.example.com",
+        lab.other_admin,
+    )
+    .await
+    .unwrap()
+    .asset
+    .id;
+    let path = "/projects/alpha/review/auto-approval";
+    let refused = lab
+        .app
+        .post(&lab.standard, path, &[("enabled", "on")])
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(asset_state(&lab.pool, waiting).await.0, "candidate");
+    let page = text(lab.app.get(&lab.standard, "/projects/alpha/review").await).await;
+    assert!(page.contains("Off: assets added") && !page.contains("Turn automatic approval on"));
+    assert_eq!(
+        lab.app
+            .post(&lab.admin, path, &[("enabled", "maybe")])
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let saved = lab.app.post(&lab.admin, path, &[("enabled", "on")]).await;
+    assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+    assert_eq!(asset_state(&lab.pool, waiting).await.0, "owned_host");
+    assert_eq!(
+        asset_state(&lab.pool, lab.ids.candidate).await.0,
+        "candidate"
+    );
+    assert_eq!(
+        audit_targets(&lab.pool, "asset_auto_approved").await,
+        [waiting.to_string()]
+    );
+    let page = text(lab.app.get(&lab.admin, "/projects/alpha/review").await).await;
+    assert!(page.contains("Turn automatic approval off"));
+    lab.app.post(&lab.admin, path, &[("enabled", "off")]).await;
+    for action in ["auto_approval_enabled", "auto_approval_disabled"] {
+        assert_eq!(
+            audit_targets(&lab.pool, action).await,
+            [lab.project.to_string()]
+        );
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_changes_page_is_newest_first_filtered_paged_and_scoped(pool: PgPool) {
+    let lab = lab(pool).await;
+    for n in 0..55 {
+        sqlx::query("INSERT INTO change_events (project_id, kind, asset_id, title) VALUES ($1, 'fact_new', $2, $3)")
+            .bind(lab.project)
+            .bind(lab.ids.root)
+            .bind(format!("event-{n:02}"))
+            .execute(&lab.pool)
+            .await
+            .unwrap();
+    }
+    for (project, title) in [
+        (lab.project, "<img src=x>"),
+        (lab.other_project, "foreign-event"),
+    ] {
+        sqlx::query("INSERT INTO change_events (project_id, kind, severity, title) VALUES ($1, 'finding.new', 3, $2)")
+            .bind(project)
+            .bind(title)
+            .execute(&lab.pool)
+            .await
+            .unwrap();
+    }
+    let get = async |query: &str| {
+        text(
+            lab.app
+                .get(&lab.reader, &format!("/projects/alpha/changes{query}"))
+                .await,
+        )
+        .await
+    };
+    let first = get("").await;
+    assert!(first.contains("aria-current=\"page\">Changes</a>"));
+    assert!(!first.contains("<img src=x>") && !first.contains("foreign-event"));
+    assert!(first.find("event-54").unwrap() < first.find("event-53").unwrap());
+    assert!(first.contains(&format!("/projects/alpha/assets/{}", lab.ids.root)));
+
+    let facts = get("?kind=fact_new").await;
+    assert!(facts.contains("event-05") && !facts.contains("event-04"));
+    let next = facts.split("/changes?").nth(1).unwrap().split('"').next();
+    let next = next.unwrap().replace("&#38;", "&").replace("&amp;", "&");
+    assert!(next.contains("kind=fact_new"));
+    let second = get(&format!("?{next}")).await;
+    assert!(second.contains("event-04") && second.contains("event-00"));
+    assert!(!second.contains("event-05") && !second.contains("Older changes"));
+    let findings = get("?kind=finding.new").await;
+    assert!(findings.contains("sev-high") && !findings.contains("event-54"));
+    assert_eq!(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/changes?kind=%3Cb%3E")
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
 }

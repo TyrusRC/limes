@@ -3,6 +3,7 @@
 
 use crate::DbError;
 use limes_core::asset::{self, AssetError, AssetKind};
+use limes_core::shared_hosting;
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
 
@@ -63,17 +64,127 @@ pub async fn add_manual(
     raw_value: &str,
     added_by: i64,
 ) -> Result<Asset, DbError> {
+    Ok(
+        add_target(pool, project_id, kind, raw_value, added_by, false)
+            .await?
+            .asset,
+    )
+}
+
+/// What [`add_target`] did with a value.
+#[derive(Debug, Clone)]
+pub struct AddedTarget {
+    pub asset: Asset,
+    /// `false` when the asset was already in the inventory.
+    pub created: bool,
+    /// This call turned active testing on for a host outside the owned roots.
+    pub testing_authorised: bool,
+    /// Candidates that a new owned root covers and the project's option approved.
+    pub auto_approved: Vec<i64>,
+}
+
+/// [`add_manual`], with the person's statement that they may test the asset. With `may_test`, a hostname outside the
+/// owned roots becomes a `co_brand` asset with active testing on, also when it was a candidate or an unauthorised
+/// `co_brand` asset before; a rejected asset stays rejected. For any other asset the statement changes nothing.
+pub async fn add_target(
+    pool: &PgPool,
+    project_id: i64,
+    kind: AssetKind,
+    raw_value: &str,
+    added_by: i64,
+    may_test: bool,
+) -> Result<AddedTarget, DbError> {
     let value = asset::normalise(kind, raw_value).map_err(invalid)?;
     let mut transaction = pool.begin().await?;
-    let tier = match kind {
+    let mut tier = match kind {
         AssetKind::RootDomain => "owned_root",
         AssetKind::Hostname => tier_for_hostname(&mut transaction, project_id, &value).await?,
         AssetKind::Ip | AssetKind::Cidr => "owned_host",
     };
-    let (asset, _) =
+    let authorises = may_test && tier == "candidate";
+    if authorises {
+        if shared_hosting::is_platform_domain(&value) {
+            return Err(DbError::Invalid);
+        }
+        tier = "co_brand";
+    }
+    let (mut asset, created) =
         insert_asset(&mut transaction, project_id, kind, &value, tier, added_by).await?;
+    let mut testing_authorised = authorises && created;
+    if authorises && !created {
+        let changed = sqlx::query(
+            "UPDATE assets SET scope_tier = 'co_brand', active_authorized = true
+             WHERE project_id = $1 AND id = $2
+               AND (scope_tier = 'candidate' OR (scope_tier = 'co_brand' AND NOT active_authorized))",
+        )
+        .bind(project_id)
+        .bind(asset.id)
+        .execute(&mut *transaction)
+        .await?;
+        if changed.rows_affected() == 1 {
+            testing_authorised = true;
+            asset.scope_tier = tier.to_owned();
+        }
+    }
+    let auto_approved = if kind == AssetKind::RootDomain && created {
+        approve_covered_candidates(&mut transaction, project_id).await?
+    } else {
+        Vec::new()
+    };
     transaction.commit().await?;
-    Ok(asset)
+    Ok(AddedTarget {
+        asset,
+        created,
+        testing_authorised,
+        auto_approved,
+    })
+}
+
+/// When the project approves names under its owned roots automatically, makes the hostname candidates under one of
+/// them owned hosts and returns their ids. Does nothing while the option is off.
+async fn approve_covered_candidates(
+    connection: &mut PgConnection,
+    project_id: i64,
+) -> Result<Vec<i64>, DbError> {
+    Ok(sqlx::query_scalar(
+        "UPDATE assets SET scope_tier = 'owned_host', active_authorized = true,
+                decision_reason = 'Approved automatically: under an owned root domain'
+         WHERE project_id = $1 AND scope_tier = 'candidate' AND kind = 'hostname'
+           AND is_under_owned_root(project_id, value)
+           AND (SELECT auto_approve_in_scope FROM projects WHERE id = $1)
+         RETURNING id",
+    )
+    .bind(project_id)
+    .fetch_all(connection)
+    .await?)
+}
+
+/// Whether names under an owned root of the project are approved without review.
+pub async fn auto_approval(pool: &PgPool, project_id: i64) -> Result<bool, DbError> {
+    Ok(
+        sqlx::query_scalar("SELECT auto_approve_in_scope FROM projects WHERE id = $1")
+            .bind(project_id)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+/// Turns the automatic approval of names under an owned root on or off. Turning it on also approves the candidates
+/// that already wait and are covered; their ids are returned.
+pub async fn set_auto_approval(
+    pool: &PgPool,
+    project_id: i64,
+    enabled: bool,
+) -> Result<Vec<i64>, DbError> {
+    let mut transaction = pool.begin().await?;
+    sqlx::query("UPDATE projects SET auto_approve_in_scope = $2 WHERE id = $1")
+        .bind(project_id)
+        .bind(enabled)
+        .execute(&mut *transaction)
+        .await?;
+    let approved = approve_covered_candidates(&mut transaction, project_id).await?;
+    transaction.commit().await?;
+    Ok(approved)
 }
 
 /// What [`add_candidate`] did with a value.
@@ -82,11 +193,14 @@ pub struct CandidateOutcome {
     pub asset: Asset,
     /// `false` when the asset was already in the inventory (in whatever scope), which is left untouched.
     pub created: bool,
+    /// The project's option approved the new asset because it is under an owned root.
+    pub auto_approved: bool,
 }
 
 /// Adds an asset on behalf of a remote caller (API or MCP). The value gets the same validation as
-/// [`add_manual`], but a new asset is always a `candidate` that is not authorised for active testing: a person
-/// decides on it in the review queue (plan section 7, item 19). An asset that exists is returned as it is.
+/// [`add_manual`], but a new asset is a `candidate` that is not authorised for active testing: a person decides on it
+/// in the review queue (plan section 7, item 19). The one exception is a hostname under an owned root in a project
+/// whose admin turned automatic approval on. An asset that exists is returned as it is.
 pub async fn add_candidate(
     pool: &PgPool,
     project_id: i64,
@@ -96,17 +210,23 @@ pub async fn add_candidate(
 ) -> Result<CandidateOutcome, DbError> {
     let value = asset::normalise(kind, raw_value).map_err(invalid)?;
     let mut transaction = pool.begin().await?;
-    let (asset, created) = insert_asset(
-        &mut transaction,
-        project_id,
-        kind,
-        &value,
-        "candidate",
-        added_by,
-    )
-    .await?;
+    let approves: bool = kind == AssetKind::Hostname
+        && sqlx::query_scalar(
+            "SELECT auto_approve_in_scope AND is_under_owned_root(id, $2) FROM projects WHERE id = $1",
+        )
+        .bind(project_id)
+        .bind(&value)
+        .fetch_one(&mut *transaction)
+        .await?;
+    let tier = if approves { "owned_host" } else { "candidate" };
+    let (asset, created) =
+        insert_asset(&mut transaction, project_id, kind, &value, tier, added_by).await?;
     transaction.commit().await?;
-    Ok(CandidateOutcome { asset, created })
+    Ok(CandidateOutcome {
+        asset,
+        created,
+        auto_approved: approves && created,
+    })
 }
 
 /// Inserts the asset, or returns the existing row; the flag says which. Active testing is authorised only for
