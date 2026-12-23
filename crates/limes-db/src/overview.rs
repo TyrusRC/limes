@@ -1,6 +1,6 @@
 //! Read models of the project overview page: the live score and the stored history of snapshots.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use limes_scoring as scoring;
@@ -144,4 +144,138 @@ pub async fn snapshots(
     .bind(limit.clamp(1, MAX_SNAPSHOTS))
     .fetch_all(pool)
     .await?)
+}
+
+/// What fixing every finding of one definition would give back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IssueGain {
+    /// Points the project score gains. Often zero: the project score follows its weakest assets.
+    pub project: u16,
+    /// Points gained over all assets together, which still ranks issues when the project score does not move.
+    pub assets: u32,
+}
+
+/// The gain of fixing each definition that has an open finding. The project is scored again without it, so it is
+/// the model's own answer and not an estimate. Empty when the project is not assessed.
+pub async fn issue_gains(
+    pool: &PgPool,
+    project_id: i64,
+) -> Result<HashMap<String, IssueGain>, DbError> {
+    let mut connection = pool.acquire().await?;
+    let loaded = load_scoring_input(&mut connection, project_id, unix_now()).await?;
+    drop(connection);
+    Ok(gains(&loaded.input)
+        .into_iter()
+        .filter_map(|(definition, gain)| {
+            let definition = usize::try_from(definition).ok()?;
+            Some((loaded.definitions.get(definition)?.clone(), gain))
+        })
+        .collect())
+}
+
+fn gains(input: &scoring::ProjectInput) -> Vec<(scoring::DefinitionId, IssueGain)> {
+    let before = scoring::score(input);
+    let Some(score) = before.score else {
+        return Vec::new();
+    };
+    let definitions: BTreeSet<scoring::DefinitionId> = input
+        .assets
+        .iter()
+        .flat_map(|asset| asset.findings.iter().map(|finding| finding.definition_id))
+        .collect();
+    definitions
+        .into_iter()
+        .map(|definition| {
+            let mut without = input.clone();
+            for asset in &mut without.assets {
+                asset
+                    .findings
+                    .retain(|finding| finding.definition_id != definition);
+            }
+            let after = scoring::score(&without);
+            // Both lists are ordered by asset id and hold the same assets.
+            let assets = before
+                .assets
+                .iter()
+                .zip(&after.assets)
+                .filter_map(|(old, new)| Some(u32::from(new.score?.saturating_sub(old.score?))))
+                .sum();
+            let project = after.score.unwrap_or(score).saturating_sub(score);
+            (definition, IssueGain { project, assets })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finding(definition_id: u64, severity: scoring::Severity) -> scoring::Finding {
+        scoring::Finding {
+            definition_id,
+            class: scoring::DefinitionClass::Scored,
+            category: scoring::Category::Website,
+            severity,
+            is_kev: false,
+            confidence: scoring::Confidence::Verified,
+            waiver: None,
+        }
+    }
+
+    fn asset(id: u64, findings: Vec<scoring::Finding>, assessed: bool) -> scoring::AssetInput {
+        let status = if assessed {
+            scoring::CoverageStatus::Assessed
+        } else {
+            scoring::CoverageStatus::NotAssessed
+        };
+        scoring::AssetInput {
+            id,
+            findings,
+            coverage: scoring::Category::ALL
+                .into_iter()
+                .map(|category| scoring::CategoryCoverage {
+                    category,
+                    status,
+                    checked_at: 1_000_000,
+                })
+                .collect(),
+        }
+    }
+
+    fn project(assets: Vec<scoring::AssetInput>) -> scoring::ProjectInput {
+        scoring::ProjectInput {
+            now: 1_000_000,
+            assets,
+        }
+    }
+
+    #[test]
+    fn the_worse_issue_is_worth_more_to_fix() {
+        let findings = vec![
+            finding(0, scoring::Severity::Low),
+            finding(1, scoring::Severity::Critical),
+        ];
+        let gains: HashMap<_, _> = gains(&project(vec![asset(1, findings, true)]))
+            .into_iter()
+            .collect();
+        assert!(gains[&1].project > gains[&0].project, "{gains:?}");
+        assert!(gains[&1].assets > gains[&0].assets, "{gains:?}");
+    }
+
+    #[test]
+    fn an_issue_off_the_weakest_assets_still_shows_what_it_gives_back() {
+        let mut assets: Vec<_> = (1..=20)
+            .map(|id| asset(id, vec![finding(0, scoring::Severity::Critical)], true))
+            .collect();
+        assets.push(asset(21, vec![finding(1, scoring::Severity::Low)], true));
+        let gains: HashMap<_, _> = gains(&project(assets)).into_iter().collect();
+        assert_eq!(gains[&1].project, 0);
+        assert!(gains[&1].assets > 0);
+    }
+
+    #[test]
+    fn an_unassessed_project_has_no_gains() {
+        let findings = vec![finding(0, scoring::Severity::High)];
+        assert!(gains(&project(vec![asset(1, findings, false)])).is_empty());
+    }
 }
