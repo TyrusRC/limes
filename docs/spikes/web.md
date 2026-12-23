@@ -14,7 +14,7 @@ Crate: `crates/limes-web` (library only, no server binary yet).
 - `src/pages.rs`: routes, view-model structs, `render()`. `src/security.rs`: Host allow-list and headers.
 - Layer order (outer to inner): security headers, Host check, body limit (64 KiB), routes. Rejections
   (400, 421, 413) therefore carry the security headers too.
-- Headers: the exact CSP of the task, nosniff, `Referrer-Policy: no-referrer`, COOP `same-origin`,
+- Headers: the exact CSP of the task, nosniff, `Referrer-Policy: same-origin` (`no-referrer` makes browsers send `Origin: null`), COOP `same-origin`,
   restrictive Permissions-Policy, `Cache-Control: no-store` on `text/html` only (assets stay cacheable).
 - Host: port stripped, case-insensitive, exact match against the list, no wildcard. Missing or unparsable is 400,
   unknown is 421.
