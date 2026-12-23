@@ -1,0 +1,50 @@
+# Changelog
+
+Notable changes for people who run or use Limes. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). How a release is cut: `docs/releases.md`.
+
+## [0.1.0] - unreleased
+
+First release: attack-surface management for the root domains you own.
+
+### Added
+
+#### Inventory and targets
+- Projects with `read_only`, `standard` and `admin` roles; root domains, hostnames, IP addresses and networks; per-asset
+  facts with history, notes and tags.
+- A review queue for discovered candidates, bulk add, a Changes page, and names taken from served certificates.
+- Optional automatic approval of names under your own root domains (off by default).
+- Web-only testing of hosts outside your roots, after a statement that you are authorised. Shared hosting platform
+  domains are refused as root domains.
+
+#### Scanning and monitoring
+- Scans that discover hosts, resolve DNS, find open ports and services, probe web services, crawl, test for web
+  vulnerabilities and run signed templates for known CVEs; an optional nmap fallback for unidentified services.
+- Scheduled scans, with a configurable interval per deployment.
+- Custom User-Agent and request headers for scans, with secret values stored encrypted.
+- Certificate transparency and DNS change monitoring per root domain.
+
+#### Findings
+- Checks for TLS, DNS and email (SPF, DMARC, CAA, DNSSEC), HTTP headers, risky ports, dangling and claimable names,
+  and combinations of these.
+- Scores with a trend and a preview of the next scoring model, an Issues view that shows what fixing each issue gives
+  back, and waivers that always expire.
+- CVE list per project with known-exploited (CISA KEV) marks and EPSS scores.
+- An attack paths page with a map of the project that you can move and zoom.
+- A dashboard that says what to do next.
+
+#### Workflow and output
+- Remediation requests and notes.
+- Alerts by webhook (signed), Slack, Jira and email, plus in-app notifications.
+- Printable reports, CSV and Excel exports and scheduled reports.
+
+#### Access and integration
+- Local accounts, optional OpenID Connect, per-user API tokens, a JSON API (`/api/v1`) and an MCP server (`/mcp` and
+  stdio). The API, MCP and their write access are off by default.
+- A System page with worker and job state for global administrators, and an audit log.
+
+#### Operation
+- One container image for all roles (linux/amd64), a Docker Compose stack with an optional TLS proxy, database
+  migrations that run before the services start, and a daily retention sweep.
+- Releases with a signed image, an SBOM and build provenance.

@@ -120,16 +120,20 @@ What is built, and how it is protected.
   shell tooling beyond the base image, Postgres not published to the host, HTTP bound to loopback by default.
 
 ## Out of scope / not built
-There is no per-worker identity, no remote workers, no object-store or raw-output retention (database rows are swept daily, see `docs/operations.md`), and no WAF or header-read timeout
-(put a reverse proxy in front, see `docs/web-deployment.md`). The attack-path pages and graph explorer of the plan are
-not built: combination findings appear as ordinary findings. Scan targets are third-party systems: only scan assets
-you are authorised to test. The container isolates the scanners from the host but a compromised scanner can still reach
-the network the worker can reach; run the worker on a network without access to internal services.
-OIDC login and the MCP server are not enabled in the running server; there is no per-worker identity, no remote
-workers, no object-store or raw-output retention (database rows are swept daily, see `docs/operations.md`), and no WAF or header-read timeout (put a reverse proxy in front, see
-`docs/web-deployment.md`). Scan targets are third-party systems: only scan assets you are authorised to test.
-The container isolates the scanners from the host but a compromised scanner can still reach the network the
-worker can reach; run the worker on a network without access to internal services.
+- **Scanner isolation inside the container.** Scanners run as the same user as the worker, with no further sandbox or
+  per-process resource limits (the container limits are the bound). Assume a compromised scanner can read what the
+  worker can, including the files holding the database URL and the instance key, and can reach any network the worker
+  can reach. Run the worker without access to internal services.
+- **Egress filtering.** The Compose file does not filter the worker's outbound traffic (see the DNS rebinding risk under
+  Scope gate).
+- **Per-worker identity and remote workers.** Every worker connects straight to Postgres with the same database
+  credentials and instance key; there is no separate protocol or credential for a worker.
+- **Raw output storage.** There is no object store for raw tool output. What is kept is described under Retention in
+  `docs/operations.md`.
+- **WAF, header-read timeout, connection cap and TLS.** `limes serve` has none of these: put a reverse proxy in front
+  (`docs/web-deployment.md`).
+
+Scan targets are third-party systems: only scan assets you are authorised to test.
 
 ## Verifying alert webhooks
 

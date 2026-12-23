@@ -24,6 +24,7 @@ git pull && docker compose build && docker compose up -d
 ```
 The `migrate` service runs `limes migrate` before `web` and `worker` start. Migrations are forward-only; take a
 dump first. `limes migrate` can also be run by hand: `docker compose run --rm migrate`.
+For an installation that runs a released image instead of building from source, see `docs/releases.md`.
 
 ## Refreshing pinned versions
 - Base images: pinned by digest in `Dockerfile` and `compose.yaml`. Get a new digest with
