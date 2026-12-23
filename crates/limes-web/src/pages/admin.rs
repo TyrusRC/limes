@@ -32,7 +32,7 @@ pub async fn system(
             page: principal.page(),
             workers: system::workers(&state.pool).await?,
             counts: system::job_counts(&state.pool).await?,
-            dead: system::dead_jobs(&state.pool).await?,
+            failed: system::failed_jobs(&state.pool).await?,
         },
     ))
 }

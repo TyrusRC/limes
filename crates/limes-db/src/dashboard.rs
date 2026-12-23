@@ -84,81 +84,32 @@ pub async fn waiting(pool: &PgPool, project_id: i64) -> Result<Waiting, DbError>
 pub struct WeekChanges {
     pub new_assets: i64,
     pub new_findings: i64,
+    /// Findings that came back and are still open; one that was fixed again is not counted.
     pub regressed: i64,
     pub fixed: i64,
     pub dns_changes: i64,
 }
 
 pub async fn week_changes(pool: &PgPool, project_id: i64) -> Result<WeekChanges, DbError> {
-    Ok(sqlx::query_as(
+    let sql = format!(
         "SELECT
             count(*) FILTER (WHERE kind = 'asset_discovered') AS new_assets,
             count(*) FILTER (WHERE kind = 'finding.new') AS new_findings,
-            count(*) FILTER (WHERE kind = 'finding.regressed') AS regressed,
+            (SELECT count(*) FROM findings f {lateral} WHERE f.project_id = $1
+                AND f.status = 'regressed' AND active_waiver.kind IS NULL
+                AND EXISTS (SELECT 1 FROM change_events e
+                            WHERE e.project_id = f.project_id AND e.finding_id = f.id AND e.kind = 'finding.regressed'
+                              AND e.created_at > now() - interval '7 days')) AS regressed,
             (SELECT count(*) FROM findings WHERE project_id = $1
                 AND fixed_at > now() - interval '7 days') AS fixed,
             count(*) FILTER (WHERE kind = 'dns_changed') AS dns_changes
          FROM change_events WHERE project_id = $1 AND created_at > now() - interval '7 days'",
-    )
-    .bind(project_id)
-    .fetch_one(pool)
-    .await?)
-}
-
-/// The number of hosts with each port open, most common first. The key is like `tcp:443`.
-pub async fn open_ports(
-    pool: &PgPool,
-    project_id: i64,
-    limit: i64,
-) -> Result<Vec<(String, i64)>, DbError> {
-    Ok(sqlx::query_as(
-        "SELECT f.key, count(DISTINCT f.asset_id) AS hosts
-         FROM asset_facts f
-         JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
-         WHERE f.project_id = $1 AND f.kind = 'ports' AND a.scope_tier NOT IN ('candidate', 'rejected')
-           AND a.state <> 'retired'
-         GROUP BY f.key ORDER BY hosts DESC, f.key LIMIT $2",
-    )
-    .bind(project_id)
-    .bind(limit)
-    .fetch_all(pool)
-    .await?)
-}
-
-/// Certificates seen on probed services, by the time left. One per asset and port.
-#[derive(Debug, Clone, Copy, Default, sqlx::FromRow)]
-pub struct CertificateExpiry {
-    pub expired: i64,
-    pub within_30_days: i64,
-    pub within_90_days: i64,
-    pub later: i64,
-}
-
-pub async fn certificate_expiry(
-    pool: &PgPool,
-    project_id: i64,
-) -> Result<CertificateExpiry, DbError> {
-    Ok(sqlx::query_as(
-        r"WITH certificates AS (
-            SELECT CASE WHEN f.value ->> 'not_after' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$'
-                             AND pg_input_is_valid(f.value ->> 'not_after', 'timestamptz')
-                        THEN (f.value ->> 'not_after')::timestamptz END AS ends
-            FROM asset_facts f
-            JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
-            WHERE f.project_id = $1 AND f.kind = 'tls' AND a.scope_tier NOT IN ('candidate', 'rejected')
-              AND a.state <> 'retired'
-        )
-        SELECT
-            count(*) FILTER (WHERE ends <= now()) AS expired,
-            count(*) FILTER (WHERE ends > now() AND ends <= now() + interval '30 days') AS within_30_days,
-            count(*) FILTER (WHERE ends > now() + interval '30 days'
-                             AND ends <= now() + interval '90 days') AS within_90_days,
-            count(*) FILTER (WHERE ends > now() + interval '90 days') AS later
-        FROM certificates",
-    )
-    .bind(project_id)
-    .fetch_one(pool)
-    .await?)
+        lateral = waiver_lateral("now()")
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .fetch_one(pool)
+        .await?)
 }
 
 /// How many assets each category was checked on (`assessed` only), and how many assets have a score row.

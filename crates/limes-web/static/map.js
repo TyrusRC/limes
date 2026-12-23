@@ -27,8 +27,14 @@
   let nodes = new Map();
 
   const hosts = data.hosts;
-  const frontOf = (host) => host.front.join(", ") || "Direct";
-  const addressOf = (host) => host.ips[0] || host.cnames[0] || "No address";
+  const DIRECT = "Direct";
+  const UNRESOLVED = "Does not resolve";
+  const NO_ADDRESS = "No address";
+  // Without an address, an outside name or a front there is nothing to reach: that is not a direct way in.
+  const isReachable = (host) => host.front.length > 0 || host.ips.length > 0 || host.cnames.length > 0;
+  const isDirect = (host) => !host.front.length && isReachable(host);
+  const frontOf = (host) => host.front.join(", ") || (isReachable(host) ? DIRECT : UNRESOLVED);
+  const addressOf = (host) => host.ips[0] || host.cnames[0] || NO_ADDRESS;
   const worst = (list) => list.reduce((max, host) => Math.max(max, host.sev), -1);
   const total = (list) => list.reduce((sum, host) => sum + host.findings, 0);
   const groupBy = (list, key) => {
@@ -184,6 +190,7 @@
     internet: "WWW", front: "CDN", address: "IP", host: "HOST", service: "PORT", tech: "</>", name: "DNS",
     finding: "!", more: "...",
   };
+  const GROUP_GLYPH = { [DIRECT]: "\u2192", [UNRESOLVED]: "?", [NO_ADDRESS]: "?" };
   const shorten = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
   // Everything on a way from the internet to the node, and everything the node leads to.
@@ -290,7 +297,7 @@
       element("title", {}, group).textContent = node.label + count;
       element("circle", { cx: x, cy: node.y, r: 16 }, group);
       element("text", { class: "g-glyph", x, y: node.y }, group).textContent =
-        node.kind === "front" && node.label === "Direct" ? "\u2192" : GLYPH[node.kind];
+        GROUP_GLYPH[node.label] || GLYPH[node.kind];
       const detail = node.column === "detail";
       const below = node.kind === "internet" || node.kind === "front";
       element("text", {
@@ -345,16 +352,28 @@
     if (node.kind === "host") {
       const [host] = node.hosts;
       reach = shownHosts().filter((other) => other.id === host.id || other.ips.some((ip) => host.ips.includes(ip)));
-      line("p", `Reached from the internet ${host.front.length ? `through ${frontOf(host)}` : "directly"}${host.ips.length ? `, at ${host.ips.join(", ")}` : ""}.`);
+      line("p", isReachable(host)
+        ? `Reached from the internet ${host.front.length ? `through ${frontOf(host)}` : "directly"}${host.ips.length ? `, at ${host.ips.join(", ")}` : ""}.`
+        : "No address was found for this name, so there is no known way to reach it.");
       if (host.takeover) {
         line("p", "Its DNS name may be claimable by someone else.", "sev-high");
       }
     }
-    line("h3", "If this is compromised");
     const others = reach.length;
-    line("p", node.kind === "host" && others === 1
-      ? "No other host shares its address."
-      : `${plural(others, "host")} ${others === 1 ? "is" : "are"} in reach, with ${plural(total(reach), "open finding")}.`);
+    const counted = `${plural(others, "host")}, with ${plural(total(reach), "open finding")}.`;
+    // The internet and these groups are not things that somebody can take over.
+    if (node.kind === "internet") {
+      line("p", counted);
+    } else if (node.label === DIRECT) {
+      line("p", `Nothing was found in front of these hosts: ${counted}`);
+    } else if (node.label === UNRESOLVED || node.label === NO_ADDRESS) {
+      line("p", `No address was found for these names: ${counted}`);
+    } else {
+      line("h3", "If this is compromised");
+      line("p", node.kind === "host" && others === 1
+        ? "No other host shares its address."
+        : `${plural(others, "host")} ${others === 1 ? "is" : "are"} in reach, with ${plural(total(reach), "open finding")}.`);
+    }
     const hostList = line("ul", "");
     for (const host of [...reach].sort((a, b) => b.sev - a.sev).slice(0, 15)) {
       link(hostList, host.name, `${data.base}/assets/${host.id}`, host.sev >= 0 ? `sev-${SEVERITY[host.sev]}` : "");
@@ -379,7 +398,7 @@
       title,
       hosts: members,
       sev: worst(members),
-      direct: members.filter((host) => !host.front.length).length,
+      direct: members.filter(isDirect).length,
     }))
     .sort((a, b) => b.sev - a.sev || b.direct - a.direct || b.hosts.length - a.hosts.length);
 
@@ -398,8 +417,10 @@
     for (const text of [
       first.front.length
         ? `The request passes ${frontOf(first)}. That protects only while the server behind it cannot be reached directly.`
-        : "Nothing stands in front: the server answers the internet itself.",
-      `${first.name} points at ${addressOf(first)}.`,
+        : isDirect(first)
+          ? "Nothing stands in front: the server answers the internet itself."
+          : "No way in is known now: the name does not resolve.",
+      isReachable(first) ? `${first.name} points at ${addressOf(first)}.` : `No address was found for ${first.name}.`,
       first.services.length ? `It answers on ${first.services.join(", ")}.` : "No open port is recorded for it.",
       `The weakness: ${chosen.title}.`,
     ]) {

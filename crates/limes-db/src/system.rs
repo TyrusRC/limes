@@ -7,7 +7,7 @@ use crate::DbError;
 
 /// A worker heartbeats every 15 seconds; after this long without one it is shown as offline.
 const OFFLINE_AFTER_SECONDS: i32 = 60;
-const DEAD_JOBS_SHOWN: i64 = 50;
+const FAILED_JOBS_SHOWN: i64 = 50;
 const ERROR_SHOWN_CHARS: i32 = 300;
 
 #[derive(Debug, sqlx::FromRow)]
@@ -28,12 +28,14 @@ pub struct JobCount {
 }
 
 #[derive(Debug, sqlx::FromRow)]
-pub struct DeadJob {
+pub struct FailedJob {
     pub id: i64,
     pub kind: String,
+    pub status: String,
     pub project: String,
     pub attempts: i32,
     pub error: String,
+    pub finished_at: String,
 }
 
 pub async fn workers(pool: &PgPool) -> Result<Vec<Worker>, DbError> {
@@ -48,6 +50,17 @@ pub async fn workers(pool: &PgPool) -> Result<Vec<Worker>, DbError> {
     .await?)
 }
 
+/// Whether any worker is alive. Without one, scans, monitoring and reports only queue up.
+pub async fn has_online_worker(pool: &PgPool) -> Result<bool, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM workers WHERE revoked_at IS NULL
+                        AND last_heartbeat_at > now() - make_interval(secs => $1))",
+    )
+    .bind(f64::from(OFFLINE_AFTER_SECONDS))
+    .fetch_one(pool)
+    .await?)
+}
+
 pub async fn job_counts(pool: &PgPool) -> Result<Vec<JobCount>, DbError> {
     Ok(sqlx::query_as(
         "SELECT queue, status, count(*) AS count FROM jobs GROUP BY queue, status ORDER BY queue, status",
@@ -56,16 +69,17 @@ pub async fn job_counts(pool: &PgPool) -> Result<Vec<JobCount>, DbError> {
     .await?)
 }
 
-/// The most recent jobs that used up their attempts.
-pub async fn dead_jobs(pool: &PgPool) -> Result<Vec<DeadJob>, DbError> {
+/// The most recent jobs that ended in an error: `failed` at once, or `dead` after the last attempt.
+pub async fn failed_jobs(pool: &PgPool) -> Result<Vec<FailedJob>, DbError> {
     Ok(sqlx::query_as(
-        "SELECT j.id, j.kind, COALESCE(p.slug, '') AS project, j.attempts,
-                left(COALESCE(j.last_error, ''), $1) AS error
+        "SELECT j.id, j.kind, j.status, COALESCE(p.slug, '') AS project, j.attempts,
+                left(COALESCE(j.last_error, ''), $1) AS error,
+                COALESCE(to_char(j.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"'), '') AS finished_at
          FROM jobs j LEFT JOIN projects p ON p.id = j.project_id
-         WHERE j.status = 'dead' ORDER BY j.id DESC LIMIT $2",
+         WHERE j.status IN ('failed', 'dead') ORDER BY j.id DESC LIMIT $2",
     )
     .bind(ERROR_SHOWN_CHARS)
-    .bind(DEAD_JOBS_SHOWN)
+    .bind(FAILED_JOBS_SHOWN)
     .fetch_all(pool)
     .await?)
 }

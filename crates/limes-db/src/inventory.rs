@@ -471,6 +471,33 @@ pub async fn technologies_csv(
 
 // --- Certificates -----------------------------------------------------------------------------------------------
 
+/// Certificates by the time left, one per asset and port, as the certificates view lists them.
+#[derive(Debug, Clone, Copy, Default, sqlx::FromRow)]
+pub struct CertificateExpiry {
+    pub expired: i64,
+    pub within_30_days: i64,
+    pub within_90_days: i64,
+    pub later: i64,
+}
+
+pub async fn certificate_expiry(
+    pool: &PgPool,
+    project_id: i64,
+) -> Result<CertificateExpiry, DbError> {
+    let sql = format!(
+        "WITH {FACTS}, {OBSERVED}
+         SELECT count(*) FILTER (WHERE state = 'expired') AS expired,
+                count(*) FILTER (WHERE state = '30_days') AS within_30_days,
+                count(*) FILTER (WHERE state = '90_days') AS within_90_days,
+                count(*) FILTER (WHERE state = 'later') AS later
+         FROM certs"
+    );
+    Ok(sqlx::query_as(AssertSqlSafe(sql))
+        .bind(project_id)
+        .fetch_one(pool)
+        .await?)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CertificateFilter {
     /// Part of the host, the subject or the issuer.

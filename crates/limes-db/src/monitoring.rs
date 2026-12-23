@@ -17,6 +17,7 @@ const BASE_BACKOFF_SECONDS: i64 = 60;
 const MAX_BACKOFF_EXPONENT: i32 = 10;
 const MAX_STATUS_CHARS: usize = 100;
 const MAX_TITLE_CHARS: usize = 300;
+const MAX_ERROR_CHARS: i32 = 300;
 
 /// A schedule row that is due, with how many monitor jobs its project already has queued or running.
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -145,6 +146,16 @@ pub struct RootMonitoring {
     pub last_run_at: Option<String>,
 }
 
+/// How the newest job of one monitor of a root stands.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct MonitorResult {
+    pub asset_id: i64,
+    pub kind: String,
+    /// The job status; `queued` also covers a retry after an error.
+    pub status: String,
+    pub error: Option<String>,
+}
+
 /// The owned roots of the project with their monitoring switch (on unless a row says off) and the last start.
 pub async fn root_monitoring(
     pool: &PgPool,
@@ -159,6 +170,21 @@ pub async fn root_monitoring(
          GROUP BY a.id, a.value ORDER BY a.value LIMIT 200",
     )
     .bind(project_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The newest job of each monitor kind of every root in the project. A root whose monitor never started has none.
+pub async fn last_results(pool: &PgPool, project_id: i64) -> Result<Vec<MonitorResult>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT DISTINCT ON (a.id, j.kind) a.id AS asset_id, j.kind, j.status, left(j.last_error, $3) AS error
+         FROM jobs j JOIN assets a ON a.project_id = j.project_id AND a.id::text = j.payload ->> 'asset_id'
+         WHERE j.project_id = $1 AND j.kind = ANY($2)
+         ORDER BY a.id, j.kind, j.id DESC",
+    )
+    .bind(project_id)
+    .bind(MONITOR_KINDS.as_slice())
+    .bind(MAX_ERROR_CHARS)
     .fetch_all(pool)
     .await?)
 }

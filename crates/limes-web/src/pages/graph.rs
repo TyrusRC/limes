@@ -2,6 +2,7 @@
 //! weaknesses and the blast radius of a chosen asset.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::IpAddr;
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
@@ -74,6 +75,13 @@ fn map_data(
         .into_iter()
         .map(|asset| MapHost {
             id: asset.id,
+            // An address asset is its own address: nothing resolves to it by name.
+            ips: asset
+                .value
+                .parse::<IpAddr>()
+                .iter()
+                .map(IpAddr::to_string)
+                .collect(),
             name: asset.value,
             sev: -1,
             ..MapHost::default()
@@ -246,6 +254,21 @@ mod tests {
             id: 1,
             value: "a.example".to_owned(),
         }]
+    }
+
+    #[test]
+    fn an_address_asset_is_its_own_address() {
+        let asset = GraphAsset {
+            id: 1,
+            value: "203.0.113.7".to_owned(),
+        };
+        let data = map_data("/projects/p", vec![asset], vec![], vec![]);
+        assert!(data.hosts[0].ips.contains("203.0.113.7"));
+        assert!(
+            map_data("/projects/p", host(), vec![], vec![]).hosts[0]
+                .ips
+                .is_empty()
+        );
     }
 
     #[test]

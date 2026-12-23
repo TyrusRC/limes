@@ -10,13 +10,14 @@
 {% else %}
 <table>
   <caption class="visually-hidden">Monitoring per root domain</caption>
-  <thead><tr><th scope="col">Root</th><th scope="col">Monitoring</th><th scope="col">Last run</th>{% if can_manage %}<th scope="col">Change</th>{% endif %}</tr></thead>
+  <thead><tr><th scope="col">Root</th><th scope="col">Monitoring</th><th scope="col">Last started</th><th scope="col">Last result</th>{% if can_manage %}<th scope="col">Change</th>{% endif %}</tr></thead>
   <tbody>
     {% for root in roots %}
     <tr>
       <th scope="row"><a href="{{ base }}/assets/{{ root.asset_id }}">{{ root.value }}</a></th>
       <td>{% if root.enabled %}On{% else %}Off{% endif %}</td>
       <td>{% if let Some(at) = root.last_run_at %}{{ at }}{% else %}Not yet{% endif %}</td>
+      <td>{% for result in root.results %}<div{% if result.is_failure %} class="sev-high"{% endif %}>{{ result.monitor }}: {{ result.text }}</div>{% endfor %}</td>
       {% if can_manage %}
       <td>
         <form method="post" action="{{ base }}/monitoring/{{ root.asset_id }}">
@@ -39,7 +40,7 @@
 
 <h2>Recent certificates</h2>
 {% if sightings.is_empty() %}
-<p>No certificates seen yet.</p>
+<p>{% if certificates_failed %}No certificates to show: the last check failed.{% else %}No certificates seen yet.{% endif %}</p>
 {% else %}
 <table>
   <caption class="visually-hidden">Recent Certificate Transparency sightings</caption>

@@ -18,7 +18,7 @@ use limes_core::role::Role;
 use limes_db::{
     DbError, alerts,
     projects::{self, Project},
-    users,
+    system, users,
 };
 use sqlx::PgPool;
 
@@ -84,6 +84,7 @@ impl Principal {
             flash: self.flash,
             projects: Arc::clone(&self.projects),
             project: None,
+            no_worker: false,
         }
     }
 
@@ -97,6 +98,7 @@ impl Principal {
                 scope.role().allows(Role::Admin),
                 scope.unread_notifications,
             )),
+            no_worker: scope.no_worker,
             ..self.page()
         }
     }
@@ -114,6 +116,8 @@ pub struct ProjectScope {
     /// The caller's unread in-app notifications in this project, for the navigation badge. Zero until the guard
     /// has loaded it (only page requests do).
     unread_notifications: i64,
+    /// No worker is alive. `false` until the guard has looked (only page requests do).
+    no_worker: bool,
 }
 
 impl ProjectScope {
@@ -126,8 +130,9 @@ impl ProjectScope {
         self.role
     }
 
-    fn with_unread_notifications(mut self, count: i64) -> Self {
-        self.unread_notifications = count;
+    fn with_page_state(mut self, unread_notifications: i64, no_worker: bool) -> Self {
+        self.unread_notifications = unread_notifications;
+        self.no_worker = no_worker;
         self
     }
 }
@@ -161,6 +166,7 @@ pub async fn authorize(
             project,
             role,
             unread_notifications: 0,
+            no_worker: false,
         }),
         (Some(_), Some(_)) => Err(Denied::Forbidden),
         _ => Err(Denied::NotFound),
@@ -224,7 +230,13 @@ pub async fn enforce(State(guard): State<Guard>, request: Request, next: Next) -
                             tracing::warn!(%error, "could not count unread notifications");
                             0
                         });
-                        scope.with_unread_notifications(unread)
+                        let has_worker = system::has_online_worker(&guard.state.pool)
+                            .await
+                            .unwrap_or_else(|error| {
+                                tracing::warn!(%error, "could not look for a live worker");
+                                true
+                            });
+                        scope.with_page_state(unread, !has_worker)
                     } else {
                         scope
                     };

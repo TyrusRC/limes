@@ -26,6 +26,8 @@ pub struct Page {
     pub projects: Arc<Vec<ProjectLink>>,
     /// Set on pages inside a project: its name and the section links.
     pub project: Option<ProjectNav>,
+    /// Set on pages inside a project when no worker is alive.
+    pub no_worker: bool,
 }
 
 /// The project a page belongs to and the links between its sections.
@@ -302,7 +304,7 @@ pub struct AdminSystemPage {
     pub page: Page,
     pub workers: Vec<limes_db::system::Worker>,
     pub counts: Vec<limes_db::system::JobCount>,
-    pub dead: Vec<limes_db::system::DeadJob>,
+    pub failed: Vec<limes_db::system::FailedJob>,
 }
 
 /// A token as listed: no secret and no hash, only what identifies and describes it.

@@ -3071,3 +3071,90 @@ async fn the_audit_log_pages_to_older_entries_and_keeps_the_filters(pool: PgPool
     assert!(older.contains("run-10.") && older.contains("run-1.") && !older.contains("run-11."));
     assert!(!older.contains("Older entries"));
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_overview_says_which_findings_the_rating_leaves_out(pool: PgPool) {
+    let lab = lab(pool).await;
+    // Everything but vulnerabilities was checked, and the seeded finding is in vulnerabilities.
+    sqlx::query(
+        "INSERT INTO asset_category_coverage (project_id, asset_id, category, status)
+         SELECT $1, $2, c, 'assessed' FROM unnest(ARRAY['website','encryption','email','dns','network','leakage']) AS c",
+    )
+    .bind(lab.project)
+    .bind(lab.ids.root)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    let html = text(lab.app.get(&lab.reader, "/projects/alpha").await).await;
+    assert!(
+        html.contains("1 open finding in categories without a score (vulnerabilities)"),
+        "{html}"
+    );
+    assert!(html.contains("No score: not fully checked"));
+
+    sqlx::query(
+        "INSERT INTO asset_category_coverage (project_id, asset_id, category, status)
+         VALUES ($1, $2, 'vulnerabilities', 'assessed')",
+    )
+    .bind(lab.project)
+    .bind(lab.ids.root)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    let html = text(lab.app.get(&lab.reader, "/projects/alpha").await).await;
+    assert!(!html.contains("Not in this rating"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_overview_counts_a_port_that_only_the_web_probe_saw(pool: PgPool) {
+    let lab = lab(pool).await;
+    store_fact(
+        &lab.pool,
+        lab.project,
+        lab.ids.root,
+        "http",
+        "https:8443",
+        serde_json::json!({ "status": 200 }),
+    )
+    .await;
+    let html = text(lab.app.get(&lab.reader, "/projects/alpha").await).await;
+    assert!(html.contains("8443/tcp"), "{html}");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_failed_monitor_job_and_a_missing_worker_are_shown(pool: PgPool) {
+    let lab = lab(pool).await;
+    for (kind, status, error) in [
+        ("monitor.ct", "done", None),
+        ("monitor.ct", "failed", Some("unknown_job")),
+        ("monitor.dns", "failed", Some("old error")),
+        ("monitor.dns", "done", None),
+    ] {
+        sqlx::query(
+            "INSERT INTO jobs (queue, kind, project_id, payload, status, last_error)
+             VALUES ('io', $1, $2, jsonb_build_object('asset_id', $3::bigint), $4, $5)",
+        )
+        .bind(kind)
+        .bind(lab.project)
+        .bind(lab.ids.root)
+        .bind(status)
+        .bind(error)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    }
+    let page = text(lab.app.get(&lab.reader, "/projects/alpha/monitoring").await).await;
+    assert!(
+        page.contains("Certificates: failed (unknown_job)"),
+        "{page}"
+    );
+    assert!(page.contains("the last check failed"));
+    assert!(page.contains("DNS: worked") && !page.contains("old error"));
+    assert!(page.contains("No worker is running"));
+
+    limes_db::scans::register_worker(&lab.pool, "w1", &["scan".into(), "io".into()], 1, "0.1.0")
+        .await
+        .unwrap();
+    let page = text(lab.app.get(&lab.reader, "/projects/alpha/monitoring").await).await;
+    assert!(!page.contains("No worker is running"));
+}

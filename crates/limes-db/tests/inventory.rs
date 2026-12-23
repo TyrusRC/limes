@@ -530,3 +530,30 @@ async fn facts_of_an_unexpected_shape_do_not_break_a_view(pool: PgPool) {
         .unwrap();
     assert!(addresses.is_empty());
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_expiry_summary_counts_what_the_certificates_view_lists(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    for (name, days) in [("a", -1), ("b", 10), ("c", 60), ("d", 200)] {
+        let host = lab.host(lab.alpha, &format!("{name}.example.com")).await;
+        let ends = lab.date(days).await;
+        lab.fact(lab.alpha, host, "tls", "443", json!({ "not_after": ends }))
+            .await;
+    }
+    let summary = inventory::certificate_expiry(&lab.pool, lab.alpha)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            summary.expired,
+            summary.within_30_days,
+            summary.within_90_days,
+            summary.later
+        ),
+        (1, 1, 1, 1)
+    );
+    let other = inventory::certificate_expiry(&lab.pool, lab.beta)
+        .await
+        .unwrap();
+    assert_eq!(other.expired + other.later, 0);
+}

@@ -1210,6 +1210,25 @@ pub async fn severity_counts(pool: &PgPool, project_id: i64) -> Result<[i64; 5],
     Ok(counts)
 }
 
+/// Open findings by category (waived ones excluded), counted as [`severity_counts`] does, so both add up to the same
+/// total. A category without an open finding is missing.
+pub async fn category_counts(
+    pool: &PgPool,
+    project_id: i64,
+) -> Result<Vec<(String, i64)>, DbError> {
+    let sql = format!(
+        "SELECT d.category, count(*) FROM findings f
+         JOIN finding_definitions d ON d.id = f.definition_id {lateral}
+         WHERE f.project_id = $1 AND f.status IN ('open', 'regressed') AND active_waiver.kind IS NULL
+         GROUP BY d.category",
+        lateral = waiver_lateral("now()")
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .fetch_all(pool)
+        .await?)
+}
+
 /// The scoring input of a project plus the definition ids behind the model's numeric ones.
 #[derive(Debug, Clone)]
 pub struct ScoringInput {
