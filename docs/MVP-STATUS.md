@@ -78,9 +78,9 @@ Gap items marked "(tracked elsewhere)" are being fixed on other branches and are
 
 Code defects and omissions that were not fixed here (documentation errors were fixed directly).
 
-1. `bins/limes/src/main.rs:78`: `check-config` loads only `Config::from_env()`. Worker settings (`LIMES_TOOLS_DIR`, `LIMES_GROMA_PORTS`, monitor intervals) are validated only when `limes worker` starts. Suggested fix: also call `limes_pipeline::WorkerConfig::from_env()` behind a flag such as `--worker`.
-2. `bins/limes/src/migrate.rs:8`: on an existing database sqlx logs two `relation "_sqlx_migrations" already exists, skipping` notices as JSON `INFO` lines before the plain "database is up to date". Harmless but alarming to a new operator. Suggested fix: silence the `sqlx::postgres::notice` target in the default log filter.
-3. `bins/limes/src/main.rs` (`run_admin`): a too-short password is refused only after it is typed twice; the prompt does not say the minimum (12). Suggested fix: print the minimum in the prompt text.
+1. Fixed: `limes check-config --worker` also validates the worker settings.
+2. Fixed: the default log filter hides the sqlx migration notices.
+3. Fixed: the password prompt states the minimum length.
 4. Fixed: attack paths and blast radius now have a web page.
 5. Missing M2 to M6 scope listed in the milestone table: subsidiaries, portfolios; System and Workers pages; intel providers, lookalikes, HIBP, real-time feed; XLSX; `docs/TESTMAP.md`.
 6. Fixed during the audit: `compose.yaml` passed none of the API, MCP, OIDC, nmap-fallback, port-range or public-URL variables into the containers, so those features could not be switched on with Compose. The common ones are now passed through (default off). SMTP, the OIDC client secret and monitor intervals still need an override file.
