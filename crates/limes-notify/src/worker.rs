@@ -19,6 +19,8 @@ pub const DELIVER_JOB_KIND: &str = "notify.deliver";
 const LEASE_SECONDS: i32 = 120;
 /// One job per claim: a job's lease starts when it is claimed, so a batch could outlive the lease of its last job.
 const CLAIM_BATCH: i64 = 1;
+/// The `io` queue is shared with the scan worker's monitor jobs.
+const JOB_KINDS: [&str; 2] = [DELIVER_JOB_KIND, limes_db::reports::REPORT_JOB_KIND];
 const PER_PROJECT_CAP: i64 = 4;
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const TICK_INTERVAL: Duration = Duration::from_secs(60);
@@ -386,7 +388,13 @@ fn claim_options(worker_id: &str, batch: i64) -> ClaimOptions {
 
 /// Claims and runs one job; `false` when none was runnable. For tests and one-shot tools.
 pub async fn process_one(deps: &Deps, worker_id: &str) -> Result<bool, NotifyError> {
-    let jobs = limes_jobs::claim(&deps.pool, Queue::Io, &claim_options(worker_id, 1)).await?;
+    let jobs = limes_jobs::claim_kinds(
+        &deps.pool,
+        Queue::Io,
+        &JOB_KINDS,
+        &claim_options(worker_id, 1),
+    )
+    .await?;
     let Some(job) = jobs.first() else {
         return Ok(false);
     };
@@ -423,9 +431,10 @@ pub async fn run(deps: Deps, worker_id: String, shutdown: CancellationToken) {
             }
             last_tick = tokio::time::Instant::now();
         }
-        match limes_jobs::claim(
+        match limes_jobs::claim_kinds(
             &deps.pool,
             Queue::Io,
+            &JOB_KINDS,
             &claim_options(&worker_id, CLAIM_BATCH),
         )
         .await

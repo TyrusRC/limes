@@ -3,6 +3,7 @@
 //! keys, rate limits, auditing and output redaction.
 
 use std::net::SocketAddr;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use limes_auth::api_tokens::{self, TokenScope};
 use limes_core::{
@@ -475,14 +476,18 @@ async fn host_origin_upgrade_and_size_are_checked_first(pool: PgPool) {
         421
     );
 
-    let big = reqwest::Client::new()
-        .post(format!("http://{}/mcp", world.addr))
-        .header("authorization", &bearer)
-        .body(" ".repeat(limes_mcp::MAX_BODY_BYTES + 1))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(big.status(), 413);
+    // Only the headers are sent: the server answers on the declared length and closes, so a client still writing
+    // the body would see a reset instead of the status.
+    let mut stream = tokio::net::TcpStream::connect(world.addr).await.unwrap();
+    let head = format!(
+        "POST /mcp HTTP/1.1\r\nhost: {}\r\nauthorization: {bearer}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        world.addr,
+        limes_mcp::MAX_BODY_BYTES + 1
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut status_line = [0; 12];
+    stream.read_exact(&mut status_line).await.unwrap();
+    assert_eq!(&status_line, b"HTTP/1.1 413");
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]

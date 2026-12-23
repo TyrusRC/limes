@@ -111,6 +111,17 @@ pub async fn claim(
     queue: Queue,
     options: &ClaimOptions,
 ) -> Result<Vec<Job>, JobsError> {
+    claim_kinds(pool, queue, &[], options).await
+}
+
+/// Like [`claim`], restricted to the given job kinds (all kinds when empty). A process that shares a queue with
+/// another must name its kinds, or it takes, and fails, the other one's jobs.
+pub async fn claim_kinds(
+    pool: &PgPool,
+    queue: Queue,
+    kinds: &[&str],
+    options: &ClaimOptions,
+) -> Result<Vec<Job>, JobsError> {
     let mut transaction = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('limes_jobs_claim:' || $1, 0))")
         .bind(queue.as_str())
@@ -123,7 +134,8 @@ pub async fn claim(
              SELECT j.id, COALESCE(r.active, 0)
                           + row_number() OVER (PARTITION BY j.project_id ORDER BY j.priority DESC, j.run_at, j.id) AS position
              FROM jobs j LEFT JOIN running r USING (project_id)
-             WHERE j.queue = $1 AND j.status = 'queued' AND j.run_at <= now()),
+             WHERE j.queue = $1 AND j.status = 'queued' AND j.run_at <= now()
+               AND (cardinality($6::text[]) = 0 OR j.kind = ANY($6))),
          picked AS (
              SELECT j.id FROM jobs j JOIN ranked USING (id)
              WHERE ranked.position <= $2
@@ -140,6 +152,7 @@ pub async fn claim(
     .bind(options.batch)
     .bind(&options.worker_id)
     .bind(f64::from(options.lease_seconds))
+    .bind(kinds)
     .fetch_all(&mut *transaction)
     .await?;
     transaction.commit().await?;
