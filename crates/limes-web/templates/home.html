@@ -13,7 +13,7 @@
   {% endfor %}
 </ul>
 {% endif %}
-{% if is_global_admin %}<p><a href="/admin/users">Manage users</a> · <a href="/admin/system">System</a></p>{% endif %}
+{% if is_global_admin %}<p><a href="/admin/users">Manage users</a> · <a href="/admin/system">System</a> · <a href="/admin/audit">Audit log</a></p>{% endif %}
 {% if is_global_admin %}
 <h2>Create a project</h2>
 <form method="post" action="/projects">

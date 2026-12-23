@@ -222,7 +222,7 @@ fn parse_create_form(body: &[u8]) -> Result<CreateForm, AppError> {
 }
 
 /// `YYYY-MM-DD` as a real calendar date (empty means "no due date").
-fn parse_due_date(text: &str) -> Result<Option<String>, &'static str> {
+pub(super) fn parse_due_date(text: &str) -> Result<Option<String>, &'static str> {
     const PROBLEM: &str = "Enter the due date as YYYY-MM-DD, or leave it empty.";
     let text = text.trim();
     if text.is_empty() {

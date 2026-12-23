@@ -4,7 +4,11 @@
 
 use crate::DbError;
 use crate::findings::{self, FindingFilter};
-use crate::{assets, overview};
+use crate::{
+    assets,
+    audit::{self, AuditFilter, AuditScope},
+    overview,
+};
 use rust_xlsxwriter::Workbook;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool};
@@ -505,6 +509,33 @@ pub async fn assets_csv(pool: &PgPool, project_id: i64) -> Result<String, DbErro
 
 pub async fn assets_xlsx(pool: &PgPool, project_id: i64) -> Result<Vec<u8>, DbError> {
     assets_table(pool, project_id).await?.xlsx()
+}
+
+/// The newest audit events of `scope` that pass the filter as CSV, capped.
+pub async fn audit_csv(
+    pool: &PgPool,
+    scope: AuditScope,
+    filter: &AuditFilter,
+) -> Result<String, DbError> {
+    let events = audit::list_events(pool, scope, filter, i64::MAX, MAX_EXPORT_ROWS as i64).await?;
+    let table = Table {
+        name: "Audit log",
+        header: &["id", "at_utc", "actor", "project", "action", "target"],
+        rows: events
+            .into_iter()
+            .map(|e| {
+                vec![
+                    e.id.to_string(),
+                    e.at,
+                    e.actor,
+                    e.project,
+                    e.action,
+                    e.target,
+                ]
+            })
+            .collect(),
+    };
+    Ok(table.csv())
 }
 
 async fn findings_table(pool: &PgPool, project_id: i64) -> Result<Table, DbError> {

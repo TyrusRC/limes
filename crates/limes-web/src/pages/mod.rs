@@ -5,6 +5,7 @@ mod admin;
 mod alerts;
 mod assets;
 mod attack_paths;
+mod audit;
 mod changes;
 mod cves;
 mod finding_list;
@@ -414,6 +415,18 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             reports::delete_schedule,
         )
         .get("/admin/users", Policy::GlobalAdmin, admin::users)
-        .get("/admin/system", Policy::GlobalAdmin, admin::system);
+        .get("/admin/system", Policy::GlobalAdmin, admin::system)
+        .get(
+            "/projects/{slug}/audit",
+            Policy::ProjectRole(Role::Admin),
+            audit::project,
+        )
+        .get(
+            "/projects/{slug}/audit.csv",
+            Policy::ProjectRole(Role::Admin),
+            audit::project_csv,
+        )
+        .get("/admin/audit", Policy::GlobalAdmin, audit::instance)
+        .get("/admin/audit.csv", Policy::GlobalAdmin, audit::instance_csv);
     router.public_static_files(STATIC_URL_PREFIX, STATIC_DIRECTORY)
 }

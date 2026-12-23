@@ -45,7 +45,9 @@ First release: attack-surface management for the root domains you own.
 #### Access and integration
 - Local accounts, optional OpenID Connect, per-user API tokens, a JSON API (`/api/v1`) and an MCP server (`/mcp` and
   stdio). The API, MCP and their write access are off by default.
-- A System page with worker and job state for global administrators, and an audit log.
+- A System page with worker and job state for global administrators.
+- An audit log page per project for its admins and one for the instance for global administrators, with filters and CSV
+  export.
 
 #### Operation
 - One container image for all roles (linux/amd64), a Docker Compose stack with an optional TLS proxy, database

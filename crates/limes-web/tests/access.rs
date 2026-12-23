@@ -318,6 +318,10 @@ impl Fixture {
             ),
             plain("GET", "/admin/users"),
             plain("GET", "/admin/system"),
+            plain("GET", "/admin/audit"),
+            plain("GET", "/admin/audit.csv"),
+            alpha("GET", "/projects/{slug}/audit", vec![]),
+            alpha("GET", "/projects/{slug}/audit.csv", vec![]),
             alpha("GET", "/projects/{slug}", vec![]),
             alpha("GET", "/projects/{slug}/members", vec![]),
             alpha(

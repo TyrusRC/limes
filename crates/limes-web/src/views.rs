@@ -75,6 +75,7 @@ pub enum Section {
     AlertRules,
     ScanIdentity,
     Members,
+    Audit,
     /// Reached from the search box in the header, so it has no link of its own.
     Search,
 }
@@ -83,11 +84,15 @@ impl Section {
     fn is_admin_only(self) -> bool {
         matches!(
             self,
-            Self::Members | Self::Integrations | Self::AlertRules | Self::ScanIdentity
+            Self::Members
+                | Self::Integrations
+                | Self::AlertRules
+                | Self::ScanIdentity
+                | Self::Audit
         )
     }
 
-    const ALL: [(Self, &'static str, &'static str); 15] = [
+    const ALL: [(Self, &'static str, &'static str); 16] = [
         (Self::Overview, "Overview", ""),
         (Self::Findings, "Findings", "/findings"),
         (Self::AttackPaths, "Attack paths", "/attack-paths"),
@@ -103,6 +108,7 @@ impl Section {
         (Self::AlertRules, "Alert rules", "/alert-rules"),
         (Self::ScanIdentity, "Scan identity", "/scan-identity"),
         (Self::Members, "Members", "/members"),
+        (Self::Audit, "Audit log", "/audit"),
     ];
 
     /// The navigation group a section starts, if it is the first of one.
@@ -116,7 +122,7 @@ impl Section {
         }
     }
 
-    /// The links for `slug`; the members page is only offered to admins.
+    /// The links for `slug`; the pages under Settings are only offered to admins.
     pub fn nav(
         self,
         name: &str,

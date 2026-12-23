@@ -11,7 +11,7 @@ project's admin. Each member has one role in the project:
 |---|---|
 | `read_only` | Look at everything in the project. |
 | `standard` | Also add and tag assets, decide candidates, start and stop scans, waive findings, create and update remediation requests, write messages and notes. |
-| `admin` | Also manage members (Members page), turn automatic approval on or off (Review page), verify or close remediation requests. |
+| `admin` | Also manage members (Members page), read the audit log, turn automatic approval on or off (Review page), verify or close remediation requests. |
 
 A global admin acts as admin in every project. A project you are not a member of looks exactly like one that does
 not exist (404). Local accounts are created by an admin with `limes admin create-user`; with OpenID Connect
@@ -111,6 +111,12 @@ A request's page lists its findings, a message thread and the owner and due date
 - An active request past its due date is highlighted as overdue.
 - When every finding in a request is fixed, the request shows **ready to verify**. Nothing changes by itself: a
   person still marks it resolved and an admin verifies it.
+
+## Audit log
+Project admins find it under Settings: who did what in the project, newest first, with filters for the dates (UTC), the
+user name and the action, and a CSV download of the filtered entries (the newest 20,000 at most). Global admins also
+have an instance log, linked from the Projects page, with sign-ins, tokens and all projects. The name typed in a failed
+sign-in is only shown when it belongs to a user, because people sometimes type a password there.
 
 ## Scan identity
 Project admins can set what scans send under "Scan identity": a User-Agent, plain headers (shown on the page) and

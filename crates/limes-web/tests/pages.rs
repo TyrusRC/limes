@@ -1099,6 +1099,7 @@ async fn hostile_text_renders_escaped_on_every_page(pool: PgPool) {
         "/projects/alpha/findings/issues".to_owned(),
         "/projects/alpha/findings/waivers".to_owned(),
         "/projects/alpha/search?q=script".to_owned(),
+        "/projects/alpha/audit".to_owned(),
         "/projects/alpha/members".to_owned(),
         "/".to_owned(),
     ];
@@ -2906,4 +2907,167 @@ async fn search_finds_assets_findings_and_requests_of_this_project_only(pool: Pg
             .status(),
         StatusCode::BAD_REQUEST
     );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_audit_log_is_filtered_scoped_exported_safely_and_for_admins_only(pool: PgPool) {
+    let lab = lab(pool).await;
+    let global = user_without_password(&lab.pool, "global", true).await;
+    let global = lab.app.signed_in(global).await;
+    for (project, actor, action, target, at) in [
+        (
+            Some(lab.project),
+            Some("standard"),
+            "scan_started",
+            "=cmd()",
+            "2026-01-02 23:59:59+00",
+        ),
+        (
+            Some(lab.project),
+            Some("admin"),
+            "tag_created",
+            "<b>tag</b>",
+            "2026-01-03 00:00:00+00",
+        ),
+        (
+            Some(lab.other_project),
+            Some("other"),
+            "scan_started",
+            "beta-only",
+            "2026-01-02 12:00:00+00",
+        ),
+        (
+            None,
+            None,
+            "login_failure",
+            "hunter2-typed-as-name",
+            "2026-01-02 12:00:00+00",
+        ),
+        (
+            None,
+            None,
+            "login_failure",
+            "Standard",
+            "2026-01-02 12:00:00+00",
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO audit_events (project_id, actor_user_id, action, target, at, detail)
+             VALUES ($1, (SELECT id FROM users WHERE username = $2::citext), $3, $4, $5::timestamptz,
+                     '{\"note\": \"detail-stays-hidden\"}')",
+        )
+        .bind(project)
+        .bind(actor)
+        .bind(action)
+        .bind(target)
+        .bind(at)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    }
+
+    let page = "/projects/alpha/audit";
+    for client in [&lab.reader, &lab.standard] {
+        for path in [page, "/projects/alpha/audit.csv", "/admin/audit"] {
+            assert_eq!(
+                lab.app.get(client, path).await.status(),
+                StatusCode::FORBIDDEN,
+                "{path}"
+            );
+        }
+    }
+    let read = async |client: &Client, path: &str| {
+        let response = lab.app.get(client, path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        text(response).await
+    };
+    let html = read(&lab.admin, page).await;
+    assert!(html.contains("=cmd()") && html.contains("&#60;b&#62;tag"));
+    for hidden in [
+        "beta-only",
+        "login_failure",
+        "detail-stays-hidden",
+        "<b>tag",
+    ] {
+        assert!(!html.contains(hidden), "{hidden}: {html}");
+    }
+
+    // (query, the first event is listed, the second is listed)
+    for (query, scan, tag) in [
+        ("from=2026-01-02&to=2026-01-02", true, false),
+        ("from=2026-01-03&to=2026-01-03", false, true),
+        ("actor=STANDARD", true, false),
+        ("actor=nobody", false, false),
+        ("action=tag_created", false, true),
+    ] {
+        let html = read(&lab.admin, &format!("{page}?{query}")).await;
+        assert_eq!(html.contains("=cmd()"), scan, "{query}");
+        assert_eq!(html.contains("&#60;b&#62;tag"), tag, "{query}");
+        let csv = read(&lab.admin, &format!("{page}.csv?{query}")).await;
+        assert_eq!(csv.contains("=cmd()"), scan, "{query}");
+        assert_eq!(csv.contains("<b>tag</b>"), tag, "{query}");
+    }
+    for bad in ["from=yesterday", "to=2026-02-30", "actor=%00", "before=x"] {
+        for path in [page, "/projects/alpha/audit.csv"] {
+            let response = lab.app.get(&lab.admin, &format!("{path}?{bad}")).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path} {bad}");
+        }
+    }
+
+    let csv = lab.app.get(&lab.admin, "/projects/alpha/audit.csv").await;
+    assert_eq!(
+        header_value(&csv, "content-disposition"),
+        "attachment; filename=\"audit-log.csv\""
+    );
+    let csv = text(csv).await;
+    assert!(csv.starts_with("id,at_utc,actor,project,action,target\r\n"));
+    assert!(
+        csv.contains(",2026-01-02 23:59:59,standard,alpha,scan_started,'=cmd()\r\n"),
+        "a formula is defused: {csv}"
+    );
+    assert!(!csv.contains("beta-only") && !csv.contains("detail-stays-hidden"));
+
+    // The instance log has everything, but not what someone typed that is not a user's name.
+    for path in ["/admin/audit", "/admin/audit.csv"] {
+        let all = read(&global, path).await;
+        assert!(
+            all.contains("beta-only") && all.contains("Standard"),
+            "{path}"
+        );
+        assert!(all.contains("(not a known user)"), "{path}");
+        assert!(!all.contains("hunter2"), "{path}");
+        assert!(!all.contains("detail-stays-hidden"), "{path}");
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_audit_log_pages_to_older_entries_and_keeps_the_filters(pool: PgPool) {
+    let lab = lab(pool).await;
+    sqlx::query(
+        "INSERT INTO audit_events (project_id, action, target)
+         SELECT $1, 'scan_started', 'run-' || n || '.' FROM generate_series(1, 60) AS n",
+    )
+    .bind(lab.project)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    let html = text(
+        lab.app
+            .get(&lab.admin, "/projects/alpha/audit?action=scan_started")
+            .await,
+    )
+    .await;
+    assert!(html.contains("run-60.") && !html.contains("run-10."));
+    let next = html
+        .split("class=\"pager\"><a href=\"")
+        .nth(1)
+        .expect("an older page")
+        .split('"')
+        .next()
+        .unwrap()
+        .replace("&#38;", "&");
+    assert!(next.contains("action=scan_started"), "{next}");
+    let older = text(lab.app.get(&lab.admin, &next).await).await;
+    assert!(older.contains("run-10.") && older.contains("run-1.") && !older.contains("run-11."));
+    assert!(!older.contains("Older entries"));
 }

@@ -117,6 +117,9 @@ What is built, and how it is protected.
 - **Audit.** `audit_events` is append-only (a database trigger refuses updates and deletes). Recorded: logins and
   failures (password and SSO), user creation, password resets, API token creation, revocation and burning, MCP calls,
   asset and scan changes, testing authorisations, automatic approval and what it approved, tags, finding waivers and reopening, remediation changes and notes, membership changes.
+  Project admins read the events of their project, global admins those of the instance. The pages and their CSV export
+  leave out the stored `detail` and the name typed in a failed sign-in unless it is a user's, and cells that would start
+  a formula are defused.
 - **Container.** Non-root, read-only root filesystem, all capabilities dropped, no-new-privileges, no Python or
   shell tooling beyond the base image, Postgres not published to the host, HTTP bound to loopback by default.
 
