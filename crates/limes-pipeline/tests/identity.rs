@@ -577,8 +577,8 @@ async fn vigil_output_that_quotes_the_headers_is_deleted_even_when_the_job_fails
     lab.tool(
         "vigil",
         &format!(
-            "while [ $# -gt 0 ]; do if [ \"$1\" = --output-dir ]; then echo \"$2\" > '{0}/out.path'; \
-             echo 'X-Api-Key: {SECRET}' > \"$2/report.txt\"; fi; shift; done\nexit 3",
+            "echo \"$TMPDIR\" > '{0}/out.path'; echo 'X-Api-Key: {SECRET}' > \"$TMPDIR/report.txt\"; \
+             mkdir -p \"$HOME/.vigil\" && echo 'X-Api-Key: {SECRET}' > \"$HOME/.vigil/vigil.db\"\nexit 3",
             record.display()
         ),
     );

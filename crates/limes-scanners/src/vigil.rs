@@ -71,7 +71,6 @@ pub struct VigilInput {
     pub profile: Profile,
     /// YAML with the identity headers. It holds secrets, so it is a 0600 file and never inline.
     pub config_file: FilePath,
-    pub output_dir: FilePath,
     pub disabled_detectors: Vec<DetectorName>,
     /// Set when the config file carries request headers other than the User-Agent, and for hosts outside the owned
     /// roots. vigil's cloud, subdomain-takeover
@@ -99,7 +98,7 @@ pub fn build_argv(input: &VigilInput) -> Vec<OsString> {
         // Out-of-band callbacks go through a public server, which would learn about the targets.
         .flag("--no-oob")
         .option("--config", &input.config_file)
-        .option("--output-dir", &input.output_dir)
+        // Never `--output-dir`: vigil then writes the report to a file and nothing to stdout.
         .flag("--json");
     for detector in &input.disabled_detectors {
         argv = argv.positional(format!("--no-{}", detector.0));
@@ -266,7 +265,6 @@ mod tests {
             targets_file: path("/work/targets.txt"),
             profile: Profile::Normal,
             config_file: path("/work/secrets/vigil.yaml"),
-            output_dir: path("/work/out"),
             disabled_detectors,
             skips_third_parties: false,
         }
@@ -288,8 +286,6 @@ mod tests {
                 "--no-oob",
                 "--config",
                 "/work/secrets/vigil.yaml",
-                "--output-dir",
-                "/work/out",
                 "--json",
                 "--no-sqli-time"
             ]

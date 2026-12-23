@@ -414,6 +414,7 @@ where
     let mut answered_hosts: HashSet<IpAddr> = HashSet::new();
     let mut pending = Pending::empty();
     pending.address_hosts = address_hosts;
+    std::fs::create_dir_all(job_dir.join(TOOL_TMP_DIR))?;
     let mut env_vars = tool_environment(env, &job_dir);
     env_vars.shrink_to_fit();
 
@@ -992,6 +993,9 @@ async fn prepare_job_dir<R>(env: &Env<R>, info: &JobInfo) -> Result<PathBuf, Pip
     Ok(dir)
 }
 
+/// Where scanners put temporary files; inside the job directory, so it goes with the job.
+pub(crate) const TOOL_TMP_DIR: &str = "tmp";
+
 fn tool_environment<R>(env: &Env<R>, job_dir: &std::path::Path) -> Vec<(OsString, OsString)> {
     let path = format!(
         "{}:{TOOL_PATH_SYSTEM_DIRS}",
@@ -1000,6 +1004,11 @@ fn tool_environment<R>(env: &Env<R>, job_dir: &std::path::Path) -> Vec<(OsString
     vec![
         (OsString::from("PATH"), OsString::from(path)),
         (OsString::from("HOME"), job_dir.as_os_str().to_owned()),
+        // Scanners' temporary files are removed with the job.
+        (
+            OsString::from("TMPDIR"),
+            job_dir.join(TOOL_TMP_DIR).into_os_string(),
+        ),
     ]
 }
 

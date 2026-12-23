@@ -141,6 +141,7 @@ pub async fn certificate_expiry(
     Ok(sqlx::query_as(
         r"WITH certificates AS (
             SELECT CASE WHEN f.value ->> 'not_after' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$'
+                             AND pg_input_is_valid(f.value ->> 'not_after', 'timestamptz')
                         THEN (f.value ->> 'not_after')::timestamptz END AS ends
             FROM asset_facts f
             JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
