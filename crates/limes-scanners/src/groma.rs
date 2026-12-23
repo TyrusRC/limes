@@ -1,13 +1,13 @@
 //! groma: the network scanner (port sweep, service fingerprinting, version-matched CVEs). It is only ever run as
 //! `groma scan --safe --offline`, and it writes one JSON report to a file that is read after it exits.
 //!
-//! Report schema, from groma v0.1.1 (`internal/reporting/report.go` and `internal/core/finding.go`) and a real report
-//! of a loopback scan: `{version, tool, generated_at, targets, duration_ms, findings[], summary, kev_checked?,
-//! coverage_gaps?[]}`. The report has no separate port or OS section: an open port is a finding of type `open_port`,
+//! Report schema: `docs/report-schema.md` of groma v0.2.0 (format 1.1.0) and a real report of a loopback scan:
+//! `{version, tool, generated_at, targets, duration_ms, findings[], summary, incomplete, hosts?[], kev_checked?,
+//! coverage_gaps?[]}`. Reports of format 1.0.0 (groma 0.1) have no `incomplete`, `hosts`, `service_source` or
+//! `not_probed` and are still read. The report has no separate port or OS section: an open port is a finding of type `open_port`,
 //! the OS guess one of type `os-detected` (its name only exists inside `title`), a CVE one whose type is the CVE
-//! identifier. Fields that were not seen in a real report (`cvss*`, `epss*`, `kev*`, `version_unconfirmed`,
-//! `coverage_gaps`) come from the Go source only and are parsed defensively: wrong types or out-of-range values are
-//! dropped, never trusted.
+//! identifier. Scores and intelligence with a wrong type or an out-of-range value are dropped, never
+//! trusted; an unreadable `incomplete` or `not_probed` counts as true.
 
 use std::ffi::OsString;
 use std::fmt::{self, Display};
@@ -31,6 +31,8 @@ const MAX_FINDINGS_PER_REPORT: usize = 50_000;
 const MAX_PORT_SPEC_BYTES: usize = 512;
 const OPEN_PORT_TYPE: &str = "open_port";
 const OS_GUESS_TYPE: &str = "os-detected";
+/// `service_source` of a service named after its port number alone: a guess, not an identification.
+const PORT_GUESS_SOURCE: &str = "port";
 const COVERAGE_GAP_TYPE: &str = "coverage-gap";
 const OS_GUESS_PREFIX: &str = "OS guess: ";
 const MAX_CVSS: f64 = 10.0;
@@ -133,9 +135,11 @@ pub fn build_argv(input: &GromaInput) -> Result<Vec<OsString>, TargetError> {
 #[derive(Debug, Default)]
 pub struct GromaReport {
     pub observations: Vec<Observation>,
-    /// In-scope hosts with a coverage gap: groma could not settle some checks there, so the absence of a port or a
-    /// finding on them proves nothing.
+    /// In-scope hosts with a coverage gap or marked incomplete: groma could not settle some checks there, so the
+    /// absence of a port or a finding on them proves nothing.
     pub incomplete_hosts: Vec<String>,
+    /// Something did not finish and the report does not say on which of the scanned hosts: it could be any of them.
+    pub has_unplaced_gap: bool,
 }
 
 #[derive(Deserialize)]
@@ -144,6 +148,18 @@ struct Report {
     findings: Vec<RawFinding>,
     #[serde(default)]
     coverage_gaps: Vec<RawGap>,
+    #[serde(default)]
+    hosts: Vec<RawHost>,
+    #[serde(default, deserialize_with = "true_unless_false")]
+    incomplete: bool,
+}
+
+#[derive(Deserialize)]
+struct RawHost {
+    host: Option<String>,
+    address: Option<String>,
+    #[serde(default, deserialize_with = "true_unless_false")]
+    incomplete: bool,
 }
 
 #[derive(Deserialize)]
@@ -163,6 +179,10 @@ struct RawFinding {
     port: Option<u32>,
     protocol: Option<String>,
     service: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    service_source: Option<String>,
+    #[serde(default, deserialize_with = "true_unless_false")]
+    not_probed: bool,
     product: Option<String>,
     version: Option<String>,
     evidence: Option<String>,
@@ -202,20 +222,44 @@ where
     })
 }
 
+/// A flag that warns the reader: absent, `null` and `false` are false, and anything unexpected counts as set.
+fn true_unless_false<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(!matches!(
+        value,
+        serde_json::Value::Null | serde_json::Value::Bool(false)
+    ))
+}
+
 /// Parses the whole report. Findings of hosts outside the scope, hosts that are not IP addresses (groma is always
 /// given addresses) and records without a host are dropped; a malformed document is an error.
 pub fn parse_report(document: &str, scope: &Scope) -> Result<GromaReport, ParseError> {
     let report: Report = decode_document(document)?;
     let mut parsed = GromaReport::default();
-    for gap in report.coverage_gaps {
-        let Some(address) = gap.host.as_deref().and_then(|raw| admit(raw, scope)) else {
-            continue;
-        };
-        let host = address.to_string();
-        if !parsed.incomplete_hosts.contains(&host) {
-            parsed.incomplete_hosts.push(host);
+    let gaps = report.coverage_gaps.into_iter().map(|gap| (gap.host, None));
+    let unfinished = report
+        .hosts
+        .into_iter()
+        .filter(|host| host.incomplete)
+        .map(|host| (host.host, host.address));
+    for (host, address) in gaps.chain(unfinished) {
+        let named: Vec<IpAddr> = [host, address]
+            .iter()
+            .flatten()
+            .filter_map(|raw| raw.trim().parse().ok())
+            .collect();
+        parsed.has_unplaced_gap |= named.is_empty();
+        for address in named.into_iter().filter(|ip| scope.contains_address(*ip)) {
+            let host = address.to_string();
+            if !parsed.incomplete_hosts.contains(&host) {
+                parsed.incomplete_hosts.push(host);
+            }
         }
     }
+    parsed.has_unplaced_gap |= report.incomplete && parsed.incomplete_hosts.is_empty();
     for finding in report.findings.into_iter().take(MAX_FINDINGS_PER_REPORT) {
         if let Some(observation) = observation_of(finding, scope) {
             parsed.observations.push(observation);
@@ -262,9 +306,11 @@ fn observation_of(finding: RawFinding, scope: &Scope) -> Option<Observation> {
             port: port?,
             protocol,
             service: Some(PortService {
-                name: optional_text(finding.service.as_deref(), MAX_LABEL_CHARS),
+                name: optional_text(finding.service.as_deref(), MAX_LABEL_CHARS)
+                    .filter(|_| finding.service_source.as_deref() != Some(PORT_GUESS_SOURCE)),
                 product: optional_text(finding.product.as_deref(), MAX_LABEL_CHARS),
                 version: optional_text(finding.version.as_deref(), MAX_LABEL_CHARS),
+                not_probed: finding.not_probed,
             }),
         }),
         OS_GUESS_TYPE => os_guess_of(&finding, host, address),
@@ -624,6 +670,43 @@ mod tests {
           {"host":"203.0.113.9","module":"service-probe","reason":"x"}]}"#;
         let report = parse_report(document, &example_scope()).unwrap();
         assert_eq!(report.incomplete_hosts, ["198.51.100.7"]);
+        assert!(!report.has_unplaced_gap);
+    }
+
+    #[test]
+    fn hosts_marked_incomplete_are_incomplete_without_a_listed_gap() {
+        let document = r#"{"findings":[],"incomplete":true,"hosts":[
+          {"host":"app.example.com","address":"198.51.100.7","state":"up","incomplete":"?"},
+          {"host":"198.51.100.8","state":"up","incomplete":false},
+          {"host":"203.0.113.9","state":"not-scanned","incomplete":true}]}"#;
+        let scope = Scope::new(
+            Vec::new(),
+            vec![
+                "198.51.100.7".parse().unwrap(),
+                "198.51.100.8".parse().unwrap(),
+            ],
+        );
+        let report = parse_report(document, &scope).unwrap();
+        assert_eq!(report.incomplete_hosts, ["198.51.100.7"]);
+        assert!(!report.has_unplaced_gap);
+    }
+
+    #[test]
+    fn a_gap_without_a_usable_host_could_be_on_any_host() {
+        for (document, expected) in [
+            (r#"{"findings":[],"incomplete":true}"#, true),
+            (r#"{"findings":[],"incomplete":"yes"}"#, true),
+            (
+                r#"{"findings":[],"coverage_gaps":[{"module":"interrupted","reason":"x"}]}"#,
+                true,
+            ),
+            (r#"{"findings":[],"incomplete":false,"hosts":[]}"#, false),
+            (r#"{"findings":[],"incomplete":null}"#, false),
+        ] {
+            let report = parse_report(document, &example_scope()).unwrap();
+            assert_eq!(report.has_unplaced_gap, expected, "{document}");
+            assert!(report.incomplete_hosts.is_empty());
+        }
     }
 
     #[test]

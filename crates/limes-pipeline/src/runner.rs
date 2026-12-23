@@ -16,8 +16,8 @@ use limes_exec::{Limits, Outcome, Redactor, RunSpec, SecretFiles};
 use limes_jobs::{FailureKind, Job};
 use limes_net::Resolve;
 use limes_scanners::{
-    NucleiErrors, Observation, Scope, parse_groma_report, parse_nmap_xml, parse_nuclei_errors,
-    parse_nuclei_report, parse_vigil_report,
+    NucleiErrors, Observation, PortService, Scope, parse_groma_report, parse_nmap_xml,
+    parse_nuclei_errors, parse_nuclei_report, parse_vigil_report,
 };
 use sqlx::PgPool;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -128,6 +128,8 @@ enum Finish {
         started_epoch: f64,
         /// Only for the nuclei stage.
         nuclei: Option<NucleiCoverage>,
+        /// Only for the network stage: see [`FindingBatch::unchecked_ports`].
+        unchecked_ports: BTreeSet<(i64, u16)>,
     },
     Cancelled {
         pending: Pending,
@@ -325,6 +327,7 @@ where
                 tested_asset_ids: Vec::new(),
                 started_epoch: database_epoch(&env.pool).await?,
                 nuclei: None,
+                unchecked_ports: BTreeSet::new(),
             });
         }
         without_edge
@@ -411,7 +414,9 @@ where
     let mut has_finished_batch = false;
     let mut batch_failure: Option<Finish> = None;
     let mut incomplete_hosts: HashSet<IpAddr> = HashSet::new();
+    let mut has_unplaced_gap = false;
     let mut answered_hosts: HashSet<IpAddr> = HashSet::new();
+    let mut unidentified_ports: HashSet<(IpAddr, u16)> = HashSet::new();
     let mut pending = Pending::empty();
     pending.address_hosts = address_hosts;
     std::fs::create_dir_all(job_dir.join(TOOL_TMP_DIR))?;
@@ -509,6 +514,7 @@ where
                         }
                     }
                     Ok(Report::Groma(report)) => {
+                        has_unplaced_gap |= report.has_unplaced_gap;
                         incomplete_hosts.extend(
                             report
                                 .incomplete_hosts
@@ -523,8 +529,17 @@ where
                             if matches!(observation, Observation::Finding { .. }) {
                                 findings.push(observation);
                             } else {
-                                if let Observation::OpenPort { address, .. } = &observation {
+                                if let Observation::OpenPort {
+                                    address,
+                                    port,
+                                    service,
+                                    ..
+                                } = &observation
+                                {
                                     answered_hosts.insert(*address);
+                                    if !service.as_ref().is_some_and(PortService::is_identified) {
+                                        unidentified_ports.insert((*address, *port));
+                                    }
                                 }
                                 pending.observations.push(observation);
                             }
@@ -550,21 +565,21 @@ where
                     }
                 }
             }
-            Step::Ended { finish } => match (&invocation.batch, &finish) {
+            Step::Ended { finish } => match (&invocation.batch, &*finish) {
                 // A stop, a lost lease or a shutdown ends the job; a failed or timed-out batch does not.
                 (Some(batch), Finish::Failed { error, .. }) if !control.token.is_cancelled() => {
                     tracing::warn!(run_id = info.run_id, %error, "nuclei batch failed");
                     untested_services.extend(nuclei_stage::service_keys(&batch.services));
-                    batch_failure = Some(finish);
+                    batch_failure = Some(*finish);
                 }
-                _ => return Ok(finish),
+                _ => return Ok(*finish),
             },
         }
     }
     if let Some(failure) = batch_failure.filter(|_| !has_finished_batch) {
         return Ok(failure);
     }
-    // A host groma reported coverage gaps for was not fully assessed: nothing is removed or closed on it. The same
+    // A host groma reported as incomplete was not fully assessed: nothing is removed or closed on it. The same
     // holds for a network scan of an address where no port answered at all: a firewall or rate limit that drops
     // the probes looks exactly like closed ports, and groma reports it as filtered, not as a gap.
     // vigil only tests the URLs it is given: a host with none was not tested.
@@ -575,7 +590,8 @@ where
         .map(|parts| parts.host)
         .collect();
     let proven = |address: &IpAddr| {
-        !incomplete_hosts.contains(address)
+        !has_unplaced_gap
+            && !incomplete_hosts.contains(address)
             && (info.stage != Stage::Network || answered_hosts.contains(address))
     };
     let (covered_asset_ids, nuclei) = if info.stage == Stage::Nuclei {
@@ -600,6 +616,16 @@ where
         (covered, None)
     };
     let tested_asset_ids = targets.hosts.iter().map(|host| host.asset_id).collect();
+    let unchecked_ports = targets
+        .hosts
+        .iter()
+        .flat_map(|host| {
+            unidentified_ports
+                .iter()
+                .filter(|(address, _)| host.addresses.contains(address))
+                .map(|(_, port)| (host.asset_id, *port))
+        })
+        .collect();
     Ok(Finish::Succeeded {
         pending,
         findings,
@@ -607,6 +633,7 @@ where
         tested_asset_ids,
         started_epoch,
         nuclei,
+        unchecked_ports,
     })
 }
 
@@ -649,6 +676,7 @@ where
         tested_asset_ids: Vec::new(),
         started_epoch: 0.0,
         nuclei: None,
+        unchecked_ports: BTreeSet::new(),
     })
 }
 
@@ -693,6 +721,7 @@ async fn run_checks<R>(
         tested_asset_ids: Vec::new(),
         started_epoch: 0.0,
         nuclei: None,
+        unchecked_ports: BTreeSet::new(),
     })
 }
 
@@ -775,7 +804,7 @@ fn read_report_file(path: &std::path::Path) -> Result<String, ()> {
 
 enum Step {
     Done { streamed: Streamed },
-    Ended { finish: Finish },
+    Ended { finish: Box<Finish> },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -827,10 +856,10 @@ async fn run_invocation<R>(
         Ok(result) => result,
         Err(error) => {
             return Ok(Step::Ended {
-                finish: Finish::failed(
+                finish: Box::new(Finish::failed(
                     format!("the tool could not be run: {error}"),
                     FailureKind::Permanent,
-                ),
+                )),
             });
         }
     };
@@ -856,10 +885,10 @@ async fn run_invocation<R>(
         }
         Err(error) => {
             return Ok(Step::Ended {
-                finish: Finish::failed(
+                finish: Box::new(Finish::failed(
                     format!("storing a batch failed: {error}"),
                     FailureKind::Transient,
-                ),
+                )),
             });
         }
     };
@@ -912,7 +941,9 @@ async fn run_invocation<R>(
         },
         other => other,
     };
-    Ok(Step::Ended { finish })
+    Ok(Step::Ended {
+        finish: Box::new(finish),
+    })
 }
 
 async fn apply_pending<R>(
@@ -1064,6 +1095,8 @@ fn without_cdn_addresses(
     targets
 }
 
+/// The open ports this run's network stage left without a service. A port groma did not probe on purpose, or that is
+/// only known from an earlier run, is left out.
 async fn load_unidentified_ports<R>(
     env: &Env<R>,
     info: &JobInfo,
@@ -1076,10 +1109,13 @@ async fn load_unidentified_ports<R>(
     let rows: Vec<(Option<String>, String)> = sqlx::query_as(
         "SELECT DISTINCT value ->> 'address', key FROM asset_facts
          WHERE project_id = $1 AND asset_id = ANY($2) AND kind = 'ports' AND key LIKE 'tcp:%'
-           AND COALESCE(value ->> 'service', '') = '' AND COALESCE(value ->> 'product', '') = ''",
+           AND COALESCE(value ->> 'service', '') = '' AND COALESCE(value ->> 'product', '') = ''
+           AND value ->> 'not_probed' IS DISTINCT FROM 'true'
+           AND last_seen >= (SELECT created_at FROM scan_runs WHERE project_id = $1 AND id = $3)",
     )
     .bind(info.project_id)
     .bind(&asset_ids)
+    .bind(info.run_id)
     .fetch_all(&env.pool)
     .await?;
     Ok(rows
@@ -1139,6 +1175,7 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
             tested_asset_ids,
             started_epoch,
             nuclei,
+            unchecked_ports,
         } => {
             let removal = Removal {
                 asset_ids: covered_asset_ids.clone(),
@@ -1161,6 +1198,7 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
                     tested_asset_ids,
                     address_hosts: pending.address_hosts.clone(),
                     nuclei,
+                    unchecked_ports,
                 };
                 if env.findings.submit(batch).await.is_err() {
                     let end = End::Failed {

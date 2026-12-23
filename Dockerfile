@@ -32,9 +32,9 @@ ARG GAU_VERSION=2.2.4
 ARG GAU_SHA256=10e2e248c37cafb0be3f6d2931125296b95cd4186066d596d47fa417237529a9
 ARG VIGIL_VERSION=0.0.7
 ARG VIGIL_SHA256=5d2cb2eebfd1b879ddfb8be970e73cfd4d83b17397de52cccefc75c2b994b7a9
-# SHA-256 of the v0.1.2 `groma_linux_amd64` asset, from its published `.sha256` file.
-ARG GROMA_VERSION=0.1.3
-ARG GROMA_SHA256=45d798363bdf6e5d350f07c2d1ad6a2dbc61ce42ccce935495e9a62bb9ffd7c2
+# SHA-256 of the `groma_linux_amd64` asset, from its published `.sha256` file. Changes with every version.
+ARG GROMA_VERSION=0.2.0
+ARG GROMA_SHA256=0e67db807531950890525aa32a13198dada3319bbbee908f5279c2aeaadeb08b
 ARG NUCLEI_VERSION=3.11.1
 ARG NUCLEI_SHA256=ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6
 # The signed CVE templates: the tag's source archive, checksum from the release's checksums file. They change only

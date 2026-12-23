@@ -214,6 +214,9 @@ async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError>
         if batch.tool == NUCLEI {
             kept.extend(untested_nuclei_findings(&mut transaction, batch, *asset_id).await?);
         }
+        if batch.tool == GROMA {
+            kept.extend(unchecked_groma_findings(&mut transaction, batch, *asset_id).await?);
+        }
         findings::mark_fixed_if_covered(
             &mut transaction,
             batch.project_id,
@@ -258,7 +261,8 @@ async fn untested_nuclei_findings(
     batch: &FindingBatch,
     asset_id: i64,
 ) -> Result<Vec<[u8; 32]>, DbError> {
-    let open = findings::open_nuclei_findings(transaction, batch.project_id, asset_id).await?;
+    let open =
+        findings::open_tool_findings(transaction, batch.project_id, asset_id, NUCLEI).await?;
     Ok(open
         .into_iter()
         .filter(|found| {
@@ -267,13 +271,35 @@ async fn untested_nuclei_findings(
                 // A CVE is located at `host:port` already.
                 None => found.location.clone(),
             };
-            let was_tested = found.template.as_deref().is_some_and(|template| {
+            let was_tested = found.report_id.as_deref().is_some_and(|template| {
                 batch
                     .nuclei
                     .as_ref()
                     .is_some_and(|coverage| coverage.tested(&service, template))
             });
             !was_tested
+        })
+        .map(|found| found.fingerprint)
+        .collect())
+}
+
+/// Open findings of an asset that groma reported on a port that is still open but whose service it did not identify or
+/// probe this time: no check ran there, so they stay as they are.
+async fn unchecked_groma_findings(
+    transaction: &mut PgConnection,
+    batch: &FindingBatch,
+    asset_id: i64,
+) -> Result<Vec<[u8; 32]>, DbError> {
+    let open = findings::open_tool_findings(transaction, batch.project_id, asset_id, GROMA).await?;
+    Ok(open
+        .into_iter()
+        .filter(|found| {
+            // `<host>:<port>` for a CVE, `<protocol>:<port>` for the rest.
+            found
+                .location
+                .rsplit_once(':')
+                .and_then(|(_, port)| port.parse().ok())
+                .is_some_and(|port| batch.unchecked_ports.contains(&(asset_id, port)))
         })
         .map(|found| found.fingerprint)
         .collect())

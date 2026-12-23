@@ -2,8 +2,11 @@
 //!
 //! Real samples, copied from the legacy test fixtures: `dnsx.jsonl`, `subdomains_plain.txt` (host names, read
 //! as bare subfinder lines) and `vigil_report.json`.
+//! `groma_0_2_0.json` is the report of a groma v0.2.0 run (format 1.1.0) against test listeners on loopback, with the
+//! address replaced.
 //! `nuclei.jsonl` and `nuclei_errors.jsonl` are lines of a nuclei 3.11.1 run against a local test server.
-//! Built from each tool's documented output schema, no capture available: `subfinder.jsonl`, `groma_report.json`,
+//! Built from each tool's documented output schema, no capture available: `subfinder.jsonl`, `groma_report.json`
+//! (format 1.0.0, groma 0.1),
 //! `httpx.jsonl`, `katana.txt`, `gau.txt` and `nmap.xml`.
 
 use std::net::IpAddr;
@@ -118,6 +121,50 @@ fn groma_report_yields_ports_os_and_cves_inside_the_scope() {
         .collect();
     // The 203.0.113.9 record is outside the example scope.
     assert_eq!(kinds, ["web port", "unidentified port", "os", "cve"]);
+}
+
+#[test]
+fn groma_0_2_report_separates_identified_guessed_and_unprobed_ports() {
+    let report = parse_groma_report(include_str!("fixtures/groma_0_2_0.json"), &scope()).unwrap();
+    // The SSH inspection was cut off.
+    assert_eq!(report.incomplete_hosts, ["198.51.100.7"]);
+    assert!(!report.has_unplaced_gap);
+    let ports: Vec<(u16, Option<&str>, bool)> = report
+        .observations
+        .iter()
+        .filter_map(|observation| match observation {
+            Observation::OpenPort {
+                port,
+                service: Some(service),
+                ..
+            } => Some((*port, service.name.as_deref(), service.not_probed)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ports,
+        [
+            (2222, Some("ssh"), false),
+            // `service_source` is `port`: named after the port number only.
+            (6379, None, false),
+            (8443, None, false),
+            (9100, None, true),
+            (18080, Some("http"), false),
+        ]
+    );
+    let cves: Vec<&str> = report
+        .observations
+        .iter()
+        .filter_map(|observation| match observation {
+            Observation::Finding {
+                class,
+                network: Some(detail),
+                ..
+            } => detail.version_unconfirmed.then_some(class.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cves, ["CVE-2024-6387", "CVE-2025-26466"]);
 }
 
 #[test]

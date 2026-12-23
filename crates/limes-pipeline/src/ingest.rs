@@ -308,7 +308,8 @@ async fn close_vanished_web_services(
     Ok(())
 }
 
-/// The `ports` fact value: the address, plus the service name, product and version when the scanner identified it.
+/// The `ports` fact value: the address, plus the service name, product and version when the scanner identified it, and
+/// `not_probed` when it must be left alone.
 fn port_value(address: IpAddr, service: Option<&PortService>) -> Value {
     let mut value = json!({ "address": address.to_string() });
     if let (Some(service), Some(object)) = (service, value.as_object_mut()) {
@@ -320,6 +321,9 @@ fn port_value(address: IpAddr, service: Option<&PortService>) -> Value {
             if let Some(text) = text {
                 object.insert(field.to_owned(), json!(text));
             }
+        }
+        if service.not_probed {
+            object.insert("not_probed".to_owned(), json!(true));
         }
     }
     value
@@ -545,10 +549,19 @@ mod tests {
             name: Some("http".into()),
             product: None,
             version: Some("1.2".into()),
+            not_probed: false,
         };
         assert_eq!(
             port_value(address, Some(&service)),
             json!({ "address": "198.51.100.7", "service": "http", "version": "1.2" })
+        );
+        let printer = PortService {
+            not_probed: true,
+            ..PortService::default()
+        };
+        assert_eq!(
+            port_value(address, Some(&printer)),
+            json!({ "address": "198.51.100.7", "not_probed": true })
         );
     }
 
