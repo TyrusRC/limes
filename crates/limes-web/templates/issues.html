@@ -5,7 +5,7 @@
 <p>Open findings grouped by what was detected, worst first. Findings under an active waiver are not counted.</p>
 {% include "_errors.html" %}
 {% if rows.is_empty() %}
-<p>There are no open issues.</p>
+<div class="empty"><p>There are no open issues.</p><p class="muted">Issues appear after a scan has checked your assets. Start one from Scans.</p></div>
 {% else %}
 <table>
   <caption class="visually-hidden">Open issues grouped by definition</caption>

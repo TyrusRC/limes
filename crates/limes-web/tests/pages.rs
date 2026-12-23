@@ -402,6 +402,8 @@ async fn starting_and_stopping_a_scan(pool: PgPool) {
     let html = text(lab.app.get(&lab.standard, &run_url).await).await;
     assert!(html.contains("hx-get=\"") && html.contains("hx-trigger=\"every 3s\""));
     assert!(html.contains("Stop this scan") && html.contains("queued"));
+    // The included status block is markup, not escaped text.
+    assert!(html.contains("<div id=\"run-status\"") && !html.contains("&#60;div"));
     let fragment = text(
         lab.app
             .get(&lab.standard, &format!("{run_url}/status"))
