@@ -463,6 +463,7 @@ async fn findings_filters_detail_waiving_and_reopening(pool: PgPool) {
         ("category=leakage", false),
         ("category=vulnerabilities&status=unresolved", true),
         ("status=waived", false),
+        ("status=all", true),
     ] {
         let html = text(
             lab.app

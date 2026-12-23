@@ -68,8 +68,8 @@ async fn front_page(
 }
 
 /// `Some(true)` when the name does not exist; `None` when the lookup failed.
-async fn is_gone<R: Resolve>(resolver: &R, name: &str) -> Option<bool> {
-    match resolver.records(name, RecordKind::Address).await {
+async fn is_gone<R: Resolve>(resolver: &R, name: &str, kind: RecordKind) -> Option<bool> {
+    match resolver.records(name, kind).await {
         Ok(RecordAnswer::NxDomain) => Some(true),
         Ok(_) => Some(false),
         Err(_) => None,
@@ -77,10 +77,16 @@ async fn is_gone<R: Resolve>(resolver: &R, name: &str) -> Option<bool> {
 }
 
 /// The names among `names` that do not exist; `None` if any of them could not be looked up.
-async fn gone_among<R: Resolve>(resolver: &R, names: &[String]) -> Option<Vec<String>> {
+/// `kind` is the record the name is used for. Some resolvers answer "no such name" for a name that only lacks the
+/// record asked for, and an SPF include has no address.
+async fn gone_among<R: Resolve>(
+    resolver: &R,
+    names: &[String],
+    kind: RecordKind,
+) -> Option<Vec<String>> {
     let mut gone = Vec::new();
     for name in names {
-        if is_gone(resolver, name).await? {
+        if is_gone(resolver, name, kind).await? {
             gone.push(name.clone());
         }
     }
@@ -185,9 +191,9 @@ where
             continue;
         }
         let (Some(ns), Some(mx), Some(spf_include)) = (
-            gone_among(resolver.as_ref(), &nameservers).await,
-            gone_among(resolver.as_ref(), &exchanges).await,
-            gone_among(resolver.as_ref(), &includes).await,
+            gone_among(resolver.as_ref(), &nameservers, RecordKind::Address).await,
+            gone_among(resolver.as_ref(), &exchanges, RecordKind::Address).await,
+            gone_among(resolver.as_ref(), &includes, RecordKind::Txt).await,
         ) else {
             continue;
         };

@@ -155,7 +155,9 @@ pub async fn list(
     let category_names = all_categories();
     let severity = choice(query.severity.as_deref(), &severity_names)?;
     let category = choice(query.category.as_deref(), &category_names)?;
-    let status = choice(query.status.as_deref(), &STATUSES)?;
+    // The list opens on what still needs work; "all" shows the rest too.
+    let requested = query.status.as_deref().unwrap_or("unresolved");
+    let status = choice(Some(requested).filter(|text| *text != "all"), &STATUSES)?;
     let definition = query
         .definition
         .as_deref()
@@ -187,7 +189,7 @@ pub async fn list(
     let next_query = match (has_more, found.last()) {
         (true, Some(last)) => Some(query_string(&[
             ("severity", severity.unwrap_or_default()),
-            ("status", status.unwrap_or_default()),
+            ("status", requested),
             ("category", category.unwrap_or_default()),
             ("definition", definition.unwrap_or_default()),
             ("after_severity", &last.severity.to_string()),
@@ -222,7 +224,7 @@ pub async fn list(
             rows,
             filters: Filters {
                 severity: severity.unwrap_or_default().to_owned(),
-                status: status.unwrap_or_default().to_owned(),
+                status: requested.to_owned(),
                 category: category.unwrap_or_default().to_owned(),
                 definition: definition.unwrap_or_default().to_owned(),
             },
