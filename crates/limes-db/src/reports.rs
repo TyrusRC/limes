@@ -5,12 +5,14 @@
 use crate::DbError;
 use crate::findings::{self, FindingFilter};
 use crate::{assets, overview};
+use rust_xlsxwriter::Workbook;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool};
 
 const REPORT_FINDINGS_SHOWN: i64 = 200;
 const EXPORT_PAGE: i64 = 200;
 const MAX_EXPORT_ROWS: usize = 20_000;
+const MAX_CELL_CHARS: usize = 32_767;
 const SEVERITY_NAMES: [&str; 5] = ["info", "low", "medium", "high", "critical"];
 pub const REPORT_JOB_KIND: &str = "report.generate";
 
@@ -441,19 +443,72 @@ pub fn csv_cell(text: &str) -> String {
     }
 }
 
-fn csv_line(cells: &[&str]) -> String {
+fn csv_line<S: AsRef<str>>(cells: &[S]) -> String {
     let mut line = cells
         .iter()
-        .map(|cell| csv_cell(cell))
+        .map(|cell| csv_cell(cell.as_ref()))
         .collect::<Vec<_>>()
         .join(",");
     line.push_str("\r\n");
     line
 }
 
+/// An export before it is written as CSV or XLSX.
+struct Table {
+    name: &'static str,
+    header: &'static [&'static str],
+    rows: Vec<Vec<String>>,
+}
+
+impl Table {
+    fn csv(&self) -> String {
+        let mut out = csv_line(self.header);
+        for row in &self.rows {
+            out.push_str(&csv_line(row));
+        }
+        out
+    }
+
+    /// One worksheet. Every cell is written as a string, which a spreadsheet never evaluates as a formula.
+    fn xlsx(&self) -> Result<Vec<u8>, DbError> {
+        let failed = |_| DbError::Export;
+        let mut workbook = Workbook::new();
+        let sheet = workbook.add_worksheet();
+        sheet.set_name(self.name).map_err(failed)?;
+        for (column, title) in (0u16..).zip(self.header) {
+            sheet.write_string(0, column, *title).map_err(failed)?;
+        }
+        for (line, row) in (1u32..).zip(&self.rows) {
+            for (column, cell) in (0u16..).zip(row) {
+                // Excel refuses a cell longer than this.
+                let cell: String = cell.chars().take(MAX_CELL_CHARS).collect();
+                sheet.write_string(line, column, cell).map_err(failed)?;
+            }
+        }
+        workbook.save_to_buffer().map_err(failed)
+    }
+}
+
 /// All of the project's findings as CSV (no evidence), most severe first, capped.
 pub async fn findings_csv(pool: &PgPool, project_id: i64) -> Result<String, DbError> {
-    let mut out = csv_line(&[
+    Ok(findings_table(pool, project_id).await?.csv())
+}
+
+/// The same rows as [`findings_csv`], as an Excel workbook.
+pub async fn findings_xlsx(pool: &PgPool, project_id: i64) -> Result<Vec<u8>, DbError> {
+    findings_table(pool, project_id).await?.xlsx()
+}
+
+pub async fn assets_csv(pool: &PgPool, project_id: i64) -> Result<String, DbError> {
+    Ok(assets_table(pool, project_id).await?.csv())
+}
+
+pub async fn assets_xlsx(pool: &PgPool, project_id: i64) -> Result<Vec<u8>, DbError> {
+    assets_table(pool, project_id).await?.xlsx()
+}
+
+async fn findings_table(pool: &PgPool, project_id: i64) -> Result<Table, DbError> {
+    let header = &[
         "id",
         "severity",
         "status",
@@ -464,10 +519,10 @@ pub async fn findings_csv(pool: &PgPool, project_id: i64) -> Result<String, DbEr
         "location",
         "first_seen",
         "last_seen",
-    ]);
+    ];
+    let mut rows = Vec::new();
     let mut cursor = None;
-    let mut rows = 0;
-    while rows < MAX_EXPORT_ROWS {
+    while rows.len() < MAX_EXPORT_ROWS {
         let page = findings::list_findings(
             pool,
             project_id,
@@ -479,29 +534,32 @@ pub async fn findings_csv(pool: &PgPool, project_id: i64) -> Result<String, DbEr
         let Some(last) = page.last() else { break };
         cursor = Some(last.cursor());
         for f in &page {
-            out.push_str(&csv_line(&[
-                &f.id.to_string(),
-                severity_name(f.severity),
-                &f.effective_status,
-                &f.asset_value,
-                &f.definition_id,
-                &f.definition_title,
-                &f.category,
-                &f.location,
-                &f.first_seen,
-                &f.last_seen,
-            ]));
+            rows.push(vec![
+                f.id.to_string(),
+                severity_name(f.severity).to_owned(),
+                f.effective_status.clone(),
+                f.asset_value.clone(),
+                f.definition_id.clone(),
+                f.definition_title.clone(),
+                f.category.clone(),
+                f.location.clone(),
+                f.first_seen.clone(),
+                f.last_seen.clone(),
+            ]);
         }
-        rows += page.len();
         if (page.len() as i64) < EXPORT_PAGE {
             break;
         }
     }
-    Ok(out)
+    Ok(Table {
+        name: "Findings",
+        header,
+        rows,
+    })
 }
 
-pub async fn assets_csv(pool: &PgPool, project_id: i64) -> Result<String, DbError> {
-    let mut out = csv_line(&[
+async fn assets_table(pool: &PgPool, project_id: i64) -> Result<Table, DbError> {
+    let header = &[
         "id",
         "kind",
         "value",
@@ -509,30 +567,33 @@ pub async fn assets_csv(pool: &PgPool, project_id: i64) -> Result<String, DbErro
         "state",
         "first_seen",
         "last_seen",
-    ]);
+    ];
+    let mut rows = Vec::new();
     let mut after = 0;
-    let mut rows = 0;
-    while rows < MAX_EXPORT_ROWS {
+    while rows.len() < MAX_EXPORT_ROWS {
         let page = assets::list(pool, project_id, after, EXPORT_PAGE).await?;
         let Some(last) = page.last() else { break };
         after = last.id;
         for a in &page {
-            out.push_str(&csv_line(&[
-                &a.id.to_string(),
-                &a.kind,
-                &a.value,
-                &a.scope_tier,
-                &a.state,
-                &a.first_seen,
-                &a.last_seen,
-            ]));
+            rows.push(vec![
+                a.id.to_string(),
+                a.kind.clone(),
+                a.value.clone(),
+                a.scope_tier.clone(),
+                a.state.clone(),
+                a.first_seen.clone(),
+                a.last_seen.clone(),
+            ]);
         }
-        rows += page.len();
         if (page.len() as i64) < EXPORT_PAGE {
             break;
         }
     }
-    Ok(out)
+    Ok(Table {
+        name: "Assets",
+        header,
+        rows,
+    })
 }
 
 #[cfg(test)]

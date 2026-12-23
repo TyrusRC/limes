@@ -9,6 +9,7 @@ license.workspace = true
 limes-core = { version = "0.1.0", path = "../limes-core" }
 limes-jobs = { version = "0.1.0", path = "../limes-jobs" }
 limes-scoring = { version = "0.1.0", path = "../limes-scoring" }
+rust_xlsxwriter = "0.107.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "migrate", "macros", "json"] }

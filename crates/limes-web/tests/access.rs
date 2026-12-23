@@ -542,6 +542,8 @@ impl Fixture {
             alpha("POST", "/projects/{slug}/reports", vec![]),
             alpha("GET", "/projects/{slug}/reports/findings.csv", vec![]),
             alpha("GET", "/projects/{slug}/reports/assets.csv", vec![]),
+            alpha("GET", "/projects/{slug}/reports/findings.xlsx", vec![]),
+            alpha("GET", "/projects/{slug}/reports/assets.xlsx", vec![]),
             alpha("GET", "/projects/{slug}/reports/{report_id}", vec![]),
             alpha(
                 "POST",

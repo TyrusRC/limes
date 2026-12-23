@@ -308,6 +308,16 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             reports::assets_csv,
         )
         .get(
+            "/projects/{slug}/reports/findings.xlsx",
+            read_only,
+            reports::findings_xlsx,
+        )
+        .get(
+            "/projects/{slug}/reports/assets.xlsx",
+            read_only,
+            reports::assets_xlsx,
+        )
+        .get(
             "/projects/{slug}/reports/{report_id}",
             read_only,
             reports::show,
