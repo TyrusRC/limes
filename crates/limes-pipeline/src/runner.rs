@@ -17,7 +17,7 @@ use limes_jobs::{FailureKind, Job};
 use limes_net::Resolve;
 use limes_scanners::{Observation, Scope, parse_groma_report, parse_nmap_xml, parse_vigil_report};
 use sqlx::PgPool;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::net::IpAddr;
 use std::os::unix::fs::DirBuilderExt;
@@ -344,7 +344,7 @@ where
     let secrets = SecretFiles::new(&job_dir)?;
     let (service_urls, crawled_urls) = load_urls(env, info, &targets).await?;
     let unidentified_ports = load_unidentified_ports(env, info, &targets).await?;
-    let invocations = plan::build(&PlanInput {
+    let plan_input = PlanInput {
         stage: info.stage,
         targets: &targets,
         job_dir: &job_dir,
@@ -355,7 +355,8 @@ where
         groma_ports: &env.config.groma_ports,
         groma_cache_dir: env.config.groma_cache_dir.as_deref(),
         unidentified_ports: &unidentified_ports,
-    })?;
+    };
+    let invocations = plan::build(&plan_input)?;
     // Tool output that may quote the identity headers goes when the stage ends, on every path including a panic.
     let _scratch = ScratchDirs(
         invocations
@@ -387,7 +388,36 @@ where
     let mut env_vars = tool_environment(env, &job_dir);
     env_vars.shrink_to_fit();
 
-    for (invocation, program) in invocations.iter().zip(programs) {
+    let mut queue: VecDeque<_> = invocations.into_iter().zip(programs).collect();
+    let mut retried = false;
+    loop {
+        let Some((invocation, program)) = queue.pop_front() else {
+            // Addresses that answered on no port are scanned once more: a block on the scanner often lifts.
+            if info.stage != Stage::Network || retried {
+                break;
+            }
+            retried = true;
+            let addresses = targets.addresses();
+            let silent: Vec<IpAddr> = addresses
+                .iter()
+                .filter(|address| !answered_hosts.contains(address))
+                .copied()
+                .collect();
+            if silent.is_empty() {
+                break;
+            }
+            // The second pass reports its own gaps for them.
+            for address in &silent {
+                incomplete_hosts.remove(address);
+            }
+            let scope = Scope::new(targets.names(), addresses);
+            for invocation in plan::groma_invocations(&plan_input, &silent, &scope, 1)? {
+                let program = env.tools.resolve(invocation.tool)?;
+                queue.push_back((invocation, program));
+            }
+            continue;
+        };
+        let invocation = &invocation;
         if !pending.observations.is_empty() {
             apply_pending(env, info, &mut pending).await?;
         }
