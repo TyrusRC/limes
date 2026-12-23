@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Technologies - Limes{% endblock %}
+{% block content %}
+<h1>Technologies</h1>
+<p>Software, platforms and networks recognised on the assets of this project. Names and versions are what the services report.</p>
+{% let tab = "technologies" %}
+{% include "_inventory_tabs.html" %}
+<form class="filter-bar" method="get" action="{{ base }}/assets/technologies">
+  <div class="field">
+    <label for="filter-q">Name</label>
+    <input id="filter-q" name="q" type="text" maxlength="300" value="{{ filters.q }}">
+  </div>
+  <div class="field">
+    <label for="filter-source">Seen in</label>
+    <select id="filter-source" name="source"><option value="">Any</option>{% for option in sources %}<option value="{{ option.0 }}"{% if option.0 == filters.source %} selected{% endif %}>{{ option.1 }}</option>{% endfor %}</select>
+  </div>
+  <button type="submit">Apply filters</button>
+</form>
+{% if rows.is_empty() %}
+<div class="empty"><p>No technologies match.</p><p class="muted">Technologies appear after a scan has recognised what the services run.</p></div>
+{% else %}
+<table>
+  <caption class="visually-hidden">Technologies, on the most hosts first</caption>
+  <thead><tr><th scope="col">Technology</th><th scope="col">Versions</th><th scope="col">Seen in</th><th scope="col">Host count</th><th scope="col">Hosts</th><th scope="col">Last seen</th></tr></thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <th scope="row" class="scan-text"><a href="{{ row.href }}">{{ row.technology.name }}<span class="visually-hidden">: show services</span></a></th>
+      <td class="scan-text">{% for version in row.technology.versions %}<span class="pill">{{ version }}</span> {% endfor %}</td>
+      <td>{% for source in row.sources %}{{ source }}{% if !loop.last %}, {% endif %}{% endfor %}</td>
+      <td>{{ row.technology.host_count }}</td>
+      <td class="scan-text">{% for host in row.technology.hosts %}<a href="{{ base }}/assets/{{ host.id }}">{{ host.value }}</a>{% if !loop.last %}, {% endif %}{% endfor %}{% if row.unnamed_hosts > 0 %} <span class="muted">and {{ row.unnamed_hosts }} more</span>{% endif %}</td>
+      <td>{{ row.technology.last_seen }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% include "_inventory_pager.html" %}
+{% endblock %}

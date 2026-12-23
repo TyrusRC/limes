@@ -8,7 +8,8 @@ portfolios, a live feed); `docs/MVP-STATUS.md` lists exactly what is done, parti
 
 ## Features
 - **Inventory:** projects with per-project roles (`read_only`, `standard`, `admin`), root domains, hostnames, IPs and
-  networks, a review queue for discovered candidates, per-asset facts with history and notes.
+  networks, a review queue for discovered candidates, per-asset facts with history and notes, and views
+  of the services, ports, technologies, certificates and addresses found, each with filters and a CSV export.
 - **Scans** (`asm`, `full`, `check`): subfinder discovery, DNS (dnsx), a network stage with groma (port sweep, service
   fingerprints, version-matched CVEs, KEV and EPSS when cached), an optional nmap `-sV` fallback for services groma
   cannot name, httpx probing, signed nuclei templates for known CVEs, katana and gau crawling, and a vigil web vulnerability scan. Every active stage re-checks

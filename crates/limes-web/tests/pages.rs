@@ -2415,3 +2415,163 @@ async fn the_changes_page_is_newest_first_filtered_paged_and_scoped(pool: PgPool
         StatusCode::BAD_REQUEST
     );
 }
+
+const INVENTORY_VIEWS: [&str; 5] = ["services", "ports", "technologies", "certificates", "ips"];
+
+async fn store_fact(
+    pool: &PgPool,
+    project: i64,
+    asset: i64,
+    kind: &str,
+    key: &str,
+    value: serde_json::Value,
+) {
+    let mut connection = pool.acquire().await.unwrap();
+    limes_db::assets::record_fact(&mut connection, project, asset, kind, key, &value, "test")
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn inventory_views_escape_scan_data_and_export_without_formulas(pool: PgPool) {
+    let lab = lab(pool).await;
+    for (project, asset, marker) in [
+        (lab.project, lab.ids.root, HOSTILE),
+        (lab.other_project, lab.other.root, "beta-only"),
+    ] {
+        let facts = [
+            (
+                "http",
+                "https:443",
+                serde_json::json!({ "status": 200, "title": format!("=1+1 {marker}"), "technologies": [marker, "@SUM(A1)"] }),
+            ),
+            (
+                "tls",
+                "443",
+                serde_json::json!({ "subject_cn": marker, "issuer_cn": "+cmd", "not_after": "2001-01-01T00:00:00Z" }),
+            ),
+            (
+                "ports",
+                "tcp:22",
+                serde_json::json!({ "address": "198.51.100.7", "service": format!("-2 {marker}"), "product": marker }),
+            ),
+        ];
+        for (kind, key, value) in facts {
+            store_fact(&lab.pool, project, asset, kind, key, value).await;
+        }
+    }
+    for view in INVENTORY_VIEWS {
+        let path = format!("/projects/alpha/assets/{view}");
+        let response = lab.app.get(&lab.reader, &path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{view}");
+        let html = text(response).await;
+        assert!(!html.contains("<script>alert"), "{view}: {html}");
+        assert!(!html.contains("beta-only"), "{view}");
+        assert!(
+            !html.contains(" style=") && !html.contains(" onclick="),
+            "{view}"
+        );
+        assert!(
+            html.contains(&format!("href=\"{path}\" aria-current=\"page\"")),
+            "{view}: the tab is marked"
+        );
+        assert!(html.contains(&format!("href=\"{path}.csv\"")), "{view}");
+        if view != "ports" {
+            assert!(
+                html.contains(&format!("/projects/alpha/assets/{}\"", lab.ids.root)),
+                "{view}: links to the asset"
+            );
+        }
+
+        let response = lab.app.get(&lab.reader, &format!("{path}.csv")).await;
+        assert_eq!(
+            header_value(&response, "content-disposition"),
+            format!("attachment; filename=\"{view}.csv\"")
+        );
+        let csv = text(response).await;
+        assert!(!csv.contains("beta-only"), "{view}");
+        for line in csv.lines() {
+            for cell in line.split(',') {
+                let cell = cell.trim_start_matches('"');
+                assert!(!cell.starts_with(['=', '+', '-', '@']), "{view}: {line}");
+            }
+        }
+    }
+    let services = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/assets/services")
+            .await,
+    )
+    .await;
+    assert!(services.contains("Expired") && services.contains("&#60;script&#62;"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn inventory_views_filter_page_and_refuse_bad_values(pool: PgPool) {
+    let lab = lab(pool).await;
+    for port in 1000..1060 {
+        store_fact(
+            &lab.pool,
+            lab.project,
+            lab.ids.root,
+            "ports",
+            &format!("tcp:{port}"),
+            serde_json::json!({ "address": "198.51.100.7", "service": "a&b" }),
+        )
+        .await;
+    }
+    let base = "/projects/alpha/assets";
+    let first = text(
+        lab.app
+            .get(&lab.reader, &format!("{base}/services?q=a%26b&port="))
+            .await,
+    )
+    .await;
+    assert!(first.contains(">1000/tcp<") && !first.contains(">1050/tcp<"));
+    assert!(first.contains("services?q=a%26b&#38;page=2"), "{first}");
+    assert!(
+        first.contains("services.csv?q=a%26b\""),
+        "the export keeps the filter"
+    );
+    let second = text(
+        lab.app
+            .get(&lab.reader, &format!("{base}/services?q=a%26b&page=2"))
+            .await,
+    )
+    .await;
+    assert!(second.contains(">1050/tcp<") && !second.contains(">1000/tcp<"));
+    assert!(second.contains("Previous page") && !second.contains("Next page"));
+    let csv = text(
+        lab.app
+            .get(&lab.reader, &format!("{base}/services.csv?port=1001"))
+            .await,
+    )
+    .await;
+    assert_eq!(csv.lines().count(), 2, "{csv}");
+    let ports = text(lab.app.get(&lab.reader, &format!("{base}/ports")).await).await;
+    assert!(
+        ports.contains("services?port=1000&#38;protocol=tcp"),
+        "{ports}"
+    );
+
+    for view in INVENTORY_VIEWS {
+        for bad in [
+            "port=0",
+            "port=x",
+            "protocol=icmp",
+            "page=0",
+            "page=1001",
+            "q=%00",
+            "family=5",
+            "expiry=%27",
+        ] {
+            for suffix in ["", ".csv"] {
+                let uri = format!("{base}/{view}{suffix}?{bad}");
+                let response = lab.app.get(&lab.reader, &uri).await;
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+            }
+        }
+    }
+    let list = text(lab.app.get(&lab.reader, base).await).await;
+    assert!(list.contains("href=\"/projects/alpha/assets\" aria-current=\"page\""));
+}

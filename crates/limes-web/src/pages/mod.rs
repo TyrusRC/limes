@@ -10,6 +10,7 @@ mod findings;
 mod graph;
 mod health;
 mod home;
+mod inventory;
 mod issues;
 mod login;
 mod members;
@@ -53,6 +54,48 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
         .post("/projects/{slug}/assets", standard, assets::add)
         .post("/projects/{slug}/assets/bulk", standard, targets::add_bulk)
         .get("/projects/{slug}/changes", read_only, changes::list)
+        .get(
+            "/projects/{slug}/assets/services",
+            read_only,
+            inventory::services,
+        )
+        .get(
+            "/projects/{slug}/assets/services.csv",
+            read_only,
+            inventory::services_csv,
+        )
+        .get("/projects/{slug}/assets/ports", read_only, inventory::ports)
+        .get(
+            "/projects/{slug}/assets/ports.csv",
+            read_only,
+            inventory::ports_csv,
+        )
+        .get(
+            "/projects/{slug}/assets/technologies",
+            read_only,
+            inventory::technologies,
+        )
+        .get(
+            "/projects/{slug}/assets/technologies.csv",
+            read_only,
+            inventory::technologies_csv,
+        )
+        .get(
+            "/projects/{slug}/assets/certificates",
+            read_only,
+            inventory::certificates,
+        )
+        .get(
+            "/projects/{slug}/assets/certificates.csv",
+            read_only,
+            inventory::certificates_csv,
+        )
+        .get("/projects/{slug}/assets/ips", read_only, inventory::ips)
+        .get(
+            "/projects/{slug}/assets/ips.csv",
+            read_only,
+            inventory::ips_csv,
+        )
         .get(
             "/projects/{slug}/assets/{asset_id}",
             read_only,
