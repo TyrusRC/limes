@@ -53,6 +53,8 @@ pub(crate) struct Email {
     /// `Absent` is an explicit "looked and found none"; `Unknown` leaves the key out.
     pub spf: Finding<String>,
     pub dmarc: Finding<String>,
+    /// Set when `dmarc` is the root domain's record, which a name without its own record inherits.
+    pub dmarc_from: Option<String>,
 }
 
 /// The CDN a CNAME target points into, if it is on the list.
@@ -101,12 +103,20 @@ pub(crate) struct HostRecords {
     pub cname: Finding<CnameTarget>,
     pub email: Finding<Email>,
     pub nameservers: Finding<Vec<String>>,
+    /// Only for a root that is a zone of its own, and only when both lookups answered.
+    pub zone: Option<Zone>,
+}
+
+pub(crate) struct Zone {
+    pub caa: bool,
+    pub ds: bool,
 }
 
 /// `reused` are the addresses the resolve stage of this run already stored for the host: no second lookup then.
 pub(crate) async fn collect<R>(
     resolver: &Arc<R>,
     host: &VettedHost,
+    root: &str,
     is_root: bool,
     reused: Option<Addresses>,
 ) -> HostRecords
@@ -114,6 +124,19 @@ where
     R: Resolve + Send + Sync + 'static,
 {
     let name = host.name.as_str();
+    let nameservers = if is_root {
+        match resolver.records(name, RecordKind::Ns).await {
+            Ok(RecordAnswer::Records(servers)) => Finding::Found(servers),
+            Ok(_) => Finding::Absent,
+            Err(_) => Finding::Unknown,
+        }
+    } else {
+        Finding::Unknown
+    };
+    let zone = match nameservers {
+        Finding::Found(_) => zone_of(resolver, name).await,
+        _ => None,
+    };
     HostRecords {
         asset_id: host.asset_id,
         addresses: match reused {
@@ -121,17 +144,18 @@ where
             None => addresses_of(resolver, name).await,
         },
         cname: cname_of(resolver, name).await,
-        email: email_of(resolver, name).await,
-        nameservers: if is_root {
-            match resolver.records(name, RecordKind::Ns).await {
-                Ok(RecordAnswer::Records(servers)) => Finding::Found(servers),
-                Ok(_) => Finding::Absent,
-                Err(_) => Finding::Unknown,
-            }
-        } else {
-            Finding::Unknown
-        },
+        email: email_of(resolver, name, root, is_root).await,
+        nameservers,
+        zone,
     }
+}
+
+async fn zone_of<R: Resolve>(resolver: &Arc<R>, name: &str) -> Option<Zone> {
+    let present = |answer| matches!(answer, RecordAnswer::Records(_));
+    Some(Zone {
+        caa: present(resolver.records(name, RecordKind::Caa).await.ok()?),
+        ds: present(resolver.records(name, RecordKind::Ds).await.ok()?),
+    })
 }
 
 /// A and AAAA through the guarded lookup: a name that resolves to anything internal is refused as a whole, and a
@@ -165,22 +189,50 @@ async fn cname_of<R: Resolve>(resolver: &Arc<R>, name: &str) -> Finding<CnameTar
     }
 }
 
-async fn email_of<R: Resolve>(resolver: &Arc<R>, name: &str) -> Finding<Email> {
+/// SPF and DMARC of a name that receives mail, and of the root either way: a domain with no mail can still be
+/// forged as a sender.
+async fn email_of<R: Resolve>(
+    resolver: &Arc<R>,
+    name: &str,
+    root: &str,
+    is_root: bool,
+) -> Finding<Email> {
     let mx = match resolver.records(name, RecordKind::Mx).await {
         Ok(RecordAnswer::Records(hosts)) => hosts,
         Ok(_) => Vec::new(),
         Err(_) => return Finding::Unknown,
     };
-    if mx.is_empty() {
+    if mx.is_empty() && !is_root {
         return Finding::Found(Email {
             mx,
             spf: Finding::Unknown,
             dmarc: Finding::Unknown,
+            dmarc_from: None,
         });
     }
     let spf = txt_with_prefix(resolver, name, SPF_PREFIX).await;
-    let dmarc = txt_with_prefix(resolver, &format!("{DMARC_LABEL}.{name}"), DMARC_PREFIX).await;
-    Finding::Found(Email { mx, spf, dmarc })
+    let mut dmarc = dmarc_of(resolver, name).await;
+    let mut dmarc_from = None;
+    if !is_root && matches!(dmarc, Finding::Absent) && name.ends_with(&format!(".{root}")) {
+        dmarc = dmarc_of(resolver, root).await;
+        if matches!(dmarc, Finding::Found(_)) {
+            dmarc_from = Some(root.to_owned());
+        }
+    }
+    // The fact is stored whole: a missing half would close its open finding without proof.
+    if matches!(spf, Finding::Unknown) || matches!(dmarc, Finding::Unknown) {
+        return Finding::Unknown;
+    }
+    Finding::Found(Email {
+        mx,
+        spf,
+        dmarc,
+        dmarc_from,
+    })
+}
+
+async fn dmarc_of<R: Resolve>(resolver: &Arc<R>, name: &str) -> Finding<String> {
+    txt_with_prefix(resolver, &format!("{DMARC_LABEL}.{name}"), DMARC_PREFIX).await
 }
 
 async fn txt_with_prefix<R: Resolve>(
@@ -217,7 +269,8 @@ where
             let host = host.clone();
             let is_root = host.asset_id == targets.root.id;
             let reused = reusable.get(&host.asset_id).cloned();
-            lookups.spawn(async move { collect(&resolver, &host, is_root, reused).await });
+            let root = targets.root.value.clone();
+            lookups.spawn(async move { collect(&resolver, &host, &root, is_root, reused).await });
         }
         if lookups.is_empty() {
             return collected;
@@ -327,9 +380,19 @@ pub(crate) async fn store(
         }
         Finding::Unknown => {}
     }
+    if let Some(zone) = &records.zone {
+        let value = json!({ "caa": zone.caa, "ds": zone.ds });
+        assets::record_fact(
+            connection, project_id, asset_id, "dns", "zone", &value, SOURCE,
+        )
+        .await?;
+    }
     if let Finding::Found(email) = &records.email {
         let mut value = json!({ "mx": email.mx });
         if let Some(object) = value.as_object_mut() {
+            if let Some(from) = &email.dmarc_from {
+                object.insert("dmarc_from".to_owned(), json!(from));
+            }
             for (key, found) in [("spf", &email.spf), ("dmarc", &email.dmarc)] {
                 match found {
                     Finding::Found(text) => object.insert(key.to_owned(), json!(text)),
@@ -381,7 +444,7 @@ mod tests {
     #[tokio::test]
     async fn addresses_come_from_the_guarded_lookup_unless_the_resolve_stage_already_stored_them() {
         let resolver = Arc::new(CountingResolver(Default::default()));
-        let looked_up = collect(&resolver, &host(), false, None).await;
+        let looked_up = collect(&resolver, &host(), "example.com", false, None).await;
         assert_eq!(resolver.0.load(std::sync::atomic::Ordering::SeqCst), 1);
         let Finding::Found(found) = looked_up.addresses else {
             panic!("addresses expected");
@@ -390,7 +453,14 @@ mod tests {
         assert_eq!(found.aaaa, ["2606:2800:21f:cb07:6820:80da:af6b:8b2c"]);
 
         let stored = Addresses::from_texts(&["198.51.100.7".into()]);
-        let reused = collect(&resolver, &host(), false, Some(stored.clone())).await;
+        let reused = collect(
+            &resolver,
+            &host(),
+            "example.com",
+            false,
+            Some(stored.clone()),
+        )
+        .await;
         assert_eq!(resolver.0.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(reused.addresses, Finding::Found(stored));
     }
@@ -403,7 +473,7 @@ mod tests {
                 Ok(vec!["10.0.0.5".parse().unwrap()])
             }
         }
-        let records = collect(&Arc::new(Internal), &host(), false, None).await;
+        let records = collect(&Arc::new(Internal), &host(), "example.com", false, None).await;
         assert_eq!(records.addresses, Finding::Unknown);
     }
 
@@ -426,5 +496,31 @@ mod tests {
         assert_eq!(cdn_for_cname("x.edgekey.net"), Some("akamai"));
         assert_eq!(cdn_for_cname("evilcloudfront.net"), None);
         assert_eq!(cdn_for_cname("app.example.com"), None);
+    }
+
+    /// MX and SPF answer; the DMARC lookup fails.
+    struct NoDmarcAnswer;
+
+    impl Resolve for NoDmarcAnswer {
+        async fn lookup(&self, _host: &str) -> std::io::Result<Vec<IpAddr>> {
+            Ok(Vec::new())
+        }
+
+        async fn records(&self, name: &str, kind: RecordKind) -> std::io::Result<RecordAnswer> {
+            match kind {
+                _ if name.starts_with("_dmarc.") => Err(std::io::ErrorKind::TimedOut.into()),
+                RecordKind::Mx => Ok(RecordAnswer::Records(vec!["mx.example.com".into()])),
+                _ => Ok(RecordAnswer::NoData),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_mail_lookup_keeps_the_old_fact() {
+        let resolver = Arc::new(NoDmarcAnswer);
+        for (name, is_root) in [("example.com", true), ("mail.example.com", false)] {
+            let email = email_of(&resolver, name, "example.com", is_root).await;
+            assert!(matches!(email, Finding::Unknown), "{name}");
+        }
     }
 }

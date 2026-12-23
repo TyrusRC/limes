@@ -21,6 +21,9 @@ pub enum RecordKind {
     Mx,
     Cname,
     Ns,
+    /// CAA and DS: only whether there is one.
+    Caa,
+    Ds,
     /// A or AAAA: only whether the name exists, never the addresses.
     Address,
 }
@@ -40,6 +43,8 @@ fn record_type(kind: RecordKind) -> RecordType {
         RecordKind::Mx => RecordType::MX,
         RecordKind::Cname => RecordType::CNAME,
         RecordKind::Ns => RecordType::NS,
+        RecordKind::Caa => RecordType::CAA,
+        RecordKind::Ds => RecordType::DS,
         RecordKind::Address => RecordType::A,
     }
 }
@@ -55,6 +60,13 @@ fn cap(text: String) -> String {
 fn values_of(kind: RecordKind, records: &[hickory_resolver::proto::rr::Record]) -> Vec<String> {
     let mut values = Vec::new();
     for record in records {
+        // By type, not by data: DS data is only parsed with the resolver's DNSSEC feature.
+        if matches!(kind, RecordKind::Caa | RecordKind::Ds) {
+            if record.record_type() == record_type(kind) && values.is_empty() {
+                values.push(String::from("present"));
+            }
+            continue;
+        }
         let value = match (&record.data, kind) {
             (RData::TXT(txt), RecordKind::Txt) => cap(txt
                 .txt_data
@@ -106,6 +118,25 @@ impl SystemRecordResolver {
             Err(error) if error.is_nx_domain() => Ok(RecordAnswer::NxDomain),
             Err(error) if error.is_no_records_found() => Ok(RecordAnswer::NoData),
             Err(error) => Err(io::Error::other(error)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "needs the network"]
+    async fn caa_and_ds_answers_are_recognised() {
+        let resolver = SystemRecordResolver::new().unwrap();
+        for kind in [RecordKind::Caa, RecordKind::Ds] {
+            let answer = resolver.query("cloudflare.com", kind).await.unwrap();
+            assert_eq!(
+                answer,
+                RecordAnswer::Records(vec!["present".into()]),
+                "{kind:?}"
+            );
         }
     }
 }

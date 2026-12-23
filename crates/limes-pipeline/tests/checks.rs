@@ -365,6 +365,74 @@ async fn dns_records_become_email_and_dangling_cname_findings(pool: PgPool) {
     );
 }
 
+/// A root without mail is still checked for spoofing and zone records; a mail subdomain inherits its DMARC.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn zone_records_and_inherited_dmarc_are_read_from_the_root(pool: PgPool) {
+    use limes_db::scans::RunMode;
+    use limes_net::{
+        RecordAnswer::{NoData, Records},
+        RecordKind::{Caa, Cname, Ds, Mx, Ns, Txt},
+    };
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.tool("httpx", "true");
+    let mut resolver = support::FakeResolver::public();
+    for host in [
+        "example.com",
+        "www.example.com",
+        "api.example.com",
+        "mail.example.com",
+    ] {
+        resolver = resolver
+            .with_record(host, Cname, NoData)
+            .with_record(host, Mx, NoData)
+            .with_record(host, Ns, NoData);
+    }
+    let resolver = resolver
+        .with_record("example.com", Ns, Records(vec!["ns1.example.net".into()]))
+        .with_record("example.com", Txt, NoData)
+        .with_record(
+            "_dmarc.example.com",
+            Txt,
+            Records(vec!["v=DMARC1; p=reject".into()]),
+        )
+        .with_record("example.com", Caa, NoData)
+        .with_record("example.com", Ds, Records(vec!["present".into()]))
+        .with_record(
+            "mail.example.com",
+            Mx,
+            Records(vec!["mx.example.net".into()]),
+        )
+        .with_record("mail.example.com", Txt, NoData)
+        .with_record("_dmarc.mail.example.com", Txt, NoData);
+    let worker = lab.worker(resolver);
+    lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+
+    let open = open_definitions(&lab, lab.root).await;
+    assert!(open.contains(&"email.spf_missing".to_owned()), "{open:?}");
+    assert!(open.contains(&"dns.caa_missing".to_owned()), "{open:?}");
+    assert!(!open.contains(&"dns.dnssec_missing".to_owned()), "{open:?}");
+    assert!(
+        !open.contains(&"email.dmarc_missing".to_owned()),
+        "{open:?}"
+    );
+
+    let mail: i64 = sqlx::query_scalar(
+        "SELECT id FROM assets WHERE project_id = $1 AND value = 'mail.example.com'",
+    )
+    .bind(lab.project)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let open = open_definitions(&lab, mail).await;
+    assert!(open.contains(&"email.spf_missing".to_owned()), "{open:?}");
+    assert!(
+        !open.contains(&"email.dmarc_missing".to_owned()),
+        "{open:?}"
+    );
+}
+
 /// A provider page saying nothing is there, and NS and SPF names that no longer exist, become findings.
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn unclaimed_provider_pages_and_dangling_references_become_findings(pool: PgPool) {
