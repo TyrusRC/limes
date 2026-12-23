@@ -10,7 +10,7 @@ use limes_db::{assets, projects};
 use limes_net::{RecordAnswer, RecordKind, Resolve};
 use limes_pipeline::{
     FindingBatch, FindingSink, IdentityError, IdentityHeader, IdentityProvider, LoggingFindingSink,
-    NoIdentity, SinkError, Worker, WorkerConfig, start_run,
+    NoIdentity, PageProbe, SinkError, Worker, WorkerConfig, start_run,
 };
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -54,6 +54,20 @@ impl FakeResolver {
             addresses.iter().map(|text| text.parse().unwrap()).collect(),
         );
         self
+    }
+}
+
+/// Pages by URL; anything not listed cannot be read. No test reaches the network.
+#[derive(Default)]
+pub struct FakePages(pub HashMap<String, (u16, String)>);
+
+impl PageProbe for FakePages {
+    fn get<'a>(
+        &'a self,
+        url: &'a str,
+        _headers: &'a [(&'a str, &'a str)],
+    ) -> limes_pipeline::BoxFuture<'a, Option<(u16, String)>> {
+        Box::pin(async move { self.0.get(url).cloned() })
     }
 }
 
@@ -234,7 +248,9 @@ impl Lab {
         identity: Arc<dyn IdentityProvider>,
         findings: Arc<dyn FindingSink>,
     ) -> Worker<FakeResolver> {
-        Worker::new(self.pool.clone(), config, resolver, identity, findings).unwrap()
+        Worker::new(self.pool.clone(), config, resolver, identity, findings)
+            .unwrap()
+            .with_page_probe(Arc::new(FakePages::default()))
     }
 
     pub async fn start(&self, mode: RunMode) -> i64 {

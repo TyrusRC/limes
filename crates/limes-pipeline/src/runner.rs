@@ -82,6 +82,7 @@ pub(crate) struct Env<R> {
     pub resolver: Arc<R>,
     pub identity: Arc<dyn IdentityProvider>,
     pub findings: Arc<dyn FindingSink>,
+    pub pages: Arc<dyn crate::PageProbe>,
     pub worker_name: String,
 }
 
@@ -483,6 +484,15 @@ where
         &env.resolver,
         info.project_id,
         info.run_id,
+        targets,
+    )
+    .await?;
+    crate::references_stage::run(
+        &env.pool,
+        &env.resolver,
+        env.pages.as_ref(),
+        env.identity.as_ref(),
+        info.project_id,
         targets,
     )
     .await?;

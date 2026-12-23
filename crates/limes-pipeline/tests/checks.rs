@@ -364,3 +364,72 @@ async fn dns_records_become_email_and_dangling_cname_findings(pool: PgPool) {
         "{open:?}"
     );
 }
+
+/// A provider page saying nothing is there, and NS and SPF names that no longer exist, become findings.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn unclaimed_provider_pages_and_dangling_references_become_findings(pool: PgPool) {
+    use limes_db::scans::RunMode;
+    use limes_net::{
+        RecordAnswer::{NoData, NxDomain, Records},
+        RecordKind::{Address, Cname, Mx, Ns, Txt},
+    };
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.tool("httpx", "true");
+    let mut resolver = support::FakeResolver::public();
+    for host in [
+        "example.com",
+        "www.example.com",
+        "api.example.com",
+        "mail.example.com",
+    ] {
+        resolver = resolver
+            .with_record(host, Cname, NoData)
+            .with_record(host, Mx, NoData)
+            .with_record(host, Ns, NoData);
+    }
+    let resolver = resolver
+        .with_record("example.com", Mx, Records(vec!["mail.example.com".into()]))
+        .with_record(
+            "example.com",
+            Txt,
+            Records(vec!["v=spf1 include:gone.example.net -all".into()]),
+        )
+        .with_record("_dmarc.example.com", Txt, NoData)
+        .with_record("example.com", Ns, Records(vec!["ns1.example.net".into()]))
+        .with_record("mail.example.com", Address, NoData)
+        .with_record("ns1.example.net", Address, NxDomain)
+        .with_record("gone.example.net", Address, NxDomain)
+        .with_record(
+            "mail.example.com",
+            Cname,
+            Records(vec!["acme.github.io".into()]),
+        )
+        .with_record("acme.github.io", Address, NoData);
+    let mut pages = support::FakePages::default();
+    pages.0.insert(
+        "https://mail.example.com/".into(),
+        (404, "There isn't a GitHub Pages site here.".into()),
+    );
+    let worker = lab
+        .worker(resolver)
+        .with_page_probe(std::sync::Arc::new(pages));
+    lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+
+    let root = open_definitions(&lab, lab.root).await;
+    for expected in ["dns.dangling_ns", "dns.dangling_spf_include"] {
+        assert!(root.contains(&expected.to_owned()), "{root:?}");
+    }
+    assert!(!root.contains(&"dns.dangling_mx".to_owned()), "{root:?}");
+    let claimable: i64 =
+        sqlx::query_scalar("SELECT id FROM assets WHERE value = 'mail.example.com'")
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+    let found = open_definitions(&lab, claimable).await;
+    assert!(
+        found.contains(&"dns.takeover_candidate".to_owned()),
+        "{found:?}"
+    );
+}
