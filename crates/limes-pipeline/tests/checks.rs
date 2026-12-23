@@ -462,13 +462,22 @@ async fn unclaimed_provider_pages_and_dangling_references_become_findings(pool: 
         .with_record(
             "example.com",
             Txt,
-            Records(vec!["v=spf1 include:gone.example.net -all".into()]),
+            Records(vec![
+                "v=spf1 include:gone.example.net include:alive.example.net -all".into(),
+            ]),
         )
         .with_record("_dmarc.example.com", Txt, NoData)
         .with_record("example.com", Ns, Records(vec!["ns1.example.net".into()]))
         .with_record("mail.example.com", Address, NoData)
         .with_record("ns1.example.net", Address, NxDomain)
-        .with_record("gone.example.net", Address, NxDomain)
+        .with_record("gone.example.net", Txt, NxDomain)
+        // A resolver that says "no such name" for a name that only lacks an address.
+        .with_record("alive.example.net", Address, NxDomain)
+        .with_record(
+            "alive.example.net",
+            Txt,
+            Records(vec!["v=spf1 -all".into()]),
+        )
         .with_record(
             "mail.example.com",
             Cname,
@@ -491,6 +500,13 @@ async fn unclaimed_provider_pages_and_dangling_references_become_findings(pool: 
         assert!(root.contains(&expected.to_owned()), "{root:?}");
     }
     assert!(!root.contains(&"dns.dangling_mx".to_owned()), "{root:?}");
+    let evidence: serde_json::Value = sqlx::query_scalar(
+        "SELECT evidence FROM findings WHERE definition_id = 'dns.dangling_spf_include'",
+    )
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(evidence["names"], serde_json::json!(["gone.example.net"]));
     let claimable: i64 =
         sqlx::query_scalar("SELECT id FROM assets WHERE value = 'mail.example.com'")
             .fetch_one(&lab.pool)

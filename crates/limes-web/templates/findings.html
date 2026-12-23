@@ -9,7 +9,7 @@
   </div>
   <div class="field">
     <label for="filter-status">Status</label>
-    <select id="filter-status" name="status"><option value="">Any</option>{% for option in statuses %}<option value="{{ option }}"{% if **option == filters.status %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
+    <select id="filter-status" name="status"><option value="all">Any</option>{% for option in statuses %}<option value="{{ option }}"{% if **option == filters.status %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
   </div>
   <div class="field">
     <label for="filter-category">Category</label>
