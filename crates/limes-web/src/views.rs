@@ -67,6 +67,7 @@ pub enum Section {
     Findings,
     Issues,
     AttackPaths,
+    Graph,
     Monitoring,
     Remediation,
     Notifications,
@@ -85,10 +86,11 @@ impl Section {
         )
     }
 
-    const ALL: [(Self, &'static str, &'static str); 15] = [
+    const ALL: [(Self, &'static str, &'static str); 16] = [
         (Self::Overview, "Overview", ""),
         (Self::Issues, "Issues", "/issues"),
         (Self::Findings, "Findings", "/findings"),
+        (Self::Graph, "Security graph", "/graph"),
         (Self::AttackPaths, "Attack paths", "/attack-paths"),
         (Self::Assets, "Assets", "/assets"),
         (Self::Review, "Review", "/review"),

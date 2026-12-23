@@ -6,6 +6,7 @@ mod alerts;
 mod assets;
 mod attack_paths;
 mod findings;
+mod graph;
 mod health;
 mod home;
 mod issues;
@@ -119,6 +120,7 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             read_only,
             attack_paths::list,
         )
+        .get("/projects/{slug}/graph", read_only, graph::show)
         .get("/projects/{slug}/issues", read_only, issues::list)
         .post("/projects/{slug}/issues/waive", standard, issues::waive)
         .get("/projects/{slug}/monitoring", read_only, monitoring::show)

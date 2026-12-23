@@ -205,7 +205,7 @@ pub async fn list(
             asset: row.asset_value,
             location: shorten(&row.location, 120),
             status: row.effective_status,
-            last_seen: row.last_seen,
+            last_seen: row.last_seen.chars().take(10).collect(),
         })
         .collect();
     let can_request = scope.role().allows(Role::Standard);

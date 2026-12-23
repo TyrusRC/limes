@@ -29,6 +29,32 @@ pub struct SeverityCount {
     pub href: String,
 }
 
+/// SVG points for the score history, oldest to the left, in a 1000 by 950 box.
+pub struct Trend {
+    line: String,
+    area: String,
+}
+
+/// `newest_first` is the stored order. A line needs two assessed snapshots.
+fn trend(newest_first: &[SnapshotRow]) -> Option<Trend> {
+    let scores: Vec<i32> = newest_first
+        .iter()
+        .rev()
+        .filter_map(|snapshot| snapshot.score.map(i32::from))
+        .collect();
+    let last = i32::try_from(scores.len()).ok()?.checked_sub(1)?;
+    if last < 1 {
+        return None;
+    }
+    let line = (0..)
+        .zip(&scores)
+        .map(|(index, score)| format!("{},{}", index * 1000 / last, 950 - score))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let area = format!("0,950 {line} 1000,950");
+    Some(Trend { line, area })
+}
+
 #[derive(askama::Template)]
 #[template(path = "overview.html")]
 pub struct OverviewPage {
@@ -43,6 +69,7 @@ pub struct OverviewPage {
     penalties: Vec<PenaltyView>,
     severities: Vec<SeverityCount>,
     history: Vec<SnapshotRow>,
+    trend: Option<Trend>,
     base: String,
 }
 
@@ -80,8 +107,38 @@ pub async fn show(
             categories: score.categories,
             penalties: score.top_penalties,
             severities,
+            trend: trend(&history),
             history,
             base,
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(score: Option<i16>) -> SnapshotRow {
+        SnapshotRow {
+            date: String::new(),
+            score,
+            grade: None,
+            open_issues: 0,
+            coverage_permille: 0,
+        }
+    }
+
+    #[test]
+    fn the_trend_runs_oldest_to_newest_and_skips_unassessed_snapshots() {
+        let newest_first = [snapshot(Some(900)), snapshot(None), snapshot(Some(500))];
+        let trend = trend(&newest_first).expect("two assessed snapshots draw a line");
+        assert_eq!(trend.line, "0,450 1000,50");
+        assert_eq!(trend.area, "0,950 0,450 1000,50 1000,950");
+    }
+
+    #[test]
+    fn one_snapshot_draws_no_line() {
+        assert!(trend(&[snapshot(Some(900))]).is_none());
+        assert!(trend(&[]).is_none());
+    }
 }
