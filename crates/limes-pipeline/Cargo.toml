@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+flate2 = "1"
 limes-checks = { version = "0.1.0", path = "../limes-checks" }
 limes-core = { version = "0.1.0", path = "../limes-core" }
 limes-crypto = { version = "0.1.0", path = "../limes-crypto" }
@@ -29,4 +30,5 @@ tracing = "0.1.45"
 
 [dev-dependencies]
 base64 = "0.23.1"
+flate2 = "1"
 tempfile = "3"

@@ -2046,3 +2046,40 @@ async fn the_security_graph_draws_own_assets_only_and_escapes_their_names(pool: 
     assert!(html.contains("Nothing to draw yet"), "{html}");
     assert!(!html.contains("only-in-beta"), "{html}");
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn vulnerabilities_lists_only_this_projects_cves_exploited_first(pool: PgPool) {
+    let lab = lab(pool).await;
+    for (project, finding, cve) in [
+        (lab.project, lab.ids.finding, "CVE-2024-0001"),
+        (lab.project, lab.ids.finding, "CVE-2024-0002"),
+        (lab.other_project, lab.other.finding, "CVE-2024-9999"),
+    ] {
+        sqlx::query("INSERT INTO finding_cves (project_id, finding_id, cve) VALUES ($1, $2, $3)")
+            .bind(project)
+            .bind(finding)
+            .bind(cve)
+            .execute(&lab.pool)
+            .await
+            .expect("a CVE on a finding");
+    }
+    sqlx::query(
+        "INSERT INTO cve_intel (cve, epss, kev, kev_added)
+         VALUES ('CVE-2024-0002', 0.5, true, '2024-03-01'), ('CVE-2024-0001', 0.9, false, NULL)",
+    )
+    .execute(&lab.pool)
+    .await
+    .expect("intelligence");
+
+    let html = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/vulnerabilities")
+            .await,
+    )
+    .await;
+    let exploited = html.find("CVE-2024-0002").expect("the exploited one");
+    let other = html.find("CVE-2024-0001").expect("the other one");
+    assert!(exploited < other, "{html}");
+    assert!(html.contains("50.0%"), "{html}");
+    assert!(!html.contains("CVE-2024-9999"), "{html}");
+}

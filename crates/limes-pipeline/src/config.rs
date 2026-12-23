@@ -89,6 +89,8 @@ pub struct WorkerConfig {
     /// Directory with groma's KEV/EPSS cache, passed as `--intel-cache` (`LIMES_GROMA_CACHE_DIR`). groma runs offline
     /// and only reads it; `None` leaves the scans without exploit intelligence.
     pub groma_cache_dir: Option<PathBuf>,
+    /// Read CISA KEV and EPSS for the CVEs found (`LIMES_VULN_INTEL=false` turns it off).
+    pub vuln_intel: bool,
     /// Keep the directory of a failed job for debugging (`LIMES_KEEP_FAILED_JOBS=1`, default off).
     pub keep_failed_jobs: bool,
     /// Intervals, caps and the Cert Spotter settings of the monitor jobs.
@@ -129,6 +131,7 @@ impl WorkerConfig {
             nmap_fallback: false,
             groma_ports: default_groma_ports(),
             groma_cache_dir: None,
+            vuln_intel: true,
             keep_failed_jobs: false,
             monitor: MonitorConfig::default(),
         }
@@ -186,6 +189,18 @@ impl WorkerConfig {
                 ));
             }
             config.slots = slots;
+        }
+        if let Some(text) = lookup("LIMES_VULN_INTEL").filter(|text| !text.trim().is_empty()) {
+            config.vuln_intel = match text.trim().to_ascii_lowercase().as_str() {
+                "true" => true,
+                "false" => false,
+                _ => {
+                    return Err(ConfigError::Invalid(
+                        "LIMES_VULN_INTEL",
+                        "expected true or false",
+                    ));
+                }
+            };
         }
         if let Some(text) = lookup("LIMES_NMAP_FALLBACK").filter(|text| !text.trim().is_empty()) {
             config.nmap_fallback = match text.trim().to_ascii_lowercase().as_str() {

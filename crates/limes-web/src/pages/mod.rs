@@ -24,6 +24,7 @@ mod scans;
 mod sso;
 mod support;
 mod tokens;
+mod vulnerabilities;
 mod waivers;
 
 use limes_core::role::Role;
@@ -121,6 +122,11 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             attack_paths::list,
         )
         .get("/projects/{slug}/graph", read_only, graph::show)
+        .get(
+            "/projects/{slug}/vulnerabilities",
+            read_only,
+            vulnerabilities::list,
+        )
         .get("/projects/{slug}/issues", read_only, issues::list)
         .post("/projects/{slug}/issues/waive", standard, issues::waive)
         .get("/projects/{slug}/monitoring", read_only, monitoring::show)

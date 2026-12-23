@@ -142,6 +142,10 @@ where
             },
             shutdown.clone(),
         ));
+        let intel = env
+            .config
+            .vuln_intel
+            .then(|| tokio::spawn(intel_loop(env.pool.clone(), shutdown.clone())));
         let mut listener = limes_jobs::listen(&env.pool).await.ok();
         tracing::info!(worker = %env.worker_name, slots = env.config.slots, "worker started");
 
@@ -192,7 +196,27 @@ where
         }
         heartbeat.abort();
         let _ = housekeeping.await;
+        if let Some(intel) = intel {
+            intel.abort();
+        }
         Ok(())
+    }
+}
+
+/// How often the worker looks whether exploit intelligence is due.
+const INTEL_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+async fn intel_loop(pool: sqlx::PgPool, shutdown: CancellationToken) {
+    while !shutdown.is_cancelled() {
+        match crate::intel::sync_intel(&pool, &crate::intel::SystemFeeds).await {
+            Ok(0) => {}
+            Ok(cves) => tracing::info!(cves, "exploit intelligence updated"),
+            Err(error) => tracing::warn!(%error, "updating exploit intelligence failed"),
+        }
+        tokio::select! {
+            () = shutdown.cancelled() => break,
+            () = sleep(INTEL_CHECK_INTERVAL) => {}
+        }
     }
 }
 
