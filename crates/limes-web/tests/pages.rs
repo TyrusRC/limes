@@ -91,6 +91,15 @@ async fn the_overview_shows_score_history_and_counts_after_a_snapshot(pool: PgPo
     let html = text(lab.app.get(&lab.reader, "/projects/alpha").await).await;
     assert!(!html.contains("class=\"score\">Not assessed"), "{html}");
     assert!(html.contains("of 950"));
+    // One verified medium on the only asset: 950 * exp(-25 / 320).
+    assert!(html.contains(
+        "Preview, not your rating: the proposed model limes-score-v3 would give 879 of 950, with 1 assets included."
+    ), "{html}");
+    let stored: String = sqlx::query_scalar("SELECT DISTINCT model_version FROM score_snapshots")
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, "limes-score-v2");
     assert!(html.contains("Cross-site scripting"), "an issue to fix");
     assert!(html.contains("medium"));
     assert!(!html.contains("There is no history yet"));

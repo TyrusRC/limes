@@ -995,6 +995,8 @@ pub async fn severity_counts(pool: &PgPool, project_id: i64) -> Result<[i64; 5],
 #[derive(Debug, Clone)]
 pub struct ScoringInput {
     pub input: scoring::ProjectInput,
+    /// The same assets and findings as the shadow model v3 sees them.
+    pub estate: scoring::v3::Estate,
     /// `definitions[n]` is the `finding_definitions.id` the model sees as `DefinitionId` `n`.
     pub definitions: Vec<String>,
 }
@@ -1054,8 +1056,16 @@ struct ScoringFindingRow {
     severity: i16,
     confidence: String,
     is_kev: bool,
+    epss: Option<f32>,
     waiver_kind: Option<String>,
     waiver_expires_at: Option<i64>,
+}
+
+#[derive(sqlx::FromRow)]
+struct ScoringAssetRow {
+    id: i64,
+    domain: Option<i64>,
+    is_live: bool,
 }
 
 fn definition_class(row: &ScoringFindingRow) -> scoring::DefinitionClass {
@@ -1079,13 +1089,34 @@ pub async fn load_scoring_input(
     project_id: i64,
     now: i64,
 ) -> Result<ScoringInput, DbError> {
-    let asset_ids: Vec<(i64,)> = sqlx::query_as(
-        "SELECT id FROM assets
-         WHERE project_id = $1 AND scope_tier IN ('owned_root', 'owned_host')
-           AND kind IN ('root_domain', 'hostname', 'ip') AND state <> 'retired'
-         ORDER BY id",
+    // A host added by hand has no parent, so its domain is found by name.
+    // A name is live when its newest lookup found an address or, with no lookup on record, when a service answered.
+    let asset_rows: Vec<ScoringAssetRow> = sqlx::query_as(
+        "SELECT a.id,
+                CASE a.kind WHEN 'root_domain' THEN a.id WHEN 'hostname' THEN COALESCE(a.parent_id,
+                    (SELECT r.id FROM assets r
+                     WHERE r.project_id = a.project_id AND r.kind = 'root_domain' AND r.scope_tier = 'owned_root'
+                       AND right(a.value, length(r.value) + 1) = '.' || r.value
+                     ORDER BY length(r.value) DESC LIMIT 1)) END AS domain,
+                a.state = 'active' AND (a.kind = 'ip' OR COALESCE(
+                    (SELECT COALESCE(f.value -> 'addresses', '[]') <> '[]' OR COALESCE(f.value -> 'a', '[]') <> '[]'
+                            OR COALESCE(f.value -> 'aaaa', '[]') <> '[]'
+                     FROM asset_facts f
+                     WHERE f.project_id = a.project_id AND f.asset_id = a.id AND f.kind = 'dns'
+                       AND f.key IN ('resolution', 'addresses')
+                       AND f.last_seen >= to_timestamp($2) - interval '30 days'
+                     ORDER BY f.last_seen DESC, f.key DESC LIMIT 1),
+                    EXISTS (SELECT 1 FROM asset_facts f
+                            WHERE f.project_id = a.project_id AND f.asset_id = a.id
+                              AND f.kind IN ('http', 'tls', 'ports') AND f.key NOT LIKE 'url:%'
+                              AND f.last_seen >= to_timestamp($2) - interval '30 days'))) AS is_live
+         FROM assets a
+         WHERE a.project_id = $1 AND a.scope_tier IN ('owned_root', 'owned_host')
+           AND a.kind IN ('root_domain', 'hostname', 'ip') AND a.state <> 'retired'
+         ORDER BY a.id",
     )
     .bind(project_id)
+    .bind(now as f64)
     .fetch_all(&mut *connection)
     .await?;
     let finding_sql = format!(
@@ -1093,6 +1124,8 @@ pub async fn load_scoring_input(
                 f.severity, f.confidence,
                 EXISTS (SELECT 1 FROM finding_cves fc JOIN cve_intel ci ON ci.cve = fc.cve
                         WHERE fc.finding_id = f.id AND ci.kev) AS is_kev,
+                (SELECT max(ci.epss) FROM finding_cves fc JOIN cve_intel ci ON ci.cve = fc.cve
+                 WHERE fc.finding_id = f.id) AS epss,
                 active_waiver.kind AS waiver_kind,
                 floor(extract(epoch FROM active_waiver.expires_at))::bigint AS waiver_expires_at
          FROM findings f
@@ -1122,18 +1155,32 @@ pub async fn load_scoring_input(
         .collect();
     definitions.sort();
     definitions.dedup();
-    let mut assets: BTreeMap<i64, scoring::AssetInput> = asset_ids
+    let mut assets: BTreeMap<i64, scoring::AssetInput> = asset_rows
         .iter()
-        .map(|(id,)| (*id, empty_asset(*id)))
+        .map(|row| (row.id, empty_asset(row.id)))
+        .collect();
+    let mut hosts: BTreeMap<i64, scoring::v3::Host> = asset_rows
+        .iter()
+        .map(|row| {
+            let host = scoring::v3::Host {
+                id: row.id as u64,
+                domain: row.domain.map(|id| id as u64),
+                is_live: row.is_live,
+                risks: Vec::new(),
+            };
+            (row.id, host)
+        })
         .collect();
     for row in &finding_rows {
-        let Some(asset) = assets.get_mut(&row.asset_id) else {
+        let (Some(asset), Some(host)) =
+            (assets.get_mut(&row.asset_id), hosts.get_mut(&row.asset_id))
+        else {
             continue;
         };
         let definition_index = definitions
             .binary_search(&row.definition_id)
             .expect("definition ids were collected from these rows");
-        asset.findings.push(scoring::Finding {
+        let finding = scoring::Finding {
             definition_id: definition_index as u64,
             class: definition_class(row),
             category: scoring_category(parse_stored(&row.category)?),
@@ -1156,6 +1203,11 @@ pub async fn load_scoring_input(
                     expires_at: row.waiver_expires_at,
                 }),
             },
+        };
+        asset.findings.push(finding);
+        host.risks.push(scoring::v3::Risk {
+            finding,
+            epss: row.epss,
         });
     }
     for (asset_id, category, status, covered_at) in coverage_rows {
@@ -1175,6 +1227,10 @@ pub async fn load_scoring_input(
         input: scoring::ProjectInput {
             now,
             assets: assets.into_values().collect(),
+        },
+        estate: scoring::v3::Estate {
+            now,
+            hosts: hosts.into_values().collect(),
         },
         definitions,
     })

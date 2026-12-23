@@ -434,6 +434,22 @@ it contributes to" (§9.2 P4).
 **Versioning.** Weights, `τ`, the curve and the thresholds are constants of the model version. Changing any of them
 bumps `model_version`; snapshots store it and the history chart breaks the line at a version change.
 
+**`limes-score-v3`, in shadow.** v2 hides the worst tenth of the assets, leaves out assets it could not assess, and
+charges nothing for a finding in an unassessed category. `limes_scoring::v3` is the candidate that answers this. It is
+computed from the same rows as v2 and shown on the overview as a preview; the rating, `asset_scores` and
+`score_snapshots` stay v2.
+- Host: `R = Σ points · confidence · threat` over distinct open unwaived risks (points as in v2; confidence 1, or 0.5
+  when unverified; threat 2 for a CVE in KEV, 1.5 from EPSS 0.1 on, else 1), `loss = 1 − exp(−R / 320)`,
+  `score = 950 · (1 − loss)`.
+- Project: `950 · (1 − mean(loss⁴)^(1/4))` over the live owned hosts, capped at 799 by a confirmed critical and at 599
+  by one that is also in KEV. A domain is the same over its hosts; a category is the same over its own risks; the
+  project is not built from category scores.
+- A name is live when its newest lookup (at most 30 days old) found an address. A dead name with a risk adds its loss
+  but is not counted in the divisor, and the mean never exceeds the worst host's loss.
+- The gain of a fix is the project scored without that definition.
+
+The constants are a judgement. Before v3 replaces v2, note that the legacy code used the same version string.
+
 **Property tests** (proptest over generated assets and findings):
 1. Bounds: `0 ≤ score ≤ 950` for every asset, category and project.
 2. Monotonicity: adding a scored open finding never raises any score; fixing or waiving one never lowers the headline.

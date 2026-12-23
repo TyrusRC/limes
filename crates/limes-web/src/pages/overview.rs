@@ -4,7 +4,7 @@ use axum::{extract::State, http::StatusCode, response::Response};
 use limes_db::{
     dashboard::{self, WeekChanges},
     findings,
-    overview::{self, CategoryView, SnapshotRow},
+    overview::{self, CategoryView, PreviewView, SnapshotRow},
 };
 
 use super::support::{base_url, query_string, severity_label};
@@ -128,6 +128,7 @@ pub struct OverviewPage {
     role: &'static str,
     score: Option<u16>,
     grade: Option<String>,
+    preview: PreviewView,
     coverage_percent: u16,
     unscored_assets: u32,
     delta: Option<Delta>,
@@ -348,6 +349,7 @@ pub async fn show(
             role: scope.role().as_str(),
             score: score.score,
             grade: score.grade,
+            preview: score.preview,
             coverage_percent: score.coverage_permille / 10,
             unscored_assets: score.unscored_assets,
             delta: delta(&history),
