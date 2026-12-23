@@ -348,7 +348,7 @@ async fn jira_and_slack_secrets_show_no_tail_and_test_messages_are_rate_limited(
         StatusCode::SEE_OTHER
     );
     let html = text(s.app.get(&s.admin, "/projects/alpha/integrations").await).await;
-    assert!(html.contains("set") && !html.contains("ends in") && !html.contains("ABCD"));
+    assert!(html.contains("<td>set</td>") && !html.contains("ends in") && !html.contains("ABCD"));
     let id: i64 = sqlx::query_scalar("SELECT id FROM alert_integrations")
         .fetch_one(&pool)
         .await
@@ -367,6 +367,45 @@ async fn jira_and_slack_secrets_show_no_tail_and_test_messages_are_rate_limited(
         .await
         .unwrap();
     assert_eq!(tests, 5);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_teams_url_is_sealed_never_shown_and_can_be_tested(pool: PgPool) {
+    let s = setup(pool.clone()).await;
+    let page = "/projects/alpha/integrations";
+    let html = text(s.app.get(&s.admin, page).await).await;
+    assert!(html.contains(r#"<option value="teams">"#));
+    let fields = |url: &'static str| [("kind", "teams"), ("name", "soc"), ("secret", url)];
+    let retired = fields("https://acme.webhook.office.com/webhookb2/a/IncomingWebhook/b/c");
+    let refused = s.app.post(&s.admin, page, &retired).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(text(refused).await.contains("Microsoft retired"));
+    let good = fields(
+        "https://default0.aa.environment.api.powerplatform.com:443/powerautomate/automations/direct/workflows/WFID/triggers/manual/paths/invoke?api-version=1&sig=SIGTOKEN",
+    );
+    let saved = s.app.post(&s.admin, page, &good).await;
+    assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+    let html = text(s.app.get(&s.admin, page).await).await;
+    assert!(html.contains("Teams workflow") && html.contains("<td>set</td>"));
+    let (id, stored): (i64, String) = sqlx::query_as(
+        "SELECT id, config::text || convert_from(secret, 'UTF8') || coalesce(secret_last4, '') FROM alert_integrations",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for hidden in ["SIGTOKEN", "WFID", "powerplatform"] {
+        assert!(!html.contains(hidden) && !stored.contains(hidden));
+    }
+    s.app
+        .post(&s.admin, &format!("{page}/{id}/test"), &[])
+        .await;
+    let jobs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM jobs WHERE kind = 'notify.deliver' AND status = 'queued'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(jobs, 1);
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]

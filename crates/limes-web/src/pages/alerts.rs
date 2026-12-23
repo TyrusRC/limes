@@ -68,6 +68,7 @@ fn target_of(kind: &str, config: &Value) -> String {
                     .join(", ")
             })
             .unwrap_or_default(),
+        "teams" => "Teams workflow".to_owned(),
         _ => "hooks.slack.com".to_owned(),
     }
 }
@@ -171,7 +172,7 @@ pub async fn create_integration(
     };
     let raw_config = match kind {
         IntegrationKind::Webhook => json!({ "url": form.url }),
-        IntegrationKind::Slack => json!({}),
+        IntegrationKind::Slack | IntegrationKind::Teams => json!({}),
         IntegrationKind::Jira => {
             json!({ "base_url": form.url, "project_key": form.project_key.trim(), "issue_type": form.issue_type })
         }

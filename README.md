@@ -17,7 +17,7 @@ portfolios, a live feed); `docs/MVP-STATUS.md` lists exactly what is done, parti
   security-graph combination rules share one lifecycle, a score (`limes-score-v2`), waivers that always expire, and an
   Issues view grouped by definition.
 - **Monitoring:** certificate-transparency watch (Cert Spotter) and DNS change watch per root domain.
-- **Workflow:** remediation requests, alerts (webhook, Slack, Jira, email), in-app notifications, printable reports,
+- **Workflow:** remediation requests, alerts (webhook, Slack, Microsoft Teams, Jira, email), in-app notifications, printable reports,
   CSV and Excel exports and scheduled reports.
 - **Access:** local accounts, optional OpenID Connect, per-user API tokens, a JSON API (`/api/v1`) and an MCP server
   (`/mcp` and stdio), all off by default.

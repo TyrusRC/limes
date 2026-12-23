@@ -40,8 +40,8 @@
   <div class="field"><label for="i-type">Jira issue type</label><input id="i-type" name="issue_type" type="text" maxlength="50"></div>
   <div class="field"><label for="i-rcpt">Email recipients (comma separated)</label><input id="i-rcpt" name="recipients" type="text" maxlength="500"></div>
   <div class="field"><label for="i-secret">Secret</label>
-    <input id="i-secret" name="secret" type="password" maxlength="500" autocomplete="new-password">
-    <span class="hint">Webhook: signing secret of at least 32 characters (required). Slack: the incoming webhook URL. Jira: account-email:api-token. Email: none.</span></div>
+    <input id="i-secret" name="secret" type="password" maxlength="1000" autocomplete="new-password">
+    <span class="hint">Webhook: signing secret of at least 32 characters (required). Slack: the incoming webhook URL. Teams: the webhook URL of the workflow. Jira: account-email:api-token. Email: none.</span></div>
   <button type="submit">Add integration</button>
 </form>
 {% endblock %}

@@ -2,7 +2,7 @@
 //! loopback target) without any exception in the production path.
 
 use crate::{SendError, SmtpConfig};
-use lettre::message::Mailbox;
+use lettre::message::{Mailbox, header::ContentType};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message as Mail, Tokio1Executor};
 use limes_net::{FetchLimits, NetError};
@@ -81,6 +81,43 @@ impl SmtpMailer {
     }
 }
 
+fn build_mail(
+    from: &str,
+    recipients: &[String],
+    subject: &str,
+    body: &str,
+) -> Result<Mail, SendError> {
+    let from: Mailbox = from
+        .parse()
+        .map_err(|_| SendError::permanent("email_not_configured"))?;
+    let mut builder = Mail::builder().from(from).subject(subject).message_id(None);
+    for recipient in recipients {
+        let to: Mailbox = recipient
+            .parse()
+            .map_err(|_| SendError::permanent("bad_recipient"))?;
+        builder = builder.to(to);
+    }
+    // The charset is declared: titles may hold any language, and readers guess wrongly without it.
+    builder
+        .header(ContentType::TEXT_PLAIN)
+        .body(body.to_owned())
+        .map_err(|_| SendError::permanent("bad_message"))
+}
+
+fn smtp_error_code(error: &lettre::transport::smtp::Error) -> SendError {
+    // 530 to 538 are the authentication replies (RFC 4954): wrong credentials, or sign-in switched off at the relay.
+    let is_auth_reply = error
+        .status()
+        .is_some_and(|code| (530..=538).contains(&u16::from(code)));
+    if is_auth_reply {
+        SendError::permanent("smtp_auth_failed")
+    } else if error.is_permanent() {
+        SendError::permanent("smtp_rejected")
+    } else {
+        SendError::transient("smtp_failed")
+    }
+}
+
 impl MailTransport for SmtpMailer {
     fn send<'a>(
         &'a self,
@@ -90,20 +127,7 @@ impl MailTransport for SmtpMailer {
     ) -> BoxFuture<'a, Result<(), SendError>> {
         Box::pin(async move {
             let config = &self.config;
-            let from: Mailbox = config
-                .from
-                .parse()
-                .map_err(|_| SendError::permanent("email_not_configured"))?;
-            let mut builder = Mail::builder().from(from).subject(subject);
-            for recipient in recipients {
-                let to: Mailbox = recipient
-                    .parse()
-                    .map_err(|_| SendError::permanent("bad_recipient"))?;
-                builder = builder.to(to);
-            }
-            let mail = builder
-                .body(body.to_owned())
-                .map_err(|_| SendError::permanent("bad_message"))?;
+            let mail = build_mail(&config.from, recipients, subject, body)?;
             let relay = if config.uses_implicit_tls() {
                 AsyncSmtpTransport::<Tokio1Executor>::relay(&config.host)
             } else {
@@ -114,13 +138,36 @@ impl MailTransport for SmtpMailer {
             if let (Some(user), Some(password)) = (&config.username, &config.password) {
                 relay = relay.credentials(Credentials::new(user.clone(), password.clone()));
             }
-            relay.build().send(mail).await.map(|_| ()).map_err(|error| {
-                if error.is_permanent() {
-                    SendError::permanent("smtp_rejected")
-                } else {
-                    SendError::transient("smtp_failed")
-                }
-            })
+            relay
+                .build()
+                .send(mail)
+                .await
+                .map(|_| ())
+                .map_err(|error| smtp_error_code(&error))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mail_declares_its_charset_and_carries_an_id() {
+        let to = ["ops@example.com".to_owned()];
+        let mail = build_mail(
+            "Limes <limes@example.com>",
+            &to,
+            "[Limes] c\u{1ea3}nh b\u{e1}o",
+            "c\u{1ea3}nh b\u{e1}o\n",
+        )
+        .unwrap();
+        let raw = String::from_utf8(mail.formatted()).unwrap();
+        assert!(
+            raw.contains("Content-Type: text/plain; charset=utf-8\r\n"),
+            "{raw}"
+        );
+        assert!(raw.contains("Message-ID: <") && raw.contains("Date: "));
+        assert!(raw.contains("=?utf-8?"), "{raw}");
     }
 }

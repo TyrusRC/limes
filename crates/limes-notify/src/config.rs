@@ -1,3 +1,4 @@
+use lettre::message::Mailbox;
 use std::fmt;
 
 const DEFAULT_SMTP_PORT: u16 = 587;
@@ -30,9 +31,19 @@ impl SmtpConfig {
         self.port == IMPLICIT_TLS_PORT
     }
 
-    /// `LIMES_SMTP_HOST` (unset: email is off), `LIMES_SMTP_PORT`, `LIMES_SMTP_USERNAME`, `LIMES_SMTP_PASSWORD`,
-    /// `LIMES_SMTP_FROM`.
-    pub fn load(lookup: impl Fn(&str) -> Option<String>) -> Result<Option<Self>, String> {
+    /// `LIMES_SMTP_HOST` (unset: email is off), `LIMES_SMTP_PORT`, `LIMES_SMTP_USERNAME`, `LIMES_SMTP_FROM`, and
+    /// `LIMES_SMTP_PASSWORD_FILE` or `LIMES_SMTP_PASSWORD` (looked at only when there is a username).
+    pub fn from_env() -> Result<Option<Self>, String> {
+        Self::load(
+            |name| std::env::var(name).ok(),
+            |path| std::fs::read_to_string(path).ok(),
+        )
+    }
+
+    pub fn load(
+        lookup: impl Fn(&str) -> Option<String>,
+        read_file: impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<Self>, String> {
         let get = |name: &str| {
             lookup(name)
                 .map(|v| v.trim().to_owned())
@@ -55,11 +66,28 @@ impl SmtpConfig {
         };
         let from =
             get("LIMES_SMTP_FROM").ok_or("LIMES_SMTP_FROM is required with LIMES_SMTP_HOST")?;
+        if from.parse::<Mailbox>().is_err() {
+            return Err("LIMES_SMTP_FROM must be an email address".into());
+        }
+        let username = get("LIMES_SMTP_USERNAME");
+        let password = match (&username, get("LIMES_SMTP_PASSWORD")) {
+            (None, _) => None,
+            (Some(_), Some(password)) => Some(password),
+            (Some(_), None) => {
+                let path = get("LIMES_SMTP_PASSWORD_FILE")
+                    .ok_or("LIMES_SMTP_PASSWORD_FILE is required with LIMES_SMTP_USERNAME")?;
+                let text = read_file(&path)
+                    .map(|text| text.trim().to_owned())
+                    .filter(|text| !text.is_empty())
+                    .ok_or("LIMES_SMTP_PASSWORD_FILE: cannot read the file or it is empty")?;
+                Some(text)
+            }
+        };
         Ok(Some(Self {
             host,
             port,
-            username: get("LIMES_SMTP_USERNAME"),
-            password: get("LIMES_SMTP_PASSWORD"),
+            username,
+            password,
             from,
         }))
     }
@@ -116,27 +144,61 @@ mod tests {
 
     #[test]
     fn unset_host_turns_email_off() {
-        assert!(SmtpConfig::load(env(&[])).unwrap().is_none());
+        assert!(SmtpConfig::load(env(&[]), no_file).unwrap().is_none());
+    }
+
+    fn no_file(_: &str) -> Option<String> {
+        None
+    }
+
+    /// `compose.yaml` always names the password file; it is empty for users without mail.
+    #[test]
+    fn the_password_file_matters_only_for_a_relay_with_a_username() {
+        const FILE: (&str, &str) = ("LIMES_SMTP_PASSWORD_FILE", "/run/pw");
+        const HOST: (&str, &str) = ("LIMES_SMTP_HOST", "smtp.example.com");
+        const FROM: (&str, &str) = ("LIMES_SMTP_FROM", "Limes <limes@example.com>");
+        const USER: (&str, &str) = ("LIMES_SMTP_USERNAME", "limes");
+        let empty = |_: &str| Some(String::new());
+        assert!(SmtpConfig::load(env(&[FILE]), empty).unwrap().is_none());
+        let without_login = SmtpConfig::load(env(&[HOST, FROM, FILE]), empty)
+            .unwrap()
+            .unwrap();
+        assert_eq!(without_login.password, None);
+        assert!(SmtpConfig::load(env(&[HOST, FROM, USER, FILE]), empty).is_err());
+        assert!(SmtpConfig::load(env(&[HOST, FROM, USER, FILE]), no_file).is_err());
+        assert!(SmtpConfig::load(env(&[HOST, FROM, USER]), empty).is_err());
+        let config = SmtpConfig::load(env(&[HOST, FROM, USER, FILE]), |path| {
+            (path == FILE.1).then(|| "from-file\n".to_owned())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(config.password.as_deref(), Some("from-file"));
     }
 
     #[test]
     fn host_needs_a_sender_and_a_plain_name() {
-        assert!(SmtpConfig::load(env(&[("LIMES_SMTP_HOST", "smtp.example.com")])).is_err());
-        assert!(
-            SmtpConfig::load(env(&[
+        for bad in [
+            env(&[("LIMES_SMTP_HOST", "smtp.example.com")]),
+            env(&[
                 ("LIMES_SMTP_HOST", "a b"),
-                ("LIMES_SMTP_FROM", "x@example.com")
-            ]))
-            .is_err()
-        );
-        let config = SmtpConfig::load(env(&[
+                ("LIMES_SMTP_FROM", "x@example.com"),
+            ]),
+            env(&[
+                ("LIMES_SMTP_HOST", "smtp.example.com"),
+                ("LIMES_SMTP_FROM", "not an address"),
+            ]),
+        ] {
+            assert!(SmtpConfig::load(bad, no_file).is_err());
+        }
+        let good = env(&[
             ("LIMES_SMTP_HOST", "smtp.example.com"),
             ("LIMES_SMTP_FROM", "limes@example.com"),
+            ("LIMES_SMTP_USERNAME", "limes"),
             ("LIMES_SMTP_PASSWORD", "hunter2"),
-        ]))
-        .unwrap()
-        .unwrap();
+        ]);
+        let config = SmtpConfig::load(good, no_file).unwrap().unwrap();
         assert_eq!(config.port, 587);
+        assert_eq!(config.password.as_deref(), Some("hunter2"));
         assert!(!format!("{config:?}").contains("hunter2"));
     }
 }
