@@ -346,7 +346,10 @@ pub async fn show(
                 count: port.host_count,
                 href: format!(
                     "{base}/assets/services?{}",
-                    query_string(&[("port", &port.port.to_string()), ("protocol", &port.protocol)])
+                    query_string(&[
+                        ("port", &port.port.to_string()),
+                        ("protocol", &port.protocol)
+                    ])
                 ),
                 width: 0,
             })
