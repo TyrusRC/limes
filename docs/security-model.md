@@ -16,6 +16,24 @@ What is built, and how it is protected.
   (block private, loopback, link-local and cloud-metadata ranges). The Compose file keeps the worker on a separate
   network from the web service; it only reaches postgres. Scanners run as subprocesses with argument arrays, an explicit environment
   and absolute binary paths.
+- **Who approves active testing.** Nothing is actively tested before a person said so. Hosts under a root domain that a
+  person added are owned. Anything else, and everything added through the API or MCP, is a candidate until a person
+  decides. A project admin can turn **automatic approval** on (off by default, audited, as is every asset it approves):
+  then a host name under an owned root domain is approved without review, whoever adds it. That is the admin's standing
+  approval for the names under those roots; it never covers addresses, networks, root domains or names outside them.
+- **Targets outside the root domains are web-only.** A person may authorise testing of a host outside the owned roots (a
+  co-brand host on a customer's domain, a demo app on a hosting platform) with a statement that they are authorised;
+  the statement is audited. The addresses behind such a host are shared or belong to someone else, so the pipeline, not
+  the page, enforces the limit: the stages run are DNS lookups, web probe, checks, crawl, web vulnerability scan and
+  known CVEs (HTTP templates against the web services found on the host).
+  Discovery and both port-scan stages are never planned for it and the scope gate refuses them at claim time, whatever
+  queued the job. Only the host itself is in scope: names below it are dropped from tool output, and vigil's detectors
+  that contact third parties are off. The secret headers of the project's scan identity are not sent to it; a secret set
+  as that host's own override is. Whether a host is outside is decided on every stage from the current owned roots.
+- **Shared hosting.** A platform domain (`vercel.app`, `workers.dev`, `pages.dev`, `lovable.app`, `netlify.app`,
+  `github.io` and others, listed in `limes-core/src/shared_hosting.rs`) and the names under it are refused as root
+  domains, in every way to add one, and the platform's own domain is never scanned. A root of that kind stored by an
+  earlier version is scanned web-only.
 - **Scan identity (secret headers).** A project admin sets a User-Agent and request headers under Scan identity.
   Secret values are sealed with AES-GCM, bound to the project and row id, and the page, audit trail and every log show
   only the name, that it is set and (for values of 32 or more characters) the last four characters. The worker opens
@@ -97,7 +115,7 @@ What is built, and how it is protected.
   every project query is scoped by project; unauthorized access is denied by default.
 - **Audit.** `audit_events` is append-only (a database trigger refuses updates and deletes). Recorded: logins and
   failures (password and SSO), user creation, password resets, API token creation, revocation and burning, MCP calls,
-  asset and scan changes, finding waivers and reopening, remediation changes and notes, membership changes.
+  asset and scan changes, testing authorisations, automatic approval and what it approved, tags, finding waivers and reopening, remediation changes and notes, membership changes.
 - **Container.** Non-root, read-only root filesystem, all capabilities dropped, no-new-privileges, no Python or
   shell tooling beyond the base image, Postgres not published to the host, HTTP bound to loopback by default.
 

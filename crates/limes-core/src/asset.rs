@@ -2,6 +2,7 @@
 //! reaches the database, so equal assets always compare equal and hostile input is refused at the boundary.
 
 use crate::ip::is_public_ip;
+use crate::shared_hosting;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
@@ -58,6 +59,8 @@ pub enum AssetError {
     InvalidName(&'static str),
     #[error("not a registrable domain")]
     NotRegistrableDomain,
+    #[error("a shared hosting platform is not a root domain; add the host name itself")]
+    SharedHosting,
     #[error("address is not public")]
     NotPublicAddress,
     #[error("not a valid address or network: {0}")]
@@ -117,13 +120,22 @@ pub fn normalise_hostname(raw: &str) -> Result<String, AssetError> {
     Ok(ascii)
 }
 
-/// A root domain is a registrable domain: `example.co.uk` yes, `co.uk` and `www.example.co.uk` no.
+/// A root domain is a registrable domain: `example.co.uk` yes, `co.uk` and `www.example.co.uk` no. A shared hosting
+/// platform and the names under it are refused, whatever the Public Suffix List says about them.
 pub fn normalise_root_domain(raw: &str) -> Result<String, AssetError> {
     let name = normalise_hostname(raw)?;
+    if shared_hosting::is_on_platform(&name) {
+        return Err(AssetError::SharedHosting);
+    }
     match psl::domain_str(&name) {
         Some(registrable) if registrable == name => Ok(name),
         _ => Err(AssetError::NotRegistrableDomain),
     }
+}
+
+/// The registrable domain a normalised name belongs to: `example.co.uk` for `www.example.co.uk`.
+pub fn registrable_domain(name: &str) -> Option<&str> {
+    psl::domain_str(name)
 }
 
 /// Canonical text of a public IPv4 or IPv6 address (IPv6 compressed and lower-case).

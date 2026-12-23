@@ -68,9 +68,10 @@ pub enum Flash {
     TagApplied,
     TagRemoved,
     TagNotApplied,
+    AutoApprovalSaved,
 }
 
-const ALL: [Flash; 39] = [
+const ALL: [Flash; 40] = [
     Flash::AssetSaved,
     Flash::AssetAccepted,
     Flash::AssetRejected,
@@ -110,6 +111,7 @@ const ALL: [Flash; 39] = [
     Flash::TagApplied,
     Flash::TagRemoved,
     Flash::TagNotApplied,
+    Flash::AutoApprovalSaved,
 ];
 
 impl Flash {
@@ -154,6 +156,7 @@ impl Flash {
             Self::TagApplied => "tag_applied",
             Self::TagRemoved => "tag_removed",
             Self::TagNotApplied => "tag_not_applied",
+            Self::AutoApprovalSaved => "auto_approval_saved",
         }
     }
 
@@ -220,6 +223,7 @@ impl Flash {
             Self::TagSaved => "The tag was saved.",
             Self::TagApplied => "The tag was added to the asset.",
             Self::TagRemoved => "The tag was removed from the asset.",
+            Self::AutoApprovalSaved => "The automatic approval setting was saved.",
             Self::TagNotApplied => {
                 "The tag was not added: the asset already has it or has the most tags it may have."
             }

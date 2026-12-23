@@ -10,11 +10,14 @@ use limes_db::{
     record_audit_event,
 };
 
-use super::support::{PAGE_SIZE, base_url, query_string};
+use super::{
+    support::{PAGE_SIZE, base_url, choice, query_string},
+    targets::{ASSET_AUTO_APPROVED_ACTION, Adder},
+};
 use crate::{
     AppState,
     error::AppError,
-    extract::AppQuery,
+    extract::{AppForm, AppQuery},
     flash::{self, Flash},
     policy::{Principal, ProjectScope},
     views::{self, Page, Section},
@@ -26,6 +29,14 @@ const MAX_REASON_CHARS: usize = 500;
 const ASSET_ACCEPTED_ACTION: &str = "asset_accepted";
 const ASSET_ACCEPTED_OWNED_ACTION: &str = "asset_accepted_owned";
 const ASSET_REJECTED_ACTION: &str = "asset_rejected";
+const AUTO_APPROVAL_ENABLED_ACTION: &str = "auto_approval_enabled";
+const AUTO_APPROVAL_DISABLED_ACTION: &str = "auto_approval_disabled";
+
+#[derive(Deserialize)]
+pub struct AutoApprovalForm {
+    /// `on` or `off`.
+    enabled: String,
+}
 
 #[derive(Deserialize, Default)]
 pub struct ReviewQuery {
@@ -40,6 +51,8 @@ struct ReviewPage {
     rows: Vec<Asset>,
     next_query: Option<String>,
     can_act: bool,
+    auto_approval: bool,
+    can_manage: bool,
     errors: Vec<String>,
 }
 
@@ -94,6 +107,8 @@ async fn render(
             rows,
             next_query,
             can_act: scope.role().allows(Role::Standard),
+            auto_approval: assets::auto_approval(&state.pool, scope.project().id).await?,
+            can_manage: scope.role().allows(Role::Admin),
             errors,
         },
     ))
@@ -183,6 +198,42 @@ pub async fn decide(
         } else {
             Flash::ReviewSaved
         },
+        state.config.cookie_secure,
+    ))
+}
+
+/// Turns the automatic approval of host names under an owned root domain on or off (project admins only). Every
+/// candidate it approves gets its own audit event.
+pub async fn set_auto_approval(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppForm(form): AppForm<AutoApprovalForm>,
+) -> Result<Response, AppError> {
+    let project_id = scope.project().id;
+    let enabled = choice(Some(form.enabled.as_str()), &["on", "off"])?
+        .ok_or(AppError::BadRequest(StatusCode::BAD_REQUEST))?
+        == "on";
+    let approved = assets::set_auto_approval(&state.pool, project_id, enabled).await?;
+    let adder = Adder {
+        state: &state,
+        user_id: principal.user_id(),
+        project_id,
+    };
+    let action = if enabled {
+        AUTO_APPROVAL_ENABLED_ACTION
+    } else {
+        AUTO_APPROVAL_DISABLED_ACTION
+    };
+    adder.audit(action, &project_id.to_string()).await?;
+    for asset_id in &approved {
+        adder
+            .audit(ASSET_AUTO_APPROVED_ACTION, &asset_id.to_string())
+            .await?;
+    }
+    Ok(flash::redirect(
+        &format!("{}/review", base_url(&scope)),
+        Flash::AutoApprovalSaved,
         state.config.cookie_secure,
     ))
 }

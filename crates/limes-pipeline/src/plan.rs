@@ -140,7 +140,7 @@ pub struct UnidentifiedPort {
 pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
     let names = input.targets.names();
     let addresses = input.targets.addresses();
-    let target_scope = Scope::new(names.clone(), addresses.clone());
+    let target_scope = input.targets.scope(addresses.clone());
     match input.stage {
         Stage::Discovery => {
             let domain = Hostname::parse(&input.targets.root.value).map_err(invalid)?;
@@ -171,7 +171,7 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                 Tool::Dnsx,
                 argv,
                 Parser::Dnsx,
-                Scope::new(names, Vec::new()),
+                input.targets.scope(Vec::new()),
             )])
         }
         Stage::Network => groma_invocations(input, &addresses, &target_scope, 0),
@@ -273,10 +273,12 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                     config_file,
                     output_dir,
                     disabled_detectors: Vec::new(),
-                    has_identity_headers: group
-                        .headers
-                        .iter()
-                        .any(|header| !header.name.eq_ignore_ascii_case("user-agent")),
+                    // A host outside the owned roots is tested alone: nothing at third parties is probed for it.
+                    skips_third_parties: input.targets.web_only
+                        || group
+                            .headers
+                            .iter()
+                            .any(|header| !header.name.eq_ignore_ascii_case("user-agent")),
                 });
                 invocations.push(Invocation {
                     scratch_dirs: vec![output_path],

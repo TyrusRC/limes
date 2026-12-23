@@ -70,7 +70,8 @@
 
 {% if can_manage %}
 <h2>Scanning</h2>
-<form method="post" action="{{ base }}/assets/{{ asset.id }}/cadence">
+{% if is_web_only %}<p>This host is outside your owned root domains. When it may be tested, scans test it as a web site only: no port scan and no search for subdomains.</p>
+{% endif %}<form method="post" action="{{ base }}/assets/{{ asset.id }}/cadence">
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
   <div class="field">
     <label for="cadence-tier">Scan cadence</label>

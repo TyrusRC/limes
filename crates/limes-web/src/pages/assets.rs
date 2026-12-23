@@ -20,8 +20,9 @@ use limes_db::{
 };
 use serde::Deserialize;
 
-use super::support::{
-    PAGE_SIZE, base_url, choice, clean_body, query_string, severity_label, shorten,
+use super::{
+    support::{PAGE_SIZE, base_url, choice, clean_body, query_string, severity_label, shorten},
+    targets::Adder,
 };
 use crate::{
     AppState,
@@ -32,14 +33,13 @@ use crate::{
     views::{self, Page, Section},
 };
 
-const ASSET_ADDED_ACTION: &str = "asset_added";
 const ASSET_ACCEPTED_ACTION: &str = "asset_accepted";
 const ASSET_REJECTED_ACTION: &str = "asset_rejected";
 const ACTIVE_TESTING_AUTHORISED_ACTION: &str = "active_testing_authorised";
 const ACTIVE_TESTING_REVOKED_ACTION: &str = "active_testing_revoked";
 const CADENCE_CHANGED_ACTION: &str = "cadence_changed";
-const TAG_CREATED_ACTION: &str = "tag_created";
-const ASSET_TAGGED_ACTION: &str = "asset_tagged";
+pub(super) const TAG_CREATED_ACTION: &str = "tag_created";
+pub(super) const ASSET_TAGGED_ACTION: &str = "asset_tagged";
 const ASSET_UNTAGGED_ACTION: &str = "asset_untagged";
 const SCOPES: [&str; 5] = [
     "owned_root",
@@ -67,6 +67,10 @@ pub struct AssetQuery {
 pub struct NewAsset {
     kind: String,
     value: String,
+    #[serde(default)]
+    category: String,
+    /// The checkbox: present (any value) when the person states that they may test the asset.
+    authorised: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -162,6 +166,8 @@ struct AssetPage {
     can_manage: bool,
     is_co_brand: bool,
     is_active_authorized: bool,
+    /// A host outside the owned roots, which scans only test as a web site.
+    is_web_only: bool,
     cadence_tiers: &'static [&'static str],
     notes: Vec<MessageRow>,
     tags: Vec<Tag>,
@@ -169,7 +175,7 @@ struct AssetPage {
     errors: Vec<String>,
 }
 
-fn tag_error_message(error: &TagError) -> String {
+pub(super) fn tag_error_message(error: &TagError) -> String {
     match error {
         TagError::Empty => "Enter a tag name.".to_owned(),
         TagError::TooLong => format!(
@@ -183,7 +189,7 @@ fn tag_error_message(error: &TagError) -> String {
     }
 }
 
-fn asset_error_message(error: &AssetError) -> String {
+pub(super) fn asset_error_message(error: &AssetError) -> String {
     match error {
         AssetError::UnknownKind => "Choose one of the listed kinds.".to_owned(),
         AssetError::Empty => "Enter a value.".to_owned(),
@@ -194,6 +200,10 @@ fn asset_error_message(error: &AssetError) -> String {
         AssetError::InvalidName(reason) => format!("That is not a valid name: {reason}."),
         AssetError::NotRegistrableDomain => {
             "Enter a registrable domain such as example.com, not a public suffix.".to_owned()
+        }
+        AssetError::SharedHosting => {
+            "That is a name on a shared hosting platform, which cannot be a root domain. Add the name of your own app as a hostname instead."
+                .to_owned()
         }
         AssetError::NotPublicAddress => {
             "That address is not public. Private, loopback and reserved addresses cannot be added."
@@ -329,30 +339,36 @@ pub async fn add(
     if let Err(error) = asset::normalise(kind, &form.value) {
         return refuse(vec![asset_error_message(&error)]).await;
     }
-    let project_id = scope.project().id;
-    let created = match assets::add_manual(
-        &state.pool,
-        project_id,
-        kind,
-        &form.value,
-        principal.user_id(),
-    )
-    .await
-    {
-        Ok(created) => created,
-        Err(DbError::Invalid) => {
-            return refuse(vec!["That value could not be added.".to_owned()]).await;
-        }
-        Err(error) => return Err(error.into()),
+    let adder = Adder {
+        state: &state,
+        user_id: principal.user_id(),
+        project_id: scope.project().id,
     };
-    record_audit_event(
-        &state.pool,
-        Some(principal.user_id()),
-        Some(project_id),
-        ASSET_ADDED_ACTION,
-        &created.id.to_string(),
-    )
-    .await?;
+    let category = match adder.category(&form.category).await? {
+        Ok(category) => category,
+        Err(message) => return refuse(vec![message]).await,
+    };
+    let may_test = form.authorised.is_some();
+    let outcome = match adder
+        .add(kind, &form.value, may_test, category.as_ref())
+        .await?
+    {
+        Ok(outcome) => outcome,
+        Err(message) => return refuse(vec![message]).await,
+    };
+    if outcome.is_tag_missing {
+        return refuse(vec![
+            "The asset was saved without the category: it already has the most tags it may have."
+                .to_owned(),
+        ])
+        .await;
+    }
+    if may_test && outcome.added.asset.scope_tier == "rejected" {
+        return refuse(vec![
+            "This asset was rejected earlier, so testing was not authorised.".to_owned(),
+        ])
+        .await;
+    }
     Ok(flash::redirect(
         &format!("{}/assets", base_url(&scope)),
         Flash::AssetSaved,
@@ -396,6 +412,10 @@ async fn render_detail(
     let is_active_authorized = assets::active_authorized(&state.pool, project_id, asset_id)
         .await?
         .unwrap_or(false);
+    let is_web_only = asset.kind == "hostname" && {
+        let mut connection = state.pool.acquire().await.map_err(DbError::from)?;
+        limes_db::scans::is_web_only(&mut connection, project_id, &asset.value).await?
+    };
     let facts = assets::facts(&state.pool, project_id, asset_id).await?;
     let history = assets::fact_history(&state.pool, project_id, asset_id).await?;
     let filter = FindingFilter {
@@ -431,6 +451,7 @@ async fn render_detail(
             can_manage: scope.role().allows(limes_core::role::Role::Standard),
             is_co_brand: asset.scope_tier == "co_brand",
             is_active_authorized,
+            is_web_only,
             cadence_tiers: &assets::CADENCE_TIERS,
             can_decide: asset.scope_tier == "candidate"
                 && scope.role().allows(limes_core::role::Role::Standard),

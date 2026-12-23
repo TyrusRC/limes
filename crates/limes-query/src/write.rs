@@ -1,14 +1,15 @@
-//! The write operations: start and stop a scan, and add assets. The caller has already passed the write keys (see
+//! The write operations: start and stop a scan, add assets and tag them. The caller has already passed the write keys (see
 //! [`crate::engine::Engine`]); the validation is shared with the web form through `limes_db::scans`.
 
 use std::str::FromStr;
 
-use limes_core::asset::AssetKind;
+use limes_core::{asset::AssetKind, tag as tag_rules};
 use limes_db::{
     DbError,
     assets::{self, CandidateOutcome},
     record_audit_event,
     scans::{self, RunMode, ScanError},
+    tags::{self, Assigned, Tag},
 };
 use limes_pipeline::{PipelineError, start_run};
 use schemars::JsonSchema;
@@ -21,14 +22,22 @@ use crate::{
 
 /// Assets one `add_assets` call may carry.
 pub const MAX_ASSETS_PER_CALL: usize = 50;
+/// Assets one `tag_assets` call may name, and tags it may add or remove.
+pub const MAX_TAGGED_ASSETS_PER_CALL: usize = 50;
+pub const MAX_TAGS_PER_CALL: usize = 20;
 const ASSET_ADDED_ACTION: &str = "asset_added";
+const ASSET_AUTO_APPROVED_ACTION: &str = "asset_auto_approved";
+const TAG_CREATED_ACTION: &str = "tag_created";
+const ASSET_TAGGED_ACTION: &str = "asset_tagged";
+const ASSET_UNTAGGED_ACTION: &str = "asset_untagged";
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StartScanParams {
     /// The project's slug.
     pub project: String,
-    /// The root asset to scan; it must be an asset that may be actively scanned.
+    /// The asset to scan: an owned root domain, or a host outside the root domains that may be actively tested (its
+    /// web service only).
     pub asset_id: i64,
     /// asm (default), full or check.
     pub mode: Option<String>,
@@ -66,7 +75,7 @@ pub async fn start_scan(
         Err(ScanError::NotFound) => return Err(ToolFailure::NotFound),
         Err(ScanError::NotScannableRoot) => {
             return Err(ToolFailure::Invalid(
-                "a scan starts from an owned root domain",
+                "a scan starts from an owned root domain or an authorised host outside your root domains",
             ));
         }
         Err(ScanError::RunInFlight) => return Err(RUN_IN_FLIGHT),
@@ -128,12 +137,13 @@ pub struct NewAssetItem {
 pub struct AddAssetsParams {
     /// The project's slug.
     pub project: String,
-    /// One to 50 assets. New assets are always candidates: a person accepts them in the review queue before
-    /// anything is actively tested.
+    /// One to 50 assets. New assets are candidates: a person accepts them in the review queue before anything is
+    /// actively tested. Only when a project admin turned automatic approval on are host names under an owned root
+    /// domain approved at once.
     pub assets: Vec<NewAssetItem>,
 }
 
-/// Adds up to [`MAX_ASSETS_PER_CALL`] assets as candidates, validating each as the web form does. One bad item
+/// Adds up to [`MAX_ASSETS_PER_CALL`] assets for review (see [`assets::add_candidate`]), validating each as the web form does. One bad item
 /// never stops the others; each gets its own result. Every created asset is audited, and the call is audited by
 /// the engine.
 pub async fn add_assets(
@@ -151,15 +161,11 @@ pub async fn add_assets(
         match add_one(scope, project_id, item).await? {
             Ok(outcome) if outcome.created => {
                 counts.0 += 1;
-                record_audit_event(
-                    &scope.pool,
-                    Some(scope.caller.user_id),
-                    Some(project_id),
-                    ASSET_ADDED_ACTION,
-                    &outcome.asset.id.to_string(),
-                )
-                .await
-                .map_err(|_| ToolFailure::Internal)?;
+                let asset_id = outcome.asset.id.to_string();
+                audit(scope, project_id, ASSET_ADDED_ACTION, &asset_id).await?;
+                if outcome.auto_approved {
+                    audit(scope, project_id, ASSET_AUTO_APPROVED_ACTION, &asset_id).await?;
+                }
                 results.push(item_result(index, "created", Some(&outcome), None));
             }
             Ok(outcome) => {
@@ -177,6 +183,23 @@ pub async fn add_assets(
         "results": results,
         "message": format!("Assets processed {}", surface.label()),
     })))
+}
+
+async fn audit(
+    scope: &Scope,
+    project_id: i64,
+    action: &str,
+    target: &str,
+) -> Result<(), ToolFailure> {
+    record_audit_event(
+        &scope.pool,
+        Some(scope.caller.user_id),
+        Some(project_id),
+        action,
+        target,
+    )
+    .await
+    .map_err(|_| ToolFailure::Internal)
 }
 
 /// The outcome of one item: `Ok(Ok)` stored or found, `Ok(Err)` rejected with a fixed reason, `Err` a failure of
@@ -224,4 +247,144 @@ fn item_result(
         "scope_tier": outcome.map(|found| found.asset.scope_tier.as_str()),
         "reason": reason,
     })
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TagAssetsParams {
+    /// The project's slug.
+    pub project: String,
+    /// One to 50 asset ids.
+    pub asset_ids: Vec<i64>,
+    /// Tag names to put on every listed asset, at most 20. A tag that does not exist yet is created.
+    #[serde(default)]
+    pub add: Vec<String>,
+    /// Tag names to take off every listed asset, at most 20.
+    #[serde(default)]
+    pub remove: Vec<String>,
+}
+
+fn tag_names(raw: &[String]) -> Result<Vec<String>, ToolFailure> {
+    if raw.len() > MAX_TAGS_PER_CALL {
+        return Err(ToolFailure::Invalid("at most 20 tags per list"));
+    }
+    let mut names = Vec::with_capacity(raw.len());
+    for name in raw {
+        let name = tag_rules::normalise(name)
+            .map_err(|_| ToolFailure::Invalid("tag is not a valid tag name"))?;
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+/// Adds and removes tags on up to [`MAX_TAGGED_ASSETS_PER_CALL`] assets of the project. An id that is not in the
+/// project gets its own `not_found` result and stops nothing. Every change is audited, as in the web pages.
+pub async fn tag_assets(
+    scope: &Scope,
+    params: &TagAssetsParams,
+    surface: Surface,
+) -> Result<Value, ToolFailure> {
+    if params.asset_ids.is_empty() || params.asset_ids.len() > MAX_TAGGED_ASSETS_PER_CALL {
+        return Err(ToolFailure::Invalid("asset_ids must hold 1 to 50 ids"));
+    }
+    for id in &params.asset_ids {
+        positive_id(*id)?;
+    }
+    let add = tag_names(&params.add)?;
+    let remove = tag_names(&params.remove)?;
+    if add.is_empty() && remove.is_empty() {
+        return Err(ToolFailure::Invalid(
+            "name at least one tag to add or remove",
+        ));
+    }
+    if add.iter().any(|name| remove.contains(name)) {
+        return Err(ToolFailure::Invalid(
+            "a tag cannot be both added and removed",
+        ));
+    }
+    let project_id = scope.project_id()?;
+    let known = assets::values_by_id(&scope.pool, project_id, &params.asset_ids).await?;
+    let mut added_tags: Vec<Tag> = Vec::new();
+    let mut removed_tags: Vec<Tag> = Vec::new();
+    if !known.is_empty() {
+        for name in &add {
+            let made = match tags::create(&scope.pool, project_id, name, Some(scope.caller.user_id))
+                .await
+            {
+                Ok(made) => made,
+                Err(DbError::Invalid) => {
+                    return Err(ToolFailure::Invalid(
+                        "the project already has the most tags it may have",
+                    ));
+                }
+                Err(_) => return Err(ToolFailure::Internal),
+            };
+            if made.is_new {
+                audit(
+                    scope,
+                    project_id,
+                    TAG_CREATED_ACTION,
+                    &made.tag.id.to_string(),
+                )
+                .await?;
+            }
+            added_tags.push(made.tag);
+        }
+        for name in &remove {
+            removed_tags.extend(tags::find_by_name(&scope.pool, project_id, name).await?);
+        }
+    }
+    let mut results = Vec::with_capacity(params.asset_ids.len());
+    for asset_id in &params.asset_ids {
+        if !known.contains_key(asset_id) {
+            results.push(json!({"asset_id": asset_id, "status": "not_found"}));
+            continue;
+        }
+        let status = retag(scope, project_id, *asset_id, &added_tags, &removed_tags).await?;
+        let held: Vec<String> = tags::for_asset(&scope.pool, project_id, *asset_id)
+            .await?
+            .into_iter()
+            .map(|tag| tag.name)
+            .collect();
+        results.push(json!({"asset_id": asset_id, "status": status, "tags": held}));
+    }
+    Ok(clean_value(&json!({
+        "results": results,
+        "message": format!("Tags processed {}", surface.label()),
+    })))
+}
+
+/// Changes the tags of one asset: `updated`, `unchanged`, or `too_many_tags` when at least one tag did not fit.
+/// Removal comes first, so a tag can take the place of another.
+async fn retag(
+    scope: &Scope,
+    project_id: i64,
+    asset_id: i64,
+    add: &[Tag],
+    remove: &[Tag],
+) -> Result<&'static str, ToolFailure> {
+    let mut status = "unchanged";
+    for tag in remove {
+        if tags::unassign(&scope.pool, project_id, asset_id, tag.id).await? {
+            let target = format!("{asset_id}:{}", tag.id);
+            audit(scope, project_id, ASSET_UNTAGGED_ACTION, &target).await?;
+            status = "updated";
+        }
+    }
+    let user_id = Some(scope.caller.user_id);
+    let mut is_full = false;
+    for tag in add {
+        match tags::assign(&scope.pool, project_id, asset_id, tag.id, user_id).await? {
+            Assigned::Added => {
+                let target = format!("{asset_id}:{}", tag.id);
+                audit(scope, project_id, ASSET_TAGGED_ACTION, &target).await?;
+                status = "updated";
+            }
+            Assigned::TooMany => is_full = true,
+            Assigned::AlreadyThere | Assigned::Missing => {}
+        }
+    }
+    Ok(if is_full { "too_many_tags" } else { status })
 }

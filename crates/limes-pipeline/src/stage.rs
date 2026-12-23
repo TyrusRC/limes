@@ -100,6 +100,22 @@ impl Stage {
         )
     }
 
+    /// Whether the stage may run for a host outside the owned roots of the project. Such a host is tested as a web site
+    /// only: its addresses are shared or belong to someone else, so there is no port scan, and no search for names
+    /// below it.
+    pub fn is_allowed_outside_roots(self) -> bool {
+        match self {
+            Self::Resolve
+            | Self::Dns
+            | Self::Probe
+            | Self::Checks
+            | Self::Nuclei
+            | Self::Crawl
+            | Self::Dast => true,
+            Self::Discovery | Self::Network | Self::NmapFallback => false,
+        }
+    }
+
     /// Whether the output of a stopped or failed stage is still ingested. A half-run vulnerability scan
     /// must not be able to "fix" anything, so its findings are only submitted when the stage succeeds.
     pub fn keeps_partial_output(self) -> bool {
@@ -150,6 +166,32 @@ pub fn next_stage_after(mode: RunMode, stage: Stage, optional: OptionalStages) -
     }
     let last = (optional.nuclei && mode != RunMode::Check).then_some(Stage::Nuclei);
     stages.get(position + 1).copied().or(last)
+}
+
+/// The first stage of a run; with `web_only`, the first one allowed outside the owned roots.
+pub fn first_stage_for(mode: RunMode, web_only: bool) -> Stage {
+    let first = first_stage(mode);
+    if web_only && !first.is_allowed_outside_roots() {
+        return next_stage_for(mode, first, OptionalStages::default(), true).unwrap_or(first);
+    }
+    first
+}
+
+/// [`next_stage_after`]; with `web_only`, stages that are not allowed outside the owned roots are skipped.
+pub fn next_stage_for(
+    mode: RunMode,
+    stage: Stage,
+    optional: OptionalStages,
+    web_only: bool,
+) -> Option<Stage> {
+    let mut next = next_stage_after(mode, stage, optional);
+    while let Some(candidate) = next {
+        if !web_only || candidate.is_allowed_outside_roots() {
+            break;
+        }
+        next = next_stage_after(mode, candidate, optional);
+    }
+    next
 }
 
 #[cfg(test)]
@@ -227,6 +269,50 @@ mod tests {
         assert_eq!(Stage::parse("ports"), Some(Stage::Network));
         assert_eq!(Stage::parse("nmap_fallback"), Some(Stage::NmapFallback));
         assert!(Stage::NmapFallback.is_active());
+    }
+
+    #[test]
+    fn web_only_runs_skip_discovery_and_every_port_scan() {
+        let all = OptionalStages {
+            nmap_fallback: true,
+            nuclei: true,
+        };
+        for (mode, wanted) in [
+            (
+                RunMode::Asm,
+                &[
+                    Stage::Resolve,
+                    Stage::Dns,
+                    Stage::Probe,
+                    Stage::Checks,
+                    Stage::Nuclei,
+                ][..],
+            ),
+            (
+                RunMode::Full,
+                &[
+                    Stage::Resolve,
+                    Stage::Dns,
+                    Stage::Probe,
+                    Stage::Checks,
+                    Stage::Crawl,
+                    Stage::Dast,
+                    Stage::Nuclei,
+                ][..],
+            ),
+            (RunMode::Check, &[Stage::Probe, Stage::Checks][..]),
+        ] {
+            let mut stages = vec![first_stage_for(mode, true)];
+            while let Some(next) = next_stage_for(mode, stages[stages.len() - 1], all, true) {
+                stages.push(next);
+            }
+            assert_eq!(stages, wanted, "{mode:?}");
+        }
+        assert_eq!(first_stage_for(RunMode::Asm, false), Stage::Discovery);
+        assert_eq!(
+            next_stage_for(RunMode::Asm, Stage::Network, all, false),
+            Some(Stage::NmapFallback)
+        );
     }
 
     #[test]

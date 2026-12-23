@@ -351,6 +351,15 @@ impl Fixture {
                     ("value", "new.example.com".into()),
                 ],
             ),
+            alpha(
+                "POST",
+                "/projects/{slug}/assets/bulk",
+                vec![
+                    ("kind", "auto".into()),
+                    ("values", "bulk.example.com".into()),
+                ],
+            ),
+            alpha("GET", "/projects/{slug}/changes", vec![]),
             alpha("GET", "/projects/{slug}/assets/{asset_id}", vec![]),
             alpha("POST", "/projects/{slug}/assets/{asset_id}/accept", vec![]),
             alpha("POST", "/projects/{slug}/assets/{asset_id}/reject", vec![]),
@@ -372,6 +381,11 @@ impl Fixture {
                     ("asset_id", ids.candidate.to_string()),
                     ("decision", "accept".into()),
                 ],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/review/auto-approval",
+                vec![("enabled", "off".into())],
             ),
             alpha("GET", "/projects/{slug}/scans", vec![]),
             alpha(

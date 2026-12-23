@@ -30,6 +30,8 @@ const SCAN_STARTED_ACTION: &str = "scan_started";
 const SCAN_STOP_REQUESTED_ACTION: &str = "scan_stop_requested";
 const MODES: [&str; 3] = ["asm", "full", "check"];
 const POLL_SECONDS: u8 = 3;
+/// Hosts outside the owned roots offered in the form.
+const MAX_STANDALONE_TARGETS: i64 = 500;
 
 #[derive(Deserialize, Default)]
 pub struct RunQuery {
@@ -63,6 +65,8 @@ struct ScansPage {
     base: String,
     runs: Vec<RunRow>,
     roots: Vec<RootChoice>,
+    /// Hosts outside the owned roots that may be tested.
+    hosts: Vec<RootChoice>,
     modes: &'static [&'static str],
     next_query: Option<String>,
     can_act: bool,
@@ -205,6 +209,15 @@ async fn render_list(
             value: asset.value,
         })
         .collect();
+    let hosts = scans::standalone_targets(&state.pool, project_id, MAX_STANDALONE_TARGETS)
+        .await
+        .map_err(scan_failure)?
+        .into_iter()
+        .map(|asset| RootChoice {
+            id: asset.id,
+            value: asset.value,
+        })
+        .collect();
     Ok(views::render(
         status,
         &ScansPage {
@@ -212,6 +225,7 @@ async fn render_list(
             base: base_url(scope),
             runs: rows,
             roots,
+            hosts,
             modes: &MODES,
             next_query,
             can_act: scope.role().allows(Role::Standard),
@@ -266,7 +280,7 @@ pub async fn start(
         Err(ScanError::NotScannableRoot) => {
             return refuse(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "A scan starts from an owned root domain.",
+                "A scan starts from an owned root domain or an authorised host outside your root domains.",
             )
             .await;
         }

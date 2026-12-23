@@ -1838,3 +1838,66 @@ async fn one_token_has_one_budget_across_rest_and_mcp(pool: PgPool) {
     // Another token is unaffected.
     assert_eq!(rest(world.tokens.outsider_rw.clone()).await, 200);
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn tag_assets_needs_the_write_keys_and_reports_each_asset(pool: PgPool) {
+    let world = default_world(pool.clone()).await;
+    let (root, candidate) = (world.alpha.root_asset, world.alpha.candidate_asset);
+    let foreign: i64 = sqlx::query_scalar(
+        "SELECT a.id FROM assets a JOIN projects p ON p.id = a.project_id WHERE p.slug = 'beta' LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let args = json!({"project": "alpha", "asset_ids": [root, foreign, candidate], "add": ["Demo", "cobrand"]});
+    for token in [
+        &world.tokens.standard_read,
+        &world.tokens.reader_rw,
+        &world.tokens.auditor_rw,
+    ] {
+        let reply = call_as(&world, token, "tag_assets", args.clone()).await;
+        assert!(reply.is_error && reply.text == "not permitted");
+    }
+    let hidden = call_as(
+        &world,
+        &world.tokens.outsider_rw,
+        "tag_assets",
+        args.clone(),
+    )
+    .await;
+    assert!(hidden.is_error && hidden.text == "not found");
+
+    let session = Session::open(world.addr, &world.tokens.standard_rw).await;
+    let data = session.call("tag_assets", args.clone()).await.data();
+    assert_eq!(data["results"][0]["status"], "updated");
+    assert_eq!(data["results"][0]["tags"], json!(["cobrand", "demo"]));
+    assert_eq!(data["results"][1]["status"], "not_found");
+    assert_eq!(data["results"][2]["status"], "updated");
+    assert_eq!(audit(&pool, "tag_created").await.len(), 2);
+    assert_eq!(audit(&pool, "asset_tagged").await.len(), 4);
+    let again = session.call("tag_assets", args).await.data();
+    assert_eq!(again["results"][0]["status"], "unchanged");
+
+    let removed = session
+        .call(
+            "tag_assets",
+            json!({"project": "alpha", "asset_ids": [root], "remove": ["demo", "never-made"]}),
+        )
+        .await
+        .data();
+    assert_eq!(removed["results"][0]["tags"], json!(["cobrand"]));
+    assert_eq!(audit(&pool, "asset_untagged").await.len(), 1);
+
+    for bad in [
+        json!({"project": "alpha", "asset_ids": [], "add": ["demo"]}),
+        json!({"project": "alpha", "asset_ids": vec![root; 51], "add": ["demo"]}),
+        json!({"project": "alpha", "asset_ids": [root]}),
+        json!({"project": "alpha", "asset_ids": [root], "add": ["<b>"]}),
+        json!({"project": "alpha", "asset_ids": [root], "add": ["demo"], "remove": ["demo"]}),
+    ] {
+        assert!(
+            session.call("tag_assets", bad.clone()).await.is_error,
+            "{bad}"
+        );
+    }
+}

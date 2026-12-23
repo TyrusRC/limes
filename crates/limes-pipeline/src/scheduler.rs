@@ -75,10 +75,11 @@ struct DueRoot {
     in_flight: i64,
 }
 
-/// Creates an `asm` run for every owned root whose `next_scan_at` has passed (or was never set), oldest first,
+/// Creates an `asm` run for every owned root, and every host outside the owned roots that may be tested, whose `next_scan_at` has passed (or was never set), oldest first,
 /// skipping roots with a run in flight and projects at their in-flight cap, and moves `next_scan_at` forward by
 /// the cadence tier. "Due" is measured from the start of the run, as in the old scheduler. Cadence runs use the
-/// lowest priority, so people and events go first. Returns the new run ids.
+/// lowest priority, so people and events go first. A project offers at most as many targets as it may have runs in
+/// flight, so one with hundreds of due hosts cannot keep the others waiting. Returns the new run ids.
 pub async fn enqueue_due_scans(
     pool: &PgPool,
     now: SystemTime,
@@ -94,17 +95,29 @@ pub async fn enqueue_due_scans(
                 (SELECT count(*) FROM scan_runs r
                  WHERE r.project_id = a.project_id AND r.status IN ('queued', 'running', 'cancelling')) AS in_flight
          FROM assets a
-         WHERE a.kind = 'root_domain' AND a.scope_tier = 'owned_root' AND a.state = 'active'
-           AND a.cadence_tier <> 'off'
-           AND (a.next_scan_at IS NULL OR a.next_scan_at <= to_timestamp($1))
-           AND NOT EXISTS (SELECT 1 FROM scan_runs r
-                           WHERE r.root_asset_id = a.id AND r.status IN ('queued', 'running', 'cancelling'))
-         ORDER BY a.next_scan_at NULLS FIRST, a.id
+         WHERE a.id IN (
+             SELECT id FROM (
+                 SELECT t.id, row_number() OVER (PARTITION BY t.project_id
+                                                 ORDER BY t.next_scan_at NULLS FIRST, t.kind = 'hostname', t.id) AS place
+                 FROM assets t
+                 WHERE t.state = 'active' AND t.cadence_tier <> 'off'
+                   AND (t.next_scan_at IS NULL OR t.next_scan_at <= to_timestamp($1))
+                   AND ((t.kind = 'root_domain' AND t.scope_tier = 'owned_root')
+                        OR (t.kind = 'hostname'
+                            AND (t.scope_tier = 'owned_host' OR (t.scope_tier = 'co_brand' AND t.active_authorized))
+                            AND NOT is_under_owned_root(t.project_id, t.value)))
+                   AND NOT EXISTS (SELECT 1 FROM scan_runs r
+                                   WHERE r.root_asset_id = t.id AND r.status IN ('queued', 'running', 'cancelling'))
+                   AND (SELECT count(*) FROM scan_runs r
+                        WHERE r.project_id = t.project_id AND r.status IN ('queued', 'running', 'cancelling')) < $3
+             ) due WHERE place <= $3)
+         ORDER BY a.next_scan_at NULLS FIRST, a.kind = 'hostname', a.id
          LIMIT $2
          FOR UPDATE OF a SKIP LOCKED",
     )
     .bind(now_seconds)
     .bind(options.max_new_runs)
+    .bind(options.per_project_runs_in_flight)
     .fetch_all(&mut *transaction)
     .await?;
     let mut created_per_project: HashMap<i64, i64> = HashMap::new();

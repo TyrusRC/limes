@@ -10,8 +10,8 @@ project's admin. Each member has one role in the project:
 | Role | Can |
 |---|---|
 | `read_only` | Look at everything in the project. |
-| `standard` | Also add assets, decide candidates, start and stop scans, waive findings, create and update remediation requests, write messages and notes. |
-| `admin` | Also manage members (Members page), verify or close remediation requests. |
+| `standard` | Also add and tag assets, decide candidates, start and stop scans, waive findings, create and update remediation requests, write messages and notes. |
+| `admin` | Also manage members (Members page), turn automatic approval on or off (Review page), verify or close remediation requests. |
 
 A global admin acts as admin in every project. A project you are not a member of looks exactly like one that does
 not exist (404). Local accounts are created by an admin with `limes admin create-user`; with OpenID Connect
@@ -34,6 +34,27 @@ list can be filtered by tag, and the API and MCP show them. A host tagged `produ
 crown-jewel scan cadence, counts as critical for the attack-path rule about a login page behind an expired certificate;
 the rule is re-evaluated on the next scan, not at the moment you tag.
 
+**Hosts outside your root domains.** Tick **I am authorised to test this** when you add a host name that is not under one
+of your root domains: a co-brand host on a customer's domain, or a demo app on Vercel, Cloudflare Workers, Lovable and
+the like. It is then scanned on its own, on its cadence and from the Scans page, as a **web site only**: no port scan and
+no search for subdomains, because its addresses are shared or belong to someone else. The project's secret scan headers
+are not sent to it. Without the tick the host waits for review. A hosting platform's domain, such as `vercel.app`, cannot
+be a root domain, and neither can your app's name on it: add that as a `hostname`.
+
+**Category.** The add forms take an optional category such as `cobrand` or `demo`. It is a tag, so the "Category or tag"
+filter of the asset list finds it.
+
+**Several at once.** "Add several assets" takes up to 500 lines, one asset per line (64 KiB in all), and shows one result
+per line. Lines are read as host names, addresses or networks; choose "Root domains" to add root domains.
+
+**Automatic approval.** On the Review page a project admin can turn on automatic approval: host names under one of your
+owned root domains no longer wait for review, also when they are added through the API or MCP. Everything else still
+waits. It is off by default; turning it on also approves the waiting names it covers.
+
+## Changes
+The **Changes** page lists what scans and monitoring saw change, newest first: new assets, new, changed and removed facts,
+DNS and certificate events, and findings. Filter it by kind.
+
 ## Attack paths
 The **Attack paths** page lists combination findings (several smaller problems that together make a bigger one) with the
 links that connect them and the findings behind them, and shows the blast radius of an asset you pick: what a compromise
@@ -41,12 +62,14 @@ of it could reach within 1 to 4 hops. Every finding and asset page links to it. 
 score. Anyone with the `read_only` role can open it.
 
 ## Scans
-Scans, then pick an owned root domain and a mode:
+Scans, then pick a target (an owned root domain, or an authorised host outside them) and a mode:
 - `asm`: discovery, DNS, network (groma), web probing, checks and known CVEs (nuclei).
 - `full`: `asm` plus crawling and the web vulnerability scan, before the known CVEs.
 - `check`: only re-probe known web services and re-run the checks.
 
-Only one scan per root runs at a time. The run page shows each stage and its status, refreshes while it runs, and
+For a host outside your root domains the discovery and network steps are left out.
+
+Only one scan per target runs at a time. The run page shows each stage and its status, refreshes while it runs, and
 has a Stop button; a stopped scan ends when its current step has stopped. Set `LIMES_NMAP_FALLBACK=true` to let nmap
 identify services groma could not (see `docs/configuration.md`). The nuclei step comes last and takes about two minutes per
 web service (30 services an hour), so it dominates the length of a scan of many hosts; the results of the other steps are
@@ -99,5 +122,6 @@ you, with your roles, and never reaches projects you are not in.
 If an admin has set `LIMES_MCP_ENABLED=true`, an MCP client can use the token either over HTTP at `/mcp` with an
 `Authorization: Bearer <token>` header, or by running `limes mcp` with `LIMES_MCP_TOKEN` set. The tools cover projects,
 scores, assets, findings, issues, scan runs, attack paths, remediation and search (see `docs/mcp.md`); with `LIMES_MCP_WRITES_ENABLED=true`, a `read_write` token and the `standard`
-role it can also start and stop scans and add assets (as candidates, which you still accept in Review). Never put a token in a URL: it is burned if you do. Details and limits are in
+role it can also start and stop scans, tag assets and add assets (as candidates, which you still accept in Review unless automatic
+approval covers them). Never put a token in a URL: it is burned if you do. Details and limits are in
 `docs/mcp.md`, `docs/api.md` and `docs/configuration.md`.

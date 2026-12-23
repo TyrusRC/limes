@@ -6,10 +6,10 @@ use crate::config::{ToolPaths, WorkerConfig};
 use crate::error::PipelineError;
 use crate::ingest::{IngestContext, Removal};
 use crate::plan::{self, IdentityGroup, Invocation, PlanInput};
-use crate::run::{StagePayload, enqueue_stage, priority_for};
+use crate::run::{StagePayload, enqueue_stage, is_web_only, priority_for};
 use crate::scope::{self, VettedTargets};
 use crate::sink::{FindingBatch, FindingSink, IdentityProvider, NucleiCoverage};
-use crate::stage::{OptionalStages, Stage, next_stage_after};
+use crate::stage::{OptionalStages, Stage, next_stage_for};
 use crate::stream::{self, StreamSettings, Streamed};
 use limes_db::scans::{self, CommandLog, JobStatus, RunMode, RunStatus};
 use limes_exec::{Limits, Outcome, Redactor, RunSpec, SecretFiles};
@@ -439,7 +439,7 @@ where
             for address in &silent {
                 incomplete_hosts.remove(address);
             }
-            let scope = Scope::new(targets.names(), addresses);
+            let scope = targets.scope(addresses);
             for invocation in plan::groma_invocations(&plan_input, &silent, &scope, 1)? {
                 let program = env.tools.resolve(invocation.tool)?;
                 queue.push_back((invocation, program));
@@ -1196,14 +1196,16 @@ async fn complete_job<R>(
         return Ok(());
     }
     set_scan_job_final(&mut transaction, info, JobStatus::Succeeded, None).await?;
+    let web_only = is_web_only(&mut transaction, info.project_id, info.asset_id).await?;
     if run.run_status() != RunStatus::Cancelling
-        && let Some(next) = next_stage_after(
+        && let Some(next) = next_stage_for(
             info.mode,
             info.stage,
             OptionalStages {
                 nmap_fallback: env.config.nmap_fallback,
                 nuclei: env.config.nuclei,
             },
+            web_only,
         )
     {
         enqueue_stage(

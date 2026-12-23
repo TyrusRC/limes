@@ -4,7 +4,7 @@
 //! that a value is set and, for long values, the last four characters. Only the worker's
 //! [`load_effective`] reads the ciphertext back, and it opens it with the key the worker holds.
 
-use crate::DbError;
+use crate::{DbError, scans};
 use sqlx::{PgConnection, PgExecutor, PgPool};
 
 /// Headers per scope (the project default, or one asset's overrides).
@@ -174,7 +174,7 @@ pub struct OverrideTarget {
     pub header_count: i64,
 }
 
-/// Assets that have overrides, then other domains and hosts of the owned tiers, up to `limit` in all.
+/// Assets that have overrides, then other domains and hosts that scans may test, up to `limit` in all.
 pub async fn override_targets(
     pool: &PgPool,
     project_id: i64,
@@ -183,7 +183,8 @@ pub async fn override_targets(
     Ok(sqlx::query_as(
         "SELECT a.id AS asset_id, a.value, count(h.id) AS header_count
          FROM assets a LEFT JOIN scan_identity_headers h ON h.project_id = a.project_id AND h.asset_id = a.id
-         WHERE a.project_id = $1 AND a.kind IN ('root_domain', 'hostname') AND a.scope_tier IN ('owned_root', 'owned_host')
+         WHERE a.project_id = $1 AND a.kind IN ('root_domain', 'hostname')
+           AND (a.scope_tier IN ('owned_root', 'owned_host') OR (a.scope_tier = 'co_brand' AND a.active_authorized))
          GROUP BY a.id, a.value
          ORDER BY count(h.id) DESC, a.value LIMIT $2",
     )
@@ -359,6 +360,9 @@ struct EffectiveRow {
 
 /// The identity to use for one asset: the project's headers, with the asset's own rows replacing the project's of
 /// the same name. Used by the worker only; the ciphertext is opened there.
+///
+/// The project's secret headers are left out for a host outside the owned roots: they are credentials for the
+/// project's own systems, and that host may be run by someone else. A secret set on the asset itself is used.
 pub async fn load_effective(
     pool: &PgPool,
     project_id: i64,
@@ -370,14 +374,28 @@ pub async fn load_effective(
             .fetch_optional(pool)
             .await?
             .flatten();
+    let value: Option<String> =
+        sqlx::query_scalar("SELECT value FROM assets WHERE project_id = $1 AND id = $2")
+            .bind(project_id)
+            .bind(asset_id)
+            .fetch_optional(pool)
+            .await?;
+    let withholds_secrets = match value {
+        Some(value) => {
+            let mut connection = pool.acquire().await?;
+            scans::is_web_only(&mut connection, project_id, &value).await?
+        }
+        None => true,
+    };
     let rows: Vec<EffectiveRow> = sqlx::query_as(
         "SELECT DISTINCT ON (lower(name)) id, name, plain_value, sealed_value
          FROM scan_identity_headers
-         WHERE project_id = $1 AND (asset_id IS NULL OR asset_id = $2)
+         WHERE project_id = $1 AND (asset_id = $2 OR (asset_id IS NULL AND NOT ($3 AND sealed_value IS NOT NULL)))
          ORDER BY lower(name), asset_id NULLS LAST",
     )
     .bind(project_id)
     .bind(asset_id)
+    .bind(withholds_secrets)
     .fetch_all(pool)
     .await?;
     Ok(EffectiveIdentity {

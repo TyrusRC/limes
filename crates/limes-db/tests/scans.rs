@@ -416,3 +416,52 @@ async fn one_run_per_root_and_only_owned_roots(pool: PgPool) {
             .is_ok()
     );
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_authorised_host_outside_the_roots_is_a_target_of_its_own(pool: PgPool) {
+    let (project, user, _) = project(&pool, "delta").await;
+    let mut connection = pool.acquire().await.unwrap();
+    let add = |value: &'static str, may_test: bool| {
+        let pool = pool.clone();
+        async move {
+            assets::add_target(&pool, project, AssetKind::Hostname, value, user, may_test)
+                .await
+                .unwrap()
+                .asset
+                .id
+        }
+    };
+    let demo = add("demo.vercel.app", true).await;
+    let waiting = add("other.vercel.app", false).await;
+    add("www.example.com", true).await;
+    assert!(
+        scans::ensure_can_start_run(&mut connection, project, demo)
+            .await
+            .is_ok()
+    );
+    assert!(matches!(
+        scans::ensure_can_start_run(&mut connection, project, waiting).await,
+        Err(ScanError::NotScannableRoot)
+    ));
+    let targets: Vec<i64> = scans::standalone_targets(&pool, project, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|asset| asset.id)
+        .collect();
+    assert_eq!(targets, [demo]);
+    for (value, web_only) in [
+        ("www.example.com", false),
+        ("example.com", false),
+        ("evilexample.com", true),
+        ("demo.vercel.app", true),
+    ] {
+        assert_eq!(
+            scans::is_web_only(&mut connection, project, value)
+                .await
+                .unwrap(),
+            web_only,
+            "{value}"
+        );
+    }
+}

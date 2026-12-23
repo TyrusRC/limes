@@ -4,6 +4,19 @@
 <h1>Review queue</h1>
 <p>Assets found outside your owned domains. Accepting keeps an asset in the inventory and monitors it without testing it actively. Rejected assets are ignored.</p>
 {% include "_errors.html" %}
+<h2>Automatic approval</h2>
+{% if auto_approval %}
+<p>On: a host name under one of your owned root domains is approved at once, also when it is added through the API or MCP, and scans may test it actively. Everything else still waits here.</p>
+{% else %}
+<p>Off: assets added through the API or MCP wait here, also when they are under one of your owned root domains. Turning it on also approves the ones of those that wait now.</p>
+{% endif %}
+{% if can_manage %}
+<form method="post" action="{{ base }}/review/auto-approval">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  {% if auto_approval %}<button type="submit" name="enabled" value="off">Turn automatic approval off</button>{% else %}<button type="submit" name="enabled" value="on">Turn automatic approval on</button>{% endif %}
+</form>
+{% endif %}
+<h2>Waiting for review</h2>
 {% if rows.is_empty() %}
 <p>Nothing is waiting for review.</p>
 {% else %}
@@ -30,7 +43,7 @@
   </div>
   <div class="field">
     <input id="confirm-ownership" name="confirm_ownership" type="checkbox" value="yes">
-    <label for="confirm-ownership">I confirm that we own the selected assets. Accepting then adds them as owned hosts that scans may test actively.</label>
+    <label for="confirm-ownership">I confirm that we own the selected assets. Accepting then adds them as owned hosts that scans may test actively (outside your root domains only as web sites).</label>
   </div>
   <button type="submit" name="decision" value="accept">Accept selected</button>
   <button type="submit" name="decision" value="reject">Reject selected</button>
