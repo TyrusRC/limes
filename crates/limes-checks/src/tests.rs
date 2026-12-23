@@ -140,14 +140,48 @@ fn unknown_certificate_fields_produce_nothing() {
 }
 
 #[test]
-fn email_checks_apply_only_when_the_name_receives_mail() {
-    let no_mail = email(json!({ "mx": [], "spf": null, "dmarc": null }));
-    assert!(evaluate(&asset("example.com", vec![no_mail])).is_empty());
-    let bare = email(json!({ "mx": ["mx.example.com"], "spf": null, "dmarc": null }));
-    assert_eq!(
-        ids(&evaluate(&asset("example.com", vec![bare]))),
-        ["email.dmarc_missing", "email.spf_missing"]
+fn mail_records_are_judged_only_when_they_were_collected() {
+    // A name with no mail that is not the root: nothing was looked up, so the keys are absent.
+    let not_collected = email(json!({ "mx": [] }));
+    assert!(evaluate(&asset("www.example.com", vec![not_collected])).is_empty());
+    // A root with no mail can still be forged as a sender.
+    for mx in [json!([]), json!(["mx.example.com"])] {
+        let bare = email(json!({ "mx": mx, "spf": null, "dmarc": null }));
+        assert_eq!(
+            ids(&evaluate(&asset("example.com", vec![bare]))),
+            ["email.dmarc_missing", "email.spf_missing"]
+        );
+    }
+}
+
+#[test]
+fn an_inherited_dmarc_record_counts_and_only_its_subdomain_policy_is_judged() {
+    let found = |dmarc: &str| {
+        let fact = email(json!({
+            "mx": ["mx.example.com"], "spf": "v=spf1 -all",
+            "dmarc": dmarc, "dmarc_from": "example.com"
+        }));
+        ids(&evaluate(&asset("mail.example.com", vec![fact])))
+    };
+    assert!(found("v=DMARC1; p=reject").is_empty());
+    assert!(found("v=DMARC1; p=none").is_empty());
+    assert_eq!(found("v=DMARC1; p=reject; sp=none"), ["email.dmarc_none"]);
+}
+
+#[test]
+fn missing_caa_and_dnssec_are_informational() {
+    let zone = |caa, ds| Fact::new("dns", "zone", json!({ "caa": caa, "ds": ds }));
+    let found = evaluate(&asset("example.com", vec![zone(false, false)]));
+    assert_eq!(ids(&found), ["dns.caa_missing", "dns.dnssec_missing"]);
+    assert!(
+        found
+            .iter()
+            .all(|finding| finding.severity == Severity::Info)
     );
+    assert!(evaluate(&asset("example.com", vec![zone(true, true)])).is_empty());
+    // Assessed even without an address, so a record added later closes the finding.
+    let assessed = coverage(&asset("example.com", vec![zone(true, true)]));
+    assert!(assessed.contains(&(Category::Dns, CoverageStatus::Assessed)));
 }
 
 #[test]

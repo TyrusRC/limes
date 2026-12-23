@@ -1,4 +1,4 @@
-//! SPF, DMARC and dangling-CNAME checks over `dns` facts. Mail checks only apply to a name that receives mail.
+//! Mail, zone and dangling-name checks over `dns` facts.
 
 use crate::facts::{AssetFacts, text, texts};
 use crate::{CheckFinding, takeover};
@@ -20,13 +20,13 @@ pub(crate) fn check(asset: &AssetFacts) -> Vec<CheckFinding> {
     if let Some(references) = asset.get("dns", "dangling_references") {
         dangling_references(references, &mut findings);
     }
+    if let Some(zone) = asset.get("dns", "zone") {
+        zone_checks(zone, &mut findings);
+    }
     findings
 }
 
 fn email_checks(email: &Value, findings: &mut Vec<CheckFinding>) {
-    if texts(email, "mx").is_empty() {
-        return;
-    }
     // A key that is absent means "not collected"; an explicit null means "looked and found none".
     if let Some(spf) = email.get("spf") {
         match spf.as_str().filter(|record| is_spf(record)) {
@@ -53,7 +53,19 @@ fn email_checks(email: &Value, findings: &mut Vec<CheckFinding>) {
                 Confidence::Likely,
                 json!({}),
             )),
-            Some(record) if dmarc_policy(record).as_deref() == Some("none") => {
+            // An inherited record is reported on the root itself; here only its own subdomain policy counts.
+            Some(record)
+                if dmarc_tag(
+                    record,
+                    if email.get("dmarc_from").is_some() {
+                        "sp"
+                    } else {
+                        "p"
+                    },
+                )
+                .as_deref()
+                    == Some("none") =>
+            {
                 findings.push(CheckFinding::new(
                     "email.dmarc_none",
                     EMAIL_LOCATION,
@@ -88,11 +100,24 @@ fn spf_allows_anyone(record: &str) -> bool {
     matches!(qualifier, Some('+' | '?'))
 }
 
-fn dmarc_policy(record: &str) -> Option<String> {
+fn dmarc_tag(record: &str, wanted: &str) -> Option<String> {
     record.split(';').find_map(|tag| {
         let (name, value) = tag.split_once('=')?;
-        (name.trim().eq_ignore_ascii_case("p")).then(|| value.trim().to_ascii_lowercase())
+        (name.trim().eq_ignore_ascii_case(wanted)).then(|| value.trim().to_ascii_lowercase())
     })
+}
+
+fn zone_checks(zone: &Value, findings: &mut Vec<CheckFinding>) {
+    for (field, definition) in [("caa", "dns.caa_missing"), ("ds", "dns.dnssec_missing")] {
+        if zone.get(field).and_then(Value::as_bool) == Some(false) {
+            findings.push(CheckFinding::new(
+                definition,
+                field,
+                Confidence::Verified,
+                json!({}),
+            ));
+        }
+    }
 }
 
 /// A CNAME that still resolves, to a provider that answers "nothing here". The probe must be of the target the

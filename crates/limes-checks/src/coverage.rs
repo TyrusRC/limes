@@ -26,17 +26,21 @@ pub fn coverage(asset: &AssetFacts) -> Vec<(Category, CoverageStatus)> {
         ),
     ];
     if let Some(email) = asset.get("dns", "email") {
-        let receives_mail = !texts(email, "mx").is_empty();
+        // SPF and DMARC are only collected where they matter: a mail name, or the root.
+        let mail_checked = !texts(email, "mx").is_empty()
+            || email.get("spf").is_some()
+            || email.get("dmarc").is_some();
         entries.push((
             Category::Email,
-            if receives_mail {
+            if mail_checked {
                 Assessed
             } else {
                 NotApplicable
             },
         ));
     }
-    if asset.get("dns", "resolution").is_some() {
+    // A root with no address has no resolution fact, yet its zone records were judged.
+    if asset.get("dns", "resolution").is_some() || asset.get("dns", "zone").is_some() {
         entries.push((Category::Dns, Assessed));
     }
     if asset.of_kind("ports").next().is_some() {
