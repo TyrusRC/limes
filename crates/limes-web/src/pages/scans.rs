@@ -111,14 +111,15 @@ struct RunStatusFragment {
 #[template(path = "run_detail.html")]
 struct RunPage {
     page: Page,
-    status: RunStatusFragment,
+    /// Not named `status`: the included fragment reads `status`, which must reach the text through `Deref`.
+    run: RunStatusFragment,
 }
 
 impl std::ops::Deref for RunPage {
     type Target = RunStatusFragment;
 
     fn deref(&self) -> &Self::Target {
-        &self.status
+        &self.run
     }
 }
 
@@ -396,7 +397,7 @@ pub async fn show(
         StatusCode::OK,
         &RunPage {
             page: principal.page_in(&scope, Section::Scans),
-            status,
+            run: status,
         },
     ))
 }

@@ -5,20 +5,27 @@
 <p class="muted">Your role: {{ role }}</p>
 <section aria-labelledby="score-heading">
   <h2 id="score-heading">Score</h2>
+  <div class="panel">
   {% if let Some(score) = score %}
   <p class="score">{{ score }} <span class="muted">of 950</span>{% if let Some(grade) = grade %}, grade {{ grade }}{% endif %}</p>
   {% else %}
   <p class="score">Not assessed</p>
   <p class="muted">No score is shown until at least one category of an owned asset has been checked.</p>
   {% endif %}
+  <svg class="ruler" viewBox="0 0 950 34" preserveAspectRatio="none" aria-hidden="true">
+    <rect class="band-f" x="0" y="8" width="198" height="14"/><rect class="band-d" x="200" y="8" width="198" height="14"/><rect class="band-c" x="400" y="8" width="198" height="14"/><rect class="band-b" x="600" y="8" width="198" height="14"/><rect class="band-a" x="800" y="8" width="150" height="14"/>
+    {% if let Some(score) = score %}<rect class="marker" x="{{ score }}" y="0" width="4" height="30"/>{% endif %}
+  </svg>
+  <ol class="ruler-scale" aria-hidden="true"><li>F</li><li>D</li><li>C</li><li>B</li><li>A</li></ol>
   <p>{{ open_issues }} open issues. Coverage {{ coverage_percent }}%. {{ unscored_assets }} assets without a score.</p>
+  </div>
 </section>
 
 <section aria-labelledby="severity-heading">
   <h2 id="severity-heading">Open findings by severity</h2>
   <div class="cards">
     {% for severity in severities %}
-    <div class="card"><h3><a href="{{ severity.href }}">{{ severity.label }}</a></h3><p>{{ severity.count }}</p></div>
+    <div class="card card-{{ severity.label }}"><h3><a href="{{ severity.href }}">{{ severity.label }}</a></h3><p>{{ severity.count }}</p></div>
     {% endfor %}
   </div>
 </section>

@@ -41,6 +41,8 @@ pub struct NavItem {
     pub label: &'static str,
     pub href: String,
     pub is_current: bool,
+    /// The group heading, set on the first link of each group.
+    pub heading: Option<&'static str>,
     /// An unread count shown next to the label, already capped (`99+`); `None` when there is nothing to show.
     pub badge: Option<String>,
 }
@@ -85,12 +87,12 @@ impl Section {
 
     const ALL: [(Self, &'static str, &'static str); 15] = [
         (Self::Overview, "Overview", ""),
+        (Self::Issues, "Issues", "/issues"),
+        (Self::Findings, "Findings", "/findings"),
+        (Self::AttackPaths, "Attack paths", "/attack-paths"),
         (Self::Assets, "Assets", "/assets"),
         (Self::Review, "Review", "/review"),
         (Self::Scans, "Scans", "/scans"),
-        (Self::Findings, "Findings", "/findings"),
-        (Self::Issues, "Issues", "/issues"),
-        (Self::AttackPaths, "Attack paths", "/attack-paths"),
         (Self::Monitoring, "Monitoring", "/monitoring"),
         (Self::Remediation, "Remediation", "/remediation"),
         (Self::Notifications, "Notifications", "/notifications"),
@@ -100,6 +102,17 @@ impl Section {
         (Self::ScanIdentity, "Scan identity", "/scan-identity"),
         (Self::Members, "Members", "/members"),
     ];
+
+    /// The navigation group a section starts, if it is the first of one.
+    fn heading(self) -> Option<&'static str> {
+        match self {
+            Self::Overview => Some("Posture"),
+            Self::Assets => Some("Inventory"),
+            Self::Remediation => Some("Respond"),
+            Self::Integrations => Some("Settings"),
+            _ => None,
+        }
+    }
 
     /// The links for `slug`; the members page is only offered to admins.
     pub fn nav(
@@ -116,6 +129,7 @@ impl Section {
                 label,
                 href: format!("/projects/{slug}{path}"),
                 is_current: *section == self,
+                heading: section.heading(),
                 badge: if *section == Self::Notifications {
                     badge_text(unread_notifications)
                 } else {
