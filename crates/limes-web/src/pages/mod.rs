@@ -128,6 +128,7 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             vulnerabilities::list,
         )
         .get("/projects/{slug}/issues", read_only, issues::list)
+        .get("/projects/{slug}/waivers", read_only, waivers::list)
         .post("/projects/{slug}/issues/waive", standard, issues::waive)
         .get("/projects/{slug}/monitoring", read_only, monitoring::show)
         .post(

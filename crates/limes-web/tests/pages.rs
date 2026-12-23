@@ -2083,3 +2083,36 @@ async fn vulnerabilities_lists_only_this_projects_cves_exploited_first(pool: PgP
     assert!(html.contains("50.0%"), "{html}");
     assert!(!html.contains("CVE-2024-9999"), "{html}");
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_waivers_page_lists_the_ones_in_force_first_and_only_this_project(pool: PgPool) {
+    let lab = lab(pool).await;
+    for (project, justification, approved, expires) in [
+        (lab.project, "expired decision", true, Some("-1 day")),
+        (lab.project, "live decision", true, None),
+        (lab.other_project, "someone else's decision", true, None),
+    ] {
+        sqlx::query(
+            "INSERT INTO waivers (project_id, kind, scope, definition_id, justification, approved_at, expires_at)
+             SELECT $1, 'accepted_risk', 'definition_all_assets', id, $2,
+                    CASE WHEN $3 THEN now() END, now() + $4::interval
+             FROM finding_definitions ORDER BY id LIMIT 1",
+        )
+        .bind(project)
+        .bind(justification)
+        .bind(approved)
+        .bind(expires)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    }
+
+    let html = text(lab.app.get(&lab.reader, "/projects/alpha/waivers").await).await;
+
+    let live = html
+        .find("live decision")
+        .expect("the live waiver is listed");
+    let expired = html.find("expired decision").expect("the expired one too");
+    assert!(live < expired);
+    assert!(!html.contains("someone else"));
+}

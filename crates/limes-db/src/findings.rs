@@ -767,6 +767,36 @@ pub async fn find_waiver(
     .await?)
 }
 
+/// The waivers of one project, at most `limit`: the ones in force first (soonest to expire first), then pending,
+/// expired and revoked.
+pub async fn list_waivers(
+    pool: &PgPool,
+    project_id: i64,
+    limit: i64,
+) -> Result<Vec<WaiverDetail>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT * FROM (
+             SELECT w.id, w.kind, w.scope, w.definition_id, d.title AS definition_title, w.finding_id,
+                    w.justification, COALESCE(u.username::text, 'deleted user') AS requested_by,
+                    w.created_at::text AS created_at, w.expires_at::text AS expires_at,
+                    CASE WHEN w.revoked_at IS NOT NULL THEN 'revoked'
+                         WHEN w.approved_at IS NULL THEN 'pending'
+                         WHEN w.expires_at IS NOT NULL AND w.expires_at <= now() THEN 'expired'
+                         ELSE 'active' END AS state
+             FROM waivers w
+             JOIN finding_definitions d ON d.id = w.definition_id
+             LEFT JOIN users u ON u.id = w.requested_by
+             WHERE w.project_id = $1) listed
+         ORDER BY array_position(ARRAY['active', 'pending', 'expired', 'revoked'], state),
+                  expires_at NULLS LAST, id DESC
+         LIMIT $2",
+    )
+    .bind(project_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?)
+}
+
 /// The active waivers that cover this finding, strongest first (empty when the finding is not in this project).
 pub async fn active_waivers_for_finding(
     pool: &PgPool,
