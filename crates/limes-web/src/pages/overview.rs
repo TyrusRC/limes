@@ -4,6 +4,7 @@ use axum::{extract::State, http::StatusCode, response::Response};
 use limes_db::{
     dashboard::{self, WeekChanges},
     findings,
+    inventory::{self, PortFilter, Slice},
     overview::{self, CategoryView, PreviewView, SnapshotRow},
 };
 
@@ -65,7 +66,8 @@ pub struct HostRow {
 pub struct CategoryRow {
     pub name: &'static str,
     pub score: Option<u16>,
-    pub open_issues: u32,
+    /// Open findings, the number the linked list has.
+    pub open_findings: i64,
     pub checked: i64,
     pub href: String,
 }
@@ -140,6 +142,7 @@ pub struct OverviewPage {
     fixes: Vec<FixRow>,
     week: WeekChanges,
     categories: Vec<CategoryRow>,
+    unrated: Option<Unrated>,
     hosts: Vec<HostRow>,
     ports: Vec<Item>,
     certificates: Vec<Item>,
@@ -196,9 +199,16 @@ async fn fix_first(state: &AppState, project_id: i64, base: &str) -> Result<Vec<
 
 fn category_rows(
     categories: Vec<CategoryView>,
+    open: &[(String, i64)],
     checked: &[(String, i64)],
     base: &str,
 ) -> Vec<CategoryRow> {
+    let count_of = |counts: &[(String, i64)], category: &str| {
+        counts
+            .iter()
+            .find(|(name, _)| name == category)
+            .map_or(0, |(_, count)| *count)
+    };
     categories
         .into_iter()
         .map(|entry| CategoryRow {
@@ -206,15 +216,33 @@ fn category_rows(
                 "{base}/findings?{}",
                 query_string(&[("category", entry.category)])
             ),
-            checked: checked
-                .iter()
-                .find(|(name, _)| name == entry.category)
-                .map_or(0, |(_, count)| *count),
+            checked: count_of(checked, entry.category),
             name: entry.category,
             score: entry.score,
-            open_issues: entry.open_issues,
+            open_findings: count_of(open, entry.category),
         })
         .collect()
+}
+
+/// Open findings in categories without a score, which cost the rating no points.
+struct Unrated {
+    findings: i64,
+    categories: String,
+}
+
+fn unrated(categories: &[CategoryRow]) -> Option<Unrated> {
+    let rows: Vec<&CategoryRow> = categories
+        .iter()
+        .filter(|row| row.score.is_none() && row.open_findings > 0)
+        .collect();
+    (!rows.is_empty()).then(|| Unrated {
+        findings: rows.iter().map(|row| row.open_findings).sum(),
+        categories: rows
+            .iter()
+            .map(|row| row.name)
+            .collect::<Vec<_>>()
+            .join(", "),
+    })
 }
 
 pub async fn show(
@@ -243,7 +271,7 @@ pub async fn show(
         .collect();
     stack(&mut severities);
 
-    let certificates = dashboard::certificate_expiry(pool, project_id).await?;
+    let certificates = inventory::certificate_expiry(pool, project_id).await?;
     let waiting = dashboard::waiting(pool, project_id).await?;
     let attention = [
         (
@@ -297,16 +325,17 @@ pub async fn show(
     })
     .collect();
 
+    let top_ports = Slice {
+        limit: PORT_ROWS,
+        offset: 0,
+    };
     let ports = scale(
-        dashboard::open_ports(pool, project_id, PORT_ROWS)
+        inventory::ports(pool, project_id, &PortFilter::default(), top_ports)
             .await?
             .into_iter()
-            .map(|(key, count)| Item {
-                label: key.rsplit_once(':').map_or_else(
-                    || key.clone(),
-                    |(protocol, port)| format!("{port}/{protocol}"),
-                ),
-                count,
+            .map(|port| Item {
+                label: format!("{}/{}", port.port, port.protocol),
+                count: port.host_count,
                 href: format!("{base}/assets"),
                 width: 0,
             })
@@ -341,6 +370,8 @@ pub async fn show(
         .collect();
     let (checked, scored_assets, total_assets) =
         dashboard::assessed_per_category(pool, project_id).await?;
+    let open = findings::category_counts(pool, project_id).await?;
+    let categories = category_rows(score.categories, &open, &checked, &base);
 
     Ok(views::render(
         StatusCode::OK,
@@ -360,7 +391,8 @@ pub async fn show(
             attention,
             fixes: fix_first(&state, project_id, &base).await?,
             week: dashboard::week_changes(pool, project_id).await?,
-            categories: category_rows(score.categories, &checked, &base),
+            unrated: unrated(&categories),
+            categories,
             hosts,
             ports,
             certificates: certificate_bars,

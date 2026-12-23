@@ -34,14 +34,14 @@
   </tbody>
 </table>
 {% endif %}
-{% if !dead.is_empty() %}
-<h2>Dead jobs</h2>
+{% if !failed.is_empty() %}
+<h2>Failed jobs</h2>
 <table>
-  <caption class="visually-hidden">Most recent jobs that used up their attempts</caption>
-  <thead><tr><th scope="col">Job</th><th scope="col">Kind</th><th scope="col">Project</th><th scope="col">Attempts</th><th scope="col">Last error</th></tr></thead>
+  <caption class="visually-hidden">Most recent jobs that ended in an error</caption>
+  <thead><tr><th scope="col">Job</th><th scope="col">Kind</th><th scope="col">State</th><th scope="col">Project</th><th scope="col">Attempts</th><th scope="col">Ended</th><th scope="col">Last error</th></tr></thead>
   <tbody>
-    {% for job in dead %}
-    <tr><th scope="row">{{ job.id }}</th><td>{{ job.kind }}</td><td>{{ job.project }}</td><td>{{ job.attempts }}</td><td>{{ job.error }}</td></tr>
+    {% for job in failed %}
+    <tr><th scope="row">{{ job.id }}</th><td>{{ job.kind }}</td><td>{{ job.status }}</td><td>{{ job.project }}</td><td>{{ job.attempts }}</td><td>{{ job.finished_at }}</td><td>{{ job.error }}</td></tr>
     {% endfor %}
   </tbody>
 </table>

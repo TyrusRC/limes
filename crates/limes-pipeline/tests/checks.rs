@@ -216,6 +216,46 @@ async fn httpx_observations_produce_the_facts_the_checks_and_labels_read(pool: P
     assert!(!stored.contains("sid=abc"));
 }
 
+/// httpx follows the redirect to https and reports that certificate for the http URL too.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_redirect_to_https_stores_the_certificate_once(pool: PgPool) {
+    use limes_db::scans::RunMode;
+    let lab = Lab::new(pool).await;
+    let tls = r#""tls":{"subject_cn":"other.example.net","issuer_cn":"R3","not_after":"2021-01-01T00:00:00Z"}"#;
+    lab.tool(
+        "httpx",
+        &format!(
+            r#"cat <<'LIMES_EOF'
+{{"url":"http://example.com","status_code":200,"final_url":"https://example.com/",{tls}}}
+{{"url":"https://example.com","status_code":200,{tls}}}
+LIMES_EOF"#
+        ),
+    );
+    let worker = lab.worker(support::FakeResolver::public());
+    let run = lab.start(RunMode::Check).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+
+    let keys: Vec<String> =
+        sqlx::query_scalar("SELECT key FROM asset_facts WHERE asset_id = $1 AND kind = 'tls'")
+            .bind(lab.root)
+            .fetch_all(&lab.pool)
+            .await
+            .unwrap();
+    assert_eq!(keys, ["443"]);
+    let findings: Vec<(String, String)> = sqlx::query_as(
+        "SELECT definition_id, location FROM findings
+         WHERE asset_id = $1 AND definition_id LIKE 'tls.%' ORDER BY definition_id",
+    )
+    .bind(lab.root)
+    .fetch_all(&lab.pool)
+    .await
+    .unwrap();
+    let wanted = ["tls.expired_cert", "tls.hostname_mismatch"]
+        .map(|definition| (definition.to_owned(), "tcp:443".to_owned()));
+    assert_eq!(findings, wanted);
+}
+
 async fn port_facts(lab: &Lab) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM asset_facts WHERE asset_id = $1 AND kind = 'ports'")
         .bind(lab.root)

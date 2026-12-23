@@ -23,6 +23,7 @@
   </svg>
   <ol class="ruler-scale" aria-hidden="true"><li>F</li><li>D</li><li>C</li><li>B</li><li>A</li></ol>
   <p><strong>{{ scored_assets }} of {{ total_assets }}</strong> assets have a score; the rest are not counted in it. <span class="muted">Coverage {{ coverage_percent }}%, {{ unscored_assets }} assets without a score.</span></p>
+  {% if score.is_some() %}{% if let Some(unrated) = unrated %}<p><strong>Not in this rating:</strong> {{ unrated.findings }} open finding{% if unrated.findings != 1 %}s{% endif %} in categories without a score ({{ unrated.categories }}). They cost no points; only a confirmed high or critical one limits the score of its asset.</p>{% endif %}{% endif %}
   {% if let Some(score) = preview.score %}<p class="muted">Preview, not your rating: the proposed model {{ preview.model_version }} would give {{ score }} of 950, with {{ preview.included_assets }} assets included.</p>{% endif %}
   {% if let Some(trend) = trend %}
   <svg class="trend" viewBox="0 0 1000 950" preserveAspectRatio="none" role="img" aria-label="Score over the last snapshots; the table under History has the numbers">
@@ -89,13 +90,13 @@
   <h2 id="category-heading">Categories</h2>
   <table class="plain">
     <caption class="visually-hidden">Score per category</caption>
-    <thead><tr><th scope="col">Category</th><th scope="col">Score</th><th scope="col">Open</th><th scope="col">Checked</th></tr></thead>
+    <thead><tr><th scope="col">Category</th><th scope="col">Score</th><th scope="col">Open findings</th><th scope="col">Checked</th></tr></thead>
     <tbody>
       {% for category in categories %}
       <tr>
         <th scope="row"><a href="{{ category.href }}">{{ category.name }}</a></th>
-        <td>{% if let Some(score) = category.score %}<svg class="bar" viewBox="0 0 950 8" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="950" height="8"/><rect class="{% if *score >= 800 %}band-a{% elif *score >= 600 %}band-b{% elif *score >= 400 %}band-c{% elif *score >= 200 %}band-d{% else %}band-f{% endif %}" width="{{ score }}" height="8"/></svg>{{ score }}{% else %}<span class="muted">Not assessed</span>{% endif %}</td>
-        <td>{{ category.open_issues }}</td>
+        <td>{% if let Some(score) = category.score %}<svg class="bar" viewBox="0 0 950 8" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="950" height="8"/><rect class="{% if *score >= 800 %}band-a{% elif *score >= 600 %}band-b{% elif *score >= 400 %}band-c{% elif *score >= 200 %}band-d{% else %}band-f{% endif %}" width="{{ score }}" height="8"/></svg>{{ score }}{% else if category.open_findings > 0 %}<span class="muted">No score: not fully checked</span>{% else %}<span class="muted">Not assessed</span>{% endif %}</td>
+        <td>{{ category.open_findings }}</td>
         <td>{{ category.checked }}</td>
       </tr>
       {% endfor %}

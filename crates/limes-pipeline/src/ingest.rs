@@ -137,7 +137,11 @@ pub async fn apply_batch(
                     )
                     .await?;
                 }
-                if let Some(tls) = tls_value(service) {
+                // After a redirect httpx reports the certificate of the https end for the http URL too. It belongs to
+                // the https service, which is probed on its own.
+                if parts.scheme == "https"
+                    && let Some(tls) = tls_value(service)
+                {
                     fact(
                         connection,
                         context,

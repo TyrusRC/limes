@@ -1458,3 +1458,133 @@ async fn a_bulk_waiver_is_all_or_nothing_and_never_leaves_its_project(pool: PgPo
     );
     assert_eq!(stored().await, (1, 1));
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn category_and_severity_counts_have_the_same_total(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alpha").await;
+    let host = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "a.example.com",
+    )
+    .await;
+    for (id, category) in [
+        ("cve:CVE-2023-44487", Category::Vulnerabilities),
+        ("tls.expired_cert", Category::Encryption),
+    ] {
+        definition(&pool, id, Source::Check, category, Severity::High).await;
+    }
+    // Two ports of one host are two findings in the list, so they are two here.
+    observe(&pool, project_id, host, "cve:CVE-2023-44487", "a:443", 1).await;
+    observe(&pool, project_id, host, "cve:CVE-2023-44487", "a:8443", 1).await;
+    observe(&pool, project_id, host, "tls.expired_cert", "tcp:443", 1).await;
+    let mut counts = findings::category_counts(&pool, project_id).await.unwrap();
+    counts.sort();
+    assert_eq!(
+        counts,
+        [
+            ("encryption".to_owned(), 1),
+            ("vulnerabilities".to_owned(), 2)
+        ]
+    );
+    let by_severity = findings::severity_counts(&pool, project_id).await.unwrap();
+    assert_eq!(by_severity.iter().sum::<i64>(), 3);
+}
+
+/// Migration 0180 on data of an older version: the copy of a certificate on a plain http port goes, the rest stays.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_certificate_cleanup_removes_only_copies_on_plain_http_ports(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alpha").await;
+    let host = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "a.example.com",
+    )
+    .await;
+    let noted = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "b.example.com",
+    )
+    .await;
+    definition(
+        &pool,
+        "tls.expired_cert",
+        Source::Check,
+        Category::Encryption,
+        Severity::High,
+    )
+    .await;
+    let mut connection = pool.acquire().await.unwrap();
+    for asset_id in [host, noted] {
+        // 8443 has a certificate and no web fact: nothing says it is a copy.
+        for (kind, key) in [
+            ("http", "http:80"),
+            ("http", "https:443"),
+            ("tls", "80"),
+            ("tls", "443"),
+            ("tls", "8443"),
+        ] {
+            assets::record_fact(
+                &mut connection,
+                project_id,
+                asset_id,
+                kind,
+                key,
+                &json!({}),
+                "test",
+            )
+            .await
+            .unwrap();
+        }
+    }
+    drop(connection);
+    let definition_id = "tls.expired_cert";
+    let kept = observe(&pool, project_id, host, definition_id, "tcp:443", 1).await;
+    observe(&pool, project_id, host, definition_id, "tcp:80", 1).await;
+    let discussed = observe(&pool, project_id, noted, definition_id, "tcp:80", 1).await;
+    sqlx::query(
+        "INSERT INTO notes (project_id, finding_id, author_id, body) VALUES ($1, $2, $3, 'seen')",
+    )
+    .bind(project_id)
+    .bind(discussed.id)
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut transaction = pool.begin().await.unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/0180_plain_http_certificates.sql"
+    ))
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT key FROM asset_facts WHERE asset_id = $1 AND kind = 'tls' ORDER BY key",
+    )
+    .bind(host)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(keys, ["443", "8443"]);
+    let left: Vec<(i64, String)> = sqlx::query_as("SELECT id, status FROM findings ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        left,
+        [
+            (kept.id, "open".to_owned()),
+            (discussed.id, "fixed".to_owned())
+        ]
+    );
+}
