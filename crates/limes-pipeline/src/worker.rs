@@ -47,9 +47,19 @@ where
                 resolver: Arc::new(resolver),
                 identity,
                 findings,
+                pages: Arc::new(crate::SystemPageProbe),
                 worker_name,
             }),
         })
+    }
+
+    /// Replaces how provider pages are read, so a test never reaches the network. Call before the worker runs.
+    #[must_use]
+    pub fn with_page_probe(mut self, pages: Arc<dyn crate::PageProbe>) -> Self {
+        if let Some(env) = Arc::get_mut(&mut self.env) {
+            env.pages = pages;
+        }
+        self
     }
 
     pub fn name(&self) -> &str {

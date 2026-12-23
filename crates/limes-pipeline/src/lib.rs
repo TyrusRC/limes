@@ -23,6 +23,7 @@ mod job_dirs;
 pub mod monitor;
 mod observation_redaction;
 mod plan;
+mod references_stage;
 mod retention;
 mod run;
 mod runner;
@@ -100,3 +101,5 @@ async fn cancel_on_signal(shutdown: CancellationToken) {
     }
     shutdown.cancel();
 }
+
+pub use references_stage::{PageProbe, SystemPageProbe};

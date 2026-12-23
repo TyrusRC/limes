@@ -152,12 +152,44 @@ pub static DEFINITIONS: &[Definition] = &[
         default_severity: Medium,
     },
     Definition {
+        id: "dns.dangling_ns",
+        category: Category::Dns,
+        labels: &[Label::DanglingDns],
+        title: "A name server of the domain does not exist",
+        description: "An NS record points at a name that does not resolve (NXDOMAIN).",
+        why_it_matters: "Whoever can register that name answers DNS for the whole domain, and with it web, mail \
+            and certificates.",
+        remediation: "Remove the NS record at the registrar and in the zone, or restore the name server.",
+        default_severity: High,
+    },
+    Definition {
+        id: "dns.dangling_mx",
+        category: Category::Dns,
+        labels: &[Label::DanglingDns],
+        title: "A mail server of the domain does not exist",
+        description: "An MX record points at a name that does not resolve (NXDOMAIN).",
+        why_it_matters: "Whoever can register that name receives mail sent to the domain, including password \
+            resets.",
+        remediation: "Remove the MX record or point it at a mail server that exists.",
+        default_severity: Medium,
+    },
+    Definition {
+        id: "dns.dangling_spf_include",
+        category: Category::Dns,
+        labels: &[Label::DanglingDns, Label::EmailSpoofable],
+        title: "The SPF record includes a domain that does not exist",
+        description: "An include or redirect in the SPF record names a domain that does not resolve (NXDOMAIN).",
+        why_it_matters: "Whoever can register that domain decides which servers may send mail as yours.",
+        remediation: "Remove the include from the SPF record, or restore the domain.",
+        default_severity: Medium,
+    },
+    Definition {
         id: "dns.takeover_candidate",
         category: Category::Dns,
         labels: &[Label::DanglingDns, Label::TakeoverCapable],
         title: "A CNAME points at a claimable cloud resource that no longer exists",
         description: "The CNAME target belongs to a provider where unclaimed names can be registered by anyone, \
-            and it no longer resolves.",
+            and nothing is there: the name no longer resolves, or the provider answers that it does not exist.",
         why_it_matters: "An attacker can claim the resource and serve content, steal cookies or send mail as \
             this hostname.",
         remediation: "Delete the DNS record, or recreate the resource at the provider so the name is yours again.",
