@@ -36,8 +36,8 @@ impl From<DbError> for LoginError {
 }
 
 /// What the blocking password step found out.
-struct PasswordCheck {
-    matches: bool,
+pub(crate) struct PasswordCheck {
+    pub(crate) matches: bool,
     /// A hash with the current parameters, when the stored one is outdated and the password matched.
     upgraded_hash: Option<String>,
 }
@@ -102,7 +102,7 @@ pub fn is_valid_username(username: &str) -> bool {
 
 /// Argon2 takes tens of milliseconds of CPU and 19 MiB, so it runs on the blocking pool, and the permit moves
 /// into the task so the concurrency limit covers the work itself even if the request is cancelled.
-async fn check_password_off_the_async_threads(
+pub(crate) async fn check_password_off_the_async_threads(
     stored_hash: Option<String>,
     password: &str,
     hashing_permit: OwnedSemaphorePermit,

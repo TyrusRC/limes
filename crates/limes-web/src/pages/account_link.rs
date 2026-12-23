@@ -119,7 +119,8 @@ pub async fn submit(
         Err(SetPasswordError::Throttled) => {
             refuse(StatusCode::TOO_MANY_REQUESTS, BUSY_MESSAGE.to_owned())
         }
-        Err(SetPasswordError::Internal) => {
+        // `WrongPassword` belongs to changing a known password; a link never asks for one.
+        Err(SetPasswordError::Internal | SetPasswordError::WrongPassword) => {
             Err(AppError::Internal)
         }
     }

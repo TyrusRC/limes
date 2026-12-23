@@ -184,6 +184,37 @@ pub async fn delete_all_for_user(
     Ok(result.rows_affected())
 }
 
+/// Ends every session of the user except the one kept. Returns how many.
+pub async fn delete_others_for_user(
+    executor: impl PgExecutor<'_>,
+    user_id: i64,
+    keep_id_hash: &[u8],
+) -> Result<u64, DbError> {
+    let result = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND id_hash <> $2")
+        .bind(user_id)
+        .bind(keep_id_hash)
+        .execute(executor)
+        .await?;
+    Ok(result.rows_affected())
+}
+
+/// How many other sessions of the user are still live.
+pub async fn count_others_for_user(
+    executor: impl PgExecutor<'_>,
+    user_id: i64,
+    keep_id_hash: &[u8],
+) -> Result<i64, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM sessions WHERE user_id = $1 AND id_hash <> $2 AND expires_at > now()
+         AND last_seen_at > now() - make_interval(secs => $3)",
+    )
+    .bind(user_id)
+    .bind(keep_id_hash)
+    .bind(IDLE_TIMEOUT_SECONDS as f64)
+    .fetch_one(executor)
+    .await?)
+}
+
 /// Removes sessions that can no longer be loaded. Returns how many. Meant for a periodic job.
 pub async fn purge_expired(executor: impl PgExecutor<'_>) -> Result<u64, DbError> {
     let result = sqlx::query(

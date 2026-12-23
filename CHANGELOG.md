@@ -45,6 +45,9 @@ First release: attack-surface management for the root domains you own.
 #### Access and integration
 - Local accounts, optional OpenID Connect, per-user API tokens, a JSON API (`/api/v1`) and an MCP server (`/mcp` and
   stdio). The API, MCP and their write access are off by default.
+- A Users page for global administrators: create local users with a one-time link to set their password, disable and
+  enable them, set the global role and make password reset links.
+- An account page to change your own password and sign out your other sessions.
 - A System page with worker and job state for global administrators.
 - An audit log page per project for its admins and one for the instance for global administrators, with filters and CSV
   export.

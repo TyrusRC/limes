@@ -73,9 +73,11 @@ pub enum Flash {
     UserDisabled,
     UserEnabled,
     UserRoleChanged,
+    PasswordChanged,
+    OtherSessionsEnded,
 }
 
-const ALL: [Flash; 44] = [
+const ALL: [Flash; 46] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -120,6 +122,8 @@ const ALL: [Flash; 44] = [
     Flash::UserDisabled,
     Flash::UserEnabled,
     Flash::UserRoleChanged,
+    Flash::PasswordChanged,
+    Flash::OtherSessionsEnded,
 ];
 
 impl Flash {
@@ -169,6 +173,8 @@ impl Flash {
             Self::UserDisabled => "user_disabled",
             Self::UserEnabled => "user_enabled",
             Self::UserRoleChanged => "user_role_changed",
+            Self::PasswordChanged => "password_changed",
+            Self::OtherSessionsEnded => "other_sessions_ended",
         }
     }
 
@@ -242,6 +248,8 @@ impl Flash {
             }
             Self::UserEnabled => "The user can sign in again. They need to make new API tokens.",
             Self::UserRoleChanged => "The global role was saved. The user has to sign in again.",
+            Self::PasswordChanged => "The password was changed and your other sessions were ended.",
+            Self::OtherSessionsEnded => "Your other sessions were ended.",
             Self::TagNotApplied => {
                 "The tag was not added: the asset already has it or has the most tags it may have."
             }

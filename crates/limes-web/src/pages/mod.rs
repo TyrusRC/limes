@@ -1,6 +1,7 @@
 //! The pages. Each submodule adds its routes through the [`PolicyRouter`]; nothing here may call axum's
 //! `Router::route` directly (a test enforces that).
 
+mod account;
 mod account_link;
 mod admin;
 mod alerts;
@@ -42,6 +43,7 @@ use crate::{policy::Policy, routing::PolicyRouter};
 
 /// Where a person sets a password with a one-time link. The code is in the fragment, so it reaches no server log.
 pub const PASSWORD_LINK_PATH: &str = "/account/link";
+const ACCOUNT_URL: &str = "/settings/account";
 const STATIC_URL_PREFIX: &str = "/static";
 const STATIC_DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/static");
 
@@ -285,6 +287,17 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/projects/{slug}/members/{user_id}/remove",
             Policy::ProjectRole(Role::Admin),
             members::remove,
+        )
+        .get(ACCOUNT_URL, Policy::Authenticated, account::show)
+        .post(
+            "/settings/account/password",
+            Policy::Authenticated,
+            account::change_password,
+        )
+        .post(
+            "/settings/account/sessions/end",
+            Policy::Authenticated,
+            account::end_other_sessions,
         )
         .get("/settings/tokens", Policy::Authenticated, tokens::list)
         .post("/settings/tokens", Policy::Authenticated, tokens::create)

@@ -7,8 +7,9 @@ use limes_crypto::{RandomFailed, hash_token_bytes, new_token};
 use limes_db::users::{self, Account, NewUser};
 use limes_db::{DbError, account_links, api_tokens, record_audit_event, sessions};
 use sqlx::{PgConnection, PgPool};
+use std::net::IpAddr;
 
-use crate::login::is_valid_username;
+use crate::login::{check_password_off_the_async_threads, is_valid_username};
 use crate::password::{PasswordError, hash_new_password};
 use crate::sso::email_parts;
 use crate::throttle::LoginThrottle;
@@ -23,6 +24,9 @@ const USER_ENABLED_ACTION: &str = "user_enabled";
 const ROLE_CHANGED_ACTION: &str = "user_global_role_changed";
 const LINK_CREATED_ACTION: &str = "password_link_created";
 const LINK_USED_ACTION: &str = "password_link_used";
+const PASSWORD_CHANGED_ACTION: &str = "password_changed";
+const PASSWORD_CHANGE_FAILED_ACTION: &str = "password_change_failure";
+const SESSIONS_ENDED_ACTION: &str = "other_sessions_ended";
 
 /// What an account may do across the whole instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -329,6 +333,8 @@ pub enum SetPasswordError {
     /// Unknown, used, replaced or expired, or its user is disabled: the caller learns nothing more.
     #[error("the link does not work")]
     InvalidLink,
+    #[error("the current password is not correct")]
+    WrongPassword,
     #[error(transparent)]
     Password(#[from] PasswordError),
     #[error("too many attempts")]
@@ -387,6 +393,73 @@ pub async fn set_password_with_link(
     users::set_password_hash(&mut *transaction, user_id, &password_hash).await?;
     sessions::delete_all_for_user(&mut *transaction, user_id).await?;
     record_audit_event(&mut *transaction, Some(user_id), None, LINK_USED_ACTION, "").await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+/// Changes the user's own password after checking the current one, and ends their other sessions and any unused
+/// link. A wrong current password counts against the same limits as a failed sign-in, so a stolen session cannot be
+/// used to guess it.
+pub async fn change_password(
+    pool: &PgPool,
+    throttle: &LoginThrottle,
+    ip: IpAddr,
+    user_id: i64,
+    session_id_hash: &[u8],
+    current: &str,
+    new: &str,
+) -> Result<(), SetPasswordError> {
+    let user = users::find_by_id(pool, user_id)
+        .await?
+        .ok_or(SetPasswordError::Internal)?;
+    throttle
+        .check(ip, &user.username)
+        .map_err(|_| SetPasswordError::Throttled)?;
+    let permit = throttle
+        .try_acquire_hashing()
+        .map_err(|_| SetPasswordError::Throttled)?;
+    let check = check_password_off_the_async_threads(user.password_hash, current, permit)
+        .await
+        .map_err(|_| SetPasswordError::Internal)?;
+    if !check.matches {
+        record_audit_event(pool, Some(user_id), None, PASSWORD_CHANGE_FAILED_ACTION, "").await?;
+        return Err(SetPasswordError::WrongPassword);
+    }
+    throttle.record_success(ip, &user.username);
+    let password_hash = hash_within_limit(throttle, new).await?;
+    let mut transaction = pool.begin().await?;
+    users::set_password_hash(&mut *transaction, user_id, &password_hash).await?;
+    sessions::delete_others_for_user(&mut *transaction, user_id, session_id_hash).await?;
+    account_links::delete_for_user(&mut *transaction, user_id).await?;
+    record_audit_event(
+        &mut *transaction,
+        Some(user_id),
+        None,
+        PASSWORD_CHANGED_ACTION,
+        "",
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+/// Ends the user's sessions other than the current one.
+pub async fn end_other_sessions(
+    pool: &PgPool,
+    user_id: i64,
+    session_id_hash: &[u8],
+) -> Result<(), DbError> {
+    let mut transaction = pool.begin().await?;
+    let ended =
+        sessions::delete_others_for_user(&mut *transaction, user_id, session_id_hash).await?;
+    record_audit_event(
+        &mut *transaction,
+        Some(user_id),
+        None,
+        SESSIONS_ENDED_ACTION,
+        &ended.to_string(),
+    )
+    .await?;
     transaction.commit().await?;
     Ok(())
 }

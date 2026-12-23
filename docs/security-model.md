@@ -91,6 +91,9 @@ What is built, and how it is protected.
   transaction; every request also re-checks that the account is active. An admin cannot disable, demote or reset
   themselves, and a database trigger refuses to disable or demote the last active global admin who can sign in (has a
   password or a linked provider identity), also when two admins act on each other at once.
+- **Own account.** A user changes their password with the current one, which counts against the sign-in limits, so a
+  stolen session cannot be used to guess it. The change ends the user's other sessions, gives the current one a new id
+  and voids an unused link; API tokens keep working. A user can also end their other sessions. Both are audited.
 - **OIDC sign-in** (optional, `docs/configuration.md`). Authorization-code flow with PKCE (S256), a state and a nonce
   kept server-side for the one login attempt; the session id is rotated at login. ID tokens are verified against the
   provider's keys (RSA keys under 2048 bits are refused) with the exact issuer and the client id as audience. The

@@ -18,7 +18,8 @@ not exist (404). A global admin creates local accounts under **Users** (Projects
 users") and sends each person the one-time link with which they set their own password; the first admin comes from
 `limes admin create-user`. The same page disables and enables users, sets the global role (user, auditor whose API and
 MCP tokens never write, or global administrator) and makes password reset links. Disabling signs the user out everywhere
-and revokes their API tokens for good. With OpenID Connect
+and revokes their API tokens for good. Under **Account**, **Your account**, everyone changes their own password and signs out
+their other sessions. With OpenID Connect
 configured, people can sign in through the provider but still see nothing until a project admin adds them.
 
 ## Adding assets

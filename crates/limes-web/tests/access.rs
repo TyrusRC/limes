@@ -286,6 +286,18 @@ impl Fixture {
             plain("GET", "/login/oidc"),
             plain("GET", "/login/oidc/callback"),
             plain("GET", "/settings/tokens"),
+            plain("GET", "/settings/account"),
+            spec(
+                "POST",
+                "/settings/account/password",
+                "/settings/account/password".into(),
+                vec![
+                    ("current", "x".into()),
+                    ("password", "x".into()),
+                    ("repeat", "x".into()),
+                ],
+            ),
+            plain("POST", "/settings/account/sessions/end"),
             spec(
                 "POST",
                 "/settings/tokens",
