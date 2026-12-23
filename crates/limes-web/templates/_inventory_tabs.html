@@ -1,0 +1,10 @@
+<nav class="tabs" aria-label="Inventory views">
+  <ul>
+    <li><a href="{{ base }}/assets"{% if tab == "assets" %} aria-current="page"{% endif %}>All assets</a></li>
+    <li><a href="{{ base }}/assets/services"{% if tab == "services" %} aria-current="page"{% endif %}>Services</a></li>
+    <li><a href="{{ base }}/assets/ports"{% if tab == "ports" %} aria-current="page"{% endif %}>Ports</a></li>
+    <li><a href="{{ base }}/assets/technologies"{% if tab == "technologies" %} aria-current="page"{% endif %}>Technologies</a></li>
+    <li><a href="{{ base }}/assets/certificates"{% if tab == "certificates" %} aria-current="page"{% endif %}>Certificates</a></li>
+    <li><a href="{{ base }}/assets/ips"{% if tab == "ips" %} aria-current="page"{% endif %}>IPs</a></li>
+  </ul>
+</nav>

@@ -3,6 +3,8 @@
 {% block content %}
 <h1>Assets</h1>
 <p>Everything Limes knows about the attack surface of this project. Candidates were discovered outside your owned domains and wait for a decision.</p>
+{% let tab = "assets" %}
+{% include "_inventory_tabs.html" %}
 {% include "_errors.html" %}
 <form class="filter-bar" method="get" action="{{ base }}/assets">
   <div class="field">

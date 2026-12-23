@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Certificates - Limes{% endblock %}
+{% block content %}
+<h1>Certificates</h1>
+<p>The certificate each web service presents, the first to expire on top.</p>
+{% let tab = "certificates" %}
+{% include "_inventory_tabs.html" %}
+<form class="filter-bar" method="get" action="{{ base }}/assets/certificates">
+  <div class="field">
+    <label for="filter-q">Host, subject or issuer</label>
+    <input id="filter-q" name="q" type="text" maxlength="300" value="{{ filters.q }}">
+  </div>
+  <div class="field">
+    <label for="filter-expiry">Expires</label>
+    <select id="filter-expiry" name="expiry"><option value="">Any</option>{% for option in expiries %}<option value="{{ option.0 }}"{% if option.0 == filters.expiry %} selected{% endif %}>{{ option.1 }}</option>{% endfor %}</select>
+  </div>
+  <div class="field">
+    <label for="filter-trust">Trust</label>
+    <select id="filter-trust" name="trust"><option value="">Any</option>{% for option in trusts %}<option value="{{ option.0 }}"{% if option.0 == filters.trust %} selected{% endif %}>{{ option.1 }}</option>{% endfor %}</select>
+  </div>
+  <button type="submit">Apply filters</button>
+</form>
+{% if rows.is_empty() %}
+<div class="empty"><p>No certificates match.</p><p class="muted">Certificates appear after a scan has reached a service over HTTPS.</p></div>
+{% else %}
+<table>
+  <caption class="visually-hidden">Certificates, the first to expire first</caption>
+  <thead><tr><th scope="col">Host</th><th scope="col">Port</th><th scope="col">Subject</th><th scope="col">Issuer</th><th scope="col">Expires</th><th scope="col">Last seen</th></tr></thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <th scope="row" class="scan-text"><a href="{{ base }}/assets/{{ row.certificate.asset_id }}">{{ row.certificate.host }}</a></th>
+      <td>{{ row.certificate.port }}</td>
+      <td class="scan-text">{% if let Some(subject) = row.certificate.subject %}{{ subject }}{% endif %}</td>
+      <td class="scan-text">{% if let Some(issuer) = row.certificate.issuer %}{{ issuer }}{% endif %}{% if row.certificate.self_signed %} <span class="badge nowrap">Self-signed</span>{% endif %}</td>
+      <td>{% if !row.expiry.class.is_empty() %}<span class="{{ row.expiry.class }}">{{ row.expiry.text }}</span>{% else %}{{ row.expiry.text }}{% endif %}{% if let Some(ends) = &row.certificate.ends %} <span class="muted nowrap">{{ ends }}</span>{% endif %}</td>
+      <td>{{ row.certificate.last_seen }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% include "_inventory_pager.html" %}
+{% endblock %}

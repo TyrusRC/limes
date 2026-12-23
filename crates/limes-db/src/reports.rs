@@ -11,7 +11,7 @@ use sqlx::{PgConnection, PgPool};
 
 const REPORT_FINDINGS_SHOWN: i64 = 200;
 const EXPORT_PAGE: i64 = 200;
-const MAX_EXPORT_ROWS: usize = 20_000;
+pub(crate) const MAX_EXPORT_ROWS: usize = 20_000;
 const MAX_CELL_CHARS: usize = 32_767;
 const SEVERITY_NAMES: [&str; 5] = ["info", "low", "medium", "high", "critical"];
 pub const REPORT_JOB_KIND: &str = "report.generate";
@@ -454,14 +454,14 @@ fn csv_line<S: AsRef<str>>(cells: &[S]) -> String {
 }
 
 /// An export before it is written as CSV or XLSX.
-struct Table {
-    name: &'static str,
-    header: &'static [&'static str],
-    rows: Vec<Vec<String>>,
+pub(crate) struct Table {
+    pub(crate) name: &'static str,
+    pub(crate) header: &'static [&'static str],
+    pub(crate) rows: Vec<Vec<String>>,
 }
 
 impl Table {
-    fn csv(&self) -> String {
+    pub(crate) fn csv(&self) -> String {
         let mut out = csv_line(self.header);
         for row in &self.rows {
             out.push_str(&csv_line(row));

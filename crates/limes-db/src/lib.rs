@@ -13,6 +13,7 @@ mod error;
 pub mod findings;
 pub mod graph_view;
 pub mod intel;
+pub mod inventory;
 pub mod monitoring;
 pub mod oidc_identities;
 pub mod overview;

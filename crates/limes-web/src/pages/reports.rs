@@ -183,7 +183,7 @@ pub async fn show(
     ))
 }
 
-fn csv_response(file_name: &'static str, body: String) -> Response {
+pub(super) fn csv_response(file_name: &'static str, body: String) -> Response {
     download("text/csv; charset=utf-8", file_name, body.into_response())
 }
 

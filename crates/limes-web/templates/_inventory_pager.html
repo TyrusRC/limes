@@ -1,0 +1,5 @@
+<p class="pager">
+  {% if let Some(previous) = links.previous %}<a href="{{ previous }}">Previous page</a>{% endif %}
+  {% if let Some(next) = links.next %}<a href="{{ next }}">Next page</a>{% endif %}
+  {% if !rows.is_empty() %}<a href="{{ links.export }}">Export CSV</a>{% endif %}
+</p>
