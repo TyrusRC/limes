@@ -528,3 +528,24 @@ async fn a_configured_intel_cache_is_handed_to_groma_while_it_stays_offline(pool
         .unwrap();
     assert_eq!(argv[position + 1], cache.to_str().unwrap());
 }
+
+/// An address that answered on no port is scanned a second time, and what that pass finds is kept.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_silent_address_is_scanned_again(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.tool("httpx", "true");
+    // Silent the first time it runs, answering on 443 after that.
+    let answer = support::answering_on_443();
+    lab.tool(
+        "groma",
+        &format!(
+            "seen=\"$(dirname \"$0\")/groma.seen\"\nif [ -f \"$seen\" ]; then report='{answer}'; else report='{{\"findings\":[]}}'; : > \"$seen\"; fi\nwhile [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then echo \"$report\" > \"$2\"; fi; shift; done"
+        ),
+    );
+    let worker = lab.worker(FakeResolver::public());
+    lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    let ports = ports_of(&lab, lab.root).await;
+    assert!(format!("{ports:?}").contains("tcp:443"), "{ports:?}");
+}

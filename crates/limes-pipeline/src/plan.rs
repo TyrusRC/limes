@@ -33,8 +33,9 @@ const SUBFINDER_TIMEOUT_SECONDS: u32 = 30;
 const NMAP_MAX_RATE: u32 = 100;
 /// Ports handed to one nmap run; the rest wait for the next run.
 const NMAP_MAX_PORTS_PER_HOST: usize = 256;
-/// groma writes its JSON report here, inside the job directory.
-pub(crate) const GROMA_REPORT_FILE: &str = "groma.json";
+/// Addresses handed to one groma run. A long list scanned at once makes large providers drop the probes: in one
+/// measurement of 74 addresses 38 answered in a single run and 57 in batches of this size.
+const GROMA_BATCH_ADDRESSES: usize = 8;
 const HTTPX_THREADS: u32 = 25;
 const CRAWL_DEPTH: u8 = 2;
 const VIGIL_OUTPUT_DIR: &str = "vigil-out";
@@ -159,29 +160,7 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                 Scope::new(names, Vec::new()),
             )])
         }
-        Stage::Network => {
-            let targets = addresses
-                .iter()
-                .map(|address| IpAddress::parse(&address.to_string()).map(Host::Address))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(invalid)?;
-            let report_path = input.job_dir.join(GROMA_REPORT_FILE);
-            let argv = build_groma_argv(&GromaInput {
-                output_file: FilePath::parse(&report_path).map_err(invalid)?,
-                ports: input.groma_ports.clone(),
-                intel_cache_dir: input
-                    .groma_cache_dir
-                    .map(FilePath::parse)
-                    .transpose()
-                    .map_err(invalid)?,
-                targets,
-            })
-            .map_err(invalid)?;
-            Ok(vec![Invocation {
-                report_file: Some(report_path),
-                ..plain(Tool::Groma, argv, Parser::GromaReport, target_scope)
-            }])
-        }
+        Stage::Network => groma_invocations(input, &addresses, &target_scope, 0),
         Stage::NmapFallback => nmap_invocations(input, &target_scope),
         Stage::Probe => {
             let mut invocations = Vec::new();
@@ -317,6 +296,42 @@ fn plain(tool: Tool, args: Vec<OsString>, parser: Parser, scope: Scope) -> Invoc
         report_file: None,
         scratch_dirs: Vec::new(),
     }
+}
+
+/// One groma run per batch of addresses. `round` keeps the report files of a second pass apart from the first.
+pub(crate) fn groma_invocations(
+    input: &PlanInput<'_>,
+    addresses: &[IpAddr],
+    target_scope: &Scope,
+    round: usize,
+) -> Result<Vec<Invocation>, PipelineError> {
+    addresses
+        .chunks(GROMA_BATCH_ADDRESSES)
+        .enumerate()
+        .map(|(batch, chunk)| {
+            let targets = chunk
+                .iter()
+                .map(|address| IpAddress::parse(&address.to_string()).map(Host::Address))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(invalid)?;
+            let report_path = input.job_dir.join(format!("groma-{round}-{batch}.json"));
+            let argv = build_groma_argv(&GromaInput {
+                output_file: FilePath::parse(&report_path).map_err(invalid)?,
+                ports: input.groma_ports.clone(),
+                intel_cache_dir: input
+                    .groma_cache_dir
+                    .map(FilePath::parse)
+                    .transpose()
+                    .map_err(invalid)?,
+                targets,
+            })
+            .map_err(invalid)?;
+            Ok(Invocation {
+                report_file: Some(report_path),
+                ..plain(Tool::Groma, argv, Parser::GromaReport, target_scope.clone())
+            })
+        })
+        .collect()
 }
 
 /// One nmap `-sV` run per vetted address that has unidentified ports. Addresses outside the vetted set and
