@@ -4,7 +4,7 @@ use axum::{extract::State, http::StatusCode, response::Response};
 use limes_db::{
     dashboard::{self, WeekChanges},
     findings,
-    overview::{self, CategoryView, PenaltyView, SnapshotRow},
+    overview::{self, CategoryView, SnapshotRow},
 };
 
 use super::support::{base_url, query_string, severity_label};
@@ -142,7 +142,6 @@ pub struct OverviewPage {
     hosts: Vec<HostRow>,
     ports: Vec<Item>,
     certificates: Vec<Item>,
-    penalties: Vec<PenaltyView>,
     history: Vec<SnapshotRow>,
     trend: Option<Trend>,
     base: String,
@@ -363,7 +362,6 @@ pub async fn show(
             hosts,
             ports,
             certificates: certificate_bars,
-            penalties: score.top_penalties,
             trend: trend(&history),
             history,
             base,
