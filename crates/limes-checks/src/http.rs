@@ -59,7 +59,7 @@ pub(crate) fn check(asset: &AssetFacts) -> Vec<CheckFinding> {
                 confidence,
                 json!({}),
             ));
-        } else if !redirects_to_https(service.value) {
+        } else if !redirects_to_https(service.value) && served_in_cleartext(service.value) {
             findings.push(CheckFinding::new(
                 "web.http_no_redirect",
                 service.key,
@@ -85,6 +85,14 @@ fn answered(service: &Service<'_>) -> bool {
 
 fn redirects_to_https(value: &Value) -> bool {
     is_https_url(value, "redirect_location") || reached_https(value)
+}
+
+/// Content answered over plain HTTP, or a redirect that stays there. A refusal (a WAF blocking the probe answers
+/// 403 where a browser is redirected) shows neither.
+fn served_in_cleartext(value: &Value) -> bool {
+    let status = value.get("status").and_then(Value::as_u64).unwrap_or(0);
+    (200..300).contains(&status)
+        || text(value, "redirect_location").is_some_and(|location| !location.trim().is_empty())
 }
 
 /// `final_url` is where the probe ended up after following redirects.

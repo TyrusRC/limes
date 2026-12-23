@@ -260,6 +260,12 @@ fn plain_http_without_https_and_without_redirect() {
     let found = evaluate(&asset("a.example.com", blocked));
     assert_eq!(ids(&found), ["web.https_missing"]);
     assert_eq!(found[0].confidence, Confidence::Unverified);
+    // A probe that was refused saw nothing served in cleartext.
+    for status in [301, 403, 404] {
+        let refused = http("http:80", json!({ "status": status }));
+        let secure = http("https:443", json!({ "status": 200 }));
+        assert!(evaluate(&asset("a.example.com", vec![refused, secure])).is_empty());
+    }
     let redirected = vec![
         http(
             "http:80",
