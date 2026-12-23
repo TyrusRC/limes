@@ -38,7 +38,7 @@ async fn every_response_carries_the_security_headers_even_rejections(pool: PgPoo
             CONTENT_SECURITY_POLICY
         );
         assert_eq!(header_value(&response, "x-content-type-options"), "nosniff");
-        assert_eq!(header_value(&response, "referrer-policy"), "no-referrer");
+        assert_eq!(header_value(&response, "referrer-policy"), "same-origin");
         assert_eq!(
             header_value(&response, "cross-origin-opener-policy"),
             "same-origin"
