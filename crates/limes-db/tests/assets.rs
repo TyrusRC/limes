@@ -331,3 +331,49 @@ async fn a_discovered_name_under_another_projects_root_is_a_candidate(pool: PgPo
         .unwrap();
     assert_eq!(found.scope_tier, "candidate");
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn certificate_names_add_only_unknown_hosts_under_an_owned_root(pool: PgPool) {
+    let (project_id, user) = project(&pool, "carol").await;
+    assets::add_manual(
+        &pool,
+        project_id,
+        AssetKind::RootDomain,
+        "example.com",
+        user,
+    )
+    .await
+    .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    let names = [
+        "example.com",
+        "New.example.com",
+        "*.example.com",
+        "other-customer.net",
+        "new.example.com",
+    ]
+    .map(str::to_owned);
+
+    let created = assets::record_certificate_names(&mut connection, project_id, &names)
+        .await
+        .unwrap();
+    assert_eq!(created, 1);
+
+    let hosts: Vec<(String, String)> =
+        sqlx::query_as("SELECT value, scope_tier FROM assets WHERE project_id = $1 ORDER BY value")
+            .bind(project_id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let hosts: Vec<(&str, &str)> = hosts
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    assert_eq!(
+        hosts,
+        [
+            ("example.com", "owned_root"),
+            ("new.example.com", "owned_host")
+        ]
+    );
+}

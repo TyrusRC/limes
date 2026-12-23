@@ -75,7 +75,7 @@ under 1k each), 89 migrations, 50 templates, about 20 first-party JS files, and 
 |---|---|
 | `tasks/` (base, runner, control, stages, inventory, persistence, resolution, attribution, intel, notifications) | **Redesign** as `limes-jobs` (queue and runtime), `limes-pipeline` (stage DAG) and `limes-ingest` (upserts). |
 | `commands.py`, `tasks/runner.py` | **Port the semantics** into `limes-exec`: argument lists only, process group, timeout, 64 KB tail, writes every 5 s, redaction. The `legacy_argv` `sh -c` path is **dropped**. |
-| `pipeline/` (amass, dnsx, crawl argument builders) and `integrations/vigil.py` | **Port** to `limes-scanners` (pure argument builders plus parsers). |
+| `pipeline/` (dnsx, crawl argument builders) and `integrations/vigil.py` | **Port** to `limes-scanners` (pure argument builders plus parsers). |
 | `integrations/mantis.py` (Python library, run in-process), the `code_audit` stage, `checks/leak.py` (`scan_artifacts`) and the artifact download in `pipeline/crawl.py` | **Drop.** No code-audit stage and no Limes-side secret scanner: vigil covers exposed `.git`, source maps, JS-bundle backends and JS-library CVEs, and its findings are ingested as `source = vigil` (§10 decision 1). |
 | `code_search.py` (GitHub code search for owned roots next to a credential; opt-in, provisional) | **Drop.** It reused the dropped secret detectors; revisit only on demand. |
 | `checks/` (dns, email, tls, web, network, cloud, api, ai, takeover, mailpolicy, catalogue; `leak` keeps only the HIBP check) | **Port** to `limes-checks`. The catalogue becomes data, loaded into the `finding_definitions` table. |
@@ -93,13 +93,16 @@ under 1k each), 89 migrations, 50 templates, about 20 first-party JS files, and 
 | `common_func.py` (whatportis, tldextract), `utilities.py`, `context_processors.py`, `definitions.py`, `init.py`, `db_ops.py`, `fsutil.py` | **Replace.** whatportis becomes the IANA service-names CSV embedded at build time. tldextract becomes the `psl` crate (updated daily on crates.io). The rest is mostly Django glue and is dropped. |
 
 ### 1.3 External tools (unchanged, still subprocesses)
-subfinder, amass v5, dnsx, groma (the network lane: port sweep, service fingerprinting and version-matched CVEs;
+subfinder, dnsx, groma (the network lane: port sweep, service fingerprinting and version-matched CVEs;
 runs only as `groma scan --safe --offline`), nmap (`-sV` only, no NSE, and only as an optional
 fallback for the services groma could not identify), httpx, katana, gau, vigil (the web lane: DAST, runs nuclei
 internally), certspotter. All are Go, C or Lua, so none adds Python. The image has no `pip`, no
 `whatportis --update`, no Python runtime, no mantis and no opengrep. curl is no longer needed: it only downloaded
 code artifacts for the dropped code-audit stage, and katana/gau now only discover URLs for vigil. The tools are
 baked into the worker image at pinned versions; no worker ever mounts `docker.sock` (§11).
+
+amass is not used: v5 needs a long-running engine with its own database, and subfinder covers passive discovery.
+Discovery gaps are closed with limes' own code instead.
 
 ---
 
@@ -1003,7 +1006,7 @@ coverage can be traced. That file is created in M0.
 | Layer | Tool | Covers |
 |---|---|---|
 | Pure units | `cargo test`, proptest | normalisation, PSL, reserved ranges, scope decisions, fingerprints, the 13 scoring invariants of §4.7, CT match, DNS-delta heuristic, lookalike fuzzers, combination-rule interpreter (golden graphs per rule: match, near-miss, waived constituent), argv builders (no destructive flags, no shell) |
-| Parsers | insta snapshots over **real captured tool outputs** (subfinder, amass, dnsx, groma JSON, nmap XML, httpx, katana, gau, vigil, certspotter JSON), with samples copied from the old repo's `web/tests` fixtures into `fixtures/` | the tool-output → record mapping |
+| Parsers | insta snapshots over **real captured tool outputs** (subfinder, dnsx, groma JSON, nmap XML, httpx, katana, gau, vigil, certspotter JSON), with samples copied from the old repo's `web/tests` fixtures into `fixtures/` | the tool-output → record mapping |
 | DB / ingestion | `#[sqlx::test]` | upsert-with-diff (no history row when the value is unchanged), regressed and fixed rules, coverage-aware fixing, composite-FK cross-project refusal (findings and graph edges), bounded traversal (depth, size and timeout limits; no row from another project ever returned), edge ending only after a successful covering stage, queue claim/lease/reap/dedupe/cancel, scheduler double-fire, per-project caps |
 | Supervisor | fake tool binaries in `limes-testkit` (a tiny Rust bin that sleeps, forks a child, floods output, or prints secrets) | a timeout kills the **whole group**, Stop kills the group within 15 s even with NOTIFY dropped, a bounded number of DB writes for 10k lines, redaction in argv, stdout and stderr, secret files deleted on panic |
 | HTTP | axum `Router` + `tower::ServiceExt::oneshot` | the **access matrix** (every route × role × project-member/non-member → expected status), strict bodies, CSRF, redirects, escaping of hostile names on every page, CSP header present |
