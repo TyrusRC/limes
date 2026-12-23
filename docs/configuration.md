@@ -33,6 +33,7 @@ Add `--worker` to validate the worker settings too (with Compose: `docker compos
 | `LIMES_NUCLEI_RATE` | no | `50` | Requests per second of a nuclei run, 10 to 500. Each scan slot (`LIMES_SCAN_SLOTS`) can run one. A lower rate is gentler on the scanned services and takes proportionally longer. See below. |
 | `LIMES_KEEP_FAILED_JOBS` | no | `false` | `1` keeps the scratch directory of a failed job for debugging. Every other job directory is deleted when the job ends, and directories older than 24 h are swept when the worker starts. |
 | `LIMES_CONTINUOUS_SCANS` | no | `true` | `false` stops all automatic (scheduled) scans; manual scans still run. |
+| `LIMES_SCAN_INTERVAL_DAYS` | no | `7` | Days between scheduled scans of a `standard` root (1 to 30). `1` scans daily. `crown_jewel` roots are always daily, `inactive` every 30 days. A change applies after the next scheduled scan of each root; setting its cadence again applies it at once. |
 | `HOSTNAME` | no | `local` | Only used to name the worker row. |
 
 ### Network scanning (groma, nmap)

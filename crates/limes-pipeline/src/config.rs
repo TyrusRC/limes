@@ -88,6 +88,8 @@ pub struct WorkerConfig {
     pub housekeeping_interval: Duration,
     /// The `LIMES_CONTINUOUS_SCANS` kill switch: false stops every automatic scan.
     pub continuous_scans: bool,
+    /// Days between scheduled scans of a `standard` root (`LIMES_SCAN_INTERVAL_DAYS`).
+    pub scan_interval_days: u32,
     pub worker_name: String,
     pub timeouts: StageTimeouts,
     /// Run nmap `-sV` on the open ports groma could not identify (`LIMES_NMAP_FALLBACK`, default off).
@@ -138,6 +140,7 @@ impl WorkerConfig {
             batch_interval: Duration::from_secs(10),
             housekeeping_interval: Duration::from_secs(60),
             continuous_scans: true,
+            scan_interval_days: 7,
             worker_name: default_worker_name(),
             timeouts: StageTimeouts::default(),
             nmap_fallback: false,
@@ -268,6 +271,9 @@ impl WorkerConfig {
         config.keep_failed_jobs = lookup("LIMES_KEEP_FAILED_JOBS")
             .is_some_and(|value| matches!(value.trim(), "1" | "true"));
         config.monitor = load_monitor(&lookup, absolute)?;
+        if let Some(days) = number_setting(&lookup, "LIMES_SCAN_INTERVAL_DAYS", (1, 30))? {
+            config.scan_interval_days = days;
+        }
         config.continuous_scans = lookup("LIMES_CONTINUOUS_SCANS")
             .is_none_or(|value| !value.trim().eq_ignore_ascii_case("false"));
         Ok(config)
@@ -474,9 +480,11 @@ mod tests {
             ("LIMES_TOOLS_DIR", "/opt/tools"),
             ("LIMES_SCAN_SLOTS", "8"),
             ("LIMES_CONTINUOUS_SCANS", "false"),
+            ("LIMES_SCAN_INTERVAL_DAYS", "1"),
         ]))
         .unwrap();
         assert_eq!((config.slots, config.continuous_scans), (8, false));
+        assert_eq!(config.scan_interval_days, 1);
         assert!(!format!("{config:?}").contains("secret"));
     }
 
