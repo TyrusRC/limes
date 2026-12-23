@@ -31,6 +31,7 @@
 {% else %}
 <p>{% if has_sso %}You sign in through your identity provider, so there is no password to change here.{% else %}You have no password to change here.{% endif %}</p>
 {% endif %}
+{% include "_account_totp.html" %}
 <h2>Sessions</h2>
 {% if other_sessions > 0 %}
 <p>You are signed in in {{ other_sessions }} other browser{% if other_sessions != 1 %}s{% endif %}.</p>

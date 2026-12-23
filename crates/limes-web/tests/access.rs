@@ -283,6 +283,13 @@ impl Fixture {
                 "/login".into(),
                 vec![("username", "nobody".into()), ("password", "x".into())],
             ),
+            plain("GET", "/login/code"),
+            spec(
+                "POST",
+                "/login/code",
+                "/login/code".into(),
+                vec![("code", "x".into())],
+            ),
             plain("GET", "/login/oidc"),
             plain("GET", "/login/oidc/callback"),
             plain("GET", "/settings/tokens"),
@@ -298,6 +305,30 @@ impl Fixture {
                 ],
             ),
             plain("POST", "/settings/account/sessions/end"),
+            spec(
+                "POST",
+                "/settings/account/totp/start",
+                "/settings/account/totp/start".into(),
+                vec![("password", "x".into())],
+            ),
+            spec(
+                "POST",
+                "/settings/account/totp/confirm",
+                "/settings/account/totp/confirm".into(),
+                vec![("code", "x".into())],
+            ),
+            spec(
+                "POST",
+                "/settings/account/totp/codes",
+                "/settings/account/totp/codes".into(),
+                vec![("code", "x".into())],
+            ),
+            spec(
+                "POST",
+                "/settings/account/totp/disable",
+                "/settings/account/totp/disable".into(),
+                vec![("code", "x".into())],
+            ),
             spec(
                 "POST",
                 "/settings/tokens",
@@ -358,6 +389,7 @@ impl Fixture {
             alpha("POST", "/admin/users/{user_id}/disable", vec![]),
             alpha("POST", "/admin/users/{user_id}/enable", vec![]),
             alpha("POST", "/admin/users/{user_id}/link", vec![]),
+            alpha("POST", "/admin/users/{user_id}/totp/reset", vec![]),
             plain("GET", "/admin/system"),
             plain("GET", "/admin/audit"),
             plain("GET", "/admin/audit.csv"),
@@ -684,7 +716,9 @@ async fn access_matrix_over_role_route_and_method(pool: PgPool) {
         for actor in ACTORS {
             // Matrix requests run with a fresh session each, because logout and removal are destructive.
             let mut client = fixture.client(actor).await;
-            if ["/login", "/account/link"].contains(&spec.template) && spec.method == "POST" {
+            if ["/login", "/login/code", "/account/link"].contains(&spec.template)
+                && spec.method == "POST"
+            {
                 // These are the routes that take the signed form token instead of a session token.
                 client.csrf = Some(signer().issue(now()).unwrap());
             }
@@ -749,11 +783,13 @@ async fn router_walk_every_registered_route_has_a_policy_and_a_matrix_row(pool: 
             "GET /account/link",
             "GET /healthz",
             "GET /login",
+            "GET /login/code",
             "GET /login/oidc",
             "GET /login/oidc/callback",
             "GET /static/{file}",
             "POST /account/link",
-            "POST /login"
+            "POST /login",
+            "POST /login/code"
         ]
     );
 

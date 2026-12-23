@@ -14,10 +14,11 @@ use axum::{
 use limes_auth::{
     client_ip::client_ip,
     login::{LoginError, authenticate},
-    session,
+    session, totp,
 };
 use serde::Deserialize;
 
+use super::login_code;
 use crate::{
     AppState,
     error::AppError,
@@ -149,13 +150,25 @@ pub async fn submit(
         Err(LoginError::Internal) => return Err(AppError::Internal),
     };
 
-    // An existing live session (a different user still signed in here) is rotated; otherwise a new one is made.
-    let current = session_context
-        .as_ref()
-        .map(|Extension(context)| &context.id);
-    let (id, _) = session::establish_login(&state.pool, current, user.id).await?;
+    let current = session_context.map(|Extension(context)| context);
+    if let Some(pending) = totp::pending_sign_in(&state.pool, user.id).await? {
+        return login_code::ask(&state, current.as_ref(), &pending, &next).await;
+    }
+    sign_in_response(&state, current.as_ref(), user.id, &next).await
+}
+
+/// Signs the user in and goes to `next`. An existing live session (a different user still signed in here, or the one
+/// that waited for a code) is rotated; otherwise a new one is made.
+pub(super) async fn sign_in_response(
+    state: &AppState,
+    current: Option<&SessionContext>,
+    user_id: i64,
+    next: &str,
+) -> Result<Response, AppError> {
+    let current = current.map(|context| &context.id);
+    let (id, _) = session::establish_login(&state.pool, current, user_id).await?;
     let cookie = cookie_header(&session::set_cookie(state.config.cookie_secure, &id))?;
-    let mut response = Redirect::to(&next).into_response();
+    let mut response = Redirect::to(next).into_response();
     response.headers_mut().append(header::SET_COOKIE, cookie);
     Ok(response)
 }

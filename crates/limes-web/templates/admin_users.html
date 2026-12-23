@@ -20,7 +20,7 @@
       <th scope="row">{{ user.username }}{% if user.is_self %} <span class="muted">(you)</span>{% endif %}</th>
       <td>{{ user.email }}</td>
       <td>{{ user.status|label }}{% if let Some(expires) = user.link_expires %} <span class="muted">Unused link until {{ expires }}</span>{% endif %}</td>
-      <td>{{ user.signs_in_with }}</td>
+      <td>{{ user.signs_in_with }}{% if user.has_totp %} <span class="muted">with two-step sign-in</span>{% endif %}</td>
       <td>{{ user.last_login }}</td>
       <td>
         {% if user.is_self %}{{ user.role|label }}{% else %}
@@ -41,6 +41,12 @@
         <form class="inline-form" method="post" action="/admin/users/{{ user.id }}/link">
           <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
           <button type="submit">{% if user.has_password %}Password reset link{% else %}New invitation link{% endif %}<span class="visually-hidden"> for {{ user.username }}</span></button>
+        </form>
+        {% endif %}
+        {% if user.has_totp %}
+        <form class="inline-form" method="post" action="/admin/users/{{ user.id }}/totp/reset">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit">Reset two-step sign-in<span class="visually-hidden"> of {{ user.username }}</span></button>
         </form>
         {% endif %}
         <form class="inline-form" method="post" action="/admin/users/{{ user.id }}/{% if user.is_active %}disable{% else %}enable{% endif %}">

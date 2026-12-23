@@ -25,9 +25,9 @@ const ORIGIN: &str = "origin";
 const SAME_SITE_FETCH_VALUES: [&str; 2] = ["same-origin", "none"];
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
 
-/// The routes whose token is not in a session: the sign-in form and the form that sets a password with a one-time
+/// The routes whose token is not in a session: the sign-in forms and the form that sets a password with a one-time
 /// link, both shown before any session exists.
-const SESSIONLESS_FORMS: [&str; 2] = ["/login", PASSWORD_LINK_PATH];
+const SESSIONLESS_FORMS: [&str; 3] = ["/login", "/login/code", PASSWORD_LINK_PATH];
 
 #[derive(Clone)]
 pub struct CsrfGuard {

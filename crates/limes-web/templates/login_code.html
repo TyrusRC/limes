@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Enter your code - Limes{% endblock %}
+{% block content %}
+<h1>Enter your code</h1>
+{% include "_errors.html" %}
+<form method="post" action="/login/code">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="code">Code from your authenticator app</label>
+    <input id="code" name="code" type="text" autocomplete="one-time-code" maxlength="40" spellcheck="false" autocapitalize="none" aria-describedby="code-hint" required autofocus>
+    <p class="hint" id="code-hint">Six digits. Without your device, enter one of your recovery codes. If you have neither, ask an administrator to reset two-step sign-in.</p>
+  </div>
+  <button type="submit">Sign in</button>
+</form>
+<p><a href="/login">Start again</a></p>
+{% endblock %}

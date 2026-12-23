@@ -75,9 +75,11 @@ pub enum Flash {
     UserRoleChanged,
     PasswordChanged,
     OtherSessionsEnded,
+    TotpDisabled,
+    TotpReset,
 }
 
-const ALL: [Flash; 46] = [
+const ALL: [Flash; 48] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -124,6 +126,8 @@ const ALL: [Flash; 46] = [
     Flash::UserRoleChanged,
     Flash::PasswordChanged,
     Flash::OtherSessionsEnded,
+    Flash::TotpDisabled,
+    Flash::TotpReset,
 ];
 
 impl Flash {
@@ -175,6 +179,8 @@ impl Flash {
             Self::UserRoleChanged => "user_role_changed",
             Self::PasswordChanged => "password_changed",
             Self::OtherSessionsEnded => "other_sessions_ended",
+            Self::TotpDisabled => "totp_disabled",
+            Self::TotpReset => "totp_reset",
         }
     }
 
@@ -250,6 +256,10 @@ impl Flash {
             Self::UserRoleChanged => "The global role was saved. The user has to sign in again.",
             Self::PasswordChanged => "The password was changed and your other sessions were ended.",
             Self::OtherSessionsEnded => "Your other sessions were ended.",
+            Self::TotpDisabled => "Two-step sign-in is off.",
+            Self::TotpReset => {
+                "Two-step sign-in is off for this user, who is signed out everywhere."
+            }
             Self::TagNotApplied => {
                 "The tag was not added: the asset already has it or has the most tags it may have."
             }

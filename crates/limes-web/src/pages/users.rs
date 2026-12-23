@@ -38,6 +38,7 @@ struct UserRow {
     can_have_link: bool,
     has_password: bool,
     is_admin_from_sso: bool,
+    has_totp: bool,
 }
 
 impl UserRow {
@@ -73,6 +74,7 @@ impl UserRow {
             link_expires: account.link_expires_at,
             is_active: account.is_active,
             has_password: account.has_password,
+            has_totp: account.has_totp,
             is_admin_from_sso: account.global_admin_from_sso,
         }
     }
@@ -303,6 +305,15 @@ pub async fn enable(
 ) -> Result<Response, AppError> {
     let result = accounts::enable(&state.pool, principal.user_id(), user_id).await;
     finish(&state, &principal, result, Flash::UserEnabled).await
+}
+
+pub async fn reset_totp(
+    State(state): State<AppState>,
+    principal: Principal,
+    AppPath(user_id): AppPath<i64>,
+) -> Result<Response, AppError> {
+    let result = accounts::reset_totp(&state.pool, principal.user_id(), user_id).await;
+    finish(&state, &principal, result, Flash::TotpReset).await
 }
 
 pub async fn change_role(

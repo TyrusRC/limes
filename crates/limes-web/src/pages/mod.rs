@@ -19,6 +19,7 @@ mod inventory;
 mod issues;
 mod legacy;
 mod login;
+mod login_code;
 mod members;
 mod monitoring;
 mod notifications;
@@ -54,6 +55,8 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
         .get("/healthz", Policy::Public, health::healthz)
         .get("/login", Policy::Public, login::form)
         .post("/login", Policy::Public, login::submit)
+        .get("/login/code", Policy::Public, login_code::form)
+        .post("/login/code", Policy::Public, login_code::submit)
         .get("/login/oidc", Policy::Public, sso::start)
         .get("/login/oidc/callback", Policy::Public, sso::callback)
         .get(PASSWORD_LINK_PATH, Policy::Public, account_link::form)
@@ -299,6 +302,26 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             Policy::Authenticated,
             account::end_other_sessions,
         )
+        .post(
+            "/settings/account/totp/start",
+            Policy::Authenticated,
+            account::start_totp,
+        )
+        .post(
+            "/settings/account/totp/confirm",
+            Policy::Authenticated,
+            account::confirm_totp,
+        )
+        .post(
+            "/settings/account/totp/codes",
+            Policy::Authenticated,
+            account::new_recovery_codes,
+        )
+        .post(
+            "/settings/account/totp/disable",
+            Policy::Authenticated,
+            account::disable_totp,
+        )
         .get("/settings/tokens", Policy::Authenticated, tokens::list)
         .post("/settings/tokens", Policy::Authenticated, tokens::create)
         .post(
@@ -454,6 +477,11 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/admin/users/{user_id}/link",
             Policy::GlobalAdmin,
             users::issue_link,
+        )
+        .post(
+            "/admin/users/{user_id}/totp/reset",
+            Policy::GlobalAdmin,
+            users::reset_totp,
         )
         .get("/admin/system", Policy::GlobalAdmin, admin::system)
         .get(

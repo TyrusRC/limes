@@ -110,6 +110,8 @@ pub struct Account {
     pub has_password: bool,
     /// Signs in through an OpenID Connect provider.
     pub has_sso: bool,
+    /// Two-step sign-in is on.
+    pub has_totp: bool,
     /// UTC, to the minute.
     pub last_login_at: Option<String>,
     /// When the unused one-time link expires, UTC, to the minute.
@@ -122,6 +124,7 @@ macro_rules! account_query {
             "SELECT u.id, u.username::text AS username, u.email::text AS email, u.is_active, u.is_global_admin,
                     u.global_role, u.global_admin_from_sso, u.password_hash IS NOT NULL AS has_password,
                     EXISTS (SELECT 1 FROM oidc_identities i WHERE i.user_id = u.id) AS has_sso,
+                    EXISTS (SELECT 1 FROM user_totp t WHERE t.user_id = u.id AND t.confirmed_at IS NOT NULL) AS has_totp,
                     to_char(u.last_login_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS last_login_at,
                     to_char(l.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS link_expires_at
              FROM users u LEFT JOIN account_links l ON l.user_id = u.id AND l.expires_at > now() ",

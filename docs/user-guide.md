@@ -19,7 +19,8 @@ users") and sends each person the one-time link with which they set their own pa
 `limes admin create-user`. The same page disables and enables users, sets the global role (user, auditor whose API and
 MCP tokens never write, or global administrator) and makes password reset links. Disabling signs the user out everywhere
 and revokes their API tokens for good. Under **Account**, **Your account**, everyone changes their own password and signs out
-their other sessions. With OpenID Connect
+their other sessions, and can turn on two-step sign-in with an authenticator app. Keep its recovery codes; without them
+and the device, a global admin has to reset it on the Users page (or `limes admin reset-totp` on the server). With OpenID Connect
 configured, people can sign in through the provider but still see nothing until a project admin adds them.
 
 ## Adding assets

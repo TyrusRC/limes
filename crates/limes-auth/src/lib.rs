@@ -22,6 +22,7 @@ pub mod request_guard;
 pub mod session;
 pub mod sso;
 pub mod throttle;
+pub mod totp;
 mod transport;
 
 pub use key_limiter::KeyedRateLimiter;

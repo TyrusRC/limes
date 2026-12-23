@@ -48,6 +48,7 @@ First release: attack-surface management for the root domains you own.
 - A Users page for global administrators: create local users with a one-time link to set their password, disable and
   enable them, set the global role and make password reset links.
 - An account page to change your own password and sign out your other sessions.
+- Optional two-step sign-in (TOTP) with recovery codes for local users, and `limes admin reset-totp`.
 - Optional mapping of an OpenID Connect groups claim to global administrator and project roles (off by default).
 - A System page with worker and job state for global administrators.
 - An audit log page per project for its admins and one for the instance for global administrators, with filters and CSV

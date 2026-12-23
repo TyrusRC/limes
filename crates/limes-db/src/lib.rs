@@ -27,6 +27,7 @@ pub mod scans;
 pub mod sessions;
 pub mod system;
 pub mod tags;
+pub mod totp;
 pub mod users;
 
 pub use audit::record_audit_event;

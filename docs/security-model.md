@@ -94,6 +94,14 @@ What is built, and how it is protected.
 - **Own account.** A user changes their password with the current one, which counts against the sign-in limits, so a
   stolen session cannot be used to guess it. The change ends the user's other sessions, gives the current one a new id
   and voids an unused link; API tokens keep working. A user can also end their other sessions. Both are audited.
+- **Two-step sign-in** (optional, per user, password sign-in only). TOTP (RFC 6238: SHA-1, 6 digits, 30 seconds, one step
+  of drift) with ten single-use recovery codes of 80 random bits, stored as SHA-256. The secret is sealed with the
+  instance key and bound to its user. A right password then leaves only an anonymous session for five minutes; the code
+  turns it into a signed-in one with a new id, and a password change in between voids it. A code works once. Wrong codes
+  are limited like passwords but counted apart, so the right password does not reset them. Turning it on needs the
+  password; turning it off or replacing the recovery codes needs a code. Another global admin, or `limes admin
+  reset-totp` on the server, can reset it. It is not enforced for anyone, API tokens do not use it, and single sign-on
+  relies on the provider's own second factor.
 - **OIDC sign-in** (optional, `docs/configuration.md`). Authorization-code flow with PKCE (S256), a state and a nonce
   kept server-side for the one login attempt; the session id is rotated at login. ID tokens are verified against the
   provider's keys (RSA keys under 2048 bits are refused) with the exact issuer and the client id as audience. The

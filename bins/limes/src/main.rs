@@ -61,6 +61,11 @@ enum AdminCommand {
         #[arg(long)]
         username: String,
     },
+    /// Turn two-step sign-in off for an account whose owner lost the device and the recovery codes.
+    ResetTotp {
+        #[arg(long)]
+        username: String,
+    },
 }
 
 /// Connections the command-line tools open; they run one task at a time.
@@ -182,6 +187,14 @@ async fn run_migrate() -> Result<(), String> {
 }
 
 async fn run_admin(command: AdminCommand) -> Result<(), String> {
+    if let AdminCommand::ResetTotp { username } = command {
+        let pool = connect().await?;
+        admin::reset_totp(&pool, &username)
+            .await
+            .map_err(|error| error.to_string())?;
+        println!("two-step sign-in is off for {username}; existing sessions were ended");
+        return Ok(());
+    }
     // Read the password first so a typo fails before any connection is made.
     let password = admin::read_password().map_err(|error| error.to_string())?;
     let pool = connect().await?;
@@ -201,6 +214,7 @@ async fn run_admin(command: AdminCommand) -> Result<(), String> {
                 .map_err(|error| error.to_string())?;
             println!("password reset for {username}; existing sessions were ended");
         }
+        AdminCommand::ResetTotp { .. } => {}
     }
     Ok(())
 }
