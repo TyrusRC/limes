@@ -18,6 +18,12 @@
   const shown = new Map(); // parent key -> how many children are drawn
   let selected = null;
   let chosen = null; // the entry of the path list that is shown
+  const canvas = svg.parentElement;
+  // The part of the drawing in the window: its top left corner and the zoom.
+  const view = { x: 0, y: 0, scale: 1 };
+  let content = { width: 1, height: 1 };
+  const MIN_SCALE = 0.2;
+  const MAX_SCALE = 2.5;
   let nodes = new Map();
 
   const hosts = data.hosts;
@@ -205,6 +211,37 @@
     return new Set([...keys, ...down]);
   }
 
+  function show() {
+    const width = canvas.clientWidth || 800;
+    const height = canvas.clientHeight || 600;
+    svg.setAttribute("viewBox", `${view.x} ${view.y} ${width / view.scale} ${height / view.scale}`);
+  }
+
+  // Zooms about a point of the window, so what is under the pointer stays there.
+  function zoom(factor, atX = canvas.clientWidth / 2, atY = canvas.clientHeight / 2) {
+    const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, view.scale * factor));
+    view.x += atX / view.scale - atX / scale;
+    view.y += atY / view.scale - atY / scale;
+    view.scale = scale;
+    show();
+  }
+
+  // The whole drawing if it stays readable, else its start.
+  function fit() {
+    const width = canvas.clientWidth || 800;
+    const height = canvas.clientHeight || 600;
+    view.scale = Math.min(1.2, Math.max(0.55, Math.min(width / content.width, height / content.height)));
+    view.x = Math.min(0, (content.width - width / view.scale) / 2);
+    view.y = Math.min(0, (content.height - height / view.scale) / 2);
+    show();
+  }
+
+  function centre(node) {
+    view.x = COLUMN[node.column] - canvas.clientWidth / view.scale / 2;
+    view.y = node.y - canvas.clientHeight / view.scale / 2;
+    show();
+  }
+
   function draw(focus) {
     const { links, height } = build();
     if (selected && !nodes.has(selected)) {
@@ -212,13 +249,9 @@
     }
     const path = selected ? pathOf(selected) : null;
     svg.replaceChildren();
-    // Only as wide as what is drawn, and a chosen path shrinks a little to fit rather than scroll.
-    const drawn = [...nodes.values()].map((node) => COLUMN[node.column] + (node.column === "detail" ? 330 : 120));
-    const width = Math.max(...drawn);
-    const scale = chosen ? Math.min(1, Math.max(0.7, (svg.parentElement.clientWidth - 32) / width)) : 1;
-    svg.setAttribute("width", width * scale);
-    svg.setAttribute("height", height * scale);
-    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    const drawn = [...nodes.values()].map((node) => COLUMN[node.column] + (node.column === "detail" ? 330 : 140));
+    content = { width: Math.max(...drawn), height };
+    show();
     for (const [from, to] of links) {
       const x1 = COLUMN[from.column] + 17;
       const x2 = COLUMN[to.column] - 17;
@@ -401,9 +434,7 @@
       other.setAttribute("aria-pressed", String(other === button));
     }
     draw();
-    const canvas = svg.parentElement;
-    canvas.scrollTop = 0;
-    canvas.scrollLeft = 0;
+    fit();
   }
 
   const pathList = root.querySelector(".map-paths ol");
@@ -458,7 +489,83 @@
     }
   }
 
+  // Drag to move, wheel to zoom, as in other graph tools. A drag must not also count as a click on a node.
+  let drag = null;
+  let dragged = false;
+  canvas.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) {
+      return;
+    }
+    drag = { x: event.clientX, y: event.clientY, viewX: view.x, viewY: view.y };
+    dragged = false;
+  });
+  canvas.addEventListener("pointermove", (event) => {
+    if (!drag) {
+      return;
+    }
+    const moveX = event.clientX - drag.x;
+    const moveY = event.clientY - drag.y;
+    if (!dragged && Math.hypot(moveX, moveY) < 5) {
+      return;
+    }
+    if (!dragged) {
+      dragged = true;
+      canvas.setPointerCapture(event.pointerId);
+      canvas.classList.add("dragging");
+    }
+    view.x = drag.viewX - moveX / view.scale;
+    view.y = drag.viewY - moveY / view.scale;
+    show();
+  });
+  for (const type of ["pointerup", "pointercancel"]) {
+    canvas.addEventListener(type, () => {
+      drag = null;
+      canvas.classList.remove("dragging");
+    });
+  }
+  canvas.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    const box = canvas.getBoundingClientRect();
+    zoom(Math.exp(-event.deltaY * 0.0015), event.clientX - box.left, event.clientY - box.top);
+  }, { passive: false });
+  canvas.addEventListener("keydown", (event) => {
+    const step = { ArrowLeft: [-60, 0], ArrowRight: [60, 0], ArrowUp: [0, -60], ArrowDown: [0, 60] }[event.key];
+    if (step) {
+      event.preventDefault();
+      view.x += step[0] / view.scale;
+      view.y += step[1] / view.scale;
+      show();
+    } else if (event.key === "+" || event.key === "=") {
+      zoom(1.25);
+    } else if (event.key === "-") {
+      zoom(0.8);
+    } else if (event.key === "0") {
+      fit();
+    }
+  });
+  for (const button of root.querySelectorAll("[data-map-zoom]")) {
+    button.addEventListener("click", () => {
+      const action = button.dataset.mapZoom;
+      if (action === "fit") {
+        fit();
+      } else if (action === "full") {
+        if (document.fullscreenElement) {
+          document.exitFullscreen();
+        } else {
+          root.requestFullscreen?.();
+        }
+      } else {
+        zoom(action === "in" ? 1.25 : 0.8);
+      }
+    });
+  }
+  window.addEventListener("resize", show);
+  document.addEventListener("fullscreenchange", () => fit());
+
   svg.addEventListener("click", (event) => {
+    if (dragged) {
+      return;
+    }
     const group = event.target.closest(".map-node");
     if (group) {
       activate(group.dataset.key);
@@ -489,7 +596,7 @@
     selected = `host:${host.id}`;
     open.add(selected);
     draw(selected);
-    svg.querySelector(".selected")?.scrollIntoView({ block: "center", inline: "center" });
+    centre(nodes.get(selected));
   });
   root.querySelector("[data-map-action='risk']").addEventListener("click", () => {
     reveal(visibleHosts().filter((host) => host.sev >= 3));
@@ -519,4 +626,5 @@
     open.add(`host:${hosts[0].id}`);
   }
   draw();
+  fit();
 })();

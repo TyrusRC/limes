@@ -135,6 +135,7 @@ where
             env.pool.clone(),
             env.config.housekeeping_interval,
             SchedulerOptions {
+                standard_interval_days: i64::from(env.config.scan_interval_days),
                 continuous_scans: env.config.continuous_scans,
                 monitor_jobs_per_project: env.config.monitor.jobs_per_project,
                 ct_interval: env.config.monitor.ct_interval,

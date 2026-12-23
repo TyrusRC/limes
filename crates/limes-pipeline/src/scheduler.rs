@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SECONDS_PER_DAY: i64 = 24 * 3600;
 const CROWN_JEWEL_INTERVAL_DAYS: i64 = 1;
-const STANDARD_INTERVAL_DAYS: i64 = 7;
+pub(crate) const STANDARD_INTERVAL_DAYS: i64 = 7;
 const INACTIVE_INTERVAL_DAYS: i64 = 30;
 
 #[derive(Debug, Clone, Copy)]
@@ -22,6 +22,8 @@ pub struct SchedulerOptions {
     pub per_project_runs_in_flight: i64,
     /// The `LIMES_CONTINUOUS_SCANS` kill switch: false makes every tick a no-op.
     pub continuous_scans: bool,
+    /// Days between scans of a `standard` root (`LIMES_SCAN_INTERVAL_DAYS`).
+    pub standard_interval_days: i64,
     /// Most monitor jobs one tick enqueues.
     pub max_monitor_jobs: i64,
     /// A project with this many monitor jobs queued or running gets no new one.
@@ -36,6 +38,7 @@ impl Default for SchedulerOptions {
             max_new_runs: 20,
             per_project_runs_in_flight: 4,
             continuous_scans: true,
+            standard_interval_days: STANDARD_INTERVAL_DAYS,
             max_monitor_jobs: 50,
             monitor_jobs_per_project: 2,
             ct_interval: Duration::from_secs(6 * 3600),
@@ -45,10 +48,10 @@ impl Default for SchedulerOptions {
 }
 
 /// Seconds between scans of a root, by cadence tier; `None` for `off`.
-fn interval_seconds(cadence_tier: &str) -> Option<i64> {
+fn interval_seconds(cadence_tier: &str, standard_days: i64) -> Option<i64> {
     let days = match cadence_tier {
         "crown_jewel" => CROWN_JEWEL_INTERVAL_DAYS,
-        "standard" => STANDARD_INTERVAL_DAYS,
+        "standard" => standard_days,
         "inactive" => INACTIVE_INTERVAL_DAYS,
         _ => return None,
     };
@@ -124,7 +127,8 @@ pub async fn enqueue_due_scans(
         if root.in_flight + *created >= options.per_project_runs_in_flight {
             continue;
         }
-        let Some(interval) = interval_seconds(&root.cadence_tier) else {
+        let Some(interval) = interval_seconds(&root.cadence_tier, options.standard_interval_days)
+        else {
             continue;
         };
         let run_id = start_run(
@@ -272,9 +276,9 @@ mod tests {
 
     #[test]
     fn cadence_tiers_map_to_intervals() {
-        assert_eq!(interval_seconds("crown_jewel"), Some(86_400));
-        assert_eq!(interval_seconds("standard"), Some(7 * 86_400));
-        assert_eq!(interval_seconds("inactive"), Some(30 * 86_400));
-        assert_eq!(interval_seconds("off"), None);
+        assert_eq!(interval_seconds("crown_jewel", 7), Some(86_400));
+        assert_eq!(interval_seconds("standard", 7), Some(7 * 86_400));
+        assert_eq!(interval_seconds("inactive", 7), Some(30 * 86_400));
+        assert_eq!(interval_seconds("off", 7), None);
     }
 }

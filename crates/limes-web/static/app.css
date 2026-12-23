@@ -204,3 +204,13 @@ table.plain th, table.plain td { padding: 0.45rem 0.5rem 0.45rem 0; }
 .map-paths .path-title { font-weight: 600; }
 .map-paths .muted { font-size: 0.8rem; }
 @media (max-width: 70rem) { .map-body { grid-template-columns: minmax(0, 1fr); } .map-paths { max-height: 18rem; } }
+
+/* Moving around the map. */
+.map-stage { position: relative; min-width: 0; }
+.graph-canvas.map-canvas { overflow: hidden; height: 70vh; max-height: none; padding: 0; cursor: grab; touch-action: none; user-select: none; }
+.graph-canvas.map-canvas.dragging, .graph-canvas.map-canvas.dragging .map-node { cursor: grabbing; }
+.map-canvas .graph { width: 100%; height: 100%; }
+.map-controls { position: absolute; top: 0.6rem; right: 0.6rem; z-index: 1; display: flex; gap: 0.3rem; }
+.map-controls button { background: var(--surface); color: var(--ink); border-color: var(--line); min-width: 2.3rem; padding: 0.25rem 0.6rem; }
+.map:fullscreen { background: var(--ground); padding: 1rem; overflow: auto; }
+.map:fullscreen .map-canvas { height: 85vh; }
