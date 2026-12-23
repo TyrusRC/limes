@@ -78,7 +78,9 @@ pub fn parse_decision<'a>(
         .parse()
         .map_err(|_| "Choose accepted risk or false positive.")?;
     let justification = justification.trim();
-    if !(1..=MAX_JUSTIFICATION_CHARS).contains(&justification.chars().count()) {
+    if !(1..=MAX_JUSTIFICATION_CHARS).contains(&justification.chars().count())
+        || justification.contains('\0')
+    {
         return Err("Explain the decision in 1 to 2000 characters.");
     }
     let days = expires_days
@@ -102,6 +104,40 @@ fn unix_now() -> i64 {
     .unwrap_or(i64::MAX)
 }
 
+/// EPSS from which a CVE counts as likely to be exploited; the attack path rules use the same line.
+pub const LIKELY_EPSS: f32 = 0.1;
+
+/// EPSS, a probability, as a percentage.
+pub fn epss_text(epss: f32) -> String {
+    format!("{:.1}%", epss * 100.0)
+}
+
+pub fn cvss_text(cvss: f32) -> String {
+    format!("{cvss:.1}")
+}
+
+/// `CVE-<year>-<number>`, the form the database holds.
+pub fn is_cve(text: &str) -> bool {
+    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    text.strip_prefix("CVE-")
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(year, number)| {
+            year.len() == 4 && number.len() >= 4 && digits(year) && digits(number)
+        })
+}
+
+/// Free text typed into a filter: trimmed, empty means no filter; too long or with a control character is a bad
+/// request.
+pub fn clean_term(value: Option<&str>, max_chars: usize) -> Result<Option<&str>, AppError> {
+    let Some(text) = value.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    if text.chars().count() > max_chars || text.chars().any(char::is_control) {
+        return Err(AppError::BadRequest(StatusCode::BAD_REQUEST));
+    }
+    Ok(Some(text))
+}
+
 pub fn severity_label(severity: i16) -> &'static str {
     Severity::from_i16(severity).map_or("unknown", Severity::as_str)
 }
@@ -121,6 +157,29 @@ mod tests {
     #[test]
     fn query_strings_skip_empty_values_and_encode_the_rest() {
         assert_eq!(query_string(&[("a", ""), ("b", "x y&z")]), "b=x+y%26z");
+    }
+
+    #[test]
+    fn search_terms_are_trimmed_and_bounded() {
+        assert_eq!(clean_term(Some("  a b "), 3).unwrap(), Some("a b"));
+        assert_eq!(clean_term(Some("  "), 3).unwrap(), None);
+        assert!(clean_term(Some("abcd"), 3).is_err());
+        assert!(clean_term(Some("a\0"), 3).is_err());
+    }
+
+    #[test]
+    fn cve_ids_are_recognised() {
+        assert!(is_cve("CVE-2024-0001") && is_cve("CVE-2024-123456"));
+        for bad in [
+            "",
+            "CVE-2024",
+            "CVE-24-0001",
+            "CVE-2024-001",
+            "cve-2024-0001",
+            "CVE-2024-00x1",
+        ] {
+            assert!(!is_cve(bad), "{bad}");
+        }
     }
 
     #[test]

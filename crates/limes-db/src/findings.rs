@@ -4,7 +4,7 @@
 //! Functions that take a `&mut PgConnection` are meant to run inside the caller's transaction (ingestion writes
 //! findings, sightings, closures and coverage together).
 
-use crate::DbError;
+use crate::{DbError, briefing::escape_like, record_audit_event};
 use limes_core::finding::{
     self, Category, Confidence, CoverageStatus, Severity, Source, Status, WaiverKind,
 };
@@ -609,6 +609,104 @@ pub async fn create_waiver(
     Ok(waiver_id)
 }
 
+/// Most findings one bulk decision may cover.
+pub const MAX_BULK_WAIVERS: usize = 200;
+pub const FINDING_WAIVED_ACTION: &str = "finding_waived";
+
+/// One decision about several findings.
+#[derive(Debug, Clone)]
+pub struct BulkWaiver<'a> {
+    pub kind: WaiverKind,
+    pub finding_ids: &'a [i64],
+    pub justification: &'a str,
+    pub actor_id: i64,
+    /// Unix seconds; must lie in the future.
+    pub expires_at: i64,
+}
+
+/// What a bulk decision did. It is all or nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BulkOutcome {
+    /// Every finding got its own waiver, so each can be reopened alone.
+    Waived(usize),
+    /// This many of the findings are fixed or already covered by a decision; nothing was changed.
+    NotOpen(usize),
+}
+
+/// Waives several open findings of one project with the same decision and records an audit event for each, in one
+/// transaction. `Invalid`, and nothing changed, when the list is empty or too long, a finding is not in this
+/// project, the justification is empty or too long, or the expiry has passed.
+pub async fn waive_findings(
+    pool: &PgPool,
+    project_id: i64,
+    waiver: &BulkWaiver<'_>,
+) -> Result<BulkOutcome, DbError> {
+    let justification = waiver.justification.trim();
+    if justification.is_empty() || justification.chars().count() > MAX_JUSTIFICATION_LEN {
+        return Err(DbError::Invalid);
+    }
+    let mut ids = waiver.finding_ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() || ids.len() > MAX_BULK_WAIVERS {
+        return Err(DbError::Invalid);
+    }
+    let mut transaction = pool.begin().await?;
+    let is_future: bool = sqlx::query_scalar("SELECT to_timestamp($1) > now()")
+        .bind(waiver.expires_at as f64)
+        .fetch_one(&mut *transaction)
+        .await?;
+    if !is_future {
+        return Err(DbError::Invalid);
+    }
+    // The lock makes a second decision about the same findings wait, and then see this one.
+    let locked: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM findings WHERE project_id = $1 AND id = ANY($2) ORDER BY id FOR UPDATE",
+    )
+    .bind(project_id)
+    .bind(&ids)
+    .fetch_all(&mut *transaction)
+    .await?;
+    if locked.len() != ids.len() {
+        return Err(DbError::Invalid);
+    }
+    let sql = format!(
+        "INSERT INTO waivers (project_id, kind, scope, definition_id, finding_id, justification, requested_by,
+                              approver_id, approved_at, expires_at)
+         SELECT f.project_id, $3, 'finding', f.definition_id, f.id, $4, $5, $5, now(), to_timestamp($6)
+         FROM findings f {lateral}
+         WHERE f.project_id = $1 AND f.id = ANY($2) AND f.status IN ('open', 'regressed')
+           AND active_waiver.kind IS NULL",
+        lateral = waiver_lateral("now()")
+    );
+    let waived = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(&ids)
+        .bind(waiver.kind.as_str())
+        .bind(justification)
+        .bind(waiver.actor_id)
+        .bind(waiver.expires_at as f64)
+        .execute(&mut *transaction)
+        .await?
+        .rows_affected() as usize;
+    if waived != ids.len() {
+        transaction.rollback().await?;
+        return Ok(BulkOutcome::NotOpen(ids.len() - waived));
+    }
+    for id in &ids {
+        record_audit_event(
+            &mut *transaction,
+            Some(waiver.actor_id),
+            Some(project_id),
+            FINDING_WAIVED_ACTION,
+            &format!("{id}:{}", waiver.kind.as_str()),
+        )
+        .await?;
+    }
+    transaction.commit().await?;
+    Ok(BulkOutcome::Waived(waived))
+}
+
 /// Revokes a waiver of this project. `false` when it does not exist here or was already revoked.
 pub async fn revoke_waiver(
     pool: &PgPool,
@@ -641,6 +739,60 @@ pub struct FindingFilter {
     pub finding_id: Option<i64>,
     /// Only findings that are open or regressed after waivers (the ones that count as issues).
     pub unresolved_only: bool,
+    pub source: Option<Source>,
+    /// Text the asset's value contains, matched literally and without regard to case.
+    pub asset_contains: Option<String>,
+    /// Text found in the title, the location, the asset's value or a CVE id.
+    pub text: Option<String>,
+    /// Carries exactly this CVE.
+    pub cve: Option<String>,
+    /// Carries any CVE.
+    pub has_cve: bool,
+    /// Carries a CVE known to be exploited (CISA KEV).
+    pub kev_only: bool,
+    /// Carries a CVE with at least this EPSS (0 to 1).
+    pub min_epss: Option<f32>,
+    /// First seen within this many days.
+    pub first_seen_within_days: Option<i32>,
+    /// First seen more than this many days ago.
+    pub older_than_days: Option<i32>,
+}
+
+/// The order of a findings page. Every order ends with the id, so paging never skips or repeats a row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FindingSort {
+    #[default]
+    Severity,
+    /// Known exploited first, then by EPSS.
+    Exploitation,
+    Cvss,
+    Newest,
+    Oldest,
+    LastSeen,
+}
+
+impl FindingSort {
+    /// The SQL of the sort key, highest first. Fixed text, never caller input.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Severity => "f.severity::float8",
+            // EPSS is at most 1, so any known-exploited finding sorts above every other one.
+            Self::Exploitation => {
+                "(CASE WHEN intel.kev THEN 10 ELSE 0 END + COALESCE(intel.epss, -1))::float8"
+            }
+            Self::Cvss => "COALESCE(intel.cvss, -1)::float8",
+            Self::Newest => "extract(epoch FROM f.first_seen)::float8",
+            Self::Oldest => "-extract(epoch FROM f.first_seen)::float8",
+            Self::LastSeen => "extract(epoch FROM f.last_seen)::float8",
+        }
+    }
+}
+
+/// Position after the last row of a page in any [`FindingSort`]; it only makes sense with the sort it came from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SortCursor {
+    pub key: f64,
+    pub id: i64,
 }
 
 /// Position after the last row of a page: severity descending, then id ascending.
@@ -669,9 +821,21 @@ pub struct FindingRow {
     pub last_seen: String,
     pub reopened_count: i32,
     pub evidence: Value,
+    /// The worst values over the finding's CVEs; `None` without a CVE or without intelligence about it.
+    pub cvss: Option<f32>,
+    pub epss: Option<f32>,
+    pub kev: bool,
+    pub sort_key: f64,
 }
 
 impl FindingRow {
+    pub fn sort_cursor(&self) -> SortCursor {
+        SortCursor {
+            key: self.sort_key,
+            id: self.id,
+        }
+    }
+
     pub fn cursor(&self) -> FindingCursor {
         FindingCursor {
             severity: self.severity,
@@ -688,6 +852,30 @@ pub async fn list_findings(
     after: Option<FindingCursor>,
     limit: i64,
 ) -> Result<Vec<FindingRow>, DbError> {
+    let after = after.map(|cursor| SortCursor {
+        key: f64::from(cursor.severity),
+        id: cursor.id,
+    });
+    list_findings_sorted(
+        pool,
+        project_id,
+        filter,
+        FindingSort::Severity,
+        after,
+        limit,
+    )
+    .await
+}
+
+/// Like [`list_findings`], in the order of `sort`.
+pub async fn list_findings_sorted(
+    pool: &PgPool,
+    project_id: i64,
+    filter: &FindingFilter,
+    sort: FindingSort,
+    after: Option<SortCursor>,
+    limit: i64,
+) -> Result<Vec<FindingRow>, DbError> {
     let sql = format!(
         "SELECT * FROM (
              SELECT f.id, f.asset_id, a.value AS asset_value, f.definition_id, d.title AS definition_title,
@@ -695,28 +883,48 @@ pub async fn list_findings(
                     CASE WHEN f.status IN ('open', 'regressed') AND active_waiver.kind IS NOT NULL
                          THEN CASE active_waiver.kind WHEN 'false_positive' THEN 'false_positive' ELSE 'waived' END
                          ELSE f.status END AS effective_status,
-                    f.first_seen::text AS first_seen, f.last_seen::text AS last_seen, f.reopened_count, f.evidence
+                    f.first_seen::text AS first_seen, f.last_seen::text AS last_seen, f.reopened_count, f.evidence,
+                    intel.cvss, intel.epss, intel.kev, {sort_key} AS sort_key
              FROM findings f
              JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
              JOIN finding_definitions d ON d.id = f.definition_id
              {lateral}
+             CROSS JOIN LATERAL (
+                 SELECT max(ci.cvss) AS cvss, max(ci.epss) AS epss, COALESCE(bool_or(ci.kev), false) AS kev,
+                        array_agg(fc.cve) AS cves
+                 FROM finding_cves fc LEFT JOIN cve_intel ci ON ci.cve = fc.cve
+                 WHERE fc.project_id = f.project_id AND fc.finding_id = f.id
+             ) intel
              WHERE f.project_id = $1 AND ($2::bigint IS NULL OR f.asset_id = $2)
                AND ($8::text IS NULL OR d.category = $8) AND ($9::bigint IS NULL OR f.id = $9)
                AND ($10::smallint IS NULL OR f.severity = $10)
                AND ($11::text IS NULL OR f.definition_id = $11)
                AND ($3::smallint IS NULL OR f.severity >= $3)
-               AND ($4::smallint IS NULL OR f.severity < $4 OR (f.severity = $4 AND f.id > $5))
+               AND ($13::text IS NULL OR d.source = $13)
+               AND ($14::text IS NULL OR a.value ILIKE '%' || $14 || '%' ESCAPE '\\')
+               AND ($15::text IS NULL OR d.title ILIKE '%' || $15 || '%' ESCAPE '\\'
+                    OR f.location ILIKE '%' || $15 || '%' ESCAPE '\\'
+                    OR a.value ILIKE '%' || $15 || '%' ESCAPE '\\'
+                    OR array_to_string(intel.cves, ' ') ILIKE '%' || $15 || '%' ESCAPE '\\')
+               AND ($16::text IS NULL OR $16 = ANY(intel.cves))
+               AND (NOT $17 OR intel.cves IS NOT NULL)
+               AND (NOT $18 OR intel.kev)
+               AND ($19::real IS NULL OR intel.epss >= $19)
+               AND ($20::int IS NULL OR f.first_seen >= now() - make_interval(days => $20))
+               AND ($21::int IS NULL OR f.first_seen < now() - make_interval(days => $21))
          ) page
          WHERE ($6::text IS NULL OR effective_status = $6)
            AND (NOT $12 OR effective_status IN ('open', 'regressed'))
-         ORDER BY severity DESC, id ASC LIMIT $7",
+           AND ($4::float8 IS NULL OR sort_key < $4 OR (sort_key = $4 AND id > $5))
+         ORDER BY sort_key DESC, id ASC LIMIT $7",
+        sort_key = sort.key(),
         lateral = waiver_lateral("now()")
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(project_id)
         .bind(filter.asset_id)
         .bind(filter.min_severity.map(Severity::as_i16))
-        .bind(after.map(|cursor| cursor.severity))
+        .bind(after.map(|cursor| cursor.key))
         .bind(after.map_or(0, |cursor| cursor.id))
         .bind(filter.status.map(Status::as_str))
         .bind(limit.clamp(1, MAX_PAGE_SIZE))
@@ -725,6 +933,15 @@ pub async fn list_findings(
         .bind(filter.severity.map(Severity::as_i16))
         .bind(filter.definition_id.as_deref())
         .bind(filter.unresolved_only)
+        .bind(filter.source.map(Source::as_str))
+        .bind(filter.asset_contains.as_deref().map(escape_like))
+        .bind(filter.text.as_deref().map(escape_like))
+        .bind(filter.cve.as_deref())
+        .bind(filter.has_cve)
+        .bind(filter.kev_only)
+        .bind(filter.min_epss)
+        .bind(filter.first_seen_within_days)
+        .bind(filter.older_than_days)
         .fetch_all(pool)
         .await?)
 }

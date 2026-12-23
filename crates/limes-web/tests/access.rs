@@ -419,6 +419,16 @@ impl Fixture {
             ),
             alpha(
                 "POST",
+                "/projects/{slug}/findings/waive",
+                vec![
+                    ("finding_id", ids.finding.to_string()),
+                    ("kind", "accepted_risk".into()),
+                    ("justification", "known and tracked".into()),
+                    ("expires_days", "30".into()),
+                ],
+            ),
+            alpha(
+                "POST",
                 "/projects/{slug}/findings/{finding_id}/reopen",
                 vec![],
             ),

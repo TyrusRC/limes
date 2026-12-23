@@ -32,6 +32,7 @@ First release: attack-surface management for the root domains you own.
   gives back, and waivers that always expire.
 - One Findings section with tabs for all findings, by issue, by CVE with known-exploited (CISA KEV) marks and EPSS
   scores, and waivers. The old addresses of these pages redirect.
+- Findings filters by asset, source, age and exploitation, sorting, and one decision for several selected findings.
 - An attack paths page with a map of the project that you can move and zoom.
 - A dashboard that says what to do next.
 

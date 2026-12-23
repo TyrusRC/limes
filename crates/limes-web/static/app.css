@@ -75,6 +75,10 @@ a.button { display: inline-block; padding: 0.4rem 0.9rem; border: 1px solid curr
 .flash-problem { border-left-color: var(--danger); }
 .filter-bar { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end; margin: 1rem 0; padding: 0.85rem 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
 .filter-bar .field { margin-bottom: 0; }
+.filter-bar .field select, .filter-bar .field input { min-width: 10rem; }
+.filter-bar > a { padding: 0.42rem 0; }
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
+.panel > h2:first-child { margin-top: 0; }
 .pager { display: flex; gap: 1rem; margin-bottom: 1.5rem; }
 .tabs { margin: 1rem 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
 .tabs ul { display: flex; gap: 0.25rem; list-style: none; margin: 0; padding: 0; white-space: nowrap; }

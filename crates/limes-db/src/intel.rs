@@ -93,8 +93,6 @@ pub struct ProjectCve {
     pub asset_count: i64,
     /// False when every finding rests on a version number alone.
     pub confirmed: bool,
-    /// A definition to filter the findings list by.
-    pub definition_id: String,
 }
 
 /// Exploited ones first, then by EPSS, then by CVSS. Waived and fixed findings do not count.
@@ -103,8 +101,7 @@ pub async fn list_project_cves(pool: &PgPool, project_id: i64) -> Result<Vec<Pro
         "SELECT fc.cve, ci.cvss, ci.epss, coalesce(ci.kev, false) AS kev,
                 ci.kev_added::text AS kev_added,
                 count(DISTINCT f.asset_id) AS asset_count,
-                bool_or(f.confidence <> 'unverified') AS confirmed,
-                min(f.definition_id) AS definition_id
+                bool_or(f.confidence <> 'unverified') AS confirmed
          FROM findings f
          JOIN finding_cves fc ON fc.project_id = f.project_id AND fc.finding_id = f.id
          JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
@@ -120,4 +117,32 @@ pub async fn list_project_cves(pool: &PgPool, project_id: i64) -> Result<Vec<Pro
         .bind(project_id)
         .fetch_all(pool)
         .await?)
+}
+
+/// One CVE of a finding with what is known about it.
+#[derive(Debug, sqlx::FromRow)]
+pub struct FindingCve {
+    pub cve: String,
+    pub cvss: Option<f32>,
+    pub epss: Option<f32>,
+    pub kev: bool,
+    pub kev_added: Option<String>,
+}
+
+/// The CVEs of one finding of this project, exploited ones first.
+pub async fn finding_cves(
+    pool: &PgPool,
+    project_id: i64,
+    finding_id: i64,
+) -> Result<Vec<FindingCve>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT fc.cve, ci.cvss, ci.epss, coalesce(ci.kev, false) AS kev, ci.kev_added::text AS kev_added
+         FROM finding_cves fc LEFT JOIN cve_intel ci ON ci.cve = fc.cve
+         WHERE fc.project_id = $1 AND fc.finding_id = $2
+         ORDER BY kev DESC, ci.epss DESC NULLS LAST, ci.cvss DESC NULLS LAST, fc.cve",
+    )
+    .bind(project_id)
+    .bind(finding_id)
+    .fetch_all(pool)
+    .await?)
 }

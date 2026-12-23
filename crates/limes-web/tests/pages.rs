@@ -2652,3 +2652,200 @@ async fn the_old_findings_addresses_lead_to_the_tabs(pool: PgPool) {
     let title = html.split("</title>").next().unwrap();
     assert!(!title.contains("<form"), "the title holds text only");
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_findings_list_filters_sorts_and_shows_exploitation(pool: PgPool) {
+    let lab = lab(pool).await;
+    for (project, finding, cve) in [
+        (lab.project, lab.ids.finding, "CVE-2024-0002"),
+        (lab.other_project, lab.other.finding, "CVE-2024-9999"),
+    ] {
+        sqlx::query("INSERT INTO finding_cves (project_id, finding_id, cve) VALUES ($1, $2, $3)")
+            .bind(project)
+            .bind(finding)
+            .bind(cve)
+            .execute(&lab.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO cve_intel (cve, cvss, epss, kev, kev_added)
+         VALUES ('CVE-2024-0002', 9.8, 0.5, true, '2024-03-01'), ('CVE-2024-9999', 5, 0.2, false, NULL)",
+    )
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    for (query, shown) in [
+        ("asset=EXAMPLE.c", true),
+        ("asset=nowhere", false),
+        ("asset=%25", false),
+        ("source=vigil", true),
+        ("source=nmap", false),
+        ("age=last-7", true),
+        ("age=over-30", false),
+        ("exploitation=kev", true),
+        ("exploitation=likely", true),
+        ("exploitation=cve&sort=exploitation", true),
+        ("cve=CVE-2024-0002&sort=cvss", true),
+        // Only the other project's finding carries this one.
+        ("cve=CVE-2024-9999", false),
+        ("q=scripting&sort=oldest", true),
+        ("q=CVE-2024-9999", false),
+    ] {
+        let html = text(
+            lab.app
+                .get(&lab.reader, &format!("/projects/alpha/findings?{query}"))
+                .await,
+        )
+        .await;
+        assert_eq!(html.contains("Cross-site scripting"), shown, "{query}");
+        if shown {
+            assert!(
+                html.contains(">KEV<") && html.contains("EPSS 50.0%") && html.contains("CVSS 9.8"),
+                "{query}: {html}"
+            );
+        }
+    }
+    for bad in [
+        "source=nope",
+        "age=7",
+        "exploitation=x",
+        "sort=id",
+        "cve=1",
+        "asset=%00",
+        "after_key=x",
+    ] {
+        let response = lab
+            .app
+            .get(&lab.reader, &format!("/projects/alpha/findings?{bad}"))
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let path = format!("/projects/alpha/findings/{}", lab.ids.finding);
+    let detail = text(lab.app.get(&lab.reader, &path).await).await;
+    assert!(
+        detail.contains("since 2024-03-01")
+            && detail.contains("50.0%")
+            && detail.contains("9.8")
+            && !detail.contains("CVE-2024-9999"),
+        "{detail}"
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_findings_list_pages_in_the_chosen_order_and_keeps_the_filters(pool: PgPool) {
+    let lab = lab(pool).await;
+    sqlx::query(
+        "INSERT INTO findings (project_id, asset_id, definition_id, location, fingerprint, severity, confidence, first_seen)
+         SELECT $1, $2, 'vigil:xss', 'https://example.com/p' || n, sha256(n::text::bytea), 2, 'likely',
+                now() - make_interval(hours => n)
+         FROM generate_series(1, 60) AS n",
+    )
+    .bind(lab.project)
+    .bind(lab.ids.root)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    let first = text(
+        lab.app
+            .get(
+                &lab.standard,
+                "/projects/alpha/findings?sort=oldest&source=vigil",
+            )
+            .await,
+    )
+    .await;
+    assert!(first.contains("/p60<") && !first.contains("/p5<"));
+    let next = first
+        .split("class=\"pager\"><a href=\"")
+        .nth(1)
+        .expect("a next page")
+        .split('"')
+        .next()
+        .unwrap()
+        .replace("&#38;", "&");
+    assert!(
+        next.contains("sort=oldest") && next.contains("source=vigil"),
+        "{next}"
+    );
+    let second = text(lab.app.get(&lab.standard, &next).await).await;
+    assert!(second.contains("/p5<") && !second.contains("/p60<"));
+    assert!(!second.contains("Next page"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_bulk_waiver_is_role_checked_validated_audited_and_stays_in_the_project(pool: PgPool) {
+    let lab = lab(pool).await;
+    let url = "/projects/alpha/findings/waive";
+    let (own, foreign) = (lab.ids.finding.to_string(), lab.other.finding.to_string());
+    let page = text(lab.app.get(&lab.standard, "/projects/alpha/findings").await).await;
+    assert!(page.contains("Waive selected"));
+    let page = text(lab.app.get(&lab.reader, "/projects/alpha/findings").await).await;
+    assert!(!page.contains("Waive selected") && !page.contains("type=\"checkbox\""));
+
+    let good = [
+        ("finding_id", own.as_str()),
+        ("kind", "accepted_risk"),
+        ("justification", "tracked in the backlog"),
+        ("expires_days", "30"),
+        ("query", "severity=medium&sort=newest"),
+    ];
+    assert_eq!(
+        lab.app.post(&lab.reader, url, &good).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let changed = |index: usize, value: &'static str| {
+        let mut fields = good.to_vec();
+        fields[index].1 = value;
+        fields
+    };
+    let mut with_foreign = good.to_vec();
+    with_foreign.push(("finding_id", &foreign));
+    for bad in [
+        good[1..].to_vec(),
+        changed(1, "other"),
+        changed(2, "  "),
+        changed(3, ""),
+        changed(3, "9999"),
+        with_foreign,
+    ] {
+        let response = lab.app.post(&lab.standard, url, &bad).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{bad:?}"
+        );
+        assert!(text(response).await.contains("id=\"error-summary\""));
+    }
+    // A refused form keeps the selection and the text.
+    let kept = text(lab.app.post(&lab.standard, url, &changed(3, "")).await).await;
+    assert!(kept.contains(" checked>") && kept.contains("tracked in the backlog</textarea>"));
+    assert_eq!(count(&lab.pool, "SELECT count(*) FROM waivers").await, 0);
+    assert!(audit_targets(&lab.pool, "finding_waived").await.is_empty());
+
+    let response = lab.app.post(&lab.standard, url, &good).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&response),
+        "/projects/alpha/findings?severity=medium&status=unresolved&sort=newest"
+    );
+    assert_eq!(
+        audit_targets(&lab.pool, "finding_waived").await,
+        [format!("{own}:accepted_risk")]
+    );
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM waivers w JOIN projects p ON p.id = w.project_id
+             WHERE p.slug = 'alpha' AND w.scope = 'finding' AND w.expires_at > now() + interval '29 days'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(&lab.pool, "SELECT count(*) FROM score_snapshots").await,
+        1
+    );
+    let again = lab.app.post(&lab.standard, url, &good).await;
+    assert_eq!(again.status(), StatusCode::CONFLICT);
+}

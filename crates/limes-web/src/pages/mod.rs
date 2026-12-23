@@ -7,6 +7,7 @@ mod assets;
 mod attack_paths;
 mod changes;
 mod cves;
+mod finding_list;
 mod findings;
 mod graph;
 mod health;
@@ -153,7 +154,12 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             standard,
             scans::stop,
         )
-        .get("/projects/{slug}/findings", read_only, findings::list)
+        .get("/projects/{slug}/findings", read_only, finding_list::list)
+        .post(
+            "/projects/{slug}/findings/waive",
+            standard,
+            finding_list::waive_selected,
+        )
         .get(
             "/projects/{slug}/findings/{finding_id}",
             read_only,

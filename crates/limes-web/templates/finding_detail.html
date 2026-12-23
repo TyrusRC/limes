@@ -22,6 +22,23 @@
 {% if !text.why_it_matters.is_empty() %}<h2>Why it matters</h2><p>{{ text.why_it_matters }}</p>{% endif %}
 {% if !text.remediation.is_empty() %}<h2>How to fix it</h2><p>{{ text.remediation }}</p>{% endif %}
 {% endif %}
+{% if !cves.is_empty() %}
+<h2>Known vulnerabilities</h2>
+<table>
+  <caption class="visually-hidden">CVEs of this finding</caption>
+  <thead><tr><th scope="col">CVE</th><th scope="col">Exploited</th><th scope="col">EPSS</th><th scope="col">CVSS</th></tr></thead>
+  <tbody>
+    {% for row in cves %}
+    <tr>
+      <th scope="row"><a href="{{ base }}/findings?cve={{ row.cve }}">{{ row.cve }}</a></th>
+      <td>{% if row.kev %}<span class="badge sev-critical">KEV</span>{% if let Some(added) = row.kev_added %} <span class="muted">since {{ added }}</span>{% endif %}{% else %}<span class="muted">Not listed</span>{% endif %}</td>
+      <td>{% if let Some(epss) = row.epss %}{{ epss }}{% else %}<span class="muted">No score</span>{% endif %}</td>
+      <td>{% if let Some(cvss) = row.cvss %}{{ cvss }}{% else %}<span class="muted">No score</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
 
 <h2>Evidence</h2>
 {% if evidence.is_empty() %}

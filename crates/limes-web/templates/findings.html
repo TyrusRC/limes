@@ -5,44 +5,51 @@
 {% let tab = "all" %}{% include "_findings_tabs.html" %}
 <form class="filter-bar" method="get" action="{{ base }}/findings">
   <div class="field">
-    <label for="filter-severity">Severity</label>
-    <select id="filter-severity" name="severity"><option value="">Any</option>{% for option in severities %}<option value="{{ option }}"{% if *option == filters.severity %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
+    <label for="filter-asset">Asset contains</label>
+    <input id="filter-asset" name="asset" type="text" maxlength="253" value="{{ filters.asset }}">
   </div>
+  {% for select in selects %}
   <div class="field">
-    <label for="filter-status">Status</label>
-    <select id="filter-status" name="status"><option value="all">Any</option>{% for option in statuses %}<option value="{{ option }}"{% if **option == filters.status %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
+    <label for="filter-{{ select.name }}">{{ select.label }}</label>
+    <select id="filter-{{ select.name }}" name="{{ select.name }}">{% for option in select.options %}<option value="{{ option.value }}"{% if option.is_selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select>
   </div>
-  <div class="field">
-    <label for="filter-category">Category</label>
-    <select id="filter-category" name="category"><option value="">Any</option>{% for option in categories %}<option value="{{ option }}"{% if *option == filters.category %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
-  </div>
+  {% endfor %}
   {% if !filters.definition.is_empty() %}<input type="hidden" name="definition" value="{{ filters.definition }}">{% endif %}
+  {% if !filters.cve.is_empty() %}<input type="hidden" name="cve" value="{{ filters.cve }}">{% endif %}
+  {% if !filters.q.is_empty() %}<input type="hidden" name="q" value="{{ filters.q }}">{% endif %}
   <button type="submit">Apply filters</button>
+  <a href="{{ base }}/findings">Clear</a>
 </form>
-{% if !filters.definition.is_empty() %}<p>Showing one issue only: <code>{{ filters.definition }}</code>. <a href="{{ base }}/findings">Show all findings</a></p>{% endif %}
+{% if !filters.definition.is_empty() || !filters.cve.is_empty() || !filters.q.is_empty() %}
+<p>Showing only{% if !filters.definition.is_empty() %} the issue <code>{{ filters.definition }}</code>{% endif %}{% if !filters.cve.is_empty() %} {{ filters.cve }}{% endif %}{% if !filters.q.is_empty() %} findings that mention <strong>{{ filters.q }}</strong>{% endif %}. <a href="{{ base }}/findings">Show all findings</a></p>
+{% endif %}
 {% include "_errors.html" %}
 {% if rows.is_empty() %}
 <p>No findings match.</p>
 {% else %}
-{% if can_request %}<form method="post" action="{{ base }}/remediation" id="remediation-form"><input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">{% endif %}
+{% if can_act %}<form method="post" action="{{ base }}/remediation" id="selection-form"><input type="hidden" name="csrf_token" value="{{ page.csrf_token }}"><input type="hidden" name="query" value="{{ current_query }}">{% endif %}
 <table>
-  <caption class="visually-hidden">Findings, most severe first</caption>
-  <thead><tr>{% if can_request %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}<th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Asset</th><th scope="col">Status</th><th scope="col">Last seen</th></tr></thead>
+  <caption class="visually-hidden">Findings</caption>
+  <thead><tr>{% if can_act %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}<th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Asset</th><th scope="col">Exploitation</th><th scope="col">Status</th><th scope="col">First seen</th><th scope="col">Last seen</th></tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>
-      {% if can_request %}<td><input type="checkbox" name="finding_id" value="{{ row.id }}" aria-label="Select finding {{ row.id }}"></td>{% endif %}
+      {% if can_act %}<td><input type="checkbox" name="finding_id" value="{{ row.id }}" aria-label="Select finding {{ row.id }}"{% if row.is_selected %} checked{% endif %}></td>{% endif %}
       <td><span class="badge sev-{{ row.severity }}">{{ row.severity }}</span></td>
       <th scope="row"><a href="{{ base }}/findings/{{ row.id }}">{{ row.title }}</a><br><span class="pill">{{ row.category }}</span></th>
-      <td>{{ row.asset }}<br><code class="muted">{{ row.location }}</code></td>
+      <td><a href="{{ base }}/assets/{{ row.asset_id }}">{{ row.asset }}</a><br><code class="muted">{{ row.location }}</code></td>
+      <td>{% if row.kev %}<span class="badge sev-critical">KEV</span><br>{% endif %}{% if let Some(epss) = row.epss %}EPSS {{ epss }}<br>{% endif %}{% if let Some(cvss) = row.cvss %}CVSS {{ cvss }}{% endif %}</td>
       <td>{{ row.status }}</td>
+      <td>{{ row.first_seen }}</td>
       <td>{{ row.last_seen }}</td>
     </tr>
     {% endfor %}
   </tbody>
 </table>
-{% if can_request %}
-<h2>Request remediation for the selected findings</h2>
+{% if can_act %}
+<div class="split">
+<section class="panel" aria-labelledby="request-heading">
+<h2 id="request-heading">Request remediation for the selected findings</h2>
 <div class="field">
   <label for="request-title">Title</label>
   <input id="request-title" name="title" type="text" maxlength="200" required>
@@ -60,6 +67,25 @@
   <input id="request-due" name="due_date" type="text" inputmode="numeric" maxlength="10" placeholder="2030-01-31">
 </div>
 <button type="submit">Create request</button>
+</section>
+<section class="panel" aria-labelledby="waive-heading">
+<h2 id="waive-heading">Waive the selected findings</h2>
+<div class="field">
+  <label for="waive-kind">Decision</label>
+  <select id="waive-kind" name="kind"><option value="accepted_risk">Accepted risk</option><option value="false_positive">False positive</option></select>
+</div>
+<div class="field">
+  <label for="waive-justification">Justification (required)</label>
+  <textarea id="waive-justification" name="justification" rows="4" maxlength="2000">{{ justification }}</textarea>
+</div>
+<div class="field">
+  <label for="waive-expiry">Expires after</label>
+  <select id="waive-expiry" name="expires_days">{% for days in expiry_choices %}<option value="{{ days }}">{{ days }} days</option>{% endfor %}</select>
+</div>
+<p class="hint">Every selected finding gets this decision. Each can be reopened on its own.</p>
+<button type="submit" formaction="{{ base }}/findings/waive" formnovalidate>Waive selected</button>
+</section>
+</div>
 </form>
 {% endif %}
 {% endif %}

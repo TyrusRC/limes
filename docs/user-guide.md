@@ -77,7 +77,9 @@ there before it ends. `LIMES_NUCLEI_RATE` changes its speed and `LIMES_NUCLEI=fa
 findings and the project score.
 
 ## Findings and waivers
-**Findings** lists every finding with filters for severity, status and category, most severe first. A finding page
+**Findings** lists the unresolved findings, most severe first. Filter by asset, severity, status, category, source,
+when it was first seen, and exploitation (in the CISA KEV catalogue, EPSS of 10% or more, or any CVE), and sort by
+severity, exploitation, CVSS or age. Each row shows KEV, EPSS and CVSS when its CVEs have them. A finding page
 shows what was detected, why it matters, how to fix it, evidence, the decisions covering it and its notes. Statuses are
 `open`, `regressed` (came back after being fixed), `fixed`, `waived` and `false_positive`; a finding is closed
 automatically when a scan that covers it no longer sees it.
@@ -87,7 +89,8 @@ problem on many assets is one row, and says what fixing it gives back; **By CVE*
 known-exploited ones first; **Waivers** lists the decisions described below.
 
 A **waiver** records a decision: *accepted risk* or *false positive*, with a justification (up to 2000 characters)
-and an expiry of 30, 90, 180 or 365 days. Waive one finding from its page, or a whole issue on every asset from
+and an expiry of 30, 90, 180 or 365 days. Waive one finding from its page, several by ticking
+them in the list ("Waive the selected findings": all of them or none), or a whole issue on every asset from
 **By issue**. A waived finding stops counting toward the score until the waiver expires; "Reopen" on the finding page
 revokes a waiver that names that finding alone. Waivers are audited.
 
