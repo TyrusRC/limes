@@ -42,13 +42,15 @@ score. Anyone with the `read_only` role can open it.
 
 ## Scans
 Scans, then pick an owned root domain and a mode:
-- `asm`: discovery, DNS, network (groma), web probing and checks.
+- `asm`: discovery, DNS, network (groma), web probing, checks and known CVEs (nuclei).
 - `full`: `asm` plus crawling and the web vulnerability scan.
 - `check`: only re-probe known web services and re-run the checks.
 
 Only one scan per root runs at a time. The run page shows each stage and its status, refreshes while it runs, and
 has a Stop button; a stopped scan ends when its current step has stopped. Set `LIMES_NMAP_FALLBACK=true` to let nmap
-identify services groma could not (see `docs/configuration.md`). A finished scan updates findings and the project score.
+identify services groma could not (see `docs/configuration.md`). The nuclei step takes about five minutes per web service,
+so it dominates the length of a scan of many hosts; `LIMES_NUCLEI=false` leaves it out. A finished scan updates
+findings and the project score.
 
 ## Findings and waivers
 **Findings** lists every finding with filters for severity, status and category, most severe first. A finding page

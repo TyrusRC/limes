@@ -35,6 +35,12 @@ ARG VIGIL_SHA256=5d2cb2eebfd1b879ddfb8be970e73cfd4d83b17397de52cccefc75c2b994b7a
 # SHA-256 of the v0.1.2 `groma_linux_amd64` asset, from its published `.sha256` file.
 ARG GROMA_VERSION=0.1.3
 ARG GROMA_SHA256=45d798363bdf6e5d350f07c2d1ad6a2dbc61ce42ccce935495e9a62bb9ffd7c2
+ARG NUCLEI_VERSION=3.11.1
+ARG NUCLEI_SHA256=ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6
+# The signed CVE templates: the tag's source archive, checksum from the release's checksums file. They change only
+# with this pin; nuclei never updates them.
+ARG NUCLEI_TEMPLATES_VERSION=10.5.4
+ARG NUCLEI_TEMPLATES_SHA256=403b5f3f23386ff59f044f374206125f75d8f777af844c53af12e498a8dc88e2
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl unzip \
     && rm -rf /var/lib/apt/lists/*
@@ -46,6 +52,8 @@ RUN SUBFINDER_VERSION="$SUBFINDER_VERSION" SUBFINDER_SHA256="$SUBFINDER_SHA256" 
     GAU_VERSION="$GAU_VERSION" GAU_SHA256="$GAU_SHA256" \
     VIGIL_VERSION="$VIGIL_VERSION" VIGIL_SHA256="$VIGIL_SHA256" \
     GROMA_VERSION="$GROMA_VERSION" GROMA_SHA256="$GROMA_SHA256" \
+    NUCLEI_VERSION="$NUCLEI_VERSION" NUCLEI_SHA256="$NUCLEI_SHA256" \
+    NUCLEI_TEMPLATES_VERSION="$NUCLEI_TEMPLATES_VERSION" NUCLEI_TEMPLATES_SHA256="$NUCLEI_TEMPLATES_SHA256" \
     fetch-tools.sh /out/tools
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0

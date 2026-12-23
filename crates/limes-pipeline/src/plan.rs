@@ -12,13 +12,13 @@ use limes_exec::SecretFiles;
 use limes_scanners::CrawlDepth;
 use limes_scanners::{
     DnsxInput, FilePath, GauInput, GromaInput, Header, Headers, Host, Hostname, HttpxInput,
-    HttpxTargets, InlineHeaders, IpAddress, KatanaInput, NmapInput, Observation, ParseError,
-    PortList, PortSpec, Scope, SubfinderInput, Url, VigilInput, VigilProfile, build_dnsx_argv,
-    build_gau_argv, build_groma_argv, build_httpx_argv, build_katana_argv, build_nmap_argv,
-    build_subfinder_argv, build_vigil_argv, parse_dnsx_line, parse_gau_line, parse_httpx_line,
-    parse_katana_line, parse_subfinder_line, redacted_httpx_argv,
+    HttpxTargets, InlineHeaders, IpAddress, KatanaInput, NmapInput, NucleiInput, Observation,
+    ParseError, PortList, PortSpec, Scope, SubfinderInput, Url, VigilInput, VigilProfile,
+    build_dnsx_argv, build_gau_argv, build_groma_argv, build_httpx_argv, build_katana_argv,
+    build_nmap_argv, build_nuclei_argv, build_subfinder_argv, build_vigil_argv, parse_dnsx_line,
+    parse_gau_line, parse_httpx_line, parse_katana_line, parse_subfinder_line, redacted_httpx_argv,
 };
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -40,6 +40,9 @@ const HTTPX_THREADS: u32 = 25;
 const CRAWL_DEPTH: u8 = 2;
 const VIGIL_OUTPUT_DIR: &str = "vigil-out";
 const KATANA_HEADERS_FILE: &str = "katana-headers";
+const NUCLEI_HEADERS_FILE: &str = "nuclei-headers";
+/// Services handed to one nuclei run. At its fixed request rate the CVE templates take about five minutes per service.
+const NUCLEI_BATCH_SERVICES: usize = 5;
 const VIGIL_CONFIG_FILE: &str = "vigil-config";
 
 /// How a tool's stdout is read.
@@ -56,12 +59,14 @@ pub enum Parser {
     Gau,
     /// One JSON report over the whole of stdout.
     VigilReport,
+    /// One JSON finding per line, read as a whole so a truncated output fails.
+    NucleiReport,
 }
 
 impl Parser {
     /// Parsers that need the whole of stdout as one document.
     pub fn reads_stdout_document(self) -> bool {
-        matches!(self, Self::VigilReport | Self::NmapXml)
+        matches!(self, Self::VigilReport | Self::NmapXml | Self::NucleiReport)
     }
 
     pub fn parse_line(self, line: &str, scope: &Scope) -> Result<Option<Observation>, ParseError> {
@@ -71,7 +76,7 @@ impl Parser {
             Self::Httpx => parse_httpx_line(line, scope),
             Self::Katana => parse_katana_line(line, scope),
             Self::Gau => parse_gau_line(line, scope),
-            Self::GromaReport | Self::NmapXml | Self::VigilReport => Ok(None),
+            Self::GromaReport | Self::NmapXml | Self::VigilReport | Self::NucleiReport => Ok(None),
         }
     }
 }
@@ -83,7 +88,7 @@ pub struct Invocation {
     pub stored_args: Vec<OsString>,
     pub parser: Parser,
     pub scope: Scope,
-    /// The file the tool writes its report to, for [`Parser::GromaReport`].
+    /// The file the tool writes its report to ([`Parser::GromaReport`]) or its error log ([`Parser::NucleiReport`]).
     pub report_file: Option<PathBuf>,
     /// Directories the tool fills with output that may hold request headers (vigil reports quote them). They are
     /// deleted when the stage ends, whatever the outcome.
@@ -102,6 +107,7 @@ pub struct PlanInput<'a> {
     pub crawled_urls: &'a [StageUrl],
     pub groma_ports: &'a PortSpec,
     pub groma_cache_dir: Option<&'a Path>,
+    pub nuclei_templates_dir: &'a Path,
     /// Open TCP ports of the vetted hosts that no scanner has identified yet, for the nmap fallback.
     pub unidentified_ports: &'a [UnidentifiedPort],
 }
@@ -149,9 +155,7 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
             )?;
             let argv = build_dnsx_argv(&DnsxInput {
                 hosts_file,
-                resolvers: std::fs::read_to_string(RESOLV_CONF)
-                    .map(|text| nameservers(&text))
-                    .unwrap_or_default(),
+                resolvers: system_nameservers(),
             });
             Ok(vec![plain(
                 Tool::Dnsx,
@@ -193,6 +197,7 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
             Ok(invocations)
         }
         Stage::Checks | Stage::Dns => Ok(Vec::new()),
+        Stage::Nuclei => nuclei_invocations(input, &target_scope),
         Stage::Crawl => {
             let mut invocations = Vec::new();
             for (index, group) in input.identity_groups.iter().enumerate() {
@@ -334,6 +339,63 @@ pub(crate) fn groma_invocations(
         .collect()
 }
 
+/// One nuclei run per identity and batch of services.
+fn nuclei_invocations(
+    input: &PlanInput<'_>,
+    target_scope: &Scope,
+) -> Result<Vec<Invocation>, PipelineError> {
+    let templates_dir = FilePath::parse(input.nuclei_templates_dir).map_err(invalid)?;
+    let resolvers = system_nameservers();
+    let resolvers_file = if resolvers.is_empty() {
+        None
+    } else {
+        let lines = resolvers.iter().map(ToString::to_string);
+        Some(write_list(input.job_dir, "resolvers.txt", lines)?)
+    };
+    let mut invocations = Vec::new();
+    for (index, group) in input.identity_groups.iter().enumerate() {
+        let urls = service_urls_of(&group.host_names, input.service_urls);
+        if urls.is_empty() {
+            continue;
+        }
+        let headers_file = if group.headers.is_empty() {
+            None
+        } else {
+            let reference = input.secrets.add(
+                &indexed(NUCLEI_HEADERS_FILE, "", index),
+                &header_lines(&group.headers)?,
+            )?;
+            Some(secret_file_path(&reference)?)
+        };
+        for (batch, chunk) in urls.chunks(NUCLEI_BATCH_SERVICES).enumerate() {
+            let error_log = input
+                .job_dir
+                .join(format!("nuclei-errors-{index}-{batch}.jsonl"));
+            let argv = build_nuclei_argv(&NucleiInput {
+                urls_file: write_list(
+                    input.job_dir,
+                    &format!("urls-{index}-{batch}.txt"),
+                    chunk.iter().map(ToString::to_string),
+                )?,
+                templates_dir: templates_dir.clone(),
+                error_log: FilePath::parse(&error_log).map_err(invalid)?,
+                resolvers_file: resolvers_file.clone(),
+                headers_file: headers_file.clone(),
+            });
+            invocations.push(Invocation {
+                report_file: Some(error_log),
+                ..plain(
+                    Tool::Nuclei,
+                    argv,
+                    Parser::NucleiReport,
+                    target_scope.clone(),
+                )
+            });
+        }
+    }
+    Ok(invocations)
+}
+
 /// One nmap `-sV` run per vetted address that has unidentified ports. Addresses outside the vetted set and
 /// duplicate ports are ignored.
 fn nmap_invocations(
@@ -390,6 +452,17 @@ fn inline_headers(headers: &[IdentityHeader]) -> Result<InlineHeaders, PipelineE
     })
 }
 
+/// `Name: value` lines for the tools that read headers from a file.
+fn header_lines(headers: &[IdentityHeader]) -> Result<String, PipelineError> {
+    let mut content = String::new();
+    for header in headers {
+        // Validation first: a header with a control character must not reach a file either.
+        Header::new(&header.name, &header.value).map_err(invalid)?;
+        content.push_str(&format!("{}: {}\n", header.name, header.value));
+    }
+    Ok(content)
+}
+
 fn katana_headers(
     input: &PlanInput<'_>,
     index: usize,
@@ -398,15 +471,10 @@ fn katana_headers(
     if group.headers.is_empty() {
         return Ok(Headers::None);
     }
-    let mut content = String::new();
-    for header in &group.headers {
-        // Validation first: a header with a control character must not reach a file either.
-        Header::new(&header.name, &header.value).map_err(invalid)?;
-        content.push_str(&format!("{}: {}\n", header.name, header.value));
-    }
-    let reference = input
-        .secrets
-        .add(&indexed(KATANA_HEADERS_FILE, "", index), &content)?;
+    let reference = input.secrets.add(
+        &indexed(KATANA_HEADERS_FILE, "", index),
+        &header_lines(&group.headers)?,
+    )?;
     let files = vec![secret_file_path(&reference)?];
     Ok(if group.headers.iter().any(|header| header.is_secret) {
         Headers::Secret(files)
@@ -464,6 +532,23 @@ fn vetted_urls(names: &[Hostname], urls: &[StageUrl]) -> Vec<Url> {
         .collect()
 }
 
+/// The root URL of every probed service of the named hosts, once per scheme, host and port.
+pub(crate) fn service_urls_of(names: &[Hostname], urls: &[StageUrl]) -> Vec<Url> {
+    let roots: BTreeSet<String> = vetted_urls(names, urls)
+        .iter()
+        .filter_map(|url| UrlParts::parse(url.as_str()))
+        .map(|parts| match (parts.scheme.as_str(), parts.port) {
+            // A default port in the URL would end up in the Host header.
+            ("http", 80) | ("https", 443) => format!("{}://{}", parts.scheme, parts.host),
+            (scheme, port) => format!("{scheme}://{}:{port}", parts.host),
+        })
+        .collect();
+    roots
+        .iter()
+        .filter_map(|root| Url::parse(root).ok())
+        .collect()
+}
+
 fn write_list(
     job_dir: &Path,
     name: &str,
@@ -490,6 +575,12 @@ fn job_subdir(job_dir: &Path, name: &str) -> Result<FilePath, PipelineError> {
 /// Where the system says which resolvers to ask; the guarded lookups use the same ones.
 const RESOLV_CONF: &str = "/etc/resolv.conf";
 
+fn system_nameservers() -> Vec<IpAddr> {
+    std::fs::read_to_string(RESOLV_CONF)
+        .map(|text| nameservers(&text))
+        .unwrap_or_default()
+}
+
 fn nameservers(resolv_conf: &str) -> Vec<IpAddr> {
     resolv_conf
         .lines()
@@ -501,6 +592,40 @@ fn nameservers(resolv_conf: &str) -> Vec<IpAddr> {
         })
         .take(3)
         .collect()
+}
+
+#[cfg(test)]
+mod service_url_tests {
+    use super::*;
+
+    #[test]
+    fn services_are_vetted_and_listed_once_without_their_path() {
+        let urls: Vec<StageUrl> = [
+            "https://app.example.com/login?next=/",
+            "https://app.example.com:443/",
+            "http://app.example.com",
+            "http://APP.example.com:8080/x",
+            "https://evil-example.com/",
+        ]
+        .map(|url| StageUrl {
+            asset_id: 1,
+            url: url.to_owned(),
+        })
+        .to_vec();
+        let names = [Hostname::parse("app.example.com").unwrap()];
+        let found: Vec<String> = service_urls_of(&names, &urls)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "http://app.example.com",
+                "http://app.example.com:8080",
+                "https://app.example.com"
+            ]
+        );
+    }
 }
 
 #[cfg(test)]

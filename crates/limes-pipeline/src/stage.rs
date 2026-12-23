@@ -15,6 +15,8 @@ pub enum Stage {
     Probe,
     /// Evaluates the stored facts; runs no tool.
     Checks,
+    /// nuclei: signed CVE templates against the probed web services. Optional: see [`next_stage_after`].
+    Nuclei,
     Crawl,
     Dast,
 }
@@ -37,7 +39,7 @@ const FULL_STAGES: &[Stage] = &[
     Stage::Crawl,
     Stage::Dast,
 ];
-/// Every stage, including the optional one that no mode lists.
+/// Every stage, including the optional ones that no mode lists.
 const ALL_STAGES: &[Stage] = &[
     Stage::Discovery,
     Stage::Resolve,
@@ -46,6 +48,7 @@ const ALL_STAGES: &[Stage] = &[
     Stage::NmapFallback,
     Stage::Probe,
     Stage::Checks,
+    Stage::Nuclei,
     Stage::Crawl,
     Stage::Dast,
 ];
@@ -61,6 +64,7 @@ impl Stage {
             Self::NmapFallback => "nmap_fallback",
             Self::Probe => "probe",
             Self::Checks => "checks",
+            Self::Nuclei => "nuclei",
             Self::Crawl => "crawl",
             Self::Dast => "dast",
         }
@@ -87,19 +91,25 @@ impl Stage {
     pub fn is_active(self) -> bool {
         matches!(
             self,
-            Self::Network | Self::NmapFallback | Self::Probe | Self::Crawl | Self::Dast
+            Self::Network
+                | Self::NmapFallback
+                | Self::Probe
+                | Self::Nuclei
+                | Self::Crawl
+                | Self::Dast
         )
     }
 
-    /// Whether the output of a stopped or failed stage is still ingested. A half-run DAST must not be able to
-    /// "fix" anything, so its findings are only submitted when the stage succeeds.
+    /// Whether the output of a stopped or failed stage is still ingested. A half-run vulnerability scan
+    /// must not be able to "fix" anything, so its findings are only submitted when the stage succeeds.
     pub fn keeps_partial_output(self) -> bool {
-        self != Self::Dast
+        !matches!(self, Self::Dast | Self::Nuclei)
     }
 }
 
 /// asm = discovery, resolve, dns, network, probe, checks; full = asm + crawl, dast; check = probe, checks. The
-/// optional `nmap_fallback` stage is not listed: [`next_stage_after`] inserts it after `network` when enabled.
+/// optional stages are not listed: [`next_stage_after`] inserts `nmap_fallback` after `network` and `nuclei` after
+/// `checks` (asm and full runs) when they are enabled.
 pub fn stages_for(mode: RunMode) -> &'static [Stage] {
     match mode {
         RunMode::Asm => ASM_STAGES,
@@ -112,20 +122,33 @@ pub fn first_stage(mode: RunMode) -> Stage {
     stages_for(mode)[0]
 }
 
-pub fn next_stage(mode: RunMode, stage: Stage) -> Option<Stage> {
-    next_stage_after(mode, stage, false)
+/// The optional stages a worker runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OptionalStages {
+    pub nmap_fallback: bool,
+    pub nuclei: bool,
 }
 
-/// The stage that follows `stage`. With `nmap_fallback` the optional stage runs right after `network` in the modes
-/// that have it, and itself is followed by what followed `network`.
-pub fn next_stage_after(mode: RunMode, stage: Stage, nmap_fallback: bool) -> Option<Stage> {
+pub fn next_stage(mode: RunMode, stage: Stage) -> Option<Stage> {
+    next_stage_after(mode, stage, OptionalStages::default())
+}
+
+/// The stage that follows `stage`. An enabled optional stage runs right after its anchor (`network` or `checks`), and
+/// itself is followed by what followed the anchor. `check` runs only re-probe, so they have no optional stage.
+pub fn next_stage_after(mode: RunMode, stage: Stage, optional: OptionalStages) -> Option<Stage> {
     let stages = stages_for(mode);
     if stage == Stage::NmapFallback {
-        return next_stage_after(mode, Stage::Network, false);
+        return next_stage(mode, Stage::Network);
+    }
+    if stage == Stage::Nuclei {
+        return next_stage(mode, Stage::Checks);
     }
     let position = stages.iter().position(|candidate| *candidate == stage)?;
-    if nmap_fallback && stage == Stage::Network {
+    if optional.nmap_fallback && stage == Stage::Network {
         return Some(Stage::NmapFallback);
+    }
+    if optional.nuclei && stage == Stage::Checks && mode != RunMode::Check {
+        return Some(Stage::Nuclei);
     }
     stages.get(position + 1).copied()
 }
@@ -158,22 +181,50 @@ mod tests {
     }
 
     #[test]
-    fn the_optional_fallback_stage_follows_network_only_when_enabled() {
+    fn nuclei_follows_checks_in_asm_and_full_runs_when_enabled() {
+        let enabled = OptionalStages {
+            nuclei: true,
+            ..OptionalStages::default()
+        };
+        for mode in [RunMode::Asm, RunMode::Full] {
+            assert_eq!(
+                next_stage_after(mode, Stage::Checks, enabled),
+                Some(Stage::Nuclei)
+            );
+        }
         assert_eq!(
-            next_stage_after(RunMode::Asm, Stage::Network, false),
+            next_stage_after(RunMode::Check, Stage::Checks, enabled),
+            None
+        );
+        assert_eq!(next_stage_after(RunMode::Asm, Stage::Nuclei, enabled), None);
+        assert_eq!(
+            next_stage_after(RunMode::Full, Stage::Nuclei, enabled),
+            Some(Stage::Crawl)
+        );
+        assert!(Stage::Nuclei.is_active() && !Stage::Nuclei.keeps_partial_output());
+    }
+
+    #[test]
+    fn the_optional_fallback_stage_follows_network_only_when_enabled() {
+        let with_nmap = OptionalStages {
+            nmap_fallback: true,
+            ..OptionalStages::default()
+        };
+        assert_eq!(
+            next_stage_after(RunMode::Asm, Stage::Network, OptionalStages::default()),
             Some(Stage::Probe)
         );
         assert_eq!(
-            next_stage_after(RunMode::Asm, Stage::Network, true),
+            next_stage_after(RunMode::Asm, Stage::Network, with_nmap),
             Some(Stage::NmapFallback)
         );
         assert_eq!(
-            next_stage_after(RunMode::Full, Stage::NmapFallback, true),
+            next_stage_after(RunMode::Full, Stage::NmapFallback, with_nmap),
             Some(Stage::Probe)
         );
         // `check` mode has no network stage, so no fallback either.
         assert_eq!(
-            next_stage_after(RunMode::Check, Stage::Discovery, true),
+            next_stage_after(RunMode::Check, Stage::Discovery, with_nmap),
             None
         );
         assert_eq!(Stage::parse("ports"), Some(Stage::Network));

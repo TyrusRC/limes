@@ -95,8 +95,8 @@ under 1k each), 89 migrations, 50 templates, about 20 first-party JS files, and 
 ### 1.3 External tools (unchanged, still subprocesses)
 subfinder, dnsx, groma (the network lane: port sweep, service fingerprinting and version-matched CVEs;
 runs only as `groma scan --safe --offline`), nmap (`-sV` only, no NSE, and only as an optional
-fallback for the services groma could not identify), httpx, katana, gau, vigil (the web lane: DAST, runs nuclei
-internally), certspotter. All are Go, C or Lua, so none adds Python. The image has no `pip`, no
+fallback for the services groma could not identify), httpx, nuclei (signed CVE templates on the probed services),
+katana, gau, vigil (the web lane: DAST, runs nuclei internally), certspotter. All are Go, C or Lua, so none adds Python. The image has no `pip`, no
 `whatportis --update`, no Python runtime, no mantis and no opengrep. curl is no longer needed: it only downloaded
 code artifacts for the dropped code-audit stage, and katana/gau now only discover URLs for vigil. The tools are
 baked into the worker image at pinned versions; no worker ever mounts `docker.sock` (§11).
@@ -682,7 +682,7 @@ index (run_id) where status in ('queued','running')
   - stdin null.
 - Output: stdout is streamed to `job_dir/stdout.jsonl` and parsed incrementally. stderr goes into a 64 KB ring
   buffer. `command_logs.tail` is flushed at most every 5 s and once at the end (the R7 fix kept).
-- **Timeouts.** A per-stage budget from the profile (discovery, network and crawl 2 h; nmap fallback and probe 1 h; DAST 6 h; parsing 15 min). On
+- **Timeouts.** A per-stage budget from the profile (discovery, network and crawl 2 h; nuclei 2 h per batch of five services; nmap fallback and probe 1 h; DAST 6 h; parsing 15 min). On
   expiry: `killpg(SIGTERM)`, then a 10 s grace, then `killpg(SIGKILL)`, then wait. The result is
   `Outcome::TimedOut`, and the job is either partial (its parsed output is kept) or failed, by stage policy.
 - **Secrets.** Header values are decrypted only into `0600` files under `job_dir/secrets/`, passed as `@file`
@@ -710,7 +710,8 @@ index (run_id) where status in ('queued','running')
 ### 5.5 Pipeline orchestration without joins
 - A run is a small DAG defined in code. **asm:** discovery → resolve → passive intel + checks → probe/screenshot.
   **full:** asm + crawl (katana and gau URL discovery only) → DAST (vigil) per asset. In asm the order is
-  discovery → resolve → dns → network (groma) → [nmap_fallback, off by default] → probe → checks.
+  discovery → resolve → dns → network (groma) → [nmap_fallback, off by default] → probe → checks →
+  [nuclei, on by default].
 - The rule is that **completion of a job enqueues its successors**: when a job finishes it decrements
   `scan_runs.pending_<stage>` with `UPDATE … RETURNING`, and whichever job sees 0 enqueues the next stage, in the same
   transaction. No task ever waits on another, which matches the `test_no_joins` intent by construction.

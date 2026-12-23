@@ -2,6 +2,7 @@
 //!
 //! Real samples, copied from the legacy test fixtures: `dnsx.jsonl`, `subdomains_plain.txt` (host names, read
 //! as bare subfinder lines) and `vigil_report.json`.
+//! `nuclei.jsonl` and `nuclei_errors.jsonl` are lines of a nuclei 3.11.1 run against a local test server.
 //! Built from each tool's documented output schema, no capture available: `subfinder.jsonl`, `groma_report.json`,
 //! `httpx.jsonl`, `katana.txt`, `gau.txt` and `nmap.xml`.
 
@@ -9,8 +10,8 @@ use std::net::IpAddr;
 
 use limes_scanners::{
     Hostname, Observation, ParseError, Scope, Severity, parse_dnsx_line, parse_gau_line,
-    parse_groma_report, parse_httpx_line, parse_katana_line, parse_nmap_xml, parse_subfinder_line,
-    parse_vigil_report,
+    parse_groma_report, parse_httpx_line, parse_katana_line, parse_nmap_xml, parse_nuclei_errors,
+    parse_nuclei_report, parse_subfinder_line, parse_vigil_report,
 };
 
 fn scope() -> Scope {
@@ -181,5 +182,34 @@ fn vigil_report_sample_yields_one_high_finding() {
     assert!(
         matches!(&observations[..], [Observation::Finding { id, severity: Severity::High, url, .. }]
         if id == "f1" && url == "https://t.test/a?id=1")
+    );
+}
+
+#[test]
+fn nuclei_output_yields_scoped_findings_and_the_services_it_gave_up_on() {
+    let document = include_str!("fixtures/nuclei.jsonl");
+    let observations = parse_nuclei_report(document, &scope()).unwrap();
+    let ids: Vec<&str> = observations
+        .iter()
+        .map(|observation| match observation {
+            Observation::Finding { id, url, .. } => {
+                assert!(url.starts_with("http://app.example.com/"), "{url}");
+                id.as_str()
+            }
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&"CVE-2019-9922") && ids.contains(&"CVE-2024-36527"));
+
+    let errors = parse_nuclei_errors(include_str!("fixtures/nuclei_errors.jsonl"));
+    assert!(!errors.unattributed);
+    assert_eq!(
+        errors
+            .given_up
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["down.example.com:81"]
     );
 }

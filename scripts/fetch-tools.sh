@@ -3,7 +3,7 @@
 #
 # Usage: scripts/fetch-tools.sh <destination-directory>
 #
-# For each tool NAME in subfinder dnsx httpx katana gau vigil groma the environment must provide
+# For each NAME in subfinder dnsx httpx katana gau vigil groma nuclei nuclei_templates the environment must provide
 # <NAME>_VERSION and <NAME>_SHA256 (the checksum of the linux/amd64 release asset). The script refuses to run
 # if any of them is missing, empty or not a 64-digit hex checksum: there are no defaults on purpose.
 # nmap (the optional fallback for services groma cannot identify) is a distribution package installed by the
@@ -11,14 +11,14 @@
 set -euo pipefail
 
 readonly DESTINATION="${1:?usage: fetch-tools.sh <destination-directory>}"
-readonly TOOLS=(subfinder dnsx httpx katana gau vigil groma)
+readonly TOOLS=(subfinder dnsx httpx katana gau vigil groma nuclei)
 
 if [[ "$(uname -m)" != "x86_64" ]]; then
   echo "error: the pinned checksums are for linux/amd64 assets only (this is $(uname -m))" >&2
   exit 1
 fi
 
-for tool in "${TOOLS[@]}"; do
+for tool in "${TOOLS[@]}" nuclei_templates; do
   upper="${tool^^}"
   version_name="${upper}_VERSION"
   sha_name="${upper}_SHA256"
@@ -51,7 +51,7 @@ fetch() {
 }
 
 github="https://github.com"
-for tool in subfinder dnsx httpx katana; do
+for tool in subfinder dnsx httpx katana nuclei; do
   version_name="${tool^^}_VERSION"
   version="${!version_name}"
   asset="${tool}_${version}_linux_amd64.zip"
@@ -70,8 +70,39 @@ install -m 0755 "${work}/vigil-linux-amd64" "${DESTINATION}/vigil"
 fetch groma "${github}/TyrusRC/groma/releases/download/v${GROMA_VERSION}/groma_linux_amd64" "groma_linux_amd64"
 install -m 0755 "${work}/groma_linux_amd64" "${DESTINATION}/groma"
 
-chmod 0755 "${DESTINATION}"/*
+# The CVE templates of nuclei and the payload lists they read. Only templates whose every request goes to the probed
+# service are kept: the others would contact another port or, with the scan identity attached, another host. Templates
+# their own project marks as weak (.nuclei-ignore) go too. The files are not edited, so their signatures stay valid.
+asset="nuclei-templates-${NUCLEI_TEMPLATES_VERSION}.tar.gz"
+fetch nuclei_templates "${github}/projectdiscovery/nuclei-templates/archive/refs/tags/v${NUCLEI_TEMPLATES_VERSION}.tar.gz" "${asset}"
+templates="${work}/nuclei-templates-${NUCLEI_TEMPLATES_VERSION}"
+tar -xzf "${work}/${asset}" -C "${work}"
+find "${templates}/http/cves" -type f -name '*.yaml' -exec awk '
+  FNR == 1 { in_path = 0 }
+  /^(code|dns|file|headless|javascript|network|self-contained|ssl|tcp|websocket|whois|workflows):/ { print FILENAME }
+  /@Host:/ && !/@Host: *(https?:\/\/|[{][{]Scheme[}][}]:\/\/)?[{][{]Hostname[}][}] *$/ { print FILENAME }
+  /^    path:/ { in_path = 1; if (!/^    path: *$/) print FILENAME; next }
+  in_path && /^ *(#.*)?$/ { next }
+  in_path && /^      *- / {
+    if (!/^ *- *["\047]?[{][{](BaseURL|RootURL|Scheme[}][}]:\/\/[{][{]Hostname)[}][}]/) print FILENAME
+    next
+  }
+  { in_path = 0 }
+' {} + | sort -u >"${work}/dropped-templates"
+sed -n "s#^ *- *\(http/cves/[A-Za-z0-9/_.-]*\.yaml\) *\$#${templates}/\1#p" "${templates}/.nuclei-ignore" >>"${work}/dropped-templates"
+xargs -r rm -f -- <"${work}/dropped-templates"
+bundle="${DESTINATION}/nuclei-templates"
+mkdir -p "${bundle}/http"
+cp -r "${templates}/http/cves" "${bundle}/http/"
+cp "${templates}/LICENSE.md" "${bundle}/"
+grep -rhoE 'helpers/(payloads|wordlists)/[A-Za-z0-9_.-]+' "${bundle}/http/cves" | sort -u | while read -r helper; do
+  if [[ -f "${templates}/${helper}" ]]; then install -D -m 0644 "${templates}/${helper}" "${bundle}/${helper}"; fi
+done
+chmod -R u=rwX,go=rX "${bundle}"
+echo "nuclei templates: $(find "${bundle}/http/cves" -name '*.yaml' | wc -l) kept, $(sort -u "${work}/dropped-templates" | wc -l) dropped"
+
 for tool in "${TOOLS[@]}"; do
+  chmod 0755 "${DESTINATION}/${tool}"
   test -x "${DESTINATION}/${tool}" || { echo "error: ${tool} missing after extraction" >&2; exit 1; }
 done
 echo "fetched: ${TOOLS[*]}"

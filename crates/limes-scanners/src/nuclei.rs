@@ -1,0 +1,539 @@
+//! nuclei: signed templates for known CVEs against probed web services. Findings are JSON lines on stdout; the error log
+//! says which templates and hosts were not tested to the end.
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::argv::Argv;
+use crate::error::ParseError;
+use crate::json::{check_document_size, decode_line};
+use crate::observation::{Observation, Severity};
+use crate::sanitize::{
+    MAX_EVIDENCE_CHARS, MAX_LABEL_CHARS, MAX_TITLE_CHARS, MAX_URL_CHARS, clean_list, clean_text,
+};
+use crate::scope::Scope;
+use crate::target::{FilePath, url_host};
+
+pub const TOOL_NAME: &str = "nuclei";
+/// The part of the template bundle that runs.
+pub const TEMPLATES_SUBDIRECTORY: &str = "http/cves";
+/// Templates with one of these tags never run.
+pub const EXCLUDED_TAGS: [&str; 4] = ["dos", "fuzz", "intrusive", "bruteforce"];
+/// Requests per second over the whole run.
+const RATE_LIMIT: u32 = 20;
+const CONCURRENCY: u32 = 10;
+/// Errors after which nuclei stops testing a host.
+const MAX_HOST_ERRORS: usize = 30;
+/// nuclei drops a host at once after an error of this kind.
+const PERMANENT_ERROR: &str = "network-permanent-error";
+/// Flags that run code, drive a browser, fuzz, contact third parties, upload, update or widen what is tested. They
+/// must never be built.
+pub const FORBIDDEN_FLAGS: [&str; 26] = [
+    "-headless",
+    "-code",
+    "-file",
+    "-dast",
+    "-fuzz",
+    "-itags",
+    "-include-tags",
+    "-it",
+    "-include-templates",
+    "-ev",
+    "-env-vars",
+    "-esc",
+    "-lfa",
+    "-iserver",
+    "-interactsh-server",
+    "-fr",
+    "-fhr",
+    "-sa",
+    "-up",
+    "-ut",
+    "-ai",
+    "-pd",
+    "-pdu",
+    "-cup",
+    "-dashboard",
+    "-cloud-upload",
+];
+
+#[derive(Debug, Clone)]
+pub struct NucleiInput {
+    /// One service URL per line.
+    pub urls_file: FilePath,
+    /// The read-only template bundle. nuclei also resolves payload files against it.
+    pub templates_dir: FilePath,
+    /// Where nuclei writes one JSON line per failed request (see [`parse_errors`]).
+    pub error_log: FilePath,
+    /// Resolver addresses, one per line; without it nuclei asks public resolvers.
+    pub resolvers_file: Option<FilePath>,
+    /// `Name: value` lines. They can be secrets, so this is a `0600` file and never inline.
+    pub headers_file: Option<FilePath>,
+}
+
+pub fn build_argv(input: &NucleiInput) -> Vec<OsString> {
+    Argv::new()
+        .option("-l", &input.urls_file)
+        .option(
+            "-t",
+            format!("{}/{TEMPLATES_SUBDIRECTORY}", input.templates_dir),
+        )
+        .option("-ud", &input.templates_dir)
+        .flag("-duc")
+        .flag("-ni")
+        .flag("-dut")
+        .flag("-dr")
+        // Without clustering every failed request in the error log names the template it belongs to.
+        .flag("-dc")
+        .flag("-lna")
+        .option("-pt", "http")
+        .option("-etags", EXCLUDED_TAGS.join(","))
+        .option("-rl", RATE_LIMIT)
+        .option("-c", CONCURRENCY)
+        .option("-mhe", MAX_HOST_ERRORS)
+        .flag("-jsonl")
+        .flag("-or")
+        .flag("-ot")
+        .flag("-nc")
+        .flag("-no-stdin")
+        .option("-elog", &input.error_log)
+        .option_if_some("-r", input.resolvers_file.as_ref())
+        .option_if_some("-H", input.headers_file.as_ref())
+        .build()
+}
+
+/// The id of a template that this argv really runs, or `None` when nuclei skips it (excluded tag, no signature) or
+/// it can never match (it waits for an out-of-band callback, which `-ni` switches off). When in doubt it is `None`:
+/// the ids are used to prove that something was looked for.
+pub fn runnable_template_id(template: &str) -> Option<String> {
+    let value_of = |prefix: &str| {
+        template
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .map(|value| value.trim().trim_matches(['"', '\'']))
+            .filter(|value| !value.is_empty())
+    };
+    let id = value_of("id:").filter(|id| is_template_id(id))?;
+    let has_excluded_tag = value_of("  tags:")?
+        .split(',')
+        .any(|tag| EXCLUDED_TAGS.contains(&tag.trim().to_ascii_lowercase().as_str()));
+    let is_signed_http = template.lines().any(|line| line.starts_with("http:"))
+        && template.lines().any(|line| line.starts_with("# digest:"));
+    (is_signed_http && !has_excluded_tag && !template.contains("interactsh")).then(|| id.to_owned())
+}
+
+fn is_template_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_LABEL_CHARS
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+#[derive(Deserialize)]
+struct RawFinding {
+    #[serde(rename = "template-id")]
+    template_id: String,
+    #[serde(rename = "matched-at")]
+    matched_at: String,
+    #[serde(rename = "matcher-name")]
+    matcher_name: Option<String>,
+    #[serde(rename = "extracted-results", default)]
+    extracted: Option<Vec<String>>,
+    info: RawInfo,
+}
+
+#[derive(Deserialize)]
+struct RawInfo {
+    name: Option<String>,
+    severity: Option<String>,
+    /// A string or a list.
+    reference: Option<Value>,
+    classification: Option<RawClassification>,
+}
+
+#[derive(Deserialize)]
+struct RawClassification {
+    /// A string or a list.
+    #[serde(rename = "cve-id")]
+    cve_id: Option<Value>,
+}
+
+/// One finding per line. A line that is not a complete finding fails the whole report: it means truncated output.
+/// Findings outside the scope are dropped.
+pub fn parse_report(document: &str, scope: &Scope) -> Result<Vec<Observation>, ParseError> {
+    check_document_size(document)?;
+    let mut findings = Vec::new();
+    for line in document.lines() {
+        let Some(finding) = decode_line::<RawFinding>(line)? else {
+            continue;
+        };
+        if !is_template_id(&finding.template_id) {
+            return Err(ParseError::InvalidValue("template-id"));
+        }
+        findings.extend(observation_of(finding, scope));
+    }
+    Ok(findings)
+}
+
+fn observation_of(finding: RawFinding, scope: &Scope) -> Option<Observation> {
+    let url = scope.admit_url(&finding.matched_at)?;
+    let title = match clean_text(
+        finding.info.name.as_deref().unwrap_or_default(),
+        MAX_TITLE_CHARS,
+    ) {
+        title if title.is_empty() => finding.template_id.clone(),
+        title => title,
+    };
+    let evidence: Vec<String> = finding
+        .matcher_name
+        .into_iter()
+        .chain(finding.extracted.unwrap_or_default())
+        .collect();
+    let cve_ids = finding
+        .info
+        .classification
+        .and_then(|classification| classification.cve_id);
+    Some(Observation::Finding {
+        tool: TOOL_NAME,
+        class: finding.template_id.clone(),
+        id: finding.template_id,
+        severity: Severity::from_label(finding.info.severity.as_deref().unwrap_or_default()),
+        title,
+        url,
+        evidence: clean_text(&evidence.join("; "), MAX_EVIDENCE_CHARS),
+        references: clean_list(&strings_of(finding.info.reference), MAX_URL_CHARS),
+        cves: clean_list(&strings_of(cve_ids), MAX_LABEL_CHARS)
+            .into_iter()
+            .map(|id| id.to_ascii_uppercase())
+            .collect(),
+        network: None,
+    })
+}
+
+fn strings_of(value: Option<Value>) -> Vec<String> {
+    match value {
+        Some(Value::String(text)) => vec![text],
+        Some(Value::Array(items)) => items
+            .into_iter()
+            .filter_map(|item| item.as_str().map(str::to_owned))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// What a finished run did not test to the end. Services are `host:port`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NucleiErrors {
+    /// Services nuclei may have stopped testing: later templates were skipped without a trace.
+    pub given_up: BTreeSet<String>,
+    /// (service, template id) pairs with a failed request.
+    pub failed: BTreeSet<(String, String)>,
+    /// An entry could not be read or attributed, so nothing about the run is certain.
+    pub unattributed: bool,
+}
+
+#[derive(Deserialize)]
+struct RawError {
+    template: Option<String>,
+    input: Option<String>,
+    address: Option<String>,
+    kind: Option<String>,
+}
+
+/// Reads the `-elog` file. It never fails: an entry it cannot use sets `unattributed`.
+pub fn parse_errors(log: &str) -> NucleiErrors {
+    let mut errors = NucleiErrors::default();
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for line in log.lines() {
+        let entry = match decode_line::<RawError>(line) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => continue,
+            Err(_) => {
+                errors.unattributed = true;
+                continue;
+            }
+        };
+        // The request can go to another port than the dialled address says, so both are blamed.
+        let services: BTreeSet<String> = entry
+            .input
+            .as_deref()
+            .and_then(service_of)
+            .into_iter()
+            .chain(entry.address.map(|address| address.to_ascii_lowercase()))
+            .filter(|service| !service.is_empty())
+            .collect();
+        let template = entry
+            .template
+            .as_deref()
+            .and_then(|path| Path::new(path).file_stem()?.to_str())
+            .filter(|id| is_template_id(id));
+        let (Some(template), false) = (template, services.is_empty()) else {
+            errors.unattributed = true;
+            continue;
+        };
+        for service in services {
+            let count = counts.entry(service.clone()).or_default();
+            *count += 1;
+            if *count >= MAX_HOST_ERRORS || entry.kind.as_deref() == Some(PERMANENT_ERROR) {
+                errors.given_up.insert(service.clone());
+            }
+            errors.failed.insert((service, template.to_owned()));
+        }
+    }
+    errors
+}
+
+/// `host:port` of an `http(s)` URL, lower case, with the scheme's default port filled in.
+fn service_of(url: &str) -> Option<String> {
+    let host = url_host(url)?.to_ascii_lowercase();
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let port = authority
+        .rsplit_once(':')
+        .map(|(_, port)| port)
+        .filter(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
+        .unwrap_or(if scheme.eq_ignore_ascii_case("https") {
+            "443"
+        } else {
+            "80"
+        });
+    Some(format!("{host}:{port}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::argv::argv_strings;
+    use crate::scope::tests::example_scope;
+
+    fn path(text: &str) -> FilePath {
+        FilePath::parse(Path::new(text)).unwrap()
+    }
+
+    fn input() -> NucleiInput {
+        NucleiInput {
+            urls_file: path("/work/urls.txt"),
+            templates_dir: path("/opt/templates"),
+            error_log: path("/work/errors.jsonl"),
+            resolvers_file: Some(path("/work/resolvers.txt")),
+            headers_file: Some(path("/work/secrets/nuclei-headers")),
+        }
+    }
+
+    #[test]
+    fn argv_is_exact() {
+        let expected = [
+            "-l",
+            "/work/urls.txt",
+            "-t",
+            "/opt/templates/http/cves",
+            "-ud",
+            "/opt/templates",
+            "-duc",
+            "-ni",
+            "-dut",
+            "-dr",
+            "-dc",
+            "-lna",
+            "-pt",
+            "http",
+            "-etags",
+            "dos,fuzz,intrusive,bruteforce",
+            "-rl",
+            "20",
+            "-c",
+            "10",
+            "-mhe",
+            "30",
+            "-jsonl",
+            "-or",
+            "-ot",
+            "-nc",
+            "-no-stdin",
+            "-elog",
+            "/work/errors.jsonl",
+            "-r",
+            "/work/resolvers.txt",
+            "-H",
+            "/work/secrets/nuclei-headers",
+        ];
+        assert_eq!(argv_strings(&build_argv(&input())), expected);
+        let plain = NucleiInput {
+            resolvers_file: None,
+            headers_file: None,
+            ..input()
+        };
+        assert_eq!(argv_strings(&build_argv(&plain)), expected[..29]);
+    }
+
+    #[test]
+    fn forbidden_flags_never_appear() {
+        let argv = build_argv(&input());
+        for argument in argv_strings(&argv) {
+            let single_dash = argument.replacen("--", "-", 1);
+            assert!(
+                !FORBIDDEN_FLAGS.contains(&single_dash.as_str()),
+                "{argument}"
+            );
+        }
+    }
+
+    const TEMPLATE: &str = "id: CVE-2021-1\n\ninfo:\n  name: x\n  tags: cve,rce\n\nhttp:\n  - method: GET\n# digest: 4a0a\n";
+
+    #[test]
+    fn only_templates_that_really_run_count() {
+        assert_eq!(
+            runnable_template_id(TEMPLATE).as_deref(),
+            Some("CVE-2021-1")
+        );
+        assert_eq!(
+            runnable_template_id(&TEMPLATE.replace("id: CVE-2021-1", "id: 'CVE-2021-1'"))
+                .as_deref(),
+            Some("CVE-2021-1")
+        );
+        for (from, to) in [
+            ("cve,rce", "cve, DoS"),
+            ("cve,rce", "intrusive,cve"),
+            ("  tags: cve,rce\n", ""),
+            ("  tags: cve,rce\n", "  tags:\n    - cve\n"),
+            ("# digest: 4a0a\n", ""),
+            ("method: GET", "raw: '{{interactsh-url}}'"),
+            ("http:", "code:"),
+            ("CVE-2021-1", "../x"),
+        ] {
+            let changed = TEMPLATE.replace(from, to);
+            assert_ne!(changed, TEMPLATE);
+            assert_eq!(runnable_template_id(&changed), None, "{to}");
+        }
+    }
+
+    fn line(template: &str, url: &str, classification: &str) -> String {
+        format!(
+            r#"{{"template-id":"{template}","info":{{"name":"N\u202eame","severity":"critical","reference":["https://nvd.nist.gov/vuln/detail/CVE-1999-0001"],"classification":{classification}}},"matcher-name":"m","extracted-results":["1.2"],"matched-at":"{url}","curl-command":"curl -H 'X: secret'"}}"#
+        )
+    }
+
+    #[test]
+    fn findings_are_mapped_cleaned_and_scoped() {
+        let document = [
+            line(
+                "CVE-2021-41773",
+                "https://app.example.com/a?x=1",
+                r#"{"cve-id":["cve-2021-41773"]}"#,
+            ),
+            line("CVE-2020-1", "https://evil-example.com/", "null"),
+            String::new(),
+            line("CVE-2020-2", "http://example.com:8080/", "null"),
+            line(
+                "panel",
+                "http://example.com/",
+                r#"{"cve-id":"CVE-2020-5555"}"#,
+            ),
+        ]
+        .join("\n");
+        let found = parse_report(&document, &example_scope()).unwrap();
+        assert_eq!(found.len(), 3);
+        assert_eq!(
+            found[0],
+            Observation::Finding {
+                tool: TOOL_NAME,
+                id: "CVE-2021-41773".into(),
+                class: "CVE-2021-41773".into(),
+                severity: Severity::Critical,
+                title: "Name".into(),
+                url: "https://app.example.com/a?x=1".into(),
+                evidence: "m; 1.2".into(),
+                references: vec!["https://nvd.nist.gov/vuln/detail/CVE-1999-0001".into()],
+                cves: vec!["CVE-2021-41773".into()],
+                network: None,
+            }
+        );
+        // A reference names a related CVE, never the finding's own.
+        assert!(matches!(&found[1], Observation::Finding { cves, .. } if cves.is_empty()));
+        assert!(
+            matches!(&found[2], Observation::Finding { cves, .. } if cves == &["CVE-2020-5555"])
+        );
+    }
+
+    #[test]
+    fn malformed_or_truncated_output_fails_the_report() {
+        let scope = example_scope();
+        let good = line("CVE-2020-1", "https://example.com/", "null");
+        assert!(parse_report("", &scope).unwrap().is_empty());
+        for bad in [
+            format!("{good}\n{}", &good[..good.len() / 2]),
+            format!("{good}\nnot json"),
+            r#"{"template-id":"x"}"#.to_owned(),
+            line("../x", "https://example.com/", "null"),
+        ] {
+            assert!(parse_report(&bad, &scope).is_err(), "{bad}");
+        }
+    }
+
+    fn error(template: &str, input: &str, address: &str, kind: &str) -> String {
+        format!(
+            r#"{{"template":"/opt/t/http/cves/2020/{template}.yaml","type":"http","input":"{input}","address":"{address}","error":"e","kind":"{kind}"}}"#
+        )
+    }
+
+    #[test]
+    fn errors_name_the_template_and_the_service() {
+        let errors = parse_errors(&error(
+            "CVE-2020-1",
+            "https://A.example.com/x:y",
+            "a.example.com:443",
+            "unknown-error",
+        ));
+        assert_eq!(
+            errors.failed.iter().cloned().collect::<Vec<_>>(),
+            [("a.example.com:443".to_owned(), "CVE-2020-1".to_owned())]
+        );
+        assert!(errors.given_up.is_empty() && !errors.unattributed);
+        assert_eq!(parse_errors(""), NucleiErrors::default());
+    }
+
+    #[test]
+    fn a_host_nuclei_gave_up_on_is_reported() {
+        let refused = error(
+            "CVE-2020-1",
+            "http://a.example.com:81/",
+            "a.example.com:81",
+            PERMANENT_ERROR,
+        );
+        assert!(parse_errors(&refused).given_up.contains("a.example.com:81"));
+        let slow = error(
+            "CVE-2020-1",
+            "http://a.example.com/",
+            "a.example.com:80",
+            "network-temporary-error",
+        );
+        let lines = |count: usize| vec![slow.clone(); count].join("\n");
+        assert!(
+            parse_errors(&lines(MAX_HOST_ERRORS - 1))
+                .given_up
+                .is_empty()
+        );
+        assert!(
+            parse_errors(&lines(MAX_HOST_ERRORS))
+                .given_up
+                .contains("a.example.com:80")
+        );
+    }
+
+    #[test]
+    fn an_unusable_error_entry_makes_the_run_uncertain() {
+        for bad in [
+            "not json",
+            "{}",
+            r#"{"template":"x.yaml"}"#,
+            r#"{"input":"http://a.example.com/"}"#,
+        ] {
+            assert!(parse_errors(bad).unattributed, "{bad}");
+        }
+    }
+}

@@ -1,7 +1,7 @@
 //! Collaborators the worker is handed rather than owns, so later branches can plug in without touching the runtime.
 
 use limes_scanners::Observation;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::future::Future;
 use std::net::IpAddr;
@@ -9,10 +9,10 @@ use std::pin::Pin;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// What one DAST or network stage found, handed over once the stage has succeeded.
+/// What one DAST, nuclei or network stage found, handed over once the stage has succeeded.
 #[derive(Debug)]
 pub struct FindingBatch {
-    /// The tool that ran the stage (`vigil` or `groma`): the only source whose findings this batch may close.
+    /// The tool that ran the stage (`vigil`, `nuclei` or `groma`): the only source whose findings this batch may close.
     pub tool: &'static str,
     pub project_id: i64,
     pub run_id: i64,
@@ -25,6 +25,30 @@ pub struct FindingBatch {
     pub tested_asset_ids: Vec<i64>,
     /// Which hostnames of the covered assets resolved to each scanned address: a network scanner reports addresses.
     pub address_hosts: HashMap<IpAddr, Vec<String>>,
+    /// Set by the nuclei stage: a finding of a covered asset closes only when this proves it gone.
+    pub nuclei: Option<NucleiCoverage>,
+}
+
+/// What a finished nuclei stage looked for, and where. Services are `host:port`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NucleiCoverage {
+    /// The probed services of the covered hosts.
+    pub services: BTreeSet<String>,
+    /// Ids of the templates that ran.
+    pub templates: BTreeSet<String>,
+    /// (service, template id) pairs with a failed request: the template proved nothing there.
+    pub failed: BTreeSet<(String, String)>,
+}
+
+impl NucleiCoverage {
+    /// Whether `template` ran to the end against `service`, so not reporting a finding means it is gone.
+    pub fn tested(&self, service: &str, template: &str) -> bool {
+        self.services.contains(service)
+            && self.templates.contains(template)
+            && !self
+                .failed
+                .contains(&(service.to_owned(), template.to_owned()))
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -32,7 +56,7 @@ pub struct FindingBatch {
 pub struct SinkError;
 
 /// Where findings go: [`crate::DatabaseFindingSink`] in production, [`LoggingFindingSink`] where nothing should be
-/// stored. The stage submits at most once per successful DAST job, never for a stopped or failed one, so a
+/// stored. The stage submits at most once per successful job, never for a stopped or failed one, so a
 /// half-run scan cannot close findings.
 pub trait FindingSink: Send + Sync {
     fn submit<'a>(&'a self, batch: FindingBatch) -> BoxFuture<'a, Result<(), SinkError>>;

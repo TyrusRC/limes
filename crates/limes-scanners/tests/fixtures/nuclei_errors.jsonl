@@ -1,0 +1,2 @@
+{"template":"/opt/limes/tools/nuclei-templates/http/cves/2000/CVE-2000-0760.yaml","type":"http","input":"http://down.example.com:81/examples/jsp/snp/anything.snp","address":"down.example.com:81","error":"port closed or filtered","kind":"network-permanent-error","attrs":{}}
+{"template":"/opt/limes/tools/nuclei-templates/http/cves/2019/CVE-2019-12988.yaml","type":"http","input":"http://app.example.com/login","address":"app.example.com:80","error":"cause=\"i/o timeout\\\"\"","kind":"unknown-error"}

@@ -17,7 +17,7 @@
   <div class="field">
     <label for="scan-mode">Type</label>
     <select id="scan-mode" name="mode" aria-describedby="mode-hint">{% for mode in modes %}<option value="{{ mode }}">{{ mode }}</option>{% endfor %}</select>
-    <p id="mode-hint" class="hint">asm maps the attack surface, full adds crawling and the web vulnerability scan, check only re-probes known web services.</p>
+    <p id="mode-hint" class="hint">asm maps the attack surface and looks for known CVEs, full adds crawling and the web vulnerability scan, check only re-probes known web services.</p>
   </div>
   <button type="submit">Start scan</button>
 </form>
