@@ -44,6 +44,8 @@ body:has(.shell-project) .header-menus { margin-left: auto; }
   .section-nav ul { display: flex; gap: 0.25rem; white-space: nowrap; }
   .section-nav .nav-heading { display: none; }
   .shell > main { padding: 1rem; }
+  .site-header { flex-wrap: wrap; }
+  .header-search { order: 1; flex: 1 0 100%; margin: 0.5rem 0; }
   table { display: block; overflow-x: auto; }
 }
 .skip-link { position: absolute; left: -999px; }
@@ -79,6 +81,7 @@ a.button { display: inline-block; padding: 0.4rem 0.9rem; border: 1px solid curr
 .filter-bar .field { margin-bottom: 0; }
 .filter-bar .field select, .filter-bar .field input { min-width: 10rem; }
 .filter-bar > a { padding: 0.42rem 0; }
+.nowrap { white-space: nowrap; }
 .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
 .panel > h2:first-child { margin-top: 0; }
 .pager { display: flex; gap: 1rem; margin-bottom: 1.5rem; }
@@ -108,7 +111,7 @@ a.button { display: inline-block; padding: 0.4rem 0.9rem; border: 1px solid curr
 .notes { padding-left: 1.2rem; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #8881; padding: 0.5rem; }
 code { overflow-wrap: anywhere; }
-textarea { font: inherit; padding: 0.4rem; width: 100%; max-width: 32rem; }
+textarea { box-sizing: border-box; font: inherit; padding: 0.4rem; width: 100%; max-width: 32rem; }
 .panel, .empty { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 1.25rem 1.5rem; }
 .rating { display: flex; flex-wrap: wrap; align-items: center; gap: 1.25rem; margin-bottom: 1rem; }
 .grade { display: grid; place-items: center; width: 4rem; height: 4rem; border: 3px solid currentColor; border-radius: 50%; font-size: 1.75rem; font-weight: 700; }
