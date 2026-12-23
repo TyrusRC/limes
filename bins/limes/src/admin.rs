@@ -6,7 +6,7 @@
 use std::io::{BufRead, IsTerminal};
 
 use limes_auth::login::is_valid_username;
-use limes_auth::password::{PasswordError, hash_new_password};
+use limes_auth::password::{MIN_PASSWORD_CHARS, PasswordError, hash_new_password};
 use limes_db::{DbError, record_audit_event, sessions, users};
 use sqlx::PgPool;
 
@@ -47,7 +47,8 @@ impl From<DbError> for AdminError {
 pub fn read_password() -> Result<String, AdminError> {
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
-        let first = rpassword::prompt_password("Password: ").map_err(AdminError::PasswordInput)?;
+        let prompt = format!("Password (at least {MIN_PASSWORD_CHARS} characters): ");
+        let first = rpassword::prompt_password(prompt).map_err(AdminError::PasswordInput)?;
         let second =
             rpassword::prompt_password("Repeat password: ").map_err(AdminError::PasswordInput)?;
         if first != second {

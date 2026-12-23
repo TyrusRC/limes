@@ -42,10 +42,11 @@ are closed only where the scan covered them, and the score is recomputed. The de
 ```
 git clone <this repository> limes && cd limes
 cp .env.example .env
-mkdir -p secrets && umask 077
+mkdir -p -m 700 secrets                               # only you can enter the directory
 openssl rand -base64 32 > secrets/secret_key          # 32 random bytes, base64
 openssl rand -hex 24 > secrets/postgres_password
 printf 'postgres://limes:%s@postgres:5432/limes' "$(cat secrets/postgres_password)" > secrets/database_url
+chmod 644 secrets/*                                   # the containers run as another user and must read these
 docker compose up -d --build                          # builds the image, migrates, starts web and worker
 docker compose run --rm web admin create-user --username admin --global-admin
 ```
@@ -71,6 +72,17 @@ claude mcp add limes --env LIMES_MCP_TOKEN=<token> -- limes mcp
 curl -H "Authorization: Bearer <token>" https://<host>/api/v1/projects
 ```
 Everything the tools return is internet-collected text, marked `untrusted_text`. See `docs/mcp.md` and `docs/api.md`.
+
+### Local development
+`compose.dev.yaml` starts the same stack with public default credentials, without `.env` or `secrets/`. Use it only
+on your own machine, never for real data:
+```
+docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+echo 'limes-dev-admin' | docker compose -f compose.yaml -f compose.dev.yaml run --rm -T web \
+    admin create-user --username admin --global-admin
+```
+Then sign in at <http://127.0.0.1:8080> as `admin` / `limes-dev-admin`. To remove it with its data:
+`docker compose -f compose.yaml -f compose.dev.yaml down -v`.
 
 ## Configuration
 All settings are environment variables; secrets come from files. Every variable, its default and the compose

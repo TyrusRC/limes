@@ -1,0 +1,42 @@
+# LOCAL DEVELOPMENT ONLY. The password and key below are public defaults: anyone can read them in this repository.
+# Never use this file for a deployment that holds real data; follow the Quickstart in README.md instead.
+#
+#   docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+#   echo 'limes-dev-admin' | docker compose -f compose.yaml -f compose.dev.yaml run --rm -T web \
+#       admin create-user --username admin --global-admin
+
+x-dev-app: &dev-app
+  # Compose cannot place an inline config in a read-only container.
+  read_only: false
+  secrets: !reset []
+  configs:
+    - {source: dev_secret_key, target: /run/dev/secret_key}
+
+x-dev-env: &dev-env
+  DATABASE_URL: postgres://limes:limes-dev-only@postgres:5432/limes
+  DATABASE_URL_FILE: ""
+  LIMES_SECRET_KEY_FILE: /run/dev/secret_key
+
+services:
+  postgres:
+    secrets: !reset []
+    environment: !override
+      POSTGRES_USER: limes
+      POSTGRES_DB: limes
+      POSTGRES_PASSWORD: limes-dev-only
+  migrate:
+    <<: *dev-app
+    environment: *dev-env
+  web:
+    <<: *dev-app
+    environment: *dev-env
+  worker:
+    <<: *dev-app
+    environment: *dev-env
+
+configs:
+  dev_secret_key:
+    # base64 of the 32 bytes "limes-dev-only-key-not-a-secret!"
+    content: bGltZXMtZGV2LW9ubHkta2V5LW5vdC1hLXNlY3JldCE=
+
+secrets: !reset {}

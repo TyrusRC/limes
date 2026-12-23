@@ -2,6 +2,7 @@
 
 All settings are environment variables. Secrets can be given as files so they stay out of the process environment.
 `limes check-config` validates the web settings and exits non-zero on any problem (secrets are never printed).
+Add `--worker` to validate the worker settings too (with Compose: `docker compose run --rm worker check-config --worker`).
 
 ## Web and shared (`limes-config`; used by `serve`, `migrate`, `admin`, `check-config`)
 

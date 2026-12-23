@@ -13,7 +13,8 @@ use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
 
 const LOG_FILTER_ENV: &str = "LIMES_LOG";
-const DEFAULT_LOG_FILTER: &str = "info";
+/// The Postgres notices that `ensure_migrations_table` raises on an existing database are not news to an operator.
+const DEFAULT_LOG_FILTER: &str = "info,sqlx::postgres::notice=warn";
 
 #[derive(Parser)]
 #[command(name = "limes", version, about = "Limes attack-surface platform")]
@@ -25,7 +26,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Validate the configuration and exit (secrets are never printed).
-    CheckConfig,
+    CheckConfig {
+        /// Also validate the settings only `limes worker` reads.
+        #[arg(long)]
+        worker: bool,
+    },
     /// Run the web server.
     Serve,
     /// Serve MCP over stdin and stdout as the owner of the API token in `LIMES_MCP_TOKEN`.
@@ -75,21 +80,33 @@ fn init_tracing() {
 fn main() -> ExitCode {
     init_tracing();
     match Cli::parse().command {
-        Command::CheckConfig => match Config::from_env() {
-            Ok(config) => {
-                tracing::info!(bind = %config.bind, hosts = config.allowed_hosts.len(), "configuration is valid");
-                ExitCode::SUCCESS
-            }
-            Err(error) => {
-                tracing::error!(%error, "invalid configuration");
-                ExitCode::FAILURE
-            }
-        },
+        Command::CheckConfig { worker } => check_config(worker),
         Command::Migrate => run_blocking(run_migrate()),
         Command::Admin { command } => run_blocking(run_admin(command)),
         Command::Serve => run_blocking(serve::run()),
         Command::Mcp => run_blocking(mcp::run()),
         Command::Worker => run_worker(),
+    }
+}
+
+fn check_config(worker: bool) -> ExitCode {
+    let checked = Config::from_env()
+        .map_err(|error| error.to_string())
+        .and_then(|config| {
+            if worker {
+                limes_pipeline::WorkerConfig::from_env().map_err(|error| error.to_string())?;
+            }
+            Ok(config)
+        });
+    match checked {
+        Ok(config) => {
+            tracing::info!(bind = %config.bind, hosts = config.allowed_hosts.len(), "configuration is valid");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            tracing::error!(%error, "invalid configuration");
+            ExitCode::FAILURE
+        }
     }
 }
 
