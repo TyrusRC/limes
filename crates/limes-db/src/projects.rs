@@ -33,7 +33,8 @@ pub async fn create(
     Ok(project)
 }
 
-/// Adds the member, or changes the role of an existing one. Demoting the last admin is refused.
+/// Adds the member, or changes the role of an existing one, by hand: the identity provider's groups no longer change
+/// this membership. Demoting the last admin is refused.
 pub async fn set_member_role(
     executor: impl PgExecutor<'_>,
     project_id: i64,
@@ -42,7 +43,7 @@ pub async fn set_member_role(
 ) -> Result<(), DbError> {
     sqlx::query(
         "INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, $3)
-         ON CONFLICT (project_id, user_id) DO UPDATE SET role = EXCLUDED.role",
+         ON CONFLICT (project_id, user_id) DO UPDATE SET role = EXCLUDED.role, from_sso = false",
     )
     .bind(project_id)
     .bind(user_id)
@@ -50,6 +51,41 @@ pub async fn set_member_role(
     .execute(executor)
     .await?;
     Ok(())
+}
+
+/// Gives the user a role because of their groups at the identity provider; false when nothing changed. A membership
+/// set by hand is left alone, and demoting the last admin is refused.
+pub async fn grant_role_from_sso(
+    executor: impl PgExecutor<'_>,
+    project_id: i64,
+    user_id: i64,
+    role: Role,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "INSERT INTO project_members (project_id, user_id, role, from_sso) VALUES ($1, $2, $3, true)
+         ON CONFLICT (project_id, user_id) DO UPDATE SET role = EXCLUDED.role
+         WHERE project_members.from_sso AND project_members.role <> EXCLUDED.role",
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .bind(role.as_str())
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Id and slug of the projects the user belongs to because of their groups at the identity provider.
+pub async fn sso_memberships(
+    executor: impl PgExecutor<'_>,
+    user_id: i64,
+) -> Result<Vec<(i64, String)>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT p.id, p.slug FROM project_members m JOIN projects p ON p.id = m.project_id
+         WHERE m.user_id = $1 AND m.from_sso ORDER BY p.id",
+    )
+    .bind(user_id)
+    .fetch_all(executor)
+    .await?)
 }
 
 /// Removes the member. Removing the last admin is refused.

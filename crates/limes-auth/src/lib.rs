@@ -13,6 +13,7 @@ pub mod accounts;
 pub mod api_tokens;
 pub mod client_ip;
 pub mod csrf;
+pub mod groups;
 mod key_limiter;
 pub mod login;
 mod oidc;

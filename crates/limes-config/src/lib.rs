@@ -5,7 +5,7 @@
 
 mod sso;
 
-pub use sso::{CALLBACK_PATH, OidcConfig};
+pub use sso::{CALLBACK_PATH, GroupsConfig, OidcConfig};
 
 use limes_crypto::{KEY_LEN, Key, LoginTokenSigner, SecretBoxError};
 use secrecy::{ExposeSecret, SecretString};
@@ -277,6 +277,7 @@ fn parse_allowed_hosts(text: &str) -> Result<Vec<String>, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use limes_core::role::Role;
     use std::collections::HashMap;
 
     const GOOD_KEY: &str = "q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8w="; // 32 non-uniform bytes
@@ -483,6 +484,56 @@ mod tests {
         assert!(oidc.client_secret.is_none());
         assert!(!oidc.link_by_email && !oidc.auto_provision);
         assert!(oidc.allowed_email_domains.is_empty());
+    }
+
+    #[test]
+    fn the_groups_mapping_is_off_unless_it_is_complete() {
+        let with = |extra: &[(&'static str, &'static str)]| {
+            let mut pairs = oidc_env();
+            pairs.extend_from_slice(extra);
+            load(&pairs, GOOD_KEY).map(|config| config.oidc.unwrap())
+        };
+        assert!(with(&[]).unwrap().groups.is_none());
+        let oidc = with(&[
+            ("LIMES_OIDC_GROUPS_CLAIM", "groups"),
+            (
+                "LIMES_OIDC_ADMIN_GROUPS",
+                "limes-admins; CN=Sec,DC=example,DC=org",
+            ),
+            (
+                "LIMES_OIDC_PROJECT_GROUPS",
+                "ops=alpha:admin;CN=Dev,DC=org=beta:read_only",
+            ),
+            ("LIMES_OIDC_EXTRA_SCOPES", "openid email groups"),
+        ])
+        .unwrap();
+        assert_eq!(oidc.extra_scopes, ["email", "groups"]);
+        assert_eq!(
+            oidc.groups.unwrap(),
+            GroupsConfig {
+                claim: "groups".into(),
+                admin_groups: vec!["limes-admins".into(), "CN=Sec,DC=example,DC=org".into()],
+                project_roles: vec![
+                    ("ops".into(), "alpha".into(), Role::Admin),
+                    ("CN=Dev,DC=org".into(), "beta".into(), Role::ReadOnly),
+                ],
+            }
+        );
+        assert!(with(&[("LIMES_OIDC_GROUPS_CLAIM", "groups")]).is_err());
+        assert!(with(&[("LIMES_OIDC_ADMIN_GROUPS", "a")]).is_err());
+        for bad in [
+            "ops",
+            "ops=alpha",
+            "ops=alpha:owner",
+            "=alpha:admin",
+            "ops=A b:admin",
+        ] {
+            let result = with(&[
+                ("LIMES_OIDC_GROUPS_CLAIM", "groups"),
+                ("LIMES_OIDC_PROJECT_GROUPS", bad),
+            ]);
+            assert!(result.is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 base64 = "0.23.1"
+limes-core = { version = "0.1.0", path = "../limes-core" }
 limes-crypto = { version = "0.1.0", path = "../limes-crypto" }
 secrecy = "0.10.3"
 thiserror.workspace = true

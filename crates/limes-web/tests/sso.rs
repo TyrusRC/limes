@@ -7,9 +7,11 @@ use std::sync::Arc;
 use axum::http::{StatusCode, header};
 use limes_auth::{
     OidcSettings,
+    groups::{GroupMapping, ProjectGrant},
     sso::{OidcService, SsoPolicy},
 };
-use limes_db::oidc_identities;
+use limes_core::role::Role;
+use limes_db::{oidc_identities, projects, users};
 use limes_web::{AppState, SsoSetup};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -26,6 +28,8 @@ fn settings() -> OidcSettings {
         client_id: CLIENT_ID.into(),
         client_secret: Some(CLIENT_SECRET.into()),
         redirect_url: REDIRECT_URL.into(),
+        extra_scopes: Vec::new(),
+        groups_claim: Some("groups".into()),
     }
 }
 
@@ -48,6 +52,7 @@ fn policy(link_by_email: bool, auto_provision: bool, domains: &[&str]) -> SsoPol
         link_by_email,
         auto_provision,
         allowed_email_domains: domains.iter().map(|domain| (*domain).to_owned()).collect(),
+        groups: None,
     }
 }
 
@@ -483,4 +488,130 @@ async fn the_provider_is_only_reached_through_the_transport_it_was_given(pool: P
     let sso = sso_app(pool, closed(), true);
     assert_eq!(sso.sign_in(json!({})).await.status(), StatusCode::SEE_OTHER);
     assert_eq!(sso.idp.token_requests.lock().unwrap().len(), 1);
+}
+
+fn mapped(auto_provision: bool) -> SsoPolicy {
+    let grant = |group: &str, slug: &str, role| ProjectGrant {
+        group: group.into(),
+        slug: slug.into(),
+        role,
+    };
+    SsoPolicy {
+        groups: Some(GroupMapping {
+            admin_groups: vec!["limes-admins".into()],
+            project_grants: vec![
+                grant("ops", "alpha", Role::Admin),
+                grant("staff", "alpha", Role::ReadOnly),
+                grant("staff", "no-such-project", Role::Admin),
+            ],
+        }),
+        ..policy(false, auto_provision, &[])
+    }
+}
+
+async fn is_admin(pool: &PgPool, id: i64) -> bool {
+    users::find_by_id(pool, id)
+        .await
+        .unwrap()
+        .unwrap()
+        .is_global_admin
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn groups_give_and_take_back_rights_at_each_sign_in(pool: PgPool) {
+    let root = user(&pool, "root", true).await;
+    let alpha = project(&pool, "alpha", "Alpha", root).await;
+    let sso = sso_app(pool.clone(), mapped(true), true);
+    let sign_in = async |groups: Value| {
+        let response = sso
+            .sign_in(json!({
+                "email": "new@example.org", "email_verified": true, "groups": groups
+            }))
+            .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&response), "/");
+    };
+    sign_in(json!(["limes-admins", "staff", "ops"])).await;
+    let id = users::find_by_username(&pool, "new@example.org")
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let role = async || projects::role_in_project(&pool, alpha, id).await.unwrap();
+    assert!(is_admin(&pool, id).await);
+    assert_eq!(role().await, Some(Role::Admin));
+
+    sign_in(json!(["staff"])).await;
+    assert!(!is_admin(&pool, id).await);
+    assert_eq!(role().await, Some(Role::ReadOnly));
+
+    // No claim at all is the same as no groups.
+    sign_in(Value::Null).await;
+    assert_eq!(role().await, None);
+    for (action, count) in [
+        ("sso_global_admin_granted", 1),
+        ("sso_global_admin_withdrawn", 1),
+        ("sso_project_role_granted", 2),
+        ("sso_project_role_withdrawn", 1),
+    ] {
+        assert_eq!(audit_targets(&pool, action).await.len(), count, "{action}");
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn groups_never_touch_rights_set_by_hand(pool: PgPool) {
+    let root = user(&pool, "root", true).await;
+    let alice = user_without_password(&pool, "alice", true).await;
+    link(&pool, alice, "subject-1").await;
+    let alpha = project(&pool, "alpha", "Alpha", root).await;
+    member(&pool, alpha, alice, Role::Standard).await;
+    let sso = sso_app(pool.clone(), mapped(false), true);
+    for groups in [json!([]), json!(["ops"])] {
+        sso.sign_in(json!({"groups": groups})).await;
+        assert!(is_admin(&pool, alice).await);
+        assert_eq!(
+            projects::role_in_project(&pool, alpha, alice)
+                .await
+                .unwrap(),
+            Some(Role::Standard)
+        );
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn groups_never_remove_a_last_admin(pool: PgPool) {
+    let alice = user_without_password(&pool, "alice", false).await;
+    link(&pool, alice, "subject-1").await;
+    let root = user(&pool, "root", true).await;
+    let alpha = project(&pool, "alpha", "Alpha", root).await;
+    let sso = sso_app(pool.clone(), mapped(false), true);
+    sso.sign_in(json!({"groups": ["limes-admins", "ops"]}))
+        .await;
+    // Everyone else who was an admin goes away.
+    projects::remove_member(&pool, alpha, root).await.unwrap();
+    limes_auth::accounts::disable(&pool, alice, root)
+        .await
+        .unwrap();
+
+    for groups in [json!(["staff"]), json!([])] {
+        let response = sso.sign_in(json!({"groups": groups})).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert!(is_admin(&pool, alice).await);
+        assert_eq!(
+            projects::role_in_project(&pool, alpha, alice)
+                .await
+                .unwrap(),
+            Some(Role::Admin)
+        );
+    }
+    assert_eq!(audit_targets(&pool, "sso_last_admin_kept").await.len(), 4);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn without_the_mapping_the_groups_claim_gives_nothing(pool: PgPool) {
+    let alice = user_without_password(&pool, "alice", false).await;
+    link(&pool, alice, "subject-1").await;
+    let sso = sso_app(pool.clone(), closed(), true);
+    sso.sign_in(json!({"groups": ["limes-admins"]})).await;
+    assert!(!is_admin(&pool, alice).await);
 }

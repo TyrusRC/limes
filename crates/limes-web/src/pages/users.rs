@@ -37,6 +37,7 @@ struct UserRow {
     is_active: bool,
     can_have_link: bool,
     has_password: bool,
+    is_admin_from_sso: bool,
 }
 
 impl UserRow {
@@ -72,6 +73,7 @@ impl UserRow {
             link_expires: account.link_expires_at,
             is_active: account.is_active,
             has_password: account.has_password,
+            is_admin_from_sso: account.global_admin_from_sso,
         }
     }
 }

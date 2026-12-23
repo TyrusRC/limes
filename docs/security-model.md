@@ -99,8 +99,11 @@ What is built, and how it is protected.
   provider's keys (RSA keys under 2048 bits are refused) with the exact issuer and the client id as audience. The
   provider is contacted only through the guarded client of `limes-auth` (https, public addresses, pinned, no redirects,
   size-capped). Account resolution order: an existing (issuer, subject) link, then link by verified email (opt-in,
-  never a global admin), then create (opt-in, domain allow-list). SSO never creates, links or promotes a global
-  admin, and a new account belongs to no project. The user sees a generic failure; the audit trail records
+  never a global admin), then create (opt-in, domain allow-list). SSO never links to a global admin, and
+  creates or promotes one only through the optional groups mapping (off by default), which reads a configured claim of the
+  verified ID token at each sign-in, takes back only rights it gave, never removes the last global or project admin and
+  audits every change (`sso_global_admin_*`, `sso_project_role_*`, `sso_last_admin_kept`). Without it a new account
+  belongs to no project. The user sees a generic failure; the audit trail records
   `sso_login_success`, `sso_login_failure`, `sso_account_linked` and `sso_account_provisioned`.
 - **API tokens and MCP** (`limes-auth`, `limes-mcp`). Tokens are `lmk_<id>_<secret>`; only the id and the SHA-256 of
   the token are stored, comparison is constant-time, the secret is shown once, and the token, its user and role are

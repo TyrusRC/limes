@@ -105,6 +105,8 @@ pub struct Account {
     pub is_active: bool,
     pub is_global_admin: bool,
     pub global_role: Option<String>,
+    /// The global admin right comes from the user's groups at the identity provider.
+    pub global_admin_from_sso: bool,
     pub has_password: bool,
     /// Signs in through an OpenID Connect provider.
     pub has_sso: bool,
@@ -118,7 +120,7 @@ macro_rules! account_query {
     ($rest:literal) => {
         concat!(
             "SELECT u.id, u.username::text AS username, u.email::text AS email, u.is_active, u.is_global_admin,
-                    u.global_role, u.password_hash IS NOT NULL AS has_password,
+                    u.global_role, u.global_admin_from_sso, u.password_hash IS NOT NULL AS has_password,
                     EXISTS (SELECT 1 FROM oidc_identities i WHERE i.user_id = u.id) AS has_sso,
                     to_char(u.last_login_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS last_login_at,
                     to_char(l.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS link_expires_at
@@ -159,8 +161,8 @@ pub async fn set_active(
     Ok(result.rows_affected() == 1)
 }
 
-/// Sets the account's rights over the instance; false when nothing changed. Demoting the last global admin is
-/// refused.
+/// Sets the account's rights over the instance by hand; false when nothing changed. Demoting the last global admin
+/// is refused. The identity provider's groups no longer take back what is set here.
 pub async fn set_global_role(
     executor: impl PgExecutor<'_>,
     id: i64,
@@ -168,12 +170,40 @@ pub async fn set_global_role(
     global_role: Option<&str>,
 ) -> Result<bool, DbError> {
     let result = sqlx::query(
-        "UPDATE users SET is_global_admin = $2, global_role = $3
-         WHERE id = $1 AND (is_global_admin, global_role) IS DISTINCT FROM ($2::boolean, $3::text)",
+        "UPDATE users SET is_global_admin = $2, global_role = $3, global_admin_from_sso = false
+         WHERE id = $1 AND (is_global_admin, global_role, global_admin_from_sso)
+                           IS DISTINCT FROM ($2::boolean, $3::text, false)",
     )
     .bind(id)
     .bind(is_global_admin)
     .bind(global_role)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Makes the user a global admin because of their groups at the identity provider; false when they already were one.
+pub async fn grant_admin_from_sso(executor: impl PgExecutor<'_>, id: i64) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE users SET is_global_admin = true, global_admin_from_sso = true
+         WHERE id = $1 AND NOT is_global_admin",
+    )
+    .bind(id)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Takes back [`grant_admin_from_sso`]; false when the user has no such grant. Refused for the last global admin.
+pub async fn withdraw_admin_from_sso(
+    executor: impl PgExecutor<'_>,
+    id: i64,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE users SET is_global_admin = false, global_admin_from_sso = false
+         WHERE id = $1 AND is_global_admin AND global_admin_from_sso",
+    )
+    .bind(id)
     .execute(executor)
     .await?;
     Ok(result.rows_affected() == 1)

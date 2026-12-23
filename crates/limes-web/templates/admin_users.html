@@ -32,6 +32,7 @@
           </select>
           <button type="submit">Change role</button>
         </form>
+        {% if user.is_admin_from_sso %}<span class="muted">From single sign-on groups</span>{% endif %}
         {% endif %}
       </td>
       <td>

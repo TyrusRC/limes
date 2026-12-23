@@ -7,8 +7,9 @@
 //!    allowed, the account is active, is not a global admin and has no identity at this issuer yet;
 //! 3. create an account, only when enabled and under the same email rules.
 //!
-//! SSO never creates, links or promotes a global admin. A new account has no password, no global role and no
-//! project membership, so it can see nothing until a project admin adds it.
+//! Signing in never links to a global admin, and it promotes one only through the groups mapping ([`crate::groups`]),
+//! which is off by default. A new account has no password, and without the mapping no global role and no project
+//! membership, so it can see nothing until a project admin adds it.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -20,6 +21,7 @@ use limes_db::{DbError, oidc_identities, record_audit_event, users};
 use sqlx::PgPool;
 use tokio::sync::Mutex;
 
+use crate::groups::{self, GroupMapping};
 use crate::oidc::{Identity, OidcError, OidcProvider, OidcSettings, PendingLogin, StoredLogin};
 use crate::transport::HttpTransport;
 
@@ -146,6 +148,8 @@ pub struct SsoPolicy {
     pub auto_provision: bool,
     /// Lowercase domains (exact match, no subdomains). Empty means any domain.
     pub allowed_email_domains: Vec<String>,
+    /// Rights from the provider's groups; `None` when the mapping is off.
+    pub groups: Option<GroupMapping>,
 }
 
 /// Why sign-in was refused. Shown to nobody; the audit log and logs get the code.
@@ -242,6 +246,9 @@ pub async fn resolve_account(
 ) -> Result<users::User, SsoDenied> {
     match resolve(pool, policy, identity).await {
         Ok((user, how)) => {
+            if let Some(mapping) = &policy.groups {
+                groups::apply(pool, mapping, &user, &identity.groups).await?;
+            }
             record_audit_event(
                 pool,
                 Some(user.id),
@@ -386,6 +393,7 @@ mod tests {
             subject: "sub-1".into(),
             email: email.map(str::to_owned),
             email_verified: verified,
+            groups: Vec::new(),
         }
     }
 
@@ -394,6 +402,7 @@ mod tests {
             link_by_email: true,
             auto_provision: true,
             allowed_email_domains: domains.iter().map(|d| (*d).to_owned()).collect(),
+            groups: None,
         }
     }
 

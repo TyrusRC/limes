@@ -187,9 +187,20 @@ bad combination.
 | `LIMES_OIDC_ALLOWED_EMAIL_DOMAINS` | no | empty (any) | Comma separated domains whose verified emails may sign in. |
 | `LIMES_OIDC_LINK_BY_EMAIL` | no | `false` | Link a sign-in to an existing local account with the same verified email (never to a global admin). |
 | `LIMES_OIDC_AUTO_PROVISION` | no | `false` | Create an account on first sign-in. A new account has no password, no global role and no project membership: it sees nothing until a project admin adds it. |
+| `LIMES_OIDC_EXTRA_SCOPES` | no | empty | Scopes to ask for on top of `openid`, separated by spaces, for example `email groups`. Many providers send the email or groups claim only when asked. |
+| `LIMES_OIDC_GROUPS_CLAIM` | turns the groups mapping on | none (off) | Name of the top-level ID-token claim that lists the user's groups, for example `groups`. Needs at least one of the next two. |
+| `LIMES_OIDC_ADMIN_GROUPS` | no | empty | Groups whose members are global admins, separated by `;`. |
+| `LIMES_OIDC_PROJECT_GROUPS` | no | empty | `group=project:role` entries separated by `;`, with the project's short name and `read_only`, `standard` or `admin`. With several matching groups the highest role counts. |
 
 The provider is reached only through the guarded HTTP client (https, public addresses, no redirects). Sign-in
-through OIDC never creates, links or promotes a global admin.
+through OIDC never links to a global admin, and promotes one only through the groups mapping.
+
+**Groups mapping.** Rights are updated at each sign-in through the provider, from the exact group names in the ID token.
+No claim counts as no groups. The mapping takes back only what it gave: a global role or membership that someone set in
+Limes stays, and changing one by hand in Limes takes it out of the mapping's control. The last global admin and the last
+admin of a project keep their role. Someone removed from a group keeps the rights, and their API tokens, until they sign
+in again; disable the user under Users to end access at once. Turning the mapping off leaves the rights as they are.
+Whoever can edit these groups at the provider can become a global admin, so protect them accordingly.
 
 ## API tokens and the MCP server
 
