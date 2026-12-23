@@ -1,7 +1,8 @@
 {% extends "base.html" %}
-{% block title %}Vulnerabilities - Limes{% endblock %}
+{% block title %}Findings by CVE - Limes{% endblock %}
 {% block content %}
-<h1>Vulnerabilities</h1>
+<h1>Findings</h1>
+{% let tab = "cves" %}{% include "_findings_tabs.html" %}
 <p>CVEs with open findings. Those known to be exploited come first, then by the chance of exploitation (EPSS). Waived findings are not counted.</p>
 {% if rows.is_empty() %}
 <div class="empty"><p>No open finding names a CVE.</p><p class="muted">CVEs appear when a scan identifies a service version or a check matches a known flaw.</p></div>

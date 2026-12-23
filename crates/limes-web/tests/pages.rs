@@ -566,7 +566,12 @@ async fn findings_filters_detail_waiving_and_reopening(pool: PgPool) {
     )
     .await;
     assert!(waived.contains("Cross-site scripting"));
-    let overview = text(lab.app.get(&lab.reader, "/projects/alpha/issues").await).await;
+    let overview = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/findings/issues")
+            .await,
+    )
+    .await;
     assert!(overview.contains("There are no open issues"));
     let detail = text(lab.app.get(&lab.standard, &path).await).await;
     assert!(
@@ -601,7 +606,12 @@ async fn findings_filters_detail_waiving_and_reopening(pool: PgPool) {
         .await,
         1
     );
-    let issues = text(lab.app.get(&lab.reader, "/projects/alpha/issues").await).await;
+    let issues = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/findings/issues")
+            .await,
+    )
+    .await;
     assert!(issues.contains("Cross-site scripting"));
     let nothing = lab
         .app
@@ -613,7 +623,7 @@ async fn findings_filters_detail_waiving_and_reopening(pool: PgPool) {
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn waiving_a_whole_issue_is_validated_audited_scoped_and_rescores(pool: PgPool) {
     let lab = lab(pool).await;
-    let waive = "/projects/alpha/issues/waive";
+    let waive = "/projects/alpha/findings/issues/waive";
     let fields = |definition: &'static str| {
         vec![
             ("definition_id", definition),
@@ -622,9 +632,19 @@ async fn waiving_a_whole_issue_is_validated_audited_scoped_and_rescores(pool: Pg
             ("expires_days", "30"),
         ]
     };
-    let issues = text(lab.app.get(&lab.standard, "/projects/alpha/issues").await).await;
+    let issues = text(
+        lab.app
+            .get(&lab.standard, "/projects/alpha/findings/issues")
+            .await,
+    )
+    .await;
     assert!(issues.contains("Waive this issue"));
-    let reader_view = text(lab.app.get(&lab.reader, "/projects/alpha/issues").await).await;
+    let reader_view = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/findings/issues")
+            .await,
+    )
+    .await;
     assert!(!reader_view.contains("Waive this issue"));
 
     // Not open in this project, a bad expiry, and an empty justification all change nothing.
@@ -677,7 +697,7 @@ async fn waiving_an_issue_hides_it_records_an_audit_event_and_writes_a_score_sna
         .app
         .post(
             &lab.standard,
-            "/projects/alpha/issues/waive",
+            "/projects/alpha/findings/issues/waive",
             &[
                 ("definition_id", "vigil:xss"),
                 ("kind", "accepted_risk"),
@@ -705,7 +725,12 @@ async fn waiving_an_issue_hides_it_records_an_audit_event_and_writes_a_score_sna
         1
     );
     assert_eq!(count(&lab.pool, "SELECT count(*) FROM score_snapshots WHERE project_id = (SELECT id FROM projects WHERE slug = 'alpha')").await, 1);
-    let issues = text(lab.app.get(&lab.reader, "/projects/alpha/issues").await).await;
+    let issues = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/findings/issues")
+            .await,
+    )
+    .await;
     assert!(issues.contains("There are no open issues"));
     // The other project's identical issue is untouched.
     let beta = text(
@@ -1071,7 +1096,8 @@ async fn hostile_text_renders_escaped_on_every_page(pool: PgPool) {
         format!("/projects/alpha/scans/{}/status", lab.ids.run),
         "/projects/alpha/findings".to_owned(),
         format!("/projects/alpha/findings/{}", lab.ids.finding),
-        "/projects/alpha/issues".to_owned(),
+        "/projects/alpha/findings/issues".to_owned(),
+        "/projects/alpha/findings/waivers".to_owned(),
         "/projects/alpha/members".to_owned(),
         "/".to_owned(),
     ];
@@ -1926,7 +1952,7 @@ async fn notes_on_waivers_and_remediation_requests_follow_the_roles_are_audited_
         .await
         .unwrap();
     let waiver = pending_waiver(&lab, lab.project, lab.ids.finding, admin_id).await;
-    let waiver_url = format!("/projects/alpha/waivers/{waiver}");
+    let waiver_url = format!("/projects/alpha/findings/waivers/{waiver}");
     let request_url = format!("/projects/alpha/remediation/{}", lab.ids.request);
     for url in [&waiver_url, &request_url] {
         let notes_url = format!("{url}/notes");
@@ -2000,7 +2026,7 @@ async fn waivers_and_their_notes_of_another_project_are_not_found_and_change_not
         .await
         .unwrap();
     let foreign = pending_waiver(&lab, beta, lab.other.finding, other_admin).await;
-    let path = format!("/projects/alpha/waivers/{foreign}");
+    let path = format!("/projects/alpha/findings/waivers/{foreign}");
     assert_eq!(
         lab.app.get(&lab.admin, &path).await.status(),
         StatusCode::NOT_FOUND
@@ -2014,7 +2040,7 @@ async fn waivers_and_their_notes_of_another_project_are_not_found_and_change_not
     );
     assert_eq!(
         lab.app
-            .get(&lab.admin, "/projects/alpha/waivers/999999")
+            .get(&lab.admin, "/projects/alpha/findings/waivers/999999")
             .await
             .status(),
         StatusCode::NOT_FOUND
@@ -2088,7 +2114,7 @@ async fn vulnerabilities_lists_only_this_projects_cves_exploited_first(pool: PgP
 
     let html = text(
         lab.app
-            .get(&lab.reader, "/projects/alpha/vulnerabilities")
+            .get(&lab.reader, "/projects/alpha/findings/cves")
             .await,
     )
     .await;
@@ -2122,7 +2148,12 @@ async fn the_waivers_page_lists_the_ones_in_force_first_and_only_this_project(po
         .unwrap();
     }
 
-    let html = text(lab.app.get(&lab.reader, "/projects/alpha/waivers").await).await;
+    let html = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/findings/waivers")
+            .await,
+    )
+    .await;
 
     let live = html
         .find("live decision")
@@ -2574,4 +2605,50 @@ async fn inventory_views_filter_page_and_refuse_bad_values(pool: PgPool) {
     }
     let list = text(lab.app.get(&lab.reader, base).await).await;
     assert!(list.contains("href=\"/projects/alpha/assets\" aria-current=\"page\""));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_old_findings_addresses_lead_to_the_tabs(pool: PgPool) {
+    let lab = lab(pool).await;
+    for (old, new) in [
+        ("issues", "findings/issues"),
+        ("vulnerabilities", "findings/cves"),
+        ("waivers", "findings/waivers"),
+        ("waivers/7", "findings/waivers/7"),
+    ] {
+        let response = lab
+            .app
+            .get(&lab.reader, &format!("/projects/alpha/{old}"))
+            .await;
+        assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT, "{old}");
+        assert_eq!(location(&response), format!("/projects/alpha/{new}"));
+    }
+    for (tab, label) in [
+        ("findings", "All findings"),
+        ("findings/issues", "By issue"),
+        ("findings/cves", "By CVE"),
+        ("findings/waivers", "Waivers"),
+    ] {
+        let html = text(
+            lab.app
+                .get(&lab.reader, &format!("/projects/alpha/{tab}"))
+                .await,
+        )
+        .await;
+        assert!(
+            html.contains(&format!("aria-current=\"page\">{label}</a>")),
+            "{tab}: {html}"
+        );
+        assert!(html.contains("aria-current=\"page\">Findings</a>"), "{tab}");
+        for gone in ["/issues\"", "/vulnerabilities\"", "/waivers\""] {
+            assert!(
+                !html.contains(&format!("href=\"/projects/alpha{gone}")),
+                "{tab} links to {gone}"
+            );
+        }
+    }
+    let path = format!("/projects/alpha/findings/{}", lab.ids.finding);
+    let html = text(lab.app.get(&lab.standard, &path).await).await;
+    let title = html.split("</title>").next().unwrap();
+    assert!(!title.contains("<form"), "the title holds text only");
 }

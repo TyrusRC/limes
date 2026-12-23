@@ -82,11 +82,13 @@ shows what was detected, why it matters, how to fix it, evidence, the decisions 
 `open`, `regressed` (came back after being fixed), `fixed`, `waived` and `false_positive`; a finding is closed
 automatically when a scan that covers it no longer sees it.
 
-**Issues** groups open findings by definition, so one problem on many assets is one row.
+The tabs of the page show the same findings in other ways: **By issue** groups the open ones by definition, so one
+problem on many assets is one row, and says what fixing it gives back; **By CVE** lists the CVEs with open findings,
+known-exploited ones first; **Waivers** lists the decisions described below.
 
 A **waiver** records a decision: *accepted risk* or *false positive*, with a justification (up to 2000 characters)
-and an expiry of 30, 90, 180 or 365 days. Waive one finding from its page, or a whole issue on every asset from the
-Issues page. A waived finding stops counting toward the score until the waiver expires; "Reopen" on the finding page
+and an expiry of 30, 90, 180 or 365 days. Waive one finding from its page, or a whole issue on every asset from
+**By issue**. A waived finding stops counting toward the score until the waiver expires; "Reopen" on the finding page
 revokes a waiver that names that finding alone. Waivers are audited.
 
 ## Remediation

@@ -2,6 +2,7 @@
 {% block title %}Findings - Limes{% endblock %}
 {% block content %}
 <h1>Findings</h1>
+{% let tab = "all" %}{% include "_findings_tabs.html" %}
 <form class="filter-bar" method="get" action="{{ base }}/findings">
   <div class="field">
     <label for="filter-severity">Severity</label>

@@ -1,7 +1,8 @@
 {% extends "base.html" %}
-{% block title %}Issues - Limes{% endblock %}
+{% block title %}Findings by issue - Limes{% endblock %}
 {% block content %}
-<h1>Issues</h1>
+<h1>Findings</h1>
+{% let tab = "issues" %}{% include "_findings_tabs.html" %}
 <p>Open findings grouped by what was detected, worst first. Findings under an active waiver are not counted.</p>
 {% include "_errors.html" %}
 {% if rows.is_empty() %}
@@ -33,7 +34,7 @@
       <td>
         <details>
           <summary>Waive<span class="visually-hidden"> {{ row.group.title }}</span></summary>
-          <form method="post" action="{{ base }}/issues/waive">
+          <form method="post" action="{{ base }}/findings/issues/waive">
             <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
             <input type="hidden" name="definition_id" value="{{ row.group.definition_id }}">
             <div class="field">

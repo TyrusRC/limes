@@ -15,8 +15,8 @@ portfolios, a live feed); `docs/MVP-STATUS.md` lists exactly what is done, parti
   cannot name, httpx probing, signed nuclei templates for known CVEs, katana and gau crawling, and a vigil web vulnerability scan. Every active stage re-checks
   that the target is in scope and public.
 - **Findings:** configuration checks (TLS, DNS and email, HTTP headers, risky ports), scanner findings and
-  security-graph combination rules share one lifecycle, a score (`limes-score-v2`), waivers that always expire, and an
-  Issues view grouped by definition.
+  security-graph combination rules share one lifecycle, a score (`limes-score-v2`), waivers that always expire, and
+  views grouped by issue and by CVE.
 - **Monitoring:** certificate-transparency watch (Cert Spotter) and DNS change watch per root domain.
 - **Workflow:** remediation requests, alerts (webhook, Slack, Microsoft Teams, Jira, email), in-app notifications, printable reports,
   CSV and Excel exports and scheduled reports.
@@ -56,7 +56,7 @@ The last command asks for a password twice (at least 12 characters). Then:
 2. **Projects:** create a project.
 3. **Assets:** add a root domain (kind `root_domain`) that you are authorised to test.
 4. **Scans:** pick the root and a mode, start the scan and watch the run page.
-5. Read **Findings** and **Issues**; waive or request remediation as needed.
+5. Read **Findings** (tab **By issue** groups them); waive or request remediation as needed.
 
 For HTTPS set `LIMES_DOMAIN`, `LIMES_ALLOWED_HOSTS`, `LIMES_COOKIE_SECURE=true` and `LIMES_TRUSTED_PROXIES` in `.env`
 and run `docker compose --profile tls up -d` (Caddy); see `docs/web-deployment.md`. Scanner tools are downloaded and

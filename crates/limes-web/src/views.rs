@@ -65,9 +65,6 @@ pub enum Section {
     Review,
     Scans,
     Findings,
-    Issues,
-    Vulnerabilities,
-    Waivers,
     AttackPaths,
     Monitoring,
     Changes,
@@ -88,11 +85,9 @@ impl Section {
         )
     }
 
-    const ALL: [(Self, &'static str, &'static str); 18] = [
+    const ALL: [(Self, &'static str, &'static str); 15] = [
         (Self::Overview, "Overview", ""),
-        (Self::Issues, "Issues", "/issues"),
         (Self::Findings, "Findings", "/findings"),
-        (Self::Vulnerabilities, "Vulnerabilities", "/vulnerabilities"),
         (Self::AttackPaths, "Attack paths", "/attack-paths"),
         (Self::Assets, "Assets", "/assets"),
         (Self::Review, "Review", "/review"),
@@ -100,7 +95,6 @@ impl Section {
         (Self::Monitoring, "Monitoring", "/monitoring"),
         (Self::Changes, "Changes", "/changes"),
         (Self::Remediation, "Remediation", "/remediation"),
-        (Self::Waivers, "Waivers", "/waivers"),
         (Self::Notifications, "Notifications", "/notifications"),
         (Self::Reports, "Reports", "/reports"),
         (Self::Integrations, "Integrations", "/integrations"),

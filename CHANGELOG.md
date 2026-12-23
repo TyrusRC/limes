@@ -28,9 +28,10 @@ First release: attack-surface management for the root domains you own.
 #### Findings
 - Checks for TLS, DNS and email (SPF, DMARC, CAA, DNSSEC), HTTP headers, risky ports, dangling and claimable names,
   and combinations of these.
-- Scores with a trend and a preview of the next scoring model, an Issues view that shows what fixing each issue gives
-  back, and waivers that always expire.
-- CVE list per project with known-exploited (CISA KEV) marks and EPSS scores.
+- Scores with a trend and a preview of the next scoring model, a view by issue that shows what fixing each one
+  gives back, and waivers that always expire.
+- One Findings section with tabs for all findings, by issue, by CVE with known-exploited (CISA KEV) marks and EPSS
+  scores, and waivers. The old addresses of these pages redirect.
 - An attack paths page with a map of the project that you can move and zoom.
 - A dashboard that says what to do next.
 

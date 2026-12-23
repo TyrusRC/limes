@@ -1,10 +1,8 @@
-//! Issues: the open findings grouped by definition, worst first.
-
-use std::time::{SystemTime, UNIX_EPOCH};
+//! Findings by issue: the open findings grouped by definition, worst first.
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
-use limes_core::{finding::WaiverKind, role::Role};
+use limes_core::role::Role;
 use limes_db::{
     DbError,
     findings::{self, IssueGroup, NewWaiver, WaiverScope},
@@ -12,7 +10,9 @@ use limes_db::{
 };
 use serde::Deserialize;
 
-use super::support::{base_url, query_string, severity_label};
+use super::support::{
+    Decision, EXPIRY_CHOICES_DAYS, base_url, parse_decision, query_string, severity_label,
+};
 use crate::{
     AppState,
     error::AppError,
@@ -23,10 +23,7 @@ use crate::{
 };
 
 const ISSUE_WAIVED_ACTION: &str = "issue_waived";
-const EXPIRY_CHOICES_DAYS: [u32; 4] = [30, 90, 180, 365];
-const MAX_JUSTIFICATION_CHARS: usize = 2000;
 const MAX_DEFINITION_ID_CHARS: usize = 200;
-const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
 
 #[derive(Deserialize)]
 pub struct IssueWaiverForm {
@@ -117,7 +114,7 @@ async fn render_list(
     Ok(views::render(
         status,
         &IssuesPage {
-            page: principal.page_in(scope, Section::Issues),
+            page: principal.page_in(scope, Section::Findings),
             base,
             rows,
             fix_first,
@@ -126,15 +123,6 @@ async fn render_list(
             errors,
         },
     ))
-}
-
-fn unix_now() -> i64 {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs()),
-    )
-    .unwrap_or(i64::MAX)
 }
 
 /// Waives one issue (a definition) on every asset of the project. The decision always expires, is audited and
@@ -148,33 +136,13 @@ pub async fn waive(
     let refuse = |status: StatusCode, message: &str| {
         render_list(&state, &principal, &scope, status, vec![message.to_owned()])
     };
-    let Ok(kind) = form.kind.parse::<WaiverKind>() else {
-        return refuse(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Choose accepted risk or false positive.",
-        )
-        .await;
-    };
-    let justification = form.justification.trim();
-    let length = justification.chars().count();
-    if length == 0 || length > MAX_JUSTIFICATION_CHARS {
-        return refuse(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Explain the decision in 1 to 2000 characters.",
-        )
-        .await;
-    }
-    let Some(days) = form
-        .expires_days
-        .parse::<u32>()
-        .ok()
-        .filter(|days| EXPIRY_CHOICES_DAYS.contains(days))
-    else {
-        return refuse(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Choose when the decision expires.",
-        )
-        .await;
+    let Decision {
+        kind,
+        justification,
+        expires_at,
+    } = match parse_decision(&form.kind, &form.justification, &form.expires_days) {
+        Ok(decision) => decision,
+        Err(message) => return refuse(StatusCode::UNPROCESSABLE_ENTITY, message).await,
     };
     let project_id = scope.project().id;
     let definition_id = form.definition_id.trim();
@@ -196,7 +164,7 @@ pub async fn waive(
             scope: WaiverScope::DefinitionAllAssets(definition_id.to_owned()),
             justification,
             actor_id: principal.user_id(),
-            expires_at: unix_now() + i64::from(days) * SECONDS_PER_DAY,
+            expires_at,
         },
     )
     .await;
@@ -221,7 +189,7 @@ pub async fn waive(
     .await?;
     findings::recompute_project_scores(&state.pool, project_id).await?;
     Ok(flash::redirect(
-        &format!("{}/issues", base_url(&scope)),
+        &format!("{}/findings/issues", base_url(&scope)),
         Flash::IssueWaived,
         state.config.cookie_secure,
     ))

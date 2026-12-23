@@ -6,12 +6,14 @@ mod alerts;
 mod assets;
 mod attack_paths;
 mod changes;
+mod cves;
 mod findings;
 mod graph;
 mod health;
 mod home;
 mod inventory;
 mod issues;
+mod legacy;
 mod login;
 mod members;
 mod monitoring;
@@ -27,7 +29,6 @@ mod sso;
 mod support;
 mod targets;
 mod tokens;
-mod vulnerabilities;
 mod waivers;
 
 use limes_core::role::Role;
@@ -169,14 +170,30 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             findings::reopen,
         )
         .get("/projects/{slug}/attack-paths", read_only, graph::show)
+        .get("/projects/{slug}/findings/issues", read_only, issues::list)
+        .post(
+            "/projects/{slug}/findings/issues/waive",
+            standard,
+            issues::waive,
+        )
+        .get("/projects/{slug}/findings/cves", read_only, cves::list)
+        .get(
+            "/projects/{slug}/findings/waivers",
+            read_only,
+            waivers::list,
+        )
+        .get("/projects/{slug}/issues", read_only, legacy::issues)
         .get(
             "/projects/{slug}/vulnerabilities",
             read_only,
-            vulnerabilities::list,
+            legacy::vulnerabilities,
         )
-        .get("/projects/{slug}/issues", read_only, issues::list)
-        .get("/projects/{slug}/waivers", read_only, waivers::list)
-        .post("/projects/{slug}/issues/waive", standard, issues::waive)
+        .get("/projects/{slug}/waivers", read_only, legacy::waivers)
+        .get(
+            "/projects/{slug}/waivers/{waiver_id}",
+            read_only,
+            legacy::waiver,
+        )
         .get("/projects/{slug}/monitoring", read_only, monitoring::show)
         .post(
             "/projects/{slug}/monitoring/{asset_id}",
@@ -189,12 +206,12 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             findings::add_note,
         )
         .get(
-            "/projects/{slug}/waivers/{waiver_id}",
+            "/projects/{slug}/findings/waivers/{waiver_id}",
             read_only,
             waivers::show,
         )
         .post(
-            "/projects/{slug}/waivers/{waiver_id}/notes",
+            "/projects/{slug}/findings/waivers/{waiver_id}/notes",
             standard,
             waivers::add_note,
         )

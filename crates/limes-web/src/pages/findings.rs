@@ -1,12 +1,10 @@
 //! Findings: the filtered list, the finding page with its evidence, waiving (accepted risk, false positive) with a
 //! justification and an expiry, and reopening.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
 use limes_core::{
-    finding::{Category, Severity, WaiverKind},
+    finding::{Category, Severity},
     role::Role,
 };
 use limes_db::{
@@ -21,7 +19,8 @@ use limes_db::{
 use serde::Deserialize;
 
 use super::support::{
-    PAGE_SIZE, base_url, choice, clean_body, query_string, severity_label, shorten,
+    Decision, EXPIRY_CHOICES_DAYS, PAGE_SIZE, base_url, choice, clean_body, parse_decision,
+    query_string, severity_label, shorten,
 };
 use crate::{
     AppState,
@@ -42,11 +41,8 @@ const STATUSES: [&str; 6] = [
     "false_positive",
     "fixed",
 ];
-const EXPIRY_CHOICES_DAYS: [u32; 4] = [30, 90, 180, 365];
-const MAX_JUSTIFICATION_CHARS: usize = 2000;
 const MAX_DEFINITION_ID_CHARS: usize = 200;
 const MAX_EVIDENCE_VALUE_CHARS: usize = 5000;
-const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
 
 #[derive(Deserialize, Default)]
 pub struct FindingQuery {
@@ -352,15 +348,6 @@ async fn render_detail(
     ))
 }
 
-fn unix_now() -> i64 {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs()),
-    )
-    .unwrap_or(i64::MAX)
-}
-
 pub async fn waive(
     State(state): State<AppState>,
     principal: Principal,
@@ -381,36 +368,13 @@ pub async fn waive(
             vec![message.to_owned()],
         )
     };
-    let kind: WaiverKind = match form.kind.parse() {
-        Ok(kind) => kind,
-        Err(_) => {
-            return refuse(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Choose accepted risk or false positive.",
-            )
-            .await;
-        }
-    };
-    let justification = form.justification.trim();
-    let length = justification.chars().count();
-    if length == 0 || length > MAX_JUSTIFICATION_CHARS {
-        return refuse(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Explain the decision in 1 to 2000 characters.",
-        )
-        .await;
-    }
-    let Some(days) = form
-        .expires_days
-        .parse::<u32>()
-        .ok()
-        .filter(|days| EXPIRY_CHOICES_DAYS.contains(days))
-    else {
-        return refuse(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Choose when the decision expires.",
-        )
-        .await;
+    let Decision {
+        kind,
+        justification,
+        expires_at,
+    } = match parse_decision(&form.kind, &form.justification, &form.expires_days) {
+        Ok(decision) => decision,
+        Err(message) => return refuse(StatusCode::UNPROCESSABLE_ENTITY, message).await,
     };
     if !matches!(finding.effective_status.as_str(), "open" | "regressed") {
         return refuse(
@@ -428,7 +392,7 @@ pub async fn waive(
             scope: WaiverScope::Finding(finding_id),
             justification,
             actor_id: principal.user_id(),
-            expires_at: unix_now() + i64::from(days) * SECONDS_PER_DAY,
+            expires_at,
         },
     )
     .await;

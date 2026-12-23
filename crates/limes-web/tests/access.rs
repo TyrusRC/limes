@@ -433,7 +433,7 @@ impl Fixture {
             alpha("GET", "/projects/{slug}/vulnerabilities", vec![]),
             alpha(
                 "POST",
-                "/projects/{slug}/issues/waive",
+                "/projects/{slug}/findings/issues/waive",
                 vec![
                     ("definition_id", "vigil:xss".into()),
                     ("kind", "accepted_risk".into()),
@@ -466,11 +466,19 @@ impl Fixture {
                 "/projects/{slug}/remediation/{request_id}/notes",
                 vec![("body", "a request note".into())],
             ),
+            alpha("GET", "/projects/{slug}/findings/issues", vec![]),
+            alpha("GET", "/projects/{slug}/findings/cves", vec![]),
+            alpha("GET", "/projects/{slug}/findings/waivers", vec![]),
+            alpha(
+                "GET",
+                "/projects/{slug}/findings/waivers/{waiver_id}",
+                vec![],
+            ),
             alpha("GET", "/projects/{slug}/waivers", vec![]),
             alpha("GET", "/projects/{slug}/waivers/{waiver_id}", vec![]),
             alpha(
                 "POST",
-                "/projects/{slug}/waivers/{waiver_id}/notes",
+                "/projects/{slug}/findings/waivers/{waiver_id}/notes",
                 vec![("body", "a waiver note".into())],
             ),
             alpha(

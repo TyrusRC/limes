@@ -1,4 +1,4 @@
-//! Vulnerabilities: the CVEs with open findings, the ones being exploited first.
+//! Findings by CVE: the CVEs with open findings, the ones being exploited first.
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
@@ -24,9 +24,10 @@ struct CveRow {
 }
 
 #[derive(Template)]
-#[template(path = "vulnerabilities.html")]
-struct VulnerabilitiesPage {
+#[template(path = "finding_cves.html")]
+struct CvesPage {
     page: Page,
+    base: String,
     rows: Vec<CveRow>,
     exploited: usize,
     likely: usize,
@@ -58,8 +59,9 @@ pub async fn list(
         .collect();
     Ok(views::render(
         StatusCode::OK,
-        &VulnerabilitiesPage {
-            page: principal.page_in(&scope, Section::Vulnerabilities),
+        &CvesPage {
+            page: principal.page_in(&scope, Section::Findings),
+            base,
             rows,
             exploited,
             likely,
