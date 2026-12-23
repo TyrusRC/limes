@@ -279,6 +279,77 @@ async fn slack_gets_an_escaped_message_and_is_pinned_to_hooks_slack_com(pool: Pg
     assert_eq!(recorder.requests.lock().unwrap().len(), 1);
 }
 
+async fn send_test(pool: &PgPool, s: &Setup, integration: i64, recorder: &Arc<Recorder>) {
+    let mut connection = pool.acquire().await.unwrap();
+    alerts::enqueue_test_delivery(&mut connection, s.project, integration)
+        .await
+        .unwrap();
+    assert!(process_one(&deps(pool, recorder), "w").await.unwrap());
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn teams_gets_an_adaptive_card_and_is_pinned_to_power_automate(pool: PgPool) {
+    let s = setup(&pool).await;
+    let url = "https://default0.aa.environment.api.powerplatform.com:443/powerautomate/automations/direct/workflows/w/triggers/manual/paths/invoke?api-version=1&sig=SIGTOKEN";
+    let id = make_integration(&pool, &s, IntegrationKind::Teams, json!({}), Some(url)).await;
+    rule_for(&pool, &s, id, "immediate").await;
+    secret_event(&pool, s.project).await;
+    let recorder = Arc::new(Recorder::default());
+    // The trigger answers 202 Accepted.
+    *recorder.statuses.lock().unwrap() = vec![202, 202];
+    assert!(process_one(&deps(&pool, &recorder), "w").await.unwrap());
+    send_test(&pool, &s, id, &recorder).await;
+    let requests = recorder.requests.lock().unwrap().clone();
+    assert_eq!(requests[0].0, url);
+    let body: serde_json::Value = serde_json::from_str(&requests[0].2).unwrap();
+    assert_eq!(
+        body["attachments"][0]["contentType"],
+        "application/vnd.microsoft.card.adaptive"
+    );
+    let text = body.to_string();
+    assert!(text.contains("Open admin panel"));
+    assert!(!text.contains("EVIDENCE-TOKEN-123") && !text.contains("SIGTOKEN"));
+    assert!(requests[1].2.contains("Test message from Limes"));
+    let sent: i64 = sqlx::query_scalar("SELECT count(*) FROM deliveries WHERE status = 'sent'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sent, 2);
+
+    // A stored URL that points elsewhere is refused before anything is sent.
+    let other = make_integration(
+        &pool,
+        &s,
+        IntegrationKind::Teams,
+        json!({}),
+        Some("https://evil.example/workflows/w?sig=x"),
+    )
+    .await;
+    send_test(&pool, &s, other, &recorder).await;
+    assert_eq!(recorder.requests.lock().unwrap().len(), 2);
+    let code: String =
+        sqlx::query_scalar("SELECT last_error_code FROM deliveries WHERE integration_id = $1")
+            .bind(other)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(code, "host_not_allowed");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_test_button_sends_a_readable_email(pool: PgPool) {
+    let s = setup(&pool).await;
+    let config = json!({"recipients": ["ops@example.com"]});
+    let id = make_integration(&pool, &s, IntegrationKind::Email, config, None).await;
+    let recorder = Arc::new(Recorder::default());
+    send_test(&pool, &s, id, &recorder).await;
+    let mails = recorder.mails.lock().unwrap().clone();
+    let (to, subject, body) = &mails[0];
+    assert_eq!(to, &["ops@example.com"]);
+    assert_eq!(subject, "[Limes] alpha: Test message from Limes");
+    assert!(body.contains("Email alerts for project alpha reach this address."));
+}
+
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn server_errors_retry_with_backoff_then_give_up_and_client_errors_fail_at_once(
     pool: PgPool,

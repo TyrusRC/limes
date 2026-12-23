@@ -1,4 +1,4 @@
-//! The four channels: what a valid configuration looks like and how a [`Message`] is sent through each.
+//! The five channels: what a valid configuration looks like and how a [`Message`] is sent through each.
 
 use crate::message::slack_escape;
 use crate::transport::{HttpTransport, MailTransport};
@@ -9,10 +9,26 @@ use limes_db::alerts::IntegrationKind;
 use limes_net::vet_url;
 use serde_json::{Value, json};
 
-const MAX_URL_CHARS: usize = 500;
+/// Power Automate URLs are longer than the 255 characters many systems expect; Microsoft gives no upper bound.
+const MAX_URL_CHARS: usize = 1000;
 const SLACK_HOST: &str = "hooks.slack.com";
+/// Where Microsoft serves the "When a Teams webhook request is received" trigger, per cloud: the domains its
+/// "IP address configuration for Power Automate" page lists for HTTP triggers (public, GCC, GCC High, DoD, China).
+/// `logic.azure.*` is on that list but no longer works for most Power Automate flows; the test button shows that.
+const TEAMS_HOST_SUFFIXES: [&str; 8] = [
+    ".api.powerplatform.com",
+    ".api.gov.powerplatform.microsoft.us",
+    ".api.high.powerplatform.microsoft.us",
+    ".api.appsplatform.us",
+    ".api.powerplatform.partner.microsoftonline.cn",
+    ".logic.azure.com",
+    ".logic.azure.us",
+    ".logic.azure.cn",
+];
+/// Hosts of the retired Office 365 connector webhooks.
+const RETIRED_TEAMS_HOST_SUFFIX: &str = ".webhook.office.com";
 const MAX_RECIPIENTS: usize = 5;
-const MAX_SECRET_CHARS: usize = 500;
+const MAX_SECRET_CHARS: usize = 1000;
 /// A webhook signing secret must be long enough to resist guessing.
 pub const MIN_SIGNING_KEY_CHARS: usize = 32;
 const SIGNATURE_HEADER: &str = "x-limes-signature";
@@ -20,7 +36,7 @@ const TIMESTAMP_HEADER: &str = "x-limes-timestamp";
 const DELIVERY_HEADER: &str = "x-limes-delivery";
 const DEFAULT_ISSUE_TYPE: &str = "Task";
 
-/// An https URL of at most 500 characters that the guarded client would accept (no credentials, no internal host).
+/// An https URL of bounded length that the guarded client would accept (no credentials, no internal host).
 fn vetted_https_url(text: &str) -> Result<url_parts::Parts, &'static str> {
     if text.chars().count() > MAX_URL_CHARS {
         return Err("The URL is too long.");
@@ -42,6 +58,31 @@ mod url_parts {
     }
 }
 
+/// A Teams workflow URL: a Power Automate host on the default port, with the signature that lets "Anyone" call it
+/// (Limes has no Microsoft identity to call a flow that is limited to users of a tenant).
+fn vet_teams_url(text: &str) -> Result<(), &'static str> {
+    let parts = vetted_https_url(text).map_err(|_| "Enter the Teams workflow webhook URL.")?;
+    if parts.host.ends_with(RETIRED_TEAMS_HOST_SUFFIX) {
+        return Err(
+            "Microsoft retired Office 365 connector webhooks. Create a workflow in Teams and use its URL.",
+        );
+    }
+    let is_known_host = TEAMS_HOST_SUFFIXES
+        .iter()
+        .any(|suffix| parts.host.ends_with(suffix));
+    if !is_known_host || parts.has_port {
+        return Err("The URL must be a Teams workflow webhook (Power Automate).");
+    }
+    let has_signature = url::Url::parse(text)
+        .is_ok_and(|url| url.query_pairs().any(|(k, v)| k == "sig" && !v.is_empty()));
+    if !has_signature {
+        return Err(
+            "The URL has no signature (sig=). Copy it in full, and let anyone trigger the workflow.",
+        );
+    }
+    Ok(())
+}
+
 /// Checks the non-secret settings of an integration and returns them normalised (only known keys survive).
 pub fn validate_config(kind: IntegrationKind, config: &Value) -> Result<Value, &'static str> {
     let text = |key: &str| config.get(key).and_then(Value::as_str).map(str::trim);
@@ -51,7 +92,7 @@ pub fn validate_config(kind: IntegrationKind, config: &Value) -> Result<Value, &
             vetted_https_url(url)?;
             Ok(json!({ "url": url }))
         }
-        IntegrationKind::Slack => Ok(json!({})),
+        IntegrationKind::Slack | IntegrationKind::Teams => Ok(json!({})),
         IntegrationKind::Jira => {
             let base = text("base_url").ok_or("The Jira site URL is required.")?;
             vetted_https_url(base)?;
@@ -125,7 +166,7 @@ fn is_mailbox(text: &str) -> bool {
 }
 
 /// Checks the secret typed into the form. `None` means "no secret supplied", which is fine for a webhook (it is
-/// then unsigned) and for email, and an error for Slack and Jira, which cannot work without one.
+/// then unsigned) and for email, and an error for Slack, Teams and Jira, which cannot work without one.
 pub fn validate_secret(kind: IntegrationKind, secret: Option<&str>) -> Result<(), &'static str> {
     if secret
         .is_some_and(|s| s.chars().count() > MAX_SECRET_CHARS || s.chars().any(char::is_control))
@@ -146,13 +187,16 @@ pub fn validate_secret(kind: IntegrationKind, secret: Option<&str>) -> Result<()
             }
             Ok(())
         }
+        (IntegrationKind::Teams, Some(s)) => vet_teams_url(s),
         (IntegrationKind::Jira, Some(s))
             if s.contains(':') && !s.starts_with(':') && !s.ends_with(':') =>
         {
             Ok(())
         }
         (IntegrationKind::Jira, Some(_)) => Err("Use the form account-email:api-token."),
-        (IntegrationKind::Slack | IntegrationKind::Jira, None) => Err("A secret is required."),
+        (IntegrationKind::Slack | IntegrationKind::Teams | IntegrationKind::Jira, None) => {
+            Err("A secret is required.")
+        }
     }
 }
 
@@ -220,6 +264,13 @@ pub async fn send(
             let headers = [("content-type", "application/json")];
             status_result(http.post(url, &headers, body.as_bytes()).await?)
         }
+        IntegrationKind::Teams => {
+            let url = secret.ok_or(SendError::permanent("secret_missing"))?;
+            vet_teams_url(url).map_err(|_| SendError::permanent("host_not_allowed"))?;
+            let body = message.teams_body().to_string();
+            let headers = [("content-type", "application/json")];
+            status_result(http.post(url, &headers, body.as_bytes()).await?)
+        }
         IntegrationKind::Jira => {
             let base = text("base_url").ok_or(SendError::permanent("not_configured"))?;
             let credentials = secret.ok_or(SendError::permanent("secret_missing"))?;
@@ -258,9 +309,8 @@ pub async fn send(
                         .collect()
                 })
                 .unwrap_or_default();
-            let subject = format!("[Limes] {}", single_line(&message.summary));
-            let body = message.lines(single_line).join("\n");
-            mail.send(&recipients, &subject, &body).await
+            mail.send(&recipients, &message.email_subject(), &message.email_body())
+                .await
         }
     }
 }
@@ -308,6 +358,45 @@ mod tests {
             );
         }
         assert!(validate_secret(IntegrationKind::Slack, None).is_err());
+    }
+
+    #[test]
+    fn teams_secret_must_be_a_signed_power_automate_url() {
+        let path = "/powerautomate/automations/direct/cu/20/workflows/ab/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=abc";
+        for host in [
+            "default0123.aa.environment.api.powerplatform.com:443",
+            "default0123.aa.environment.api.powerplatform.com",
+            "x.environment.api.gov.powerplatform.microsoft.us",
+            "prod-01.westeurope.logic.azure.com:443",
+        ] {
+            let url = format!("https://{host}{path}");
+            assert_eq!(validate_secret(IntegrationKind::Teams, Some(&url)), Ok(()));
+        }
+        let good = "https://x.environment.api.powerplatform.com";
+        for bad in [
+            format!("http://x.environment.api.powerplatform.com{path}"),
+            format!("{good}:8443{path}"),
+            format!("{good}.evil.example{path}"),
+            format!("https://evilapi.powerplatform.com{path}"),
+            format!("https://api.powerplatform.com{path}"),
+            format!("https://u:p@x.environment.api.powerplatform.com{path}"),
+            format!("https://evil.example{path}"),
+            format!("{good}/workflows/ab?api-version=1"),
+            format!("{good}/workflows/ab?sig="),
+            "not a url".to_owned(),
+        ] {
+            assert!(
+                validate_secret(IntegrationKind::Teams, Some(&bad)).is_err(),
+                "{bad}"
+            );
+        }
+        let retired = "https://acme.webhook.office.com/webhookb2/a@b/IncomingWebhook/c/d";
+        assert!(
+            validate_secret(IntegrationKind::Teams, Some(retired))
+                .unwrap_err()
+                .contains("retired")
+        );
+        assert!(validate_secret(IntegrationKind::Teams, None).is_err());
     }
 
     #[test]

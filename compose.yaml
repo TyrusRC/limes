@@ -94,6 +94,13 @@ services:
       LIMES_VULN_INTEL: ${LIMES_VULN_INTEL:-true}
       LIMES_GROMA_PORTS: ${LIMES_GROMA_PORTS:-}
       LIMES_PUBLIC_URL: ${LIMES_PUBLIC_URL:-}
+      # Email alerts are off without a host (docs/configuration.md, "Setting up email").
+      LIMES_SMTP_HOST: ${LIMES_SMTP_HOST:-}
+      LIMES_SMTP_PORT: ${LIMES_SMTP_PORT:-587}
+      LIMES_SMTP_USERNAME: ${LIMES_SMTP_USERNAME:-}
+      LIMES_SMTP_FROM: ${LIMES_SMTP_FROM:-}
+      LIMES_SMTP_PASSWORD_FILE: /run/secrets/smtp_password
+    secrets: [database_url, secret_key, smtp_password]
     # Job directories: scratch space for scanner output, owned by the unprivileged user.
     tmpfs:
       - /work:uid=10001,gid=10001,mode=0700,size=${WORK_TMPFS_SIZE:-2g}
@@ -140,3 +147,6 @@ secrets:
     file: ./secrets/secret_key
   postgres_password:
     file: ./secrets/postgres_password
+  # Optional: empty unless LIMES_SMTP_PASSWORD_FILE in .env names a file on this host.
+  smtp_password:
+    file: ${LIMES_SMTP_PASSWORD_FILE:-/dev/null}

@@ -14,17 +14,25 @@ pub const MAX_RULES_PER_PROJECT: i64 = 100;
 pub enum IntegrationKind {
     Webhook,
     Slack,
+    Teams,
     Jira,
     Email,
 }
 
 impl IntegrationKind {
-    pub const ALL: [Self; 4] = [Self::Webhook, Self::Slack, Self::Jira, Self::Email];
+    pub const ALL: [Self; 5] = [
+        Self::Webhook,
+        Self::Slack,
+        Self::Teams,
+        Self::Jira,
+        Self::Email,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Webhook => "webhook",
             Self::Slack => "slack",
+            Self::Teams => "teams",
             Self::Jira => "jira",
             Self::Email => "email",
         }
@@ -55,6 +63,7 @@ struct IntegrationRow {
     kind: String,
     name: String,
     config: Value,
+    is_set: bool,
     secret_last4: Option<String>,
     created_at: String,
     last_delivery_status: Option<String>,
@@ -68,7 +77,7 @@ impl From<IntegrationRow> for Integration {
             kind: row.kind,
             name: row.name,
             config: row.config,
-            is_set: row.secret_last4.is_some(),
+            is_set: row.is_set,
             secret_last4: row.secret_last4,
             created_at: row.created_at,
             last_delivery_status: row.last_delivery_status,
@@ -78,7 +87,7 @@ impl From<IntegrationRow> for Integration {
 }
 
 const INTEGRATION_COLUMNS: &str =
-    "i.id, i.kind, i.name, i.config, i.secret_last4, i.created_at::text AS created_at,
+    "i.id, i.kind, i.name, i.config, i.secret IS NOT NULL AS is_set, i.secret_last4, i.created_at::text AS created_at,
         last.status AS last_delivery_status, last.last_error_code";
 const LAST_DELIVERY_LATERAL: &str = "LEFT JOIN LATERAL (
         SELECT status, last_error_code FROM deliveries d

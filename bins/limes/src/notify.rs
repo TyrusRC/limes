@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 /// Connections for the delivery worker: one claim at a time plus the listener and the digest tick.
 const NOTIFY_POOL_CONNECTIONS: u32 = 4;
-/// What the worker says when no relay is configured; every email delivery then fails with this code.
+/// What the worker says when no usable relay is configured; every email delivery then fails with this code.
 struct NoMail;
 
 impl limes_notify::MailTransport for NoMail {
@@ -58,9 +58,14 @@ async fn build_deps() -> Result<Deps, String> {
         .await
         .map_err(|_| "cannot connect to the database".to_owned())?;
     let mail: Arc<dyn limes_notify::MailTransport> =
-        match SmtpConfig::load(|name| std::env::var(name).ok())? {
-            Some(smtp) => Arc::new(SmtpMailer::new(smtp)),
-            None => Arc::new(NoMail),
+        // A mistake in the mail settings turns off email only, not the other channels.
+        match SmtpConfig::from_env() {
+            Ok(Some(smtp)) => Arc::new(SmtpMailer::new(smtp)),
+            Ok(None) => Arc::new(NoMail),
+            Err(reason) => {
+                tracing::error!(%reason, "email alerts are off");
+                Arc::new(NoMail)
+            }
         };
     Ok(Deps {
         pool,

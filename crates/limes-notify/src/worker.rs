@@ -109,7 +109,11 @@ async fn build_message(deps: &Deps, work: &DeliveryWork) -> Result<Option<Messag
             let slug = project_slug(&deps.pool, project_id).await?;
             Some(Message {
                 kind: "digest",
-                summary: format!("{total} events were collapsed into this digest"),
+                summary: if total == 1 {
+                    "1 event in this digest".to_owned()
+                } else {
+                    format!("{total} events in this digest")
+                },
                 items: events.iter().map(|event| item(public_url, event)).collect(),
                 total,
                 project: slug,

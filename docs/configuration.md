@@ -93,15 +93,72 @@ Certificate-transparency and DNS watches run on a schedule for every root domain
 
 ## Alerts and email (worker)
 
-The worker also delivers alerts (webhook, Slack, Jira, email) when it can read the instance secret key.
+The worker also delivers alerts (webhook, Slack, Microsoft Teams, Jira, email) when it can read the instance secret key.
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
 | `LIMES_PUBLIC_URL` | no | none | Site address used for links in alert messages and report emails. Must be `https://`, except `http://` for localhost. Without a valid value messages carry no links. |
 | `LIMES_SMTP_HOST` | no | none | Mail relay host. Unset turns email off. TLS is always required (STARTTLS, or implicit TLS on port 465). |
 | `LIMES_SMTP_PORT` | no | `587` | Relay port. |
-| `LIMES_SMTP_USERNAME`, `LIMES_SMTP_PASSWORD` | no | none | Relay credentials. |
-| `LIMES_SMTP_FROM` | with host | none | Sender address. |
+| `LIMES_SMTP_USERNAME` | no | none | Relay account. Unset: no sign-in at the relay. |
+| `LIMES_SMTP_PASSWORD_FILE` | with username | none | Path of a file with the relay password. In `.env` for Compose: the path on the host. |
+| `LIMES_SMTP_PASSWORD` | no | none | The password itself, instead of the file. Not passed through by `compose.yaml`. |
+| `LIMES_SMTP_FROM` | with host | none | Sender address, `limes@example.com` or `Limes <limes@example.com>`. |
+
+A mistake in the mail settings turns off email only; the worker logs the reason and the other channels keep working.
+`limes check-config --worker` reports it too.
+
+### Setting up email
+
+1. Store the password, if the relay needs one, the same way as the other secrets:
+   `cat > secrets/smtp_password`, type it, Enter, Ctrl-D, then `chmod 644 secrets/smtp_password`.
+2. Add to `.env` (leave out the username and the file for a relay without sign-in):
+   ```
+   LIMES_PUBLIC_URL=https://limes.example.com
+   LIMES_SMTP_HOST=smtp.example.com
+   LIMES_SMTP_USERNAME=limes@example.com
+   LIMES_SMTP_PASSWORD_FILE=./secrets/smtp_password
+   LIMES_SMTP_FROM=limes@example.com
+   ```
+3. Run `docker compose up -d`, add an integration of kind `email` in the project, press **Send test** and reload the
+   page: "Last delivery" shows `sent` or an error code from the table below. Then add an alert rule that uses it.
+
+After changing only the password, run `docker compose up -d --force-recreate worker`: the worker reads the file when it
+starts, and Compose does not notice a changed secret file.
+
+**Microsoft 365.** Limes signs in with a user name and password (basic authentication); it does not support OAuth.
+
+| Option | Settings | Notes |
+|---|---|---|
+| Client submission | `smtp.office365.com`, port 587, a licensed mailbox | Microsoft is phasing out basic authentication here: check its [current timeline](https://techcommunity.microsoft.com/blog/exchange/updated-exchange-online-smtp-auth-basic-authentication-deprecation-timeline/4489835). SMTP AUTH must be enabled for the mailbox, and security defaults block it. `LIMES_SMTP_FROM` must be the mailbox or one it may send as. |
+| High Volume Email | `smtp.hve.mx.microsoft`, port 587, an HVE account | Recipients inside the tenant only. Needs a billing policy; security defaults block the password sign-in. |
+| SMTP relay | your MX host (`contoso-com.mail.protection.outlook.com`), port 25, no username | Needs an inbound connector for your static public IP address. Many networks block outgoing port 25. |
+
+### Setting up Microsoft Teams
+
+Office 365 connector webhooks (`*.webhook.office.com`) are retired and refused; use a workflow.
+
+1. In Teams open **Workflows** (for example from the menu of the channel) and choose the template
+   **Send webhook alerts to a channel**. Anyone must be allowed to trigger it: Limes cannot sign in to Microsoft, so the
+   templates limited to people in the organisation do not work.
+2. Pick the team and channel, save, and copy the webhook URL in full. It ends in `sig=...`; whoever has it can post.
+3. In the project add an integration of kind `teams`, paste the URL into **Secret**, and press **Send test**.
+
+The host must be one Microsoft documents for these URLs: `*.api.powerplatform.com`, its government and China
+equivalents, or `*.logic.azure.com` (Power Automate stopped serving most of those addresses on 30 November 2025; copy
+the new one from the workflow). `sent` means that the workflow accepted the message. If nothing appears in the channel, look at
+the run history of the workflow in Power Automate. A workflow belongs to the person who made it: add a co-owner.
+
+### Delivery error codes
+
+| Code | Meaning |
+|---|---|
+| `email_not_configured` | No mail relay, or the worker refused the mail settings (see its log). |
+| `smtp_auth_failed` | The relay refused the sign-in: wrong password, or password sign-in is switched off. |
+| `smtp_rejected` | The relay refused the message, often because of the sender address. |
+| `smtp_failed` | No connection, no TLS, or a certificate the worker does not trust. Tried again. |
+| `http_4xx` | The address was refused: a deleted workflow or webhook, or one that needs a sign-in. |
+| `http_429`, `http_5xx`, `request_failed`, `dns_failure` | Temporary. Tried again. |
 
 ## OIDC and MCP
 
@@ -165,9 +222,8 @@ open the secret scan-identity headers of a project (a project with secret header
 Compose passes into the containers only the variables written in `compose.yaml`: the web settings above, the API, MCP
 and OIDC switches (`LIMES_API_ENABLED`, `LIMES_API_WRITES_ENABLED`, `LIMES_MCP_ENABLED`, `LIMES_MCP_WRITES_ENABLED`,
 `LIMES_LOCAL_LOGIN`, `LIMES_OIDC_ISSUER`, `LIMES_OIDC_CLIENT_ID`, `LIMES_OIDC_REDIRECT_URL`) and, for the worker, scan
-slots, continuous scans, `LIMES_VULN_INTEL`, `LIMES_NMAP_FALLBACK`, `LIMES_NUCLEI`, `LIMES_NUCLEI_RATE`, `LIMES_GROMA_PORTS` and `LIMES_PUBLIC_URL`. Anything else (SMTP,
-OIDC secrets and domain lists, monitor intervals) needs an `environment:` entry or a secret in your own override file.
+slots, continuous scans, `LIMES_VULN_INTEL`, `LIMES_NMAP_FALLBACK`, `LIMES_NUCLEI`, `LIMES_NUCLEI_RATE`, `LIMES_GROMA_PORTS`, `LIMES_PUBLIC_URL` and the mail relay (`LIMES_SMTP_*`, the password as a file). Anything else (OIDC secrets and domain lists, monitor intervals) needs an `environment:` entry or a secret in your own override file.
 
 `LIMES_IMAGE`, `LIMES_HTTP_PORT`, `LIMES_DOMAIN` and `LIMES_TLS_BIND` (tls profile), `WEB_MEM`, `WORKER_MEM`,
 `POSTGRES_MEM`, `WORK_TMPFS_SIZE`, plus the variables above. Secret files live in `./secrets/`:
-`secret_key`, `postgres_password`, `database_url`.
+`secret_key`, `postgres_password`, `database_url`, and `smtp_password` only if you set `LIMES_SMTP_PASSWORD_FILE`.

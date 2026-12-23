@@ -95,6 +95,7 @@ fn check_config(worker: bool) -> ExitCode {
         .and_then(|config| {
             if worker {
                 limes_pipeline::WorkerConfig::from_env().map_err(|error| error.to_string())?;
+                limes_notify::SmtpConfig::from_env()?;
             }
             Ok(config)
         });
