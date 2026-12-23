@@ -3,13 +3,15 @@
 {% block content %}
 <h1>Overview</h1>
 <p class="muted">Your role: {{ role }}</p>
-<section aria-labelledby="score-heading">
-  <h2 id="score-heading">Score</h2>
-  <div class="panel">
+<div class="dash">
+
+<section class="tile span-7" aria-labelledby="score-heading">
+  <h2 id="score-heading">Security rating</h2>
   <div class="rating">
   {% if let Some(grade) = grade %}<span class="grade grade-{{ grade|lower }}" title="Grade">{{ grade }}</span>{% endif %}
   {% if let Some(score) = score %}
   <p class="score">{{ score }} <span class="muted">of 950</span></p>
+  {% if let Some(delta) = delta %}<p class="delta">{% if delta.points == 0 %}No change{% elif delta.down %}<span class="down">&#9660; {{ delta.points }} down</span>{% else %}<span class="up">&#9650; {{ delta.points }} up</span>{% endif %} <span class="muted">since the previous scan day</span></p>{% endif %}
   {% else %}
   <p class="score">Not assessed</p>
   <p class="muted">No score is shown until at least one category of an owned asset has been checked.</p>
@@ -20,79 +22,157 @@
     {% if let Some(score) = score %}<rect class="marker" x="{{ score }}" y="0" width="4" height="30"/>{% endif %}
   </svg>
   <ol class="ruler-scale" aria-hidden="true"><li>F</li><li>D</li><li>C</li><li>B</li><li>A</li></ol>
-  <p>{{ open_issues }} open issues. Coverage {{ coverage_percent }}%. {{ unscored_assets }} assets without a score.</p>
+  <p><strong>{{ scored_assets }} of {{ total_assets }}</strong> assets have a score; the rest are not counted in it. <span class="muted">Coverage {{ coverage_percent }}%, {{ unscored_assets }} assets without a score.</span></p>
   {% if let Some(trend) = trend %}
-  <svg class="trend" viewBox="0 0 1000 950" preserveAspectRatio="none" role="img" aria-label="Score over the last snapshots">
+  <svg class="trend" viewBox="0 0 1000 950" preserveAspectRatio="none" role="img" aria-label="Score over the last snapshots; the table under History has the numbers">
     <line x1="0" y1="150" x2="1000" y2="150" vector-effect="non-scaling-stroke"/><line x1="0" y1="550" x2="1000" y2="550" vector-effect="non-scaling-stroke"/><line x1="0" y1="950" x2="1000" y2="950" vector-effect="non-scaling-stroke"/>
     <polygon points="{{ trend.area }}"/><polyline points="{{ trend.line }}" vector-effect="non-scaling-stroke"/>
   </svg>
+  <p class="muted axis">Lines mark 800, 400 and 0.</p>
   {% endif %}
-  </div>
 </section>
 
-<section aria-labelledby="severity-heading">
+<section class="tile span-5" aria-labelledby="attention-heading">
+  <h2 id="attention-heading">Needs attention</h2>
+  {% if attention.is_empty() %}
+  <p>Nothing is waiting on you.</p>
+  {% else %}
+  <ul class="attention">
+    {% for item in attention %}<li><a href="{{ item.href }}"><strong>{{ item.count }}</strong> <span>{{ item.label }}</span></a></li>{% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="tile span-7" aria-labelledby="severity-heading">
   <h2 id="severity-heading">Open findings by severity</h2>
-  <div class="cards">
-    {% for severity in severities %}
-    <div class="card card-{{ severity.label }}"><h3><a href="{{ severity.href }}">{{ severity.label }}</a></h3><p>{{ severity.count }}</p></div>
-    {% endfor %}
-  </div>
+  <p class="figure">{{ open_findings }} <span class="muted">open findings</span></p>
+  {% if open_findings > 0 %}
+  <svg class="stack" viewBox="0 0 1000 20" preserveAspectRatio="none" aria-hidden="true">
+    {% for severity in severities %}{% if severity.count > 0 %}<a href="{{ severity.href }}"><rect class="fill-{{ severity.label }}" x="{{ severity.x }}" width="{{ severity.width }}" height="20"><title>{{ severity.count }} {{ severity.label }}</title></rect></a>{% endif %}{% endfor %}
+  </svg>
+  {% endif %}
+  <ul class="legend">
+    {% for severity in severities %}<li><a href="{{ severity.href }}"><span class="swatch swatch-{{ severity.label }}"></span>{{ severity.label }} <strong>{{ severity.count }}</strong></a></li>{% endfor %}
+  </ul>
 </section>
 
-<section aria-labelledby="category-heading">
+<section class="tile span-5" aria-labelledby="week-heading">
+  <h2 id="week-heading">Last 7 days</h2>
+  <ul class="counts">
+    <li><a href="{{ base }}/findings"><strong>{{ week.new_findings }}</strong> new findings</a></li>
+    <li><a href="{{ base }}/findings?status=fixed"><strong>{{ week.fixed }}</strong> verified fixes</a></li>
+    <li><a href="{{ base }}/findings?status=regressed"><strong>{{ week.regressed }}</strong> came back</a></li>
+    <li><a href="{{ base }}/assets"><strong>{{ week.new_assets }}</strong> new assets</a></li>
+    <li><strong>{{ week.dns_changes }}</strong> DNS changes</li>
+  </ul>
+</section>
+
+<section class="tile span-7" aria-labelledby="fix-heading">
+  <h2 id="fix-heading">Fix first</h2>
+  {% if fixes.is_empty() %}
+  <p>There are no open issues to fix.</p>
+  {% else %}
+  <table class="plain">
+    <thead><tr><th scope="col">Issue</th><th scope="col">Severity</th><th scope="col">Assets</th><th scope="col">Rating if fixed</th></tr></thead>
+    <tbody>
+      {% for fix in fixes %}
+      <tr><th scope="row"><a href="{{ fix.href }}">{{ fix.title }}</a></th><td><span class="badge sev-{{ fix.severity }}">{{ fix.severity }}</span></td><td>{{ fix.assets }}</td><td>{% if fix.gain > 0 %}+{{ fix.gain }}{% else %}<span class="muted">no change</span>{% endif %}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p><a href="{{ base }}/issues">All issues</a></p>
+  {% endif %}
+</section>
+
+<section class="tile span-5" aria-labelledby="category-heading">
   <h2 id="category-heading">Categories</h2>
-  <table>
+  <table class="plain">
     <caption class="visually-hidden">Score per category</caption>
-    <thead><tr><th scope="col">Category</th><th scope="col">Score</th><th scope="col">Open issues</th></tr></thead>
+    <thead><tr><th scope="col">Category</th><th scope="col">Score</th><th scope="col">Open</th><th scope="col">Checked</th></tr></thead>
     <tbody>
       {% for category in categories %}
       <tr>
-        <th scope="row"><a href="{{ base }}/findings?category={{ category.category }}&amp;status=unresolved">{{ category.category }}</a></th>
-        <td>{% if let Some(score) = category.score %}<svg class="bar" viewBox="0 0 950 8" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="950" height="8"/><rect class="{% if *score >= 800 %}band-a{% elif *score >= 600 %}band-b{% elif *score >= 400 %}band-c{% elif *score >= 200 %}band-d{% else %}band-f{% endif %}" width="{{ score }}" height="8"/></svg>{{ score }}{% else %}Not assessed{% endif %}</td>
+        <th scope="row"><a href="{{ category.href }}">{{ category.name }}</a></th>
+        <td>{% if let Some(score) = category.score %}<svg class="bar" viewBox="0 0 950 8" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="950" height="8"/><rect class="{% if *score >= 800 %}band-a{% elif *score >= 600 %}band-b{% elif *score >= 400 %}band-c{% elif *score >= 200 %}band-d{% else %}band-f{% endif %}" width="{{ score }}" height="8"/></svg>{{ score }}{% else %}<span class="muted">Not assessed</span>{% endif %}</td>
         <td>{{ category.open_issues }}</td>
+        <td>{{ category.checked }}</td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
 </section>
 
-<section aria-labelledby="penalty-heading">
-  <h2 id="penalty-heading">Top penalties</h2>
-  {% if penalties.is_empty() %}
-  <p>Nothing is costing points right now.</p>
+<section class="tile span-7" aria-labelledby="host-heading">
+  <h2 id="host-heading">Riskiest assets</h2>
+  {% if hosts.is_empty() %}
+  <p>No asset has an open finding.</p>
   {% else %}
-  <table>
-    <caption class="visually-hidden">The issues that cost the most points</caption>
-    <thead><tr><th scope="col">Issue</th><th scope="col">Asset</th><th scope="col">Category</th><th scope="col">Points</th></tr></thead>
+  <table class="plain">
+    <thead><tr><th scope="col">Asset</th><th scope="col">Worst</th><th scope="col">Findings</th><th scope="col">Score</th></tr></thead>
     <tbody>
-      {% for penalty in penalties %}
-      <tr><th scope="row">{{ penalty.definition_title }}</th><td>{{ penalty.asset_value }}</td><td>{{ penalty.category }}</td><td>{{ penalty.points }}</td></tr>
+      {% for host in hosts %}
+      <tr><th scope="row"><a href="{{ host.href }}">{{ host.value }}</a></th><td><span class="badge sev-{{ host.severity }}">{{ host.severity }}</span></td><td>{{ host.findings }}</td><td>{% if let Some(score) = host.score %}{{ score }}{% else %}<span class="muted">not scored</span>{% endif %}</td></tr>
       {% endfor %}
     </tbody>
   </table>
   {% endif %}
 </section>
 
-<section aria-labelledby="history-heading">
-  <h2 id="history-heading">History</h2>
-  {% if history.is_empty() %}
-  <p>There is no history yet. A snapshot is stored each time a scan finishes.</p>
+<section class="tile span-5" aria-labelledby="port-heading">
+  <h2 id="port-heading">Open ports</h2>
+  {% if ports.is_empty() %}
+  <p>No open port has been recorded.</p>
   {% else %}
-  <table>
-    <caption class="visually-hidden">Stored scores, newest first</caption>
-    <thead><tr><th scope="col">Date</th><th scope="col">Score</th><th scope="col">Grade</th><th scope="col">Open issues</th><th scope="col">Coverage</th></tr></thead>
-    <tbody>
-      {% for snapshot in history %}
-      <tr>
-        <th scope="row">{{ snapshot.date }}</th>
-        <td>{% if let Some(score) = snapshot.score %}{{ score }}{% else %}Not assessed{% endif %}</td>
-        <td>{% if let Some(grade) = snapshot.grade %}{{ grade }}{% else %}-{% endif %}</td>
-        <td>{{ snapshot.open_issues }}</td>
-        <td>{{ snapshot.coverage_permille }}&#8240;</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <ul class="bars">
+    {% for item in ports %}<li><span class="bars-label">{{ item.label }}</span><svg class="hbar" viewBox="0 0 1000 8" preserveAspectRatio="none" aria-hidden="true"><rect width="{{ item.width }}" height="8"/></svg><span class="bars-count">{{ item.count }}<span class="visually-hidden"> hosts</span></span></li>{% endfor %}
+  </ul>
+  <p class="muted">Hosts with each port open.</p>
   {% endif %}
+  <h2 id="certificate-heading">Certificates by time left</h2>
+  <ul class="bars">
+    {% for item in certificates %}<li><span class="bars-label">{{ item.label }}</span><svg class="hbar" viewBox="0 0 1000 8" preserveAspectRatio="none" aria-hidden="true"><rect width="{{ item.width }}" height="8"/></svg><span class="bars-count">{{ item.count }}</span></li>{% endfor %}
+  </ul>
 </section>
+
+<section class="tile span-12" aria-labelledby="penalty-heading">
+  <details>
+    <summary><h2 id="penalty-heading">Top penalties</h2></summary>
+    {% if penalties.is_empty() %}
+    <p>Nothing is costing points right now.</p>
+    {% else %}
+    <table class="plain">
+      <caption class="visually-hidden">The issues that cost the most points</caption>
+      <thead><tr><th scope="col">Issue</th><th scope="col">Asset</th><th scope="col">Category</th><th scope="col">Points</th></tr></thead>
+      <tbody>
+        {% for penalty in penalties %}
+        <tr><th scope="row">{{ penalty.definition_title }}</th><td>{{ penalty.asset_value }}</td><td>{{ penalty.category }}</td><td>{{ penalty.points }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </details>
+  <details>
+    <summary><h2>History</h2></summary>
+    {% if history.is_empty() %}
+    <p>There is no history yet. A snapshot is stored each time a scan finishes.</p>
+    {% else %}
+    <table class="plain">
+      <caption class="visually-hidden">Stored scores, newest first</caption>
+      <thead><tr><th scope="col">Date</th><th scope="col">Score</th><th scope="col">Grade</th><th scope="col">Open issues</th><th scope="col">Coverage</th></tr></thead>
+      <tbody>
+        {% for snapshot in history %}
+        <tr>
+          <th scope="row">{{ snapshot.date }}</th>
+          <td>{% if let Some(score) = snapshot.score %}{{ score }}{% else %}Not assessed{% endif %}</td>
+          <td>{% if let Some(grade) = snapshot.grade %}{{ grade }}{% else %}-{% endif %}</td>
+          <td>{{ snapshot.open_issues }}</td>
+          <td>{{ snapshot.coverage_permille / 10 }}%</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </details>
+</section>
+</div>
 {% endblock %}
