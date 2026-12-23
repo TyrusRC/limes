@@ -4,6 +4,7 @@
 //! finished run can never be revived and a stop request can never be undone.
 
 use crate::DbError;
+use limes_core::shared_hosting;
 use limes_jobs::JobsError;
 use sqlx::{PgConnection, PgPool};
 
@@ -25,8 +26,10 @@ pub enum ScanError {
         from: &'static str,
         to: &'static str,
     },
-    /// The asset is not an owned root domain, so a scan may not start from it.
-    #[error("a scan starts from an owned root domain")]
+    /// The asset is neither an owned root domain nor a host outside them that may be tested.
+    #[error(
+        "a scan starts from an owned root domain or an authorised host outside your root domains"
+    )]
     NotScannableRoot,
     /// A run of this root is already queued, running or stopping.
     #[error("a run of this root is already in flight")]
@@ -705,14 +708,14 @@ pub struct ScanAsset {
 
 impl ScanAsset {
     /// The tier rule for active testing: owned tiers always, `co_brand` only when explicitly authorised, candidates
-    /// and rejected assets never; retired assets are not scanned either.
+    /// and rejected assets never; retired assets are not scanned either, nor is the domain of a hosting platform.
     pub fn is_actively_scannable(&self) -> bool {
         let tier_allows = match self.scope_tier.as_str() {
             "owned_root" | "owned_host" => true,
             "co_brand" => self.active_authorized,
             _ => false,
         };
-        tier_allows && self.state != "retired"
+        tier_allows && self.state != "retired" && !shared_hosting::is_platform_domain(&self.value)
     }
 }
 
@@ -720,6 +723,51 @@ macro_rules! scan_asset_columns {
     () => {
         "id, kind, value, scope_tier, active_authorized, state"
     };
+}
+
+/// Whether scans may only test the web service of this name. That holds for every name outside the owned roots of the
+/// project, and for names on a shared hosting platform even when an old root covers them: the addresses behind them
+/// belong to someone else, so there is no port scan, and neither is there a search for names below them.
+pub async fn is_web_only(
+    connection: &mut PgConnection,
+    project_id: i64,
+    value: &str,
+) -> Result<bool, DbError> {
+    if shared_hosting::is_on_platform(value) {
+        return Ok(true);
+    }
+    Ok(
+        !sqlx::query_scalar::<_, bool>("SELECT is_under_owned_root($1, $2)")
+            .bind(project_id)
+            .bind(value)
+            .fetch_one(connection)
+            .await?,
+    )
+}
+
+/// Hosts outside the owned roots that may be actively tested, each scanned on its own, by name.
+pub async fn standalone_targets(
+    pool: &PgPool,
+    project_id: i64,
+    limit: i64,
+) -> Result<Vec<ScanAsset>, ScanError> {
+    let assets: Vec<ScanAsset> = sqlx::query_as(concat!(
+        "SELECT ",
+        scan_asset_columns!(),
+        " FROM assets
+         WHERE project_id = $1 AND kind = 'hostname' AND state <> 'retired'
+           AND (scope_tier = 'owned_host' OR (scope_tier = 'co_brand' AND active_authorized))
+           AND NOT is_under_owned_root(project_id, value)
+         ORDER BY value LIMIT $2"
+    ))
+    .bind(project_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(assets
+        .into_iter()
+        .filter(ScanAsset::is_actively_scannable)
+        .collect())
 }
 
 pub async fn find_scan_asset(
@@ -822,8 +870,9 @@ pub async fn list_command_logs(
     .await?)
 }
 
-/// The one rule for starting a scan, shared by the web form and MCP: the asset must be an owned root domain with
-/// no run in flight. The unique index `scan_runs_one_active_per_root` backs the check against a racing start.
+/// The one rule for starting a scan, shared by the web form, the API and MCP: the asset must be an owned root domain,
+/// or a host outside the owned roots that may be actively tested, with no run in flight. The unique index
+/// `scan_runs_one_active_per_root` backs the check against a racing start.
 pub async fn ensure_can_start_run(
     connection: &mut PgConnection,
     project_id: i64,
@@ -832,7 +881,12 @@ pub async fn ensure_can_start_run(
     let root = find_scan_asset(connection, project_id, root_asset_id)
         .await?
         .ok_or(ScanError::NotFound)?;
-    if root.kind != "root_domain" || root.scope_tier != "owned_root" {
+    let is_owned_root = root.kind == "root_domain" && root.scope_tier == "owned_root";
+    let is_standalone = !is_owned_root
+        && root.kind == "hostname"
+        && root.is_actively_scannable()
+        && is_web_only(connection, project_id, &root.value).await?;
+    if !is_owned_root && !is_standalone {
         return Err(ScanError::NotScannableRoot);
     }
     let in_flight: bool = sqlx::query_scalar(

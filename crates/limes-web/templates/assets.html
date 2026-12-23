@@ -18,7 +18,7 @@
     <select id="filter-kind" name="kind"><option value="">Any</option>{% for option in kinds %}<option value="{{ option }}"{% if **option == filters.kind %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
   </div>
   <div class="field">
-    <label for="filter-tag">Tag</label>
+    <label for="filter-tag">Category or tag</label>
     <select id="filter-tag" name="tag"><option value="">Any</option>{% for option in tags %}<option value="{{ option.name }}"{% if option.name == filters.tag %} selected{% endif %}>{{ option.name }} ({{ option.asset_count }})</option>{% endfor %}</select>
   </div>
   <button type="submit">Apply filters</button>
@@ -71,7 +71,42 @@
     <input id="new-value" name="value" type="text" maxlength="253" required aria-describedby="value-hint" value="{{ form_value }}">
     <p id="value-hint" class="hint">A domain such as example.com, a host name, a public IP address or a public network (CIDR).</p>
   </div>
+  <div class="field">
+    <label for="new-category">Category (optional)</label>
+    <input id="new-category" name="category" type="text" maxlength="32" list="category-names" aria-describedby="new-category-hint">
+    <p id="new-category-hint" class="hint">A tag such as <code>cobrand</code> or <code>demo</code>. The list can be filtered by it.</p>
+  </div>
+  <div class="field">
+    <input id="new-authorised" name="authorised" type="checkbox" value="yes" aria-describedby="new-authorised-hint">
+    <label for="new-authorised">I am authorised to test this</label>
+    <p id="new-authorised-hint" class="hint">For a host name outside your root domains, such as a co-brand host or a demo app on Vercel: scans then test its web site, without a port scan or a search for subdomains. Without this it waits for review.</p>
+  </div>
   <button type="submit">Add asset</button>
+</form>
+<datalist id="category-names"><option value="cobrand"></option><option value="demo"></option>{% for option in tags %}{% if option.name != "cobrand" && option.name != "demo" %}<option value="{{ option.name }}"></option>{% endif %}{% endfor %}</datalist>
+<h2>Add several assets</h2>
+<form method="post" action="{{ base }}/assets/bulk">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="bulk-kind">Read the lines as</label>
+    <select id="bulk-kind" name="kind"><option value="auto">Host names, addresses and networks</option><option value="root_domain">Root domains</option></select>
+  </div>
+  <div class="field">
+    <label for="bulk-values">Assets, one per line</label>
+    <textarea id="bulk-values" name="values" rows="8" required aria-describedby="bulk-hint"></textarea>
+    <p id="bulk-hint" class="hint">Up to 500 lines. You get one result per line.</p>
+  </div>
+  <div class="field">
+    <label for="bulk-category">Category (optional)</label>
+    <input id="bulk-category" name="category" type="text" maxlength="32" list="category-names" aria-describedby="bulk-category-hint">
+    <p id="bulk-category-hint" class="hint">A tag such as <code>cobrand</code> or <code>demo</code>. The list can be filtered by it.</p>
+  </div>
+  <div class="field">
+    <input id="bulk-authorised" name="authorised" type="checkbox" value="yes" aria-describedby="bulk-authorised-hint">
+    <label for="bulk-authorised">I am authorised to test this</label>
+    <p id="bulk-authorised-hint" class="hint">For a host name outside your root domains, such as a co-brand host or a demo app on Vercel: scans then test its web site, without a port scan or a search for subdomains. Without this it waits for review.</p>
+  </div>
+  <button type="submit">Add assets</button>
 </form>
 <h2>Create a tag</h2>
 <form method="post" action="{{ base }}/tags">

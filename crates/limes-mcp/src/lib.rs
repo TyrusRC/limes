@@ -1,5 +1,5 @@
-//! The MCP tool server: read tools for projects, scores, assets, findings and scan runs, and two write tools
-//! (start and stop a scan), over stdio and Streamable HTTP.
+//! The MCP tool server: read tools for projects, scores, assets, findings and scan runs, and write tools
+//! (start and stop a scan, add and tag assets), over stdio and Streamable HTTP.
 //!
 //! Every call is made by an API token (`limes-auth`), is scoped to the projects its user belongs to, is limited per
 //! token, writes an audit event and passes its output through the pipeline in [`output`] (redaction, caps and an

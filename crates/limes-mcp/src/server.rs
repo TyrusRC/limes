@@ -460,7 +460,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Start a scan of an asset. Needs a read_write token, the standard role in the project and writes enabled on the server."
+        description = "Start a scan of an owned root domain, or of an authorised host outside the root domains (its web service only). Needs a read_write token, the standard role in the project and writes enabled on the server."
     )]
     async fn start_scan(
         &self,
@@ -479,7 +479,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Add up to 50 assets (kind root_domain, hostname, ip or cidr) as candidates for a person to accept in the review queue. Each item gets its own result: created, exists or rejected with a reason. Needs a read_write token, the standard role in the project and writes enabled on the server."
+        description = "Add up to 50 assets (kind root_domain, hostname, ip or cidr) as candidates for a person to accept in the review queue; when a project admin turned automatic approval on, host names under an owned root domain are approved at once. Each item gets its own result: created, exists or rejected with a reason. Needs a read_write token, the standard role in the project and writes enabled on the server."
     )]
     async fn add_assets(
         &self,
@@ -493,6 +493,25 @@ impl McpServer {
             Kind::Write,
             Some(&project),
             |scope| async move { write::add_assets(&scope, &params, Surface::Mcp).await },
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Add and remove tags (short labels such as cobrand or demo) on up to 50 assets of a project, by asset id. A new tag name is created. Each asset gets its own result with the tags it now has. Needs a read_write token, the standard role in the project and writes enabled on the server."
+    )]
+    async fn tag_assets(
+        &self,
+        request: RequestContext<RoleServer>,
+        Parameters(params): Parameters<write::TagAssetsParams>,
+    ) -> CallToolResult {
+        let project = params.project.clone();
+        self.call(
+            &request,
+            "tag_assets",
+            Kind::Write,
+            Some(&project),
+            |scope| async move { write::tag_assets(&scope, &params, Surface::Mcp).await },
         )
         .await
     }

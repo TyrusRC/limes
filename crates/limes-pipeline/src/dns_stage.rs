@@ -260,6 +260,15 @@ pub(crate) async fn collect_all<R>(
 where
     R: Resolve + Send + Sync + 'static,
 {
+    // A hostname that is a target on its own is no mail or DNS zone: its domain is the registrable one above it.
+    let root_is_zone = targets.root.kind == "root_domain";
+    let zone_name = if root_is_zone {
+        targets.root.value.clone()
+    } else {
+        limes_core::asset::registrable_domain(&targets.root.value)
+            .unwrap_or(&targets.root.value)
+            .to_owned()
+    };
     let mut collected = Vec::with_capacity(targets.hosts.len());
     let mut pending = targets.hosts.iter();
     loop {
@@ -267,9 +276,9 @@ where
         for host in pending.by_ref().take(LOOKUP_CONCURRENCY) {
             let resolver = Arc::clone(resolver);
             let host = host.clone();
-            let is_root = host.asset_id == targets.root.id;
+            let is_root = root_is_zone && host.asset_id == targets.root.id;
             let reused = reusable.get(&host.asset_id).cloned();
-            let root = targets.root.value.clone();
+            let root = zone_name.clone();
             lookups.spawn(async move { collect(&resolver, &host, &root, is_root, reused).await });
         }
         if lookups.is_empty() {

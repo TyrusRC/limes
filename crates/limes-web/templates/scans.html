@@ -5,14 +5,18 @@
 {% include "_errors.html" %}
 {% if can_act %}
 <h2>Start a scan</h2>
-{% if roots.is_empty() %}
+{% if roots.is_empty() && hosts.is_empty() %}
 <p>Add an owned root domain on the <a href="{{ base }}/assets">Assets</a> page first.</p>
 {% else %}
 <form method="post" action="{{ base }}/scans">
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
   <div class="field">
-    <label for="scan-asset">Root domain</label>
-    <select id="scan-asset" name="asset_id">{% for root in roots %}<option value="{{ root.id }}">{{ root.value }}</option>{% endfor %}</select>
+    <label for="scan-asset">Target</label>
+    <select id="scan-asset" name="asset_id" aria-describedby="target-hint">
+      {% if !roots.is_empty() %}<optgroup label="Root domains">{% for root in roots %}<option value="{{ root.id }}">{{ root.value }}</option>{% endfor %}</optgroup>{% endif %}
+      {% if !hosts.is_empty() %}<optgroup label="Hosts outside your root domains">{% for host in hosts %}<option value="{{ host.id }}">{{ host.value }}</option>{% endfor %}</optgroup>{% endif %}
+    </select>
+    <p id="target-hint" class="hint">A host outside your root domains is tested as a web site only: no port scan and no search for subdomains.</p>
   </div>
   <div class="field">
     <label for="scan-mode">Type</label>
@@ -29,7 +33,7 @@
 {% else %}
 <table>
   <caption class="visually-hidden">Scan runs, newest first</caption>
-  <thead><tr><th scope="col">Run</th><th scope="col">Domain</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col">Finished</th></tr></thead>
+  <thead><tr><th scope="col">Run</th><th scope="col">Target</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col">Finished</th></tr></thead>
   <tbody>
     {% for run in runs %}
     <tr>

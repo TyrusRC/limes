@@ -956,3 +956,199 @@ async fn due_scans_respect_cadence_in_flight_runs_and_caps(pool: PgPool) {
         .await
         .unwrap();
 }
+
+/// A host outside the owned roots that a person may test, added as the web form does.
+async fn authorised_host(lab: &Lab, value: &str) -> i64 {
+    assets::add_target(
+        &lab.pool,
+        lab.project,
+        limes_core::asset::AssetKind::Hostname,
+        value,
+        lab.user,
+        true,
+    )
+    .await
+    .unwrap()
+    .asset
+    .id
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_host_outside_the_roots_is_tested_as_a_web_site_only(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    for name in ["subfinder", "groma", "nmap"] {
+        lab.tool(
+            name,
+            &format!("touch '{}/{name}-ran'", lab.dir.path().display()),
+        );
+    }
+    lab.tool(
+        "httpx",
+        r#"echo '{"url":"https://demo.vercel.app","input":"demo.vercel.app","host":"demo.vercel.app","port":"443","scheme":"https","status_code":200}'"#,
+    );
+    lab.tool(
+        "katana",
+        "echo https://demo.vercel.app/a; echo https://x.demo.vercel.app/b; echo https://vercel.app/c",
+    );
+    lab.tool(
+        "vigil",
+        &format!(
+            "printf '%s\\n' \"$@\" > '{}/vigil.argv'; echo '{{}}'",
+            lab.dir.path().display()
+        ),
+    );
+    let demo = authorised_host(&lab, "demo.vercel.app").await;
+    // A name below it that is authorised too is still a target of its own.
+    authorised_host(&lab, "y.demo.vercel.app").await;
+    let mut config = lab.config();
+    config.nmap_fallback = true;
+    config.nuclei = true;
+    lab.nuclei_templates(&["CVE-2021-23017"]);
+    lab.tool(
+        "nuclei",
+        &format!(
+            "while [ $# -gt 0 ]; do case \"$1\" in -l) cat \"$2\" >> '{}/nuclei.list';; esac; shift; done",
+            lab.dir.path().display()
+        ),
+    );
+    let worker = lab.worker_with(
+        config,
+        FakeResolver::public(),
+        Arc::new(NoIdentity),
+        Arc::new(LoggingFindingSink),
+    );
+    let run = lab.start_on(demo, RunMode::Full).await;
+    lab.drain(&worker).await;
+
+    let states = lab.job_states(run).await;
+    assert_eq!(lab.run_status(run).await, "succeeded", "{states:?}");
+    let stages: Vec<&str> = states.iter().map(|(stage, ..)| stage.as_str()).collect();
+    assert_eq!(
+        stages,
+        [
+            "resolve", "dns", "probe", "checks", "crawl", "dast", "nuclei"
+        ]
+    );
+    let services = std::fs::read_to_string(lab.dir.path().join("nuclei.list")).unwrap();
+    assert!(
+        services
+            .lines()
+            .all(|url| url.starts_with("https://demo.vercel.app"))
+    );
+    for name in ["subfinder", "groma", "nmap"] {
+        assert!(
+            !lab.dir.path().join(format!("{name}-ran")).exists(),
+            "{name}"
+        );
+    }
+    let argv = std::fs::read_to_string(lab.dir.path().join("vigil.argv")).unwrap();
+    assert!(argv.contains("cloud,subdomain-takeover,dep-confusion"));
+    // The crawler named a host below it and the platform: neither entered the inventory.
+    assert_eq!(lab.asset_tier("x.demo.vercel.app").await, None);
+    assert_eq!(lab.asset_tier("vercel.app").await, None);
+    let urls: Vec<String> = sqlx::query_scalar(
+        "SELECT value ->> 'url' FROM asset_facts WHERE kind = 'http' AND key LIKE 'url:%'",
+    )
+    .fetch_all(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(urls, ["https://demo.vercel.app/a"]);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_scope_gate_refuses_port_scans_and_discovery_outside_the_roots(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    let demo = authorised_host(&lab, "brand.customer.org").await;
+    // Whatever queued the job, the gate decides again when it is claimed.
+    for stage in [
+        limes_pipeline::Stage::Discovery,
+        limes_pipeline::Stage::Network,
+        limes_pipeline::Stage::NmapFallback,
+    ] {
+        let run = lab.start_on(demo, RunMode::Check).await;
+        sqlx::query("UPDATE jobs SET payload = jsonb_set(payload, '{stage}', to_jsonb($2::text)) WHERE run_id = $1")
+            .bind(run)
+            .bind(stage.as_str())
+            .execute(&lab.pool)
+            .await
+            .unwrap();
+        lab.drain(&lab.worker(FakeResolver::public())).await;
+        let states = lab.job_states(run).await;
+        assert!(
+            states[0].2.as_deref().unwrap().contains("web site"),
+            "{states:?}"
+        );
+    }
+    // Once its domain is an owned root, the host is scanned from there like any other.
+    assets::add_manual(
+        &lab.pool,
+        lab.project,
+        limes_core::asset::AssetKind::RootDomain,
+        "customer.org",
+        lab.user,
+    )
+    .await
+    .unwrap();
+    let mut connection = lab.pool.acquire().await.unwrap();
+    assert!(
+        !scans::is_web_only(&mut connection, lab.project, "brand.customer.org")
+            .await
+            .unwrap()
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn due_hosts_outside_the_roots_are_scheduled_after_the_roots_and_within_the_cap(
+    pool: PgPool,
+) {
+    let lab = Lab::new(pool).await;
+    for value in ["a.vercel.app", "b.vercel.app", "c.vercel.app"] {
+        authorised_host(&lab, value).await;
+    }
+    assets::add_manual(
+        &lab.pool,
+        lab.project,
+        limes_core::asset::AssetKind::Hostname,
+        "waiting.vercel.app",
+        lab.user,
+    )
+    .await
+    .unwrap();
+    let options = SchedulerOptions {
+        per_project_runs_in_flight: 2,
+        continuous_scans: true,
+        ..SchedulerOptions::default()
+    };
+    let now = SystemTime::now();
+    let mut scanned: Vec<String> = Vec::new();
+    for _ in 0..3 {
+        let runs = limes_pipeline::enqueue_due_scans(&lab.pool, now, &options)
+            .await
+            .unwrap();
+        assert!(runs.len() <= 2);
+        for run in runs {
+            scanned.push(
+                sqlx::query_scalar(
+                    "SELECT a.value FROM scan_runs r JOIN assets a ON a.id = r.root_asset_id WHERE r.id = $1",
+                )
+                .bind(run)
+                .fetch_one(&lab.pool)
+                .await
+                .unwrap(),
+            );
+            scans::request_stop(&lab.pool, lab.project, run)
+                .await
+                .unwrap();
+        }
+    }
+    assert_eq!(
+        scanned,
+        [
+            "example.com",
+            "a.vercel.app",
+            "b.vercel.app",
+            "c.vercel.app"
+        ]
+    );
+}

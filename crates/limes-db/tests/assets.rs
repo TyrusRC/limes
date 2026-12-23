@@ -377,3 +377,155 @@ async fn certificate_names_add_only_unknown_hosts_under_an_owned_root(pool: PgPo
         ]
     );
 }
+
+async fn tier(pool: &PgPool, project_id: i64, value: &str) -> (String, bool) {
+    sqlx::query_as(
+        "SELECT scope_tier, active_authorized FROM assets WHERE project_id = $1 AND value = $2",
+    )
+    .bind(project_id)
+    .bind(value)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn automatic_approval_is_off_by_default_and_covers_only_names_under_an_owned_root(
+    pool: PgPool,
+) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let (other, other_user) = project(&pool, "bob").await;
+    for (id, by) in [(project_id, user), (other, other_user)] {
+        assets::add_manual(&pool, id, AssetKind::RootDomain, "example.com", by)
+            .await
+            .unwrap();
+    }
+    let add = |project_id: i64, kind: AssetKind, value: &'static str| {
+        let pool = pool.clone();
+        async move {
+            assets::add_candidate(&pool, project_id, kind, value, user)
+                .await
+                .unwrap()
+        }
+    };
+    assert!(!assets::auto_approval(&pool, project_id).await.unwrap());
+    let waiting = add(project_id, AssetKind::Hostname, "a.example.com").await;
+    assert!(!waiting.auto_approved && waiting.asset.scope_tier == "candidate");
+    add(project_id, AssetKind::Hostname, "a.later.org").await;
+    add(other, AssetKind::Hostname, "a.example.com").await;
+
+    // Turning it on approves what already waits and is covered, in this project only.
+    let approved = assets::set_auto_approval(&pool, project_id, true)
+        .await
+        .unwrap();
+    assert_eq!(approved, [waiting.asset.id]);
+    assert_eq!(
+        tier(&pool, project_id, "a.example.com").await,
+        ("owned_host".to_owned(), true)
+    );
+    assert_eq!(tier(&pool, other, "a.example.com").await.0, "candidate");
+
+    let inside = add(project_id, AssetKind::Hostname, "B.Example.com").await;
+    assert!(inside.auto_approved && inside.asset.scope_tier == "owned_host");
+    for (kind, value) in [
+        (AssetKind::Hostname, "evilexample.com"),
+        (AssetKind::RootDomain, "example.net"),
+        (AssetKind::Ip, "93.184.216.34"),
+        (AssetKind::Cidr, "93.184.216.0/24"),
+    ] {
+        let outcome = add(project_id, kind, value).await;
+        assert!(!outcome.auto_approved, "{value}");
+        assert_eq!(
+            tier(&pool, project_id, value).await,
+            ("candidate".to_owned(), false),
+            "{value}"
+        );
+    }
+
+    // A new owned root approves the candidates it covers; a rejected name stays rejected.
+    let rejected = add(project_id, AssetKind::Hostname, "b.later.org").await;
+    assets::decide_candidates(
+        &pool,
+        project_id,
+        &[rejected.asset.id],
+        assets::BulkDecision::Reject,
+        "",
+    )
+    .await
+    .unwrap();
+    let root = assets::add_target(
+        &pool,
+        project_id,
+        AssetKind::RootDomain,
+        "later.org",
+        user,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(root.auto_approved.len(), 1);
+    assert_eq!(tier(&pool, project_id, "a.later.org").await.0, "owned_host");
+    assert_eq!(tier(&pool, project_id, "b.later.org").await.0, "rejected");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_person_can_authorise_a_host_outside_the_roots_while_adding_it(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let add = |kind: AssetKind, value: &'static str, may_test: bool| {
+        let pool = pool.clone();
+        async move { assets::add_target(&pool, project_id, kind, value, user, may_test).await }
+    };
+    let plain = add(AssetKind::Hostname, "demo.vercel.app", false)
+        .await
+        .unwrap();
+    assert!(plain.created && !plain.testing_authorised);
+    assert_eq!(plain.asset.scope_tier, "candidate");
+    // Adding it again with the statement authorises the waiting one, once.
+    let again = add(AssetKind::Hostname, "demo.vercel.app", true)
+        .await
+        .unwrap();
+    assert!(!again.created && again.testing_authorised);
+    assert_eq!(
+        tier(&pool, project_id, "demo.vercel.app").await,
+        ("co_brand".to_owned(), true)
+    );
+    let third = add(AssetKind::Hostname, "demo.vercel.app", true)
+        .await
+        .unwrap();
+    assert!(!third.testing_authorised);
+
+    // The platform's own domain is nobody's target, and a rejected asset stays rejected.
+    assert!(matches!(
+        add(AssetKind::Hostname, "vercel.app", true).await,
+        Err(DbError::Invalid)
+    ));
+    assert!(matches!(
+        add(AssetKind::RootDomain, "vercel.app", false).await,
+        Err(DbError::Invalid)
+    ));
+    let bad = add(AssetKind::Hostname, "no.customer.org", false)
+        .await
+        .unwrap();
+    assets::decide_candidate(
+        &pool,
+        project_id,
+        bad.asset.id,
+        assets::CandidateDecision::Reject,
+        "",
+    )
+    .await
+    .unwrap();
+    let still = add(AssetKind::Hostname, "no.customer.org", true)
+        .await
+        .unwrap();
+    assert!(!still.testing_authorised && still.asset.scope_tier == "rejected");
+
+    // Under an owned root the statement changes nothing: the host is owned.
+    add(AssetKind::RootDomain, "example.com", true)
+        .await
+        .unwrap();
+    let owned = add(AssetKind::Hostname, "www.example.com", true)
+        .await
+        .unwrap();
+    assert!(!owned.testing_authorised && owned.asset.scope_tier == "owned_host");
+}

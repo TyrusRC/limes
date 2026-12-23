@@ -11,6 +11,8 @@ pub struct Scope {
     root_domains: Vec<Hostname>,
     addresses: Vec<IpAddr>,
     any_name: bool,
+    /// Only the listed names themselves, not the names below them.
+    exact_names: bool,
 }
 
 impl Scope {
@@ -19,6 +21,15 @@ impl Scope {
             root_domains,
             addresses,
             any_name: false,
+            exact_names: false,
+        }
+    }
+
+    /// Only these names themselves, for hosts whose subdomains belong to someone else.
+    pub fn exact(names: Vec<Hostname>, addresses: Vec<IpAddr>) -> Self {
+        Self {
+            exact_names: true,
+            ..Self::new(names, addresses)
         }
     }
 
@@ -37,10 +48,11 @@ impl Scope {
         self.any_name
             || self.root_domains.iter().any(|root| {
                 name == root
-                    || name
-                        .as_str()
-                        .strip_suffix(root.as_str())
-                        .is_some_and(|prefix| prefix.ends_with('.'))
+                    || (!self.exact_names
+                        && name
+                            .as_str()
+                            .strip_suffix(root.as_str())
+                            .is_some_and(|prefix| prefix.ends_with('.')))
             })
     }
 
@@ -107,6 +119,15 @@ pub(crate) mod tests {
                 !scope.contains_name(&Hostname::parse(outside).unwrap()),
                 "{outside}"
             );
+        }
+    }
+
+    #[test]
+    fn an_exact_scope_leaves_the_names_below_out() {
+        let scope = Scope::exact(vec![Hostname::parse("demo.vercel.app").unwrap()], vec![]);
+        assert!(scope.admit_url("https://demo.vercel.app/a").is_some());
+        for outside in ["x.demo.vercel.app", "vercel.app", "other.vercel.app"] {
+            assert_eq!(scope.admit_host(outside).unwrap(), None, "{outside}");
         }
     }
 

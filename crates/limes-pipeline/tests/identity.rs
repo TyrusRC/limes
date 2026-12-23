@@ -602,3 +602,39 @@ async fn vigil_output_that_quotes_the_headers_is_deleted_even_when_the_job_fails
         assert!(!read(&entry).contains(SECRET), "{entry:?}");
     }
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn project_secrets_are_not_sent_to_hosts_outside_the_owned_roots(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    let secrets = secret_box();
+    configure_identity(&lab, &secrets).await;
+    let demo = assets::add_target(
+        &lab.pool,
+        lab.project,
+        AssetKind::Hostname,
+        "demo.vercel.app",
+        lab.user,
+        true,
+    )
+    .await
+    .unwrap()
+    .asset
+    .id;
+    let names = |headers: limes_db::scan_identity::EffectiveIdentity| -> Vec<String> {
+        headers.headers.into_iter().map(|h| h.name).collect()
+    };
+    let own = scan_identity::load_effective(&lab.pool, lab.project, lab.root)
+        .await
+        .unwrap();
+    assert_eq!(names(own), ["X-Api-Key", "X-Scan-Marker"]);
+    let outside = scan_identity::load_effective(&lab.pool, lab.project, demo)
+        .await
+        .unwrap();
+    assert_eq!(names(outside), ["X-Scan-Marker"]);
+    // A secret someone set for that host is meant for it.
+    put_secret(&lab, &secrets, Some(demo), "X-Api-Key", "another-secret").await;
+    let overridden = scan_identity::load_effective(&lab.pool, lab.project, demo)
+        .await
+        .unwrap();
+    assert_eq!(names(overridden), ["X-Api-Key", "X-Scan-Marker"]);
+}
