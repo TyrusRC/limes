@@ -30,6 +30,7 @@ impl FlashKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flash {
     AssetSaved,
+    AssetKnown,
     AssetAccepted,
     AssetRejected,
     AssetNotACandidate,
@@ -71,8 +72,9 @@ pub enum Flash {
     AutoApprovalSaved,
 }
 
-const ALL: [Flash; 40] = [
+const ALL: [Flash; 41] = [
     Flash::AssetSaved,
+    Flash::AssetKnown,
     Flash::AssetAccepted,
     Flash::AssetRejected,
     Flash::AssetNotACandidate,
@@ -118,6 +120,7 @@ impl Flash {
     fn code(self) -> &'static str {
         match self {
             Self::AssetSaved => "asset_saved",
+            Self::AssetKnown => "asset_known",
             Self::AssetAccepted => "asset_accepted",
             Self::AssetRejected => "asset_rejected",
             Self::AssetNotACandidate => "asset_not_a_candidate",
@@ -175,6 +178,7 @@ impl Flash {
     pub fn text(self) -> &'static str {
         match self {
             Self::AssetSaved => "The asset was saved.",
+            Self::AssetKnown => "That asset was already in the inventory.",
             Self::AssetAccepted => {
                 "The asset was accepted. It is monitored but not actively tested until someone authorises that."
             }

@@ -6,7 +6,7 @@
 <form class="filter-bar" method="get" action="{{ base }}/changes">
   <div class="field">
     <label for="filter-kind">Kind</label>
-    <select id="filter-kind" name="kind"><option value="">Any</option>{% for option in kinds %}<option value="{{ option }}"{% if option.as_str() == kind.as_str() %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
+    <select id="filter-kind" name="kind"><option value="">Any</option>{% for option in kinds %}<option value="{{ option }}"{% if option.as_str() == kind.as_str() %} selected{% endif %}>{{ option|label }}</option>{% endfor %}</select>
   </div>
   <button type="submit">Apply filter</button>
 </form>
@@ -19,8 +19,8 @@
   <tbody>
     {% for row in rows %}
     <tr>
-      <td>{{ row.created_at }}</td>
-      <td>{{ row.kind }}</td>
+      <td>{{ row.created_at|when }}</td>
+      <td>{{ row.kind|label }}</td>
       <td><span class="badge sev-{{ row.severity }}">{{ row.severity }}</span></td>
       <th scope="row">{{ row.title }}</th>
       <td>{% if let Some((id, value)) = row.asset %}<a href="{{ base }}/assets/{{ id }}">{{ value }}</a>{% endif %}</td>

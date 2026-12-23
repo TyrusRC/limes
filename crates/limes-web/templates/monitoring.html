@@ -16,7 +16,7 @@
     <tr>
       <th scope="row"><a href="{{ base }}/assets/{{ root.asset_id }}">{{ root.value }}</a></th>
       <td>{% if root.enabled %}On{% else %}Off{% endif %}</td>
-      <td>{% if let Some(at) = root.last_run_at %}{{ at }}{% else %}Not yet{% endif %}</td>
+      <td>{% if let Some(at) = root.last_run_at %}{{ at|when }}{% else %}Not yet{% endif %}</td>
       <td>{% for result in root.results %}<div{% if result.is_failure %} class="sev-high"{% endif %}>{{ result.monitor }}: {{ result.text }}</div>{% endfor %}</td>
       {% if can_manage %}
       <td>
@@ -48,7 +48,7 @@
   <tbody>
     {% for sighting in sightings %}
     <tr>
-      <td>{{ sighting.first_seen_at }}</td>
+      <td>{{ sighting.first_seen_at|when }}</td>
       <td>{{ sighting.root }}</td>
       <td>{{ sighting.names }}{% if sighting.other_names > 0 %} (+{{ sighting.other_names }} more){% endif %}{% if sighting.wildcard %} <strong>wildcard</strong>{% endif %}</td>
       <td>{{ sighting.issuer }}</td>
@@ -68,7 +68,7 @@
   <tbody>
     {% for change in dns_changes %}
     <tr>
-      <td>{{ change.created_at }}</td>
+      <td>{{ change.created_at|when }}</td>
       <td>{{ change.host }}</td>
       <td>{{ change.what }}{% if change.is_dangling %} <strong>dangling</strong>{% endif %}</td>
     </tr>

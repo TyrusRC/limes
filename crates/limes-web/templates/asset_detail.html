@@ -1,35 +1,16 @@
 {% extends "base.html" %}
-{% block title %}{{ asset.value }} - Limes
-<h2>Notes</h2>
-{% if notes.is_empty() %}
-<p>No notes yet.</p>
-{% else %}
-<ul class="notes">
-  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at }}</span><br>{{ note.body }}</li>{% endfor %}
-</ul>
-{% endif %}
-{% if can_manage %}
-<form method="post" action="{{ base }}/assets/{{ asset.id }}/notes">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <div class="field">
-    <label for="note-body">Add a note</label>
-    <textarea id="note-body" name="body" rows="3" maxlength="4000" required></textarea>
-  </div>
-  <button type="submit">Save note</button>
-</form>
-{% endif %}
-{% endblock %}
+{% block title %}{{ asset.value }} - Limes{% endblock %}
 {% block content %}
 <nav aria-label="Breadcrumb"><a href="{{ base }}/assets">Assets</a></nav>
 <h1>{{ asset.value }}</h1>
 {% include "_errors.html" %}
 <dl>
-  <dt>Kind</dt><dd>{{ asset.kind }}</dd>
-  <dt>Scope</dt><dd>{{ asset.scope_tier }}</dd>
-  <dt>State</dt><dd>{{ asset.state }}</dd>
-  <dt>Scan cadence</dt><dd>{{ asset.cadence_tier }}</dd>
-  <dt>First seen</dt><dd>{{ asset.first_seen }}</dd>
-  <dt>Last seen</dt><dd>{{ asset.last_seen }}</dd>
+  <dt>Kind</dt><dd>{{ asset.kind|label }}</dd>
+  <dt>Scope</dt><dd>{{ asset.scope_tier|label }}</dd>
+  <dt>State</dt><dd>{{ asset.state|label }}</dd>
+  <dt>Scan cadence</dt><dd>{{ asset.cadence_tier|label }}</dd>
+  <dt>First seen</dt><dd>{{ asset.first_seen|when }}</dd>
+  <dt>Last seen</dt><dd>{{ asset.last_seen|when }}</dd>
 </dl>
 <p><a href="{{ base }}/attack-paths?asset={{ asset.id }}">Blast radius and attack paths</a></p>
 <h2>Tags</h2>
@@ -75,7 +56,7 @@
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
   <div class="field">
     <label for="cadence-tier">Scan cadence</label>
-    <select id="cadence-tier" name="tier">{% for tier in cadence_tiers %}<option value="{{ tier }}"{% if **tier == asset.cadence_tier %} selected{% endif %}>{{ tier }}</option>{% endfor %}</select>
+    <select id="cadence-tier" name="tier">{% for tier in cadence_tiers %}<option value="{{ tier }}"{% if **tier == asset.cadence_tier %} selected{% endif %}>{{ tier|label }}</option>{% endfor %}</select>
   </div>
   <button type="submit">Save cadence</button>
 </form>
@@ -130,7 +111,7 @@
   <thead><tr><th scope="col">Kind</th><th scope="col">Key</th><th scope="col">Value</th><th scope="col">Source</th></tr></thead>
   <tbody>
     {% for fact in facts %}
-    <tr><td>{{ fact.kind }}</td><th scope="row">{{ fact.key }}</th><td><code>{{ fact.value }}</code></td><td>{{ fact.source }}</td></tr>
+    <tr><td>{{ fact.kind|label }}</td><th scope="row">{{ fact.key }}</th><td><code>{{ fact.value }}</code></td><td>{{ fact.source }}</td></tr>
     {% endfor %}
   </tbody>
 </table>
@@ -145,7 +126,7 @@
   <thead><tr><th scope="col">Kind</th><th scope="col">Key</th><th scope="col">Earlier value</th><th scope="col">Source</th></tr></thead>
   <tbody>
     {% for fact in history %}
-    <tr><td>{{ fact.kind }}</td><th scope="row">{{ fact.key }}</th><td><code>{{ fact.value }}</code></td><td>{{ fact.source }}</td></tr>
+    <tr><td>{{ fact.kind|label }}</td><th scope="row">{{ fact.key }}</th><td><code>{{ fact.value }}</code></td><td>{{ fact.source }}</td></tr>
     {% endfor %}
   </tbody>
 </table>
@@ -156,7 +137,7 @@
 <p>No notes yet.</p>
 {% else %}
 <ul class="notes">
-  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at }}</span><br>{{ note.body }}</li>{% endfor %}
+  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at|when }}</span><br>{{ note.body }}</li>{% endfor %}
 </ul>
 {% endif %}
 {% if can_manage %}

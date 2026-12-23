@@ -20,7 +20,7 @@
 <table>
   <caption class="visually-hidden">Generated reports</caption>
   <thead><tr><th scope="col">Period</th><th scope="col">Generated</th></tr></thead>
-  <tbody>{% for run in runs %}<tr><th scope="row"><a href="{{ base }}/reports/{{ run.id }}">{{ run.period_key }}</a></th><td>{{ run.generated_at }}</td></tr>{% endfor %}</tbody>
+  <tbody>{% for run in runs %}<tr><th scope="row"><a href="{{ base }}/reports/{{ run.id }}">{{ run.period_key }}</a></th><td>{{ run.generated_at|when }}</td></tr>{% endfor %}</tbody>
 </table>
 {% endif %}
 <h2>Recurring</h2>
@@ -29,16 +29,16 @@
   <thead><tr><th scope="col">Cadence</th><th scope="col">Link emailed to</th><th scope="col">Last run</th>{% if can_manage %}<th scope="col">Actions</th>{% endif %}</tr></thead>
   <tbody>
     {% for item in schedules %}
-    <tr><th scope="row">{{ item.cadence }}</th><td>{{ item.target }}</td><td>{{ item.last_run }}</td>
+    <tr><th scope="row">{{ item.cadence|label }}</th><td>{{ item.target }}</td><td>{{ item.last_run|when }}</td>
     {% if can_manage %}<td><form class="inline-form" method="post" action="{{ base }}/reports/schedules/{{ item.id }}/delete">
-      <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}"><button type="submit">Delete<span class="visually-hidden"> {{ item.cadence }} schedule</span></button></form></td>{% endif %}</tr>
+      <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}"><button type="submit">Delete<span class="visually-hidden"> {{ item.cadence|label }} schedule</span></button></form></td>{% endif %}</tr>
     {% endfor %}
   </tbody>
 </table>
 {% if can_manage %}
 <form method="post" action="{{ base }}/reports/schedules">
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <div class="field"><label for="s-cadence">Cadence</label><select id="s-cadence" name="cadence"><option value="weekly">weekly</option><option value="monthly">monthly</option></select></div>
+  <div class="field"><label for="s-cadence">Cadence</label><select id="s-cadence" name="cadence"><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></div>
   <div class="field"><label for="s-int">Email a link to</label>
     <select id="s-int" name="integration_id"><option value="">Nobody</option>{% for item in emails %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}</select></div>
   <button type="submit">Save schedule</button>

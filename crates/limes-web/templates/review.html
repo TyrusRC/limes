@@ -30,8 +30,8 @@
       <tr>
         {% if can_act %}<td><input type="checkbox" name="asset_id" value="{{ row.id }}" id="pick-{{ row.id }}"><label class="visually-hidden" for="pick-{{ row.id }}">Select {{ row.value }}</label></td>{% endif %}
         <th scope="row"><a href="{{ base }}/assets/{{ row.id }}">{{ row.value }}</a></th>
-        <td>{{ row.kind }}</td>
-        <td>{{ row.first_seen }}</td>
+        <td>{{ row.kind|label }}</td>
+        <td>{{ row.first_seen|when }}</td>
       </tr>
       {% endfor %}
     </tbody>

@@ -7,7 +7,7 @@
 <form class="filter-bar" method="get" action="{{ base }}/remediation">
   <div class="field">
     <label for="filter-status">Status</label>
-    <select id="filter-status" name="status"><option value="">Any</option>{% for option in statuses %}<option value="{{ option }}"{% if **option == status_filter %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
+    <select id="filter-status" name="status"><option value="">Any</option>{% for option in statuses %}<option value="{{ option }}"{% if **option == status_filter %} selected{% endif %}>{{ option|label }}</option>{% endfor %}</select>
   </div>
   <button type="submit">Apply filters</button>
 </form>
@@ -21,7 +21,7 @@
     {% for row in rows %}
     <tr{% if row.is_overdue %} class="overdue"{% endif %}>
       <th scope="row"><a href="{{ base }}/remediation/{{ row.id }}">{{ row.title }}</a></th>
-      <td>{{ row.status }}{% if row.is_ready_to_verify() %} <span class="badge">ready to verify</span>{% endif %}</td>
+      <td>{{ row.status|label }}{% if row.is_ready_to_verify() %} <span class="badge">ready to verify</span>{% endif %}</td>
       <td>{{ row.owner }}</td>
       <td>{{ row.due_date }}{% if row.is_overdue %} <span class="badge sev-high">overdue</span>{% endif %}</td>
       <td>{{ row.fixed_count }} of {{ row.item_count }}</td>

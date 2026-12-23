@@ -1,7 +1,7 @@
 //! Inventory repository. Every function takes the project id and filters on it, so an id from another project
 //! can never be read or changed through here (the composite foreign keys enforce the same in the database).
 
-use crate::DbError;
+use crate::{DbError, briefing::escape_like};
 use limes_core::asset::{self, AssetError, AssetKind};
 use limes_core::shared_hosting;
 use serde_json::Value;
@@ -442,7 +442,7 @@ pub async fn list(
     .await?)
 }
 
-/// Optional equality filters for [`list_filtered`]. The values are bound, never spliced into SQL.
+/// Optional filters for [`list_filtered`]; all but `value_contains` ask for equality. The values are bound, never spliced into SQL.
 #[derive(Debug, Clone, Default)]
 pub struct AssetFilter {
     pub scope_tier: Option<String>,
@@ -450,7 +450,21 @@ pub struct AssetFilter {
     pub kind: Option<String>,
     /// Only assets carrying the tag with this name.
     pub tag: Option<String>,
+    /// Part of the name or address, in any letter case and matched literally.
+    pub value_contains: Option<String>,
 }
+
+/// The conditions of an [`AssetFilter`], with the project as `$1` and the filter's values as `$2` to `$6`.
+const FILTERED: &str = r"
+    FROM assets
+    WHERE project_id = $1
+      AND ($2::text IS NULL OR scope_tier = $2)
+      AND ($3::text IS NULL OR state = $3)
+      AND ($4::text IS NULL OR kind = $4)
+      AND ($5::text IS NULL OR EXISTS (
+           SELECT 1 FROM asset_tags link JOIN tags t ON t.project_id = link.project_id AND t.id = link.tag_id
+           WHERE link.project_id = assets.project_id AND link.asset_id = assets.id AND t.name = $5))
+      AND ($6::text IS NULL OR value ILIKE '%' || $6 || '%' ESCAPE '\')";
 
 /// Like [`list`], with filters. An unknown filter value simply matches nothing.
 pub async fn list_filtered(
@@ -460,27 +474,39 @@ pub async fn list_filtered(
     after_id: i64,
     limit: i64,
 ) -> Result<Vec<Asset>, DbError> {
-    Ok(sqlx::query_as(
+    let sql = format!(
         "SELECT id, kind, value, scope_tier, state, cadence_tier, first_seen::text AS first_seen, last_seen::text AS last_seen
-         FROM assets
-         WHERE project_id = $1 AND id > $2
-           AND ($3::text IS NULL OR scope_tier = $3)
-           AND ($4::text IS NULL OR state = $4)
-           AND ($5::text IS NULL OR kind = $5)
-           AND ($6::text IS NULL OR EXISTS (
-                SELECT 1 FROM asset_tags link JOIN tags t ON t.project_id = link.project_id AND t.id = link.tag_id
-                WHERE link.project_id = assets.project_id AND link.asset_id = assets.id AND t.name = $6))
-         ORDER BY id LIMIT $7",
-    )
-    .bind(project_id)
-    .bind(after_id)
-    .bind(filter.scope_tier.as_deref())
-    .bind(filter.state.as_deref())
-    .bind(filter.kind.as_deref())
-    .bind(filter.tag.as_deref())
-    .bind(limit.clamp(1, MAX_PAGE_SIZE))
-    .fetch_all(pool)
-    .await?)
+         {FILTERED} AND id > $7 ORDER BY id LIMIT $8"
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(filter.scope_tier.as_deref())
+        .bind(filter.state.as_deref())
+        .bind(filter.kind.as_deref())
+        .bind(filter.tag.as_deref())
+        .bind(filter.value_contains.as_deref().map(escape_like))
+        .bind(after_id)
+        .bind(limit.clamp(1, MAX_PAGE_SIZE))
+        .fetch_all(pool)
+        .await?)
+}
+
+/// How many assets [`list_filtered`] would return without a limit.
+pub async fn count_filtered(
+    pool: &PgPool,
+    project_id: i64,
+    filter: &AssetFilter,
+) -> Result<i64, DbError> {
+    let sql = format!("SELECT count(*) {FILTERED}");
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(filter.scope_tier.as_deref())
+        .bind(filter.state.as_deref())
+        .bind(filter.kind.as_deref())
+        .bind(filter.tag.as_deref())
+        .bind(filter.value_contains.as_deref().map(escape_like))
+        .fetch_one(pool)
+        .await?)
 }
 
 /// The values of these assets of the project, by id (assets of other projects are never returned).

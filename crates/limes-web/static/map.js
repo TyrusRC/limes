@@ -600,11 +600,16 @@
     }
   });
   onlyRisk.addEventListener("change", () => draw());
+  const hostField = root.querySelector("#map-host");
+  hostField.addEventListener("input", () => hostField.setCustomValidity(""));
+  find.noValidate = true;
   find.addEventListener("submit", (event) => {
     event.preventDefault();
     const wanted = new FormData(find).get("host").trim().toLowerCase();
     const host = hosts.find((h) => h.name === wanted) || hosts.find((h) => wanted && h.name.includes(wanted));
     if (!host) {
+      hostField.setCustomValidity("No host on the map matches.");
+      hostField.reportValidity();
       return;
     }
     onlyRisk.checked = false;
@@ -622,6 +627,7 @@
   root.querySelector("[data-map-action='risk']").addEventListener("click", () => {
     reveal(visibleHosts().filter((host) => host.sev >= 3));
     draw();
+    fit();
   });
   root.querySelector("[data-map-action='fold']").addEventListener("click", () => {
     open.clear();

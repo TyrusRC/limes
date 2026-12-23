@@ -19,13 +19,13 @@
   </div>
   <div class="field">
     <label for="filter-action">Action</label>
-    <select id="filter-action" name="action"><option value="">Any</option>{% for option in actions %}<option value="{{ option }}"{% if option.as_str() == action.as_str() %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
+    <select id="filter-action" name="action"><option value="">Any</option>{% for option in actions %}<option value="{{ option }}"{% if option.as_str() == action.as_str() %} selected{% endif %}>{{ option|label }}</option>{% endfor %}</select>
   </div>
   <button type="submit">Apply filters</button>
   <a href="{{ path }}">Clear</a>
 </form>
 {% if rows.is_empty() %}
-<p>No entries match.</p>
+<p>No entries match.{% if !from.is_empty() && !to.is_empty() && from > to %} The From date is after the To date.{% endif %}</p>
 {% else %}
 <p><a href="{{ path }}.csv?{{ export_query }}">Download as CSV</a> <span class="muted">(these filters, the newest 20,000 entries at most)</span></p>
 <table>
@@ -37,7 +37,7 @@
       <td>{{ row.at }}</td>
       <td>{% if row.actor.is_empty() %}<span class="muted">None</span>{% else %}{{ row.actor }}{% endif %}</td>
       {% if is_instance %}<td>{% if row.project.is_empty() %}<span class="muted">None</span>{% else %}<a href="/projects/{{ row.project }}/audit">{{ row.project }}</a>{% endif %}</td>{% endif %}
-      <th scope="row">{{ row.action }}</th>
+      <th scope="row">{{ row.action|label }}</th>
       <td><code>{{ row.target }}</code></td>
     </tr>
     {% endfor %}

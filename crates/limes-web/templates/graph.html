@@ -51,7 +51,7 @@
 {% for item in rows %}
 <section id="finding-{{ item.row.finding_id }}">
   <h2><span class="badge sev-{{ item.severity }}">{{ item.severity }}</span> <a href="{{ base }}/findings/{{ item.row.finding_id }}">{{ item.row.title }}</a></h2>
-  <p>Rule <code>{{ item.row.rule_id }}</code> on <a href="{{ base }}/assets/{{ item.row.asset_id }}">{{ item.row.asset_value }}</a>, status {{ item.row.status }}, evaluated {{ item.row.evaluated_at }}.</p>
+  <p>Rule <code>{{ item.row.rule_id }}</code> on <a href="{{ base }}/assets/{{ item.row.asset_id }}">{{ item.row.asset_value }}</a>, status {{ item.row.status|label }}, evaluated {{ item.row.evaluated_at|when }}.</p>
   {% if !item.row.why_it_matters.is_empty() %}<p>{{ item.row.why_it_matters }}</p>{% endif %}
   {% if let Some(view) = item.view %}
   {% if view.edges.is_empty() %}
@@ -64,7 +64,7 @@
   {% if !view.contributing.is_empty() %}
   <p>Findings behind it:</p>
   <ul>
-    {% for finding in view.contributing %}<li><a href="{{ base }}/findings/{{ finding.id }}">{{ finding.title }}</a> on <code>{{ finding.asset_value }}</code> ({{ finding.status }})</li>{% endfor %}
+    {% for finding in view.contributing %}<li><a href="{{ base }}/findings/{{ finding.id }}">{{ finding.title }}</a> on <code>{{ finding.asset_value }}</code> ({{ finding.status|label }})</li>{% endfor %}
   </ul>
   {% endif %}
   {% endif %}
@@ -91,7 +91,7 @@
     <tr>
       <td>{{ row.hop }}</td>
       <th scope="row">{% if let Some(id) = row.asset_id %}<a href="{{ base }}/assets/{{ id }}">{{ row.label }}</a>{% else %}{{ row.label }}{% endif %}</th>
-      <td>{{ row.kind }}</td>
+      <td>{{ row.kind|label }}</td>
       <td>{{ row.via }}</td>
       <td>{{ row.open_findings }}</td>
       <td>{% if !row.severity.is_empty() %}<span class="badge sev-{{ row.severity }}">{{ row.severity }}</span>{% endif %}</td>

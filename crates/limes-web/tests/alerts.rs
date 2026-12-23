@@ -439,3 +439,78 @@ async fn the_nav_badge_caps_its_count_and_pages_without_unread_show_none(pool: P
     let beta = text(s.app.get(&s.other_admin, "/projects/beta").await).await;
     assert!(!beta.contains("nav-badge"));
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn rule_changes_are_audited_and_unknown_events_are_refused(pool: PgPool) {
+    let s = setup(pool.clone()).await;
+    let actions = async || -> Vec<(String, String)> {
+        sqlx::query_as(
+            "SELECT action, target FROM audit_events WHERE action LIKE 'alert_rule%' ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    for bad in ["findng.new", "finding.new, finding.regressed", "%"] {
+        let fields = [
+            ("name", "typo"),
+            ("min_severity", "0"),
+            ("event_kinds", bad),
+        ];
+        let refused = s
+            .app
+            .post(&s.admin, "/projects/alpha/alert-rules", &fields)
+            .await;
+        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        assert!(
+            text(refused)
+                .await
+                .contains("Choose the events from the list.")
+        );
+    }
+    assert!(actions().await.is_empty());
+
+    let fields = [
+        ("name", "two events"),
+        ("min_severity", "0"),
+        ("event_kinds", "finding.regressed"),
+        ("event_kinds", "finding.new"),
+    ];
+    let saved = s
+        .app
+        .post(&s.admin, "/projects/alpha/alert-rules", &fields)
+        .await;
+    assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+    let (id, kinds): (i64, Vec<String>) = sqlx::query_as("SELECT id, event_kinds FROM alert_rules")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kinds, ["finding.new", "finding.regressed"]);
+    // A rule from before the check stays, and the page says that it is silent.
+    sqlx::query("UPDATE alert_rules SET event_kinds = event_kinds || '{findng.new}'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let html = text(s.app.get(&s.admin, "/projects/alpha/alert-rules").await).await;
+    assert!(
+        html.contains("New finding, Finding came back, findng.new (unknown, never matches)"),
+        "{html}"
+    );
+    for kind in limes_db::alerts::EVENT_KINDS {
+        assert!(html.contains(&format!("value=\"{kind}\"")), "{kind}");
+    }
+
+    for step in ["toggle", "toggle", "delete", "delete"] {
+        s.app
+            .post(
+                &s.admin,
+                &format!("/projects/alpha/alert-rules/{id}/{step}"),
+                &[],
+            )
+            .await;
+    }
+    let target = id.to_string();
+    let expected = ["created", "disabled", "enabled", "deleted"]
+        .map(|what| (format!("alert_rule_{what}"), target.clone()));
+    assert_eq!(actions().await, expected);
+}

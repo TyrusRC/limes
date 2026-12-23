@@ -391,6 +391,11 @@ async fn an_asset_override_is_sealed_scoped_to_its_asset_and_project(pool: PgPoo
     assert!(
         project_page.contains("www.example.com (1 set)") && !project_page.contains(LONG_SECRET)
     );
+    let main = project_page.find("<main").unwrap();
+    assert!(
+        project_page[main..].contains("<h2>Per-asset overrides</h2>"),
+        "the overrides are on the page, not in its title"
+    );
     let audit: String = sqlx::query_scalar(
         "SELECT string_agg(to_jsonb(a)::text, ' ') FROM audit_events a WHERE action LIKE 'scan_identity%'",
     )

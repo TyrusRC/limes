@@ -20,8 +20,8 @@
     <tr>
       <th scope="row">{% if let Some(link) = row.link %}<a href="{{ link }}">{{ row.title }}</a>{% else %}{{ row.title }}{% endif %}</th>
       <td><span class="badge sev-{{ row.severity }}">{{ row.severity }}</span></td>
-      <td>{{ row.kind }}</td>
-      <td>{{ row.created_at }}</td>
+      <td>{{ row.kind|label }}</td>
+      <td>{{ row.created_at|when }}</td>
       <td>{% if row.is_read %}read{% else %}
         <form class="inline-form" method="post" action="{{ base }}/notifications/{{ row.id }}/read">
           <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">

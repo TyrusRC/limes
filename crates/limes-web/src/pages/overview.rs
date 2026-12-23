@@ -12,6 +12,7 @@ use super::support::{base_url, query_string, severity_label};
 use crate::{
     AppState,
     error::AppError,
+    filters,
     policy::{Principal, ProjectScope},
     views::{self, Page, Section},
 };
@@ -259,6 +260,13 @@ pub async fn show(
     let findings_link =
         |key: &str, value: &str| format!("{base}/findings?{}", query_string(&[(key, value)]));
 
+    let certificates_link = |expiry: &str| {
+        format!(
+            "{base}/assets/certificates?{}",
+            query_string(&[("expiry", expiry)])
+        )
+    };
+
     let mut severities: Vec<SeverityCount> = SEVERITY_ORDER
         .iter()
         .map(|(index, label)| SeverityCount {
@@ -277,7 +285,7 @@ pub async fn show(
         (
             "Findings with an actively exploited CVE",
             dashboard::known_exploited(pool, project_id).await?,
-            format!("{base}/vulnerabilities"),
+            findings_link("exploitation", "kev"),
         ),
         (
             "Critical findings",
@@ -292,12 +300,12 @@ pub async fn show(
         (
             "Expired certificates",
             certificates.expired,
-            findings_link("category", "encryption"),
+            certificates_link("expired"),
         ),
         (
             "Certificates expiring within 30 days",
             certificates.within_30_days,
-            findings_link("category", "encryption"),
+            certificates_link("30_days"),
         ),
         (
             "Overdue remediation requests",
@@ -336,23 +344,26 @@ pub async fn show(
             .map(|port| Item {
                 label: format!("{}/{}", port.port, port.protocol),
                 count: port.host_count,
-                href: format!("{base}/assets"),
+                href: format!(
+                    "{base}/assets/services?{}",
+                    query_string(&[("port", &port.port.to_string()), ("protocol", &port.protocol)])
+                ),
                 width: 0,
             })
             .collect(),
     );
     let certificate_bars = scale(
         [
-            ("Expired", certificates.expired),
-            ("Within 30 days", certificates.within_30_days),
-            ("31 to 90 days", certificates.within_90_days),
-            ("Later", certificates.later),
+            ("Expired", certificates.expired, "expired"),
+            ("Within 30 days", certificates.within_30_days, "30_days"),
+            ("31 to 90 days", certificates.within_90_days, "90_days"),
+            ("Later", certificates.later, "later"),
         ]
         .into_iter()
-        .map(|(label, count)| Item {
+        .map(|(label, count, expiry)| Item {
             label: label.to_owned(),
             count,
-            href: findings_link("category", "encryption"),
+            href: certificates_link(expiry),
             width: 0,
         })
         .collect(),

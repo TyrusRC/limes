@@ -919,3 +919,49 @@ async fn only_global_admins_create_projects_and_only_they_see_the_form(pool: PgP
         .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
 }
+
+/// The text of the document's title. It is plain text for the browser, so markup in it is a misplaced block.
+fn title_of(html: &str) -> &str {
+    let start = html.find("<title>").expect("page has a title") + "<title>".len();
+    html[start..].split("</title>").next().unwrap()
+}
+
+/// Every page of the route table, so that a new page is covered as soon as it is registered.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn no_page_title_contains_markup_or_the_csrf_token(pool: PgPool) {
+    const MAX_TITLE_CHARS: usize = 200;
+    let fixture = fixture(pool).await;
+    let client = fixture.client(Actor::GlobalAdmin).await;
+    let mut titles = 0;
+    for spec in fixture.specs().iter().filter(|spec| spec.method == "GET") {
+        let response = fixture.app.get(&client, &spec.path).await;
+        let is_page = response
+            .headers()
+            .get("content-type")
+            .is_some_and(|value| value.as_bytes().starts_with(b"text/html"));
+        let is_fragment = spec.template.ends_with("/status");
+        if !is_page || is_fragment {
+            continue;
+        }
+        let html = text(response).await;
+        let title = title_of(&html);
+        assert!(title.ends_with("Limes"), "{}: {title}", spec.path);
+        assert!(
+            !title.contains(['<', '>', '\n']) && title.chars().count() <= MAX_TITLE_CHARS,
+            "{}: {title}",
+            spec.path
+        );
+        assert!(
+            !title.contains(client.csrf.as_deref().unwrap()),
+            "{}: {title}",
+            spec.path
+        );
+        assert!(
+            html.contains("href=\"/static/favicon.svg\""),
+            "{}",
+            spec.path
+        );
+        titles += 1;
+    }
+    assert!(titles >= 35, "only {titles} pages were checked");
+}

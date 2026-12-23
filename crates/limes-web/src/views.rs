@@ -11,7 +11,7 @@ use limes_db::projects::{Member, Project};
 use limes_db::users::User;
 use std::sync::Arc;
 
-use crate::flash::Flash;
+use crate::{filters, flash::Flash};
 
 /// What the layout needs on every page.
 #[derive(Clone, Default)]

@@ -2,7 +2,7 @@
 {% block title %}Overview - {{ page.project.as_ref().unwrap().name }} - Limes{% endblock %}
 {% block content %}
 <h1>Overview</h1>
-<p class="muted">Your role: {{ role }}</p>
+<p class="muted">Your role: {{ role|label }}</p>
 <div class="dash">
 
 <section class="tile span-7" aria-labelledby="score-heading">
@@ -37,7 +37,7 @@
 <section class="tile span-5" aria-labelledby="attention-heading">
   <h2 id="attention-heading">Needs attention</h2>
   {% if attention.is_empty() %}
-  <p>Nothing is waiting on you.</p>
+  {% if total_assets == 0 %}<p>Limes has nothing to watch yet. <a href="{{ base }}/assets">Add your first domain</a> to start.</p>{% else %}<p>Nothing is waiting on you.</p>{% endif %}
   {% else %}
   <ul class="attention">
     {% for item in attention %}<li><a href="{{ item.href }}"><strong>{{ item.count }}</strong> <span>{{ item.label }}</span></a></li>{% endfor %}
@@ -61,11 +61,11 @@
 <section class="tile span-5" aria-labelledby="week-heading">
   <h2 id="week-heading">Last 7 days</h2>
   <ul class="counts">
-    <li><a href="{{ base }}/findings"><strong>{{ week.new_findings }}</strong> new findings</a></li>
+    <li><a href="{{ base }}/findings?status=all&amp;age=last-7"><strong>{{ week.new_findings }}</strong> new findings</a></li>
     <li><a href="{{ base }}/findings?status=fixed"><strong>{{ week.fixed }}</strong> verified fixes</a></li>
-    <li><a href="{{ base }}/findings?status=regressed"><strong>{{ week.regressed }}</strong> came back</a></li>
-    <li><a href="{{ base }}/assets"><strong>{{ week.new_assets }}</strong> new assets</a></li>
-    <li><strong>{{ week.dns_changes }}</strong> DNS changes</li>
+    <li><a href="{{ base }}/changes?kind=finding.regressed"><strong>{{ week.regressed }}</strong> came back</a></li>
+    <li><a href="{{ base }}/changes?kind=asset_discovered"><strong>{{ week.new_assets }}</strong> new assets</a></li>
+    <li><a href="{{ base }}/changes?kind=dns_changed"><strong>{{ week.dns_changes }}</strong> DNS changes</a></li>
   </ul>
 </section>
 
@@ -94,7 +94,7 @@
     <tbody>
       {% for category in categories %}
       <tr>
-        <th scope="row"><a href="{{ category.href }}">{{ category.name }}</a></th>
+        <th scope="row"><a href="{{ category.href }}">{{ category.name|label }}</a></th>
         <td>{% if let Some(score) = category.score %}<svg class="bar" viewBox="0 0 950 8" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="950" height="8"/><rect class="{% if *score >= 800 %}band-a{% elif *score >= 600 %}band-b{% elif *score >= 400 %}band-c{% elif *score >= 200 %}band-d{% else %}band-f{% endif %}" width="{{ score }}" height="8"/></svg>{{ score }}{% else if category.open_findings > 0 %}<span class="muted">No score: not fully checked</span>{% else %}<span class="muted">Not assessed</span>{% endif %}</td>
         <td>{{ category.open_findings }}</td>
         <td>{{ category.checked }}</td>
@@ -126,13 +126,13 @@
   <p>No open port has been recorded.</p>
   {% else %}
   <ul class="bars">
-    {% for item in ports %}<li><span class="bars-label">{{ item.label }}</span><svg class="hbar" viewBox="0 0 1000 8" preserveAspectRatio="none" aria-hidden="true"><rect width="{{ item.width }}" height="8"/></svg><span class="bars-count">{{ item.count }}<span class="visually-hidden"> hosts</span></span></li>{% endfor %}
+    {% for item in ports %}<li><span class="bars-label"><a href="{{ item.href }}">{{ item.label }}</a></span><svg class="hbar" viewBox="0 0 1000 8" preserveAspectRatio="none" aria-hidden="true"><rect width="{{ item.width }}" height="8"/></svg><span class="bars-count">{{ item.count }}<span class="visually-hidden"> hosts</span></span></li>{% endfor %}
   </ul>
   <p class="muted">Hosts with each port open.</p>
   {% endif %}
   <h2 id="certificate-heading">Certificates by time left</h2>
   <ul class="bars">
-    {% for item in certificates %}<li><span class="bars-label">{{ item.label }}</span><svg class="hbar" viewBox="0 0 1000 8" preserveAspectRatio="none" aria-hidden="true"><rect width="{{ item.width }}" height="8"/></svg><span class="bars-count">{{ item.count }}</span></li>{% endfor %}
+    {% for item in certificates %}<li><span class="bars-label"><a href="{{ item.href }}">{{ item.label }}</a></span><svg class="hbar" viewBox="0 0 1000 8" preserveAspectRatio="none" aria-hidden="true"><rect width="{{ item.width }}" height="8"/></svg><span class="bars-count">{{ item.count }}</span></li>{% endfor %}
   </ul>
 </section>
 

@@ -20,8 +20,8 @@
   </div>
   <div class="field">
     <label for="scan-mode">Type</label>
-    <select id="scan-mode" name="mode" aria-describedby="mode-hint">{% for mode in modes %}<option value="{{ mode }}">{{ mode }}</option>{% endfor %}</select>
-    <p id="mode-hint" class="hint">asm maps the attack surface and looks for known CVEs, full adds crawling and the web vulnerability scan, check only re-probes known web services.</p>
+    <select id="scan-mode" name="mode" aria-describedby="mode-hint">{% for mode in modes %}<option value="{{ mode }}">{{ mode|label }}</option>{% endfor %}</select>
+    <p id="mode-hint" class="hint">Attack surface maps what is reachable and looks for known CVEs, Full adds crawling and the web vulnerability scan, Check only re-probes known web services.</p>
   </div>
   <button type="submit">Start scan</button>
 </form>
@@ -38,7 +38,7 @@
     {% for run in runs %}
     <tr>
       <th scope="row"><a href="{{ base }}/scans/{{ run.id }}">#{{ run.id }}</a></th>
-      <td>{{ run.root }}</td><td>{{ run.mode }}</td><td>{{ run.status }}</td><td>{{ run.created_at }}</td><td>{{ run.finished_at }}</td>
+      <td>{{ run.root }}</td><td>{{ run.mode|label }}</td><td>{{ run.status|label }}</td><td>{{ run.created_at|when }}</td><td>{{ run.finished_at|when }}</td>
     </tr>
     {% endfor %}
   </tbody>

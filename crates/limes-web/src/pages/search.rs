@@ -17,6 +17,7 @@ use crate::{
     AppState,
     error::AppError,
     extract::AppQuery,
+    filters,
     policy::{Principal, ProjectScope},
     views::{self, Page, Section},
 };
@@ -47,6 +48,8 @@ struct Hits {
     requests: Vec<RequestRow>,
     /// The findings list with the same text, whatever the status.
     findings_query: String,
+    /// The inventory views with the same text.
+    inventory_query: String,
 }
 
 #[derive(Template)]
@@ -106,5 +109,6 @@ async fn find(state: &AppState, project_id: i64, term: &str) -> Result<Hits, App
         findings,
         requests: remediation::search_requests(&state.pool, project_id, term, HITS_SHOWN).await?,
         findings_query: query_string(&[("status", "all"), ("q", term)]),
+        inventory_query: query_string(&[("q", term)]),
     })
 }

@@ -29,6 +29,8 @@ use crate::{
     views::{self, Page, Section},
 };
 
+/// The answer to an address copied from the browser.
+pub(super) const URL_MESSAGE: &str = "Enter the host name only, without https:// or a path.";
 const ASSET_ADDED_ACTION: &str = "asset_added";
 pub(super) const ASSET_AUTO_APPROVED_ACTION: &str = "asset_auto_approved";
 const ACTIVE_TESTING_AUTHORISED_ACTION: &str = "active_testing_authorised";
@@ -284,7 +286,7 @@ pub async fn add_bulk(
     let mut added = 0;
     for (line, value) in values {
         let outcome = if value.contains("://") {
-            Err("Enter the host name only, without https:// or a path.".to_owned())
+            Err(URL_MESSAGE.to_owned())
         } else {
             let kind = if wants_roots {
                 AssetKind::RootDomain

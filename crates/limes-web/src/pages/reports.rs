@@ -8,16 +8,20 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use limes_db::{
-    DbError, alerts,
+    DbError, alerts, record_audit_event,
     reports::{self, ReportRunRow, Snapshot},
 };
 use serde::Deserialize;
 
-use super::support::{base_url, choice};
+use super::{
+    assets::AssetQuery,
+    support::{base_url, choice},
+};
 use crate::{
     AppState,
     error::AppError,
-    extract::{AppForm, AppPath},
+    extract::{AppForm, AppPath, AppQuery},
+    filters,
     flash::{self, Flash},
     policy::{Principal, ProjectScope},
     views::{self, Page, Section},
@@ -129,6 +133,14 @@ pub async fn generate(
     )
     .await?;
     transaction.commit().await.map_err(DbError::from)?;
+    record_audit_event(
+        &state.pool,
+        Some(principal.user_id()),
+        Some(scope.project().id),
+        "report_requested",
+        &period,
+    )
+    .await?;
     Ok(flash::redirect(
         &format!("{}/reports", base_url(&scope)),
         Flash::ReportQueued,
@@ -212,13 +224,16 @@ pub async fn findings_csv(
     ))
 }
 
+/// The assets the list's filters select; without a query, all of them.
 pub async fn assets_csv(
     State(state): State<AppState>,
     scope: ProjectScope,
+    AppQuery(query): AppQuery<AssetQuery>,
 ) -> Result<Response, AppError> {
+    let filter = query.filter()?;
     Ok(csv_response(
         "assets.csv",
-        reports::assets_csv(&state.pool, scope.project().id).await?,
+        reports::assets_csv(&state.pool, scope.project().id, &filter).await?,
     ))
 }
 

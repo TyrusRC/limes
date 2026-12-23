@@ -2,7 +2,7 @@
 {% block title %}Search - Limes{% endblock %}
 {% block content %}
 <h1>Search</h1>
-<p>Looks in this project only: asset names and addresses, findings (title, location, asset, CVE) and remediation requests (title, owner).</p>
+<p>Looks in this project only: asset names and the addresses they resolve to, findings (title, location, asset, CVE) and remediation requests (title, owner).</p>
 <form class="filter-bar" method="get" action="{{ base }}/search">
   <div class="field">
     <label for="search-term">Text to find</label>
@@ -17,19 +17,20 @@
   <caption class="visually-hidden">Assets that match</caption>
   <thead><tr><th scope="col">Asset</th><th scope="col">Kind</th><th scope="col">Scope</th></tr></thead>
   <tbody>
-    {% for asset in hits.assets %}<tr><th scope="row"><a href="{{ base }}/assets/{{ asset.id }}">{{ asset.value }}</a></th><td>{{ asset.kind }}</td><td>{{ asset.scope_tier }}</td></tr>
+    {% for asset in hits.assets %}<tr><th scope="row"><a href="{{ base }}/assets/{{ asset.id }}">{{ asset.value }}</a>{% if let Some(address) = asset.address %} <span class="muted">on {{ address }}</span>{% endif %}</th><td>{{ asset.kind|label }}</td><td>{{ asset.scope_tier|label }}</td></tr>
     {% endfor %}
   </tbody>
 </table>
 {% if hits.assets.len() == limit %}<p class="muted">Only the first {{ limit }} are shown. A longer text narrows it down.</p>{% endif %}
 {% endif %}
+<p>Look for the same text in <a href="{{ base }}/assets/services?{{ hits.inventory_query }}">Services</a>, <a href="{{ base }}/assets/technologies?{{ hits.inventory_query }}">Technologies</a> or <a href="{{ base }}/assets/ips?{{ hits.inventory_query }}">IPs</a>.</p>
 <h2>Findings</h2>
 {% if hits.findings.is_empty() %}<p>No finding matches.</p>{% else %}
 <table>
   <caption class="visually-hidden">Findings that match, most severe first</caption>
   <thead><tr><th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Asset</th><th scope="col">Status</th></tr></thead>
   <tbody>
-    {% for row in hits.findings %}<tr><td><span class="badge sev-{{ row.severity }}">{{ row.severity }}</span></td><th scope="row"><a href="{{ base }}/findings/{{ row.id }}">{{ row.title }}</a></th><td>{{ row.asset }}<br><code class="muted">{{ row.location }}</code></td><td>{{ row.status }}</td></tr>
+    {% for row in hits.findings %}<tr><td><span class="badge sev-{{ row.severity }}">{{ row.severity }}</span></td><th scope="row"><a href="{{ base }}/findings/{{ row.id }}">{{ row.title }}</a></th><td>{{ row.asset }}<br><code class="muted">{{ row.location }}</code></td><td>{{ row.status|label }}</td></tr>
     {% endfor %}
   </tbody>
 </table>
@@ -41,7 +42,7 @@
   <caption class="visually-hidden">Remediation requests that match, newest first</caption>
   <thead><tr><th scope="col">Request</th><th scope="col">Status</th><th scope="col">Owner</th><th scope="col">Due</th></tr></thead>
   <tbody>
-    {% for row in hits.requests %}<tr><th scope="row"><a href="{{ base }}/remediation/{{ row.id }}">{{ row.title }}</a></th><td>{{ row.status }}</td><td>{{ row.owner }}</td><td>{{ row.due_date }}</td></tr>
+    {% for row in hits.requests %}<tr><th scope="row"><a href="{{ base }}/remediation/{{ row.id }}">{{ row.title }}</a></th><td>{{ row.status|label }}</td><td>{{ row.owner }}</td><td>{{ row.due_date }}</td></tr>
     {% endfor %}
   </tbody>
 </table>

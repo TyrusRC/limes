@@ -29,6 +29,7 @@ use crate::{
     AppState,
     error::AppError,
     extract::AppQuery,
+    filters,
     flash::{self, Flash},
     policy::{Principal, ProjectScope},
     views::{self, Page, Section},
@@ -204,7 +205,7 @@ fn parse_filters(query: &FindingQuery) -> Result<Filters, AppError> {
 
 struct SelectOption {
     value: &'static str,
-    label: &'static str,
+    label: String,
     is_selected: bool,
 }
 
@@ -228,7 +229,7 @@ fn select(
             .into_iter()
             .map(|(value, label)| SelectOption {
                 value,
-                label,
+                label: filters::words(label),
                 is_selected: value == current,
             })
             .collect(),

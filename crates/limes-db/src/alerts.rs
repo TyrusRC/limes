@@ -9,6 +9,19 @@ use sqlx::{PgConnection, PgPool};
 
 pub const MAX_INTEGRATIONS_PER_PROJECT: i64 = 50;
 pub const MAX_RULES_PER_PROJECT: i64 = 100;
+/// Every kind of change event Limes writes, for choosing what a rule reacts to. A new kind belongs here, and its
+/// wording in the web layer's `filters`.
+pub const EVENT_KINDS: [&str; 9] = [
+    "finding.new",
+    "finding.regressed",
+    "asset_discovered",
+    "ct_new_name",
+    "dns_changed",
+    "dns_dangling_cname",
+    "fact_new",
+    "fact_changed",
+    "fact_removed",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntegrationKind {
