@@ -9,6 +9,7 @@
 //! we restrict ID-token algorithms to RS256 and ES256, refuse RSA keys under 2048 bits, cap every response at
 //! 32 KB and require a matching `azp` (see `docs/spikes/oidc.md`).
 
+pub mod accounts;
 pub mod api_tokens;
 pub mod client_ip;
 pub mod csrf;

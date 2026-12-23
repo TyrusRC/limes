@@ -3,13 +3,14 @@
 
 use axum::{
     extract::State,
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Redirect, Response},
 };
 use limes_auth::api_tokens::{self, TOKEN_LIFETIMES_DAYS, TokenError, TokenScope};
 use limes_db::api_tokens as token_rows;
 use serde::Deserialize;
 
+use super::support::own_origin;
 use crate::{
     AppState,
     error::AppError,
@@ -63,24 +64,14 @@ async fn render(
     ))
 }
 
-/// The commands that connect Claude and `curl` to this server with the new token. The host is the one the request
-/// came in on, which the host allow-list has already checked; the scheme follows the cookie setting, which is off
-/// only for plain-HTTP loopback use.
+/// The commands that connect Claude and `curl` to this server with the new token.
 fn connection_snippets(state: &AppState, headers: &HeaderMap, secret: &str) -> Vec<Snippet> {
-    let scheme = if state.config.cookie_secure {
-        "https"
-    } else {
-        "http"
-    };
-    let host = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("localhost");
+    let origin = own_origin(state, headers);
     vec![
         Snippet {
             label: "Claude Code, over HTTP",
             command: format!(
-                "claude mcp add --transport http limes {scheme}://{host}/mcp --header \"Authorization: Bearer {secret}\""
+                "claude mcp add --transport http limes {origin}/mcp --header \"Authorization: Bearer {secret}\""
             ),
         },
         Snippet {
@@ -89,9 +80,7 @@ fn connection_snippets(state: &AppState, headers: &HeaderMap, secret: &str) -> V
         },
         Snippet {
             label: "curl, JSON API",
-            command: format!(
-                "curl -H \"Authorization: Bearer {secret}\" {scheme}://{host}/api/v1/projects"
-            ),
+            command: format!("curl -H \"Authorization: Bearer {secret}\" {origin}/api/v1/projects"),
         },
     ]
 }

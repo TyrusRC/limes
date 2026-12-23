@@ -96,15 +96,87 @@ pub async fn set_password_hash(
     Ok(())
 }
 
-/// Every account, by username (for the global admin's user list). Password hashes are not selected.
-pub async fn list_all(executor: impl PgExecutor<'_>) -> Result<Vec<User>, DbError> {
-    let users = sqlx::query_as(
-        "SELECT id, username::text AS username, email::text AS email, NULL::text AS password_hash, is_active, is_global_admin
-         FROM users ORDER BY username",
+/// An account as the global admin's user list shows it. It says whether there is a password, never its hash.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Account {
+    pub id: i64,
+    pub username: String,
+    pub email: Option<String>,
+    pub is_active: bool,
+    pub is_global_admin: bool,
+    pub global_role: Option<String>,
+    pub has_password: bool,
+    /// Signs in through an OpenID Connect provider.
+    pub has_sso: bool,
+    /// UTC, to the minute.
+    pub last_login_at: Option<String>,
+    /// When the unused one-time link expires, UTC, to the minute.
+    pub link_expires_at: Option<String>,
+}
+
+macro_rules! account_query {
+    ($rest:literal) => {
+        concat!(
+            "SELECT u.id, u.username::text AS username, u.email::text AS email, u.is_active, u.is_global_admin,
+                    u.global_role, u.password_hash IS NOT NULL AS has_password,
+                    EXISTS (SELECT 1 FROM oidc_identities i WHERE i.user_id = u.id) AS has_sso,
+                    to_char(u.last_login_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS last_login_at,
+                    to_char(l.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS link_expires_at
+             FROM users u LEFT JOIN account_links l ON l.user_id = u.id AND l.expires_at > now() ",
+            $rest
+        )
+    };
+}
+
+/// Every account, by username.
+pub async fn list_accounts(executor: impl PgExecutor<'_>) -> Result<Vec<Account>, DbError> {
+    Ok(sqlx::query_as(account_query!("ORDER BY u.username"))
+        .fetch_all(executor)
+        .await?)
+}
+
+pub async fn find_account(
+    executor: impl PgExecutor<'_>,
+    id: i64,
+) -> Result<Option<Account>, DbError> {
+    Ok(sqlx::query_as(account_query!("WHERE u.id = $1"))
+        .bind(id)
+        .fetch_optional(executor)
+        .await?)
+}
+
+/// Enables or disables the account; false when it already was. Disabling the last global admin is refused.
+pub async fn set_active(
+    executor: impl PgExecutor<'_>,
+    id: i64,
+    is_active: bool,
+) -> Result<bool, DbError> {
+    let result = sqlx::query("UPDATE users SET is_active = $2 WHERE id = $1 AND is_active <> $2")
+        .bind(id)
+        .bind(is_active)
+        .execute(executor)
+        .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Sets the account's rights over the instance; false when nothing changed. Demoting the last global admin is
+/// refused.
+pub async fn set_global_role(
+    executor: impl PgExecutor<'_>,
+    id: i64,
+    is_global_admin: bool,
+    global_role: Option<&str>,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE users SET is_global_admin = $2, global_role = $3
+         WHERE id = $1 AND (is_global_admin, global_role) IS DISTINCT FROM ($2::boolean, $3::text)",
     )
-    .fetch_all(executor)
+    .bind(id)
+    .bind(is_global_admin)
+    .bind(global_role)
+    .execute(executor)
     .await?;
-    Ok(users)
+    Ok(result.rows_affected() == 1)
 }
 
 /// The account with this email (emails are citext, so the match ignores case).

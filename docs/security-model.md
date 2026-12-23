@@ -82,6 +82,15 @@ What is built, and how it is protected.
   login throttling per address, username and network. Session ids are stored hashed; idle timeout 12 h, absolute
   7 days; a password reset ends the user's sessions. CSRF tokens on state-changing requests, Host allow-list, CSP
   and other hardening headers, `__Host-` Secure cookie off loopback.
+- **User administration.** A global admin creates local accounts, disables and enables them and sets the global role under
+  Users. No admin chooses or sees a password: creating or resetting an account gives a one-time link (72 hours for an
+  invitation, 24 for a reset) whose 256-bit code is shown once and stored as a SHA-256. The code is in the URL fragment,
+  so it reaches no server or proxy log and no `Referer`; opening the page does not use it up, a new link replaces the old
+  one, and using it ends the user's sessions. Whoever holds the link can set the password, so send it over a trusted
+  channel. Disabling an account ends its sessions, revokes its API and MCP tokens for good and voids its link, in one
+  transaction; every request also re-checks that the account is active. An admin cannot disable, demote or reset
+  themselves, and a database trigger refuses to disable or demote the last active global admin who can sign in (has a
+  password or a linked provider identity), also when two admins act on each other at once.
 - **OIDC sign-in** (optional, `docs/configuration.md`). Authorization-code flow with PKCE (S256), a state and a nonce
   kept server-side for the one login attempt; the session id is rotated at login. ID tokens are verified against the
   provider's keys (RSA keys under 2048 bits are refused) with the exact issuer and the client id as audience. The
@@ -114,7 +123,7 @@ What is built, and how it is protected.
 - **Roles.** Per-project `read_only` < `standard` < `admin`, plus a global admin. Every route declares a policy and
   every project query is scoped by project; unauthorized access is denied by default.
 - **Audit.** `audit_events` is append-only (a database trigger refuses updates and deletes). Recorded: logins and
-  failures (password and SSO), user creation, password resets, API token creation, revocation and burning, MCP calls,
+  failures (password and SSO), user creation, disabling, enabling and global role changes, password links and resets, API token creation, revocation and burning, MCP calls,
   asset and scan changes, testing authorisations, automatic approval and what it approved, tags, finding waivers and reopening, remediation changes and notes, membership changes.
   Project admins read the events of their project, global admins those of the instance. The pages and their CSV export
   leave out the stored `detail` and the name typed in a failed sign-in unless it is a user's, and cells that would start

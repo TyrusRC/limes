@@ -98,6 +98,11 @@ impl AppState {
         }
     }
 
+    /// Whether people can sign in with a password (`LIMES_LOCAL_LOGIN`).
+    pub(crate) fn has_local_login(&self) -> bool {
+        self.sso.as_ref().is_none_or(|sso| sso.local_login)
+    }
+
     /// Turns on sealed storage of integration secrets.
     pub fn with_secrets(mut self, secrets: limes_crypto::SecretBox) -> Self {
         self.secrets = Some(Arc::new(secrets));

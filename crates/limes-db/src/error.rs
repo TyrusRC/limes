@@ -16,6 +16,9 @@ pub enum DbError {
     /// The change would leave a project without an admin.
     #[error("a project must keep at least one admin")]
     LastAdmin,
+    /// The change would leave the instance without a global admin who can sign in.
+    #[error("the last global admin cannot be disabled or demoted")]
+    LastGlobalAdmin,
     /// An export file could not be written.
     #[error("cannot write the export")]
     Export,
@@ -32,6 +35,9 @@ impl From<sqlx::Error> for DbError {
             Some(UNIQUE_VIOLATION) => Self::Conflict,
             Some(CHECK_VIOLATION | FOREIGN_KEY_VIOLATION) => Self::Invalid,
             Some(RAISED_BY_TRIGGER) if is_last_admin(database_error) => Self::LastAdmin,
+            Some(RAISED_BY_TRIGGER) if database_error.message().contains("last global admin") => {
+                Self::LastGlobalAdmin
+            }
             _ => Self::Database(error),
         }
     }

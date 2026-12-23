@@ -7,7 +7,7 @@ use std::io::{BufRead, IsTerminal};
 
 use limes_auth::login::is_valid_username;
 use limes_auth::password::{MIN_PASSWORD_CHARS, PasswordError, hash_new_password};
-use limes_db::{DbError, record_audit_event, sessions, users};
+use limes_db::{DbError, account_links, record_audit_event, sessions, users};
 use sqlx::PgPool;
 
 const USER_CREATED_ACTION: &str = "user_created";
@@ -117,6 +117,7 @@ pub async fn reset_password(
         .ok_or(AdminError::UnknownUser)?;
     users::set_password_hash(&mut *transaction, user.id, &password_hash).await?;
     sessions::delete_all_for_user(&mut *transaction, user.id).await?;
+    account_links::delete_for_user(&mut *transaction, user.id).await?;
     record_audit_event(
         &mut *transaction,
         None,

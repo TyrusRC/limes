@@ -191,7 +191,7 @@ impl From<DbError> for SsoDenied {
 
 /// A plausible address: one `@`, non-empty local part and domain, printable ASCII-or-unicode without whitespace
 /// or control characters, within the column limit.
-fn email_parts(email: &str) -> Option<(&str, &str)> {
+pub(crate) fn email_parts(email: &str) -> Option<(&str, &str)> {
     if email.is_empty()
         || email.len() > MAX_EMAIL_BYTES
         || email.chars().any(|c| c.is_control() || c.is_whitespace())

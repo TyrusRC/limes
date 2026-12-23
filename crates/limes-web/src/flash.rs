@@ -70,9 +70,12 @@ pub enum Flash {
     TagRemoved,
     TagNotApplied,
     AutoApprovalSaved,
+    UserDisabled,
+    UserEnabled,
+    UserRoleChanged,
 }
 
-const ALL: [Flash; 41] = [
+const ALL: [Flash; 44] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -114,6 +117,9 @@ const ALL: [Flash; 41] = [
     Flash::TagRemoved,
     Flash::TagNotApplied,
     Flash::AutoApprovalSaved,
+    Flash::UserDisabled,
+    Flash::UserEnabled,
+    Flash::UserRoleChanged,
 ];
 
 impl Flash {
@@ -160,6 +166,9 @@ impl Flash {
             Self::TagRemoved => "tag_removed",
             Self::TagNotApplied => "tag_not_applied",
             Self::AutoApprovalSaved => "auto_approval_saved",
+            Self::UserDisabled => "user_disabled",
+            Self::UserEnabled => "user_enabled",
+            Self::UserRoleChanged => "user_role_changed",
         }
     }
 
@@ -228,6 +237,11 @@ impl Flash {
             Self::TagApplied => "The tag was added to the asset.",
             Self::TagRemoved => "The tag was removed from the asset.",
             Self::AutoApprovalSaved => "The automatic approval setting was saved.",
+            Self::UserDisabled => {
+                "The user is disabled: signed out everywhere, and their API tokens are revoked."
+            }
+            Self::UserEnabled => "The user can sign in again. They need to make new API tokens.",
+            Self::UserRoleChanged => "The global role was saved. The user has to sign in again.",
             Self::TagNotApplied => {
                 "The tag was not added: the asset already has it or has the most tags it may have."
             }

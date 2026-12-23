@@ -64,15 +64,20 @@ pub(super) fn admit(
     }
 }
 
+/// A signed CSRF token for a form shown before any session exists.
+pub(super) fn form_token(state: &AppState) -> Result<String, AppError> {
+    state
+        .login_tokens
+        .issue(unix_now())
+        .map_err(|_| AppError::Internal)
+}
+
 pub(super) fn form_page(
     state: &AppState,
     next: &str,
     errors: Vec<String>,
 ) -> Result<Response, AppError> {
-    let csrf_token = state
-        .login_tokens
-        .issue(unix_now())
-        .map_err(|_| AppError::Internal)?;
+    let csrf_token = form_token(state)?;
     Ok(views::render(
         if errors.is_empty() {
             StatusCode::OK
@@ -87,7 +92,7 @@ pub(super) fn form_page(
             next: next.to_owned(),
             errors,
             sso_enabled: state.sso.is_some(),
-            local_login: state.sso.as_ref().is_none_or(|sso| sso.local_login),
+            local_login: state.has_local_login(),
         },
     ))
 }
@@ -118,7 +123,7 @@ pub async fn submit(
     AppForm(form): AppForm<LoginForm>,
 ) -> Result<Response, AppError> {
     let ip = admit(&state, peer, &headers)?;
-    if state.sso.as_ref().is_some_and(|sso| !sso.local_login) {
+    if !state.has_local_login() {
         return Err(AppError::Forbidden);
     }
     let next = destination(form.next.as_deref()).to_owned();

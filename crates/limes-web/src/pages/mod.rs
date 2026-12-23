@@ -1,6 +1,7 @@
 //! The pages. Each submodule adds its routes through the [`PolicyRouter`]; nothing here may call axum's
 //! `Router::route` directly (a test enforces that).
 
+mod account_link;
 mod admin;
 mod alerts;
 mod assets;
@@ -32,12 +33,15 @@ mod sso;
 mod support;
 mod targets;
 mod tokens;
+mod users;
 mod waivers;
 
 use limes_core::role::Role;
 
 use crate::{policy::Policy, routing::PolicyRouter};
 
+/// Where a person sets a password with a one-time link. The code is in the fragment, so it reaches no server log.
+pub const PASSWORD_LINK_PATH: &str = "/account/link";
 const STATIC_URL_PREFIX: &str = "/static";
 const STATIC_DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/static");
 
@@ -50,6 +54,8 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
         .post("/login", Policy::Public, login::submit)
         .get("/login/oidc", Policy::Public, sso::start)
         .get("/login/oidc/callback", Policy::Public, sso::callback)
+        .get(PASSWORD_LINK_PATH, Policy::Public, account_link::form)
+        .post(PASSWORD_LINK_PATH, Policy::Public, account_link::submit)
         .post("/logout", Policy::Authenticated, login::logout)
         .get("/", Policy::Authenticated, home::index)
         .post("/projects", Policy::GlobalAdmin, projects::create)
@@ -414,7 +420,28 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             Policy::ProjectRole(Role::Admin),
             reports::delete_schedule,
         )
-        .get("/admin/users", Policy::GlobalAdmin, admin::users)
+        .get("/admin/users", Policy::GlobalAdmin, users::list)
+        .post("/admin/users", Policy::GlobalAdmin, users::create)
+        .post(
+            "/admin/users/{user_id}/role",
+            Policy::GlobalAdmin,
+            users::change_role,
+        )
+        .post(
+            "/admin/users/{user_id}/disable",
+            Policy::GlobalAdmin,
+            users::disable,
+        )
+        .post(
+            "/admin/users/{user_id}/enable",
+            Policy::GlobalAdmin,
+            users::enable,
+        )
+        .post(
+            "/admin/users/{user_id}/link",
+            Policy::GlobalAdmin,
+            users::issue_link,
+        )
         .get("/admin/system", Policy::GlobalAdmin, admin::system)
         .get(
             "/projects/{slug}/audit",
