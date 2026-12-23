@@ -11,7 +11,7 @@
   const onlyRisk = root.querySelector("#map-only-risk");
   const find = root.querySelector("#map-find");
   const SEVERITY = ["info", "low", "medium", "high", "critical"];
-  const COLUMN = { internet: 60, front: 240, address: 450, host: 690, detail: 1010 };
+  const COLUMN = { internet: 40, front: 140, address: 280, host: 450, detail: 720 };
   const ROW = 46;
   const PAGE = 30;
   const open = new Set(["internet"]);
@@ -37,7 +37,9 @@
     // Worst first, then the busiest.
     return [...groups].sort((a, b) => worst(b[1]) - worst(a[1]) || b[1].length - a[1].length);
   };
-  const visibleHosts = () => (onlyRisk.checked ? hosts.filter((host) => host.sev >= 0) : hosts);
+  const shownHosts = () => (onlyRisk.checked ? hosts.filter((host) => host.sev >= 0) : hosts);
+  // A chosen path is drawn alone: everything else would bury it.
+  const visibleHosts = () => (chosen ? chosen.hosts : shownHosts());
   const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
   // The tree of what is open. Shared things (a second address, a technology) are one node with several parents.
@@ -208,14 +210,14 @@
     if (selected && !nodes.has(selected)) {
       selected = null;
     }
-    let path = selected ? pathOf(selected) : null;
-    if (!path && chosen) {
-      path = new Set(chosen.hosts.flatMap((host) => [...pathOf(`host:${host.id}`)]));
-    }
+    const path = selected ? pathOf(selected) : null;
     svg.replaceChildren();
-    const width = COLUMN.detail + 330;
-    svg.setAttribute("width", width);
-    svg.setAttribute("height", height);
+    // Only as wide as what is drawn, and a chosen path shrinks a little to fit rather than scroll.
+    const drawn = [...nodes.values()].map((node) => COLUMN[node.column] + (node.column === "detail" ? 330 : 120));
+    const width = Math.max(...drawn);
+    const scale = chosen ? Math.min(1, Math.max(0.7, (svg.parentElement.clientWidth - 32) / width)) : 1;
+    svg.setAttribute("width", width * scale);
+    svg.setAttribute("height", height * scale);
     svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
     for (const [from, to] of links) {
       const x1 = COLUMN[from.column] + 17;
@@ -254,7 +256,8 @@
       const count = node.count > 1 || (node.kind === "host" && node.count) ? ` (${node.count})` : "";
       element("title", {}, group).textContent = node.label + count;
       element("circle", { cx: x, cy: node.y, r: 16 }, group);
-      element("text", { class: "g-glyph", x, y: node.y }, group).textContent = GLYPH[node.kind];
+      element("text", { class: "g-glyph", x, y: node.y }, group).textContent =
+        node.kind === "front" && node.label === "Direct" ? "\u2192" : GLYPH[node.kind];
       const detail = node.column === "detail";
       const below = node.kind === "internet" || node.kind === "front";
       element("text", {
@@ -308,7 +311,7 @@
     let reach = node.hosts;
     if (node.kind === "host") {
       const [host] = node.hosts;
-      reach = visibleHosts().filter((other) => other.id === host.id || other.ips.some((ip) => host.ips.includes(ip)));
+      reach = shownHosts().filter((other) => other.id === host.id || other.ips.some((ip) => host.ips.includes(ip)));
       line("p", `Reached from the internet ${host.front.length ? `through ${frontOf(host)}` : "directly"}${host.ips.length ? `, at ${host.ips.join(", ")}` : ""}.`);
       if (host.takeover) {
         line("p", "Its DNS name may be claimable by someone else.", "sev-high");
@@ -388,7 +391,6 @@
     open.clear();
     open.add("internet");
     shown.clear();
-    onlyRisk.checked = true;
     shown.set("internet", hosts.length);
     reveal(entry.hosts.slice(0, PAGE));
     for (const host of entry.hosts.slice(0, PAGE)) {
@@ -399,7 +401,9 @@
       other.setAttribute("aria-pressed", String(other === button));
     }
     draw();
-    svg.querySelector(".map-node.g-host:not(.dim)")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const canvas = svg.parentElement;
+    canvas.scrollTop = 0;
+    canvas.scrollLeft = 0;
   }
 
   const pathList = root.querySelector(".map-paths ol");
@@ -476,6 +480,7 @@
       return;
     }
     onlyRisk.checked = false;
+    chosen = null;
     reveal([host]);
     for (const key of [`front:${frontOf(host)}`, `address:${addressOf(host)}`]) {
       shown.set(key, hosts.length);

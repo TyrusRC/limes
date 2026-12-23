@@ -195,7 +195,7 @@ table.plain th, table.plain td { padding: 0.45rem 0.5rem 0.45rem 0; }
 .g-edge.shared { stroke-dasharray: 4 4; }
 
 /* The list of paths beside the map. */
-.map-body { grid-template-columns: 17rem minmax(0, 1fr) 19rem; }
+.map-body { grid-template-columns: 15rem minmax(0, 1fr) 17rem; }
 .map-paths { max-height: 75vh; overflow: auto; }
 .map-paths h2 { margin: 0 0 0.5rem; }
 .map-paths ol { list-style: none; margin: 0; padding: 0; }
