@@ -33,8 +33,8 @@ ARG GAU_SHA256=10e2e248c37cafb0be3f6d2931125296b95cd4186066d596d47fa417237529a9
 ARG VIGIL_VERSION=0.0.7
 ARG VIGIL_SHA256=5d2cb2eebfd1b879ddfb8be970e73cfd4d83b17397de52cccefc75c2b994b7a9
 # SHA-256 of the v0.1.2 `groma_linux_amd64` asset, from its published `.sha256` file.
-ARG GROMA_VERSION=0.1.2
-ARG GROMA_SHA256=11c35da1e65456e1691c566ebccf961f16722552b9921087a165141c15994007
+ARG GROMA_VERSION=0.1.3
+ARG GROMA_SHA256=45d798363bdf6e5d350f07c2d1ad6a2dbc61ce42ccce935495e9a62bb9ffd7c2
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl unzip \
     && rm -rf /var/lib/apt/lists/*
