@@ -159,6 +159,8 @@ a:hover .g-node circle, a:focus-visible .g-node circle { stroke: var(--lime); }
 @media (max-width: 75rem) { .span-5, .span-7 { grid-column: 1 / -1; } }
 table.plain { border: 0; border-radius: 0; box-shadow: none; margin: 0; background: transparent; }
 table.plain th, table.plain td { padding: 0.45rem 0.5rem 0.45rem 0; }
+.tile .bar { width: 4.5rem; margin-right: 0.5rem; }
+.tile td { white-space: nowrap; }
 .delta { margin: 0; font-weight: 600; } .delta .muted { font-weight: 400; }
 .up { color: var(--accent); } .down { color: var(--danger); }
 .axis { margin: 0.25rem 0 0; font-size: 0.8rem; }

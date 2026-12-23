@@ -45,7 +45,7 @@
 
 <section class="tile span-7" aria-labelledby="severity-heading">
   <h2 id="severity-heading">Open findings by severity</h2>
-  <p class="figure">{{ open_findings }} <span class="muted">findings across {{ open_issues }} issue and asset pairs</span></p>
+  <p class="figure">{{ open_findings }} <span class="muted">open findings</span></p>
   {% if open_findings > 0 %}
   <svg class="stack" viewBox="0 0 1000 20" preserveAspectRatio="none" aria-hidden="true">
     {% for severity in severities %}{% if severity.count > 0 %}<a href="{{ severity.href }}"><rect class="fill-{{ severity.label }}" x="{{ severity.x }}" width="{{ severity.width }}" height="20"><title>{{ severity.count }} {{ severity.label }}</title></rect></a>{% endif %}{% endfor %}
@@ -88,7 +88,7 @@
   <h2 id="category-heading">Categories</h2>
   <table class="plain">
     <caption class="visually-hidden">Score per category</caption>
-    <thead><tr><th scope="col">Category</th><th scope="col">Score</th><th scope="col">Open</th><th scope="col">Assets checked</th></tr></thead>
+    <thead><tr><th scope="col">Category</th><th scope="col">Score</th><th scope="col">Open</th><th scope="col">Checked</th></tr></thead>
     <tbody>
       {% for category in categories %}
       <tr>
