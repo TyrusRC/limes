@@ -23,6 +23,7 @@
   </svg>
   <ol class="ruler-scale" aria-hidden="true"><li>F</li><li>D</li><li>C</li><li>B</li><li>A</li></ol>
   <p><strong>{{ scored_assets }} of {{ total_assets }}</strong> assets have a score; the rest are not counted in it. <span class="muted">Coverage {{ coverage_percent }}%, {{ unscored_assets }} assets without a score.</span></p>
+  {% if let Some(score) = preview.score %}<p class="muted">Preview, not your rating: the proposed model {{ preview.model_version }} would give {{ score }} of 950, with {{ preview.included_assets }} assets included.</p>{% endif %}
   {% if let Some(trend) = trend %}
   <svg class="trend" viewBox="0 0 1000 950" preserveAspectRatio="none" role="img" aria-label="Score over the last snapshots; the table under History has the numbers">
     <line x1="0" y1="150" x2="1000" y2="150" vector-effect="non-scaling-stroke"/><line x1="0" y1="550" x2="1000" y2="550" vector-effect="non-scaling-stroke"/><line x1="0" y1="950" x2="1000" y2="950" vector-effect="non-scaling-stroke"/>

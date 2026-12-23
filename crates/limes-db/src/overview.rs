@@ -41,6 +41,15 @@ pub struct ScoreView {
     pub open_issues: u32,
     pub categories: Vec<CategoryView>,
     pub top_penalties: Vec<PenaltyView>,
+    pub preview: PreviewView,
+}
+
+/// What the shadow model would say about the same findings. It is not the rating and is never stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewView {
+    pub model_version: &'static str,
+    pub score: Option<u16>,
+    pub included_assets: u32,
 }
 
 fn unix_now() -> i64 {
@@ -58,6 +67,7 @@ pub async fn current_score(pool: &PgPool, project_id: i64) -> Result<ScoreView, 
     let loaded = load_scoring_input(&mut connection, project_id, unix_now()).await?;
     drop(connection);
     let output = scoring::score(&loaded.input);
+    let preview = scoring::v3::project_rating(&loaded.estate);
 
     let penalty_asset_ids: Vec<i64> = output
         .penalties
@@ -117,6 +127,11 @@ pub async fn current_score(pool: &PgPool, project_id: i64) -> Result<ScoreView, 
             })
             .collect(),
         top_penalties,
+        preview: PreviewView {
+            model_version: scoring::v3::MODEL_VERSION,
+            score: preview.score,
+            included_assets: preview.included_hosts,
+        },
     })
 }
 

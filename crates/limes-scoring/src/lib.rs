@@ -32,6 +32,7 @@ mod asset;
 mod curve;
 mod model;
 mod project;
+pub mod v3;
 mod weights;
 
 pub use model::*;

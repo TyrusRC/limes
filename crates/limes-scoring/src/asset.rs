@@ -14,7 +14,7 @@ use crate::weights::{
 
 /// Which waivers take findings out of the score.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum View {
+pub(crate) enum View {
     /// Every active waiver counts.
     Headline,
     /// Only false positives count; accepted risks stay in.
@@ -101,7 +101,7 @@ fn is_fresh(checked_at: Timestamp, now: Timestamp) -> bool {
     checked_at <= now && now - checked_at <= COVERAGE_FRESH_SECONDS
 }
 
-fn is_waived(finding: &Finding, now: Timestamp, view: View) -> bool {
+pub(crate) fn is_waived(finding: &Finding, now: Timestamp, view: View) -> bool {
     let Some(waiver) = finding.waiver else {
         return false;
     };

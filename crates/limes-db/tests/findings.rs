@@ -1089,3 +1089,118 @@ async fn deleting_a_project_removes_everything_it_owns(pool: PgPool) {
         .unwrap();
     assert_eq!(definitions, 1, "definitions are global and stay");
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_shadow_model_sees_liveness_domains_and_exploit_data(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let root = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::RootDomain,
+        "example.com",
+    )
+    .await;
+    let mut ids = Vec::new();
+    for name in ["live", "gone", "service", "never", "old"] {
+        let value = format!("{name}.example.com");
+        ids.push(asset(&pool, project_id, user, AssetKind::Hostname, &value).await);
+    }
+    let [live, gone, service, never, old] = ids[..] else {
+        unreachable!("five hosts were added")
+    };
+    let mut connection = pool.acquire().await.unwrap();
+    for (id, kind, key, value) in [
+        (
+            live,
+            "dns",
+            "addresses",
+            json!({"a": ["203.0.113.7"], "aaaa": []}),
+        ),
+        (
+            gone,
+            "dns",
+            "addresses",
+            json!({"a": ["203.0.113.8"], "aaaa": []}),
+        ),
+        (
+            gone,
+            "dns",
+            "resolution",
+            json!({"addresses": [], "cnames": []}),
+        ),
+        (service, "http", "https:443", json!({"status": 200})),
+        (
+            never,
+            "http",
+            "url:abc",
+            json!({"url": "https://never.example.com/"}),
+        ),
+        (
+            old,
+            "dns",
+            "resolution",
+            json!({"addresses": ["203.0.113.9"]}),
+        ),
+    ] {
+        assets::record_fact(&mut connection, project_id, id, kind, key, &value, "test")
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "UPDATE asset_facts SET last_seen = now() - interval '31 days' WHERE asset_id = $1",
+    )
+    .bind(old)
+    .execute(&pool)
+    .await
+    .unwrap();
+    definition(
+        &pool,
+        "cve:CVE-2024-1234",
+        Source::Groma,
+        Category::Vulnerabilities,
+        Severity::High,
+    )
+    .await;
+    let recorded = observe(&pool, project_id, gone, "cve:CVE-2024-1234", "h:22", 1).await;
+    sqlx::query(
+        "INSERT INTO finding_cves (project_id, finding_id, cve)
+         VALUES ($1, $2, 'CVE-2024-1234'), ($1, $2, 'CVE-2024-1235')",
+    )
+    .bind(project_id)
+    .bind(recorded.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO cve_intel (cve, epss) VALUES ('CVE-2024-1234', 0.1), ('CVE-2024-1235', 0.02)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let at = now(&pool).await;
+    let loaded = findings::load_scoring_input(&mut connection, project_id, at)
+        .await
+        .unwrap();
+    let is_live = |id: i64| {
+        let host = loaded.estate.hosts.iter().find(|h| h.id == id as u64);
+        host.unwrap().is_live
+    };
+    assert!(is_live(live) && is_live(service));
+    assert!(!is_live(gone), "the newest lookup wins");
+    assert!(!is_live(never) && !is_live(old) && !is_live(root));
+    assert!(
+        loaded
+            .estate
+            .hosts
+            .iter()
+            .all(|host| host.domain == Some(root as u64))
+    );
+    // No category was assessed: v2 has no score, while v3 counts the two live hosts and the finding.
+    assert_eq!(limes_scoring::score(&loaded.input).score, None);
+    let rating = limes_scoring::v3::project_rating(&loaded.estate);
+    assert_eq!(rating.included_hosts, 3);
+    // 120 points on the dead name: 950 * (1 - loss / 2^(1/4)).
+    assert_eq!(rating.score, Some(700));
+}
