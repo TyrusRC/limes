@@ -244,6 +244,22 @@ fn plain_http_without_https_and_without_redirect() {
         ids(&evaluate(&asset("a.example.com", both))),
         ["web.http_no_redirect"]
     );
+    // A followed redirect leaves no location, only where it ended up.
+    let followed = http(
+        "http:80",
+        json!({ "status": 200, "final_url": "https://a.example.com/" }),
+    );
+    assert!(evaluate(&asset("a.example.com", vec![followed.clone()])).is_empty());
+    let answers_https = http("https:443", json!({ "status": 200 }));
+    assert!(evaluate(&asset("a.example.com", vec![followed, answers_https])).is_empty());
+    // An open port 443 that the probe got nothing from is not proof that there is no HTTPS.
+    let blocked = vec![
+        http("http:80", json!({ "status": 403 })),
+        Fact::new("ports", "tcp:443", json!({ "service": "https" })),
+    ];
+    let found = evaluate(&asset("a.example.com", blocked));
+    assert_eq!(ids(&found), ["web.https_missing"]);
+    assert_eq!(found[0].confidence, Confidence::Unverified);
     let redirected = vec![
         http(
             "http:80",

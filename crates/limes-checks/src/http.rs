@@ -11,6 +11,8 @@ struct Service<'a> {
     value: &'a Value,
 }
 
+const HTTPS_PORT_FACT: &str = "tcp:443";
+
 pub(crate) fn check(asset: &AssetFacts) -> Vec<CheckFinding> {
     let services: Vec<Service<'_>> = asset
         .of_kind("http")
@@ -31,13 +33,22 @@ pub(crate) fn check(asset: &AssetFacts) -> Vec<CheckFinding> {
         .collect();
     let mut findings = Vec::new();
     let has_https = services.iter().any(|service| service.is_https);
+    // An open HTTPS port with no answer is more likely a probe that failed (rate limited, blocked, timed out) than
+    // a site without HTTPS.
+    let https_port_open = asset
+        .of_kind("ports")
+        .any(|fact| fact.key == HTTPS_PORT_FACT);
     for service in services
         .iter()
         .filter(|service| !service.is_https && answered(service))
     {
+        // The probe followed a redirect and was answered over HTTPS.
+        if reached_https(service.value) {
+            continue;
+        }
         if !has_https {
             // A redirect to HTTPS that was never reached may be a failed probe rather than a missing service.
-            let confidence = if redirects_to_https(service.value) {
+            let confidence = if https_port_open || redirects_to_https(service.value) {
                 Confidence::Unverified
             } else {
                 Confidence::Verified
@@ -73,8 +84,16 @@ fn answered(service: &Service<'_>) -> bool {
 }
 
 fn redirects_to_https(value: &Value) -> bool {
-    text(value, "redirect_location")
-        .is_some_and(|location| location.trim().to_ascii_lowercase().starts_with("https://"))
+    is_https_url(value, "redirect_location") || reached_https(value)
+}
+
+/// `final_url` is where the probe ended up after following redirects.
+fn reached_https(value: &Value) -> bool {
+    is_https_url(value, "final_url")
+}
+
+fn is_https_url(value: &Value, field: &str) -> bool {
+    text(value, field).is_some_and(|url| url.trim().to_ascii_lowercase().starts_with("https://"))
 }
 
 fn header_checks(location: &str, headers: &Map<String, Value>, findings: &mut Vec<CheckFinding>) {
