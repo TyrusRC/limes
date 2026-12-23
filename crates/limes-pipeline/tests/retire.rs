@@ -202,10 +202,14 @@ async fn an_os_guess_groma_stops_reporting_is_removed_with_history_and_an_event(
     assert!(before.iter().any(|(kind, _)| kind == "tech"), "{before:?}");
     assert!(before.iter().any(|(kind, _)| kind == "ports"), "{before:?}");
 
-    lab.groma_report(r#"{"findings":[]}"#);
+    lab.groma_report(&support::answering_on_443());
     lab.start(RunMode::Asm).await;
     lab.drain(&worker).await;
-    assert!(tech_and_port_keys(&lab, lab.root).await.is_empty());
+    // The 443 that answered is all that is left.
+    assert_eq!(
+        tech_and_port_keys(&lab, lab.root).await,
+        [("ports".to_owned(), "tcp:443".to_owned())]
+    );
 
     let history: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM asset_fact_history WHERE project_id = $1 AND kind = 'tech'",
