@@ -820,6 +820,19 @@ fn tool_environment<R>(env: &Env<R>, job_dir: &std::path::Path) -> Vec<(OsString
 }
 
 /// Open TCP ports of the vetted hosts that no scanner identified, for the nmap fallback stage only.
+/// Providers that host machines and are not an edge in front of them. Earlier versions stored them as `cdn` facts.
+const CLOUD_PROVIDERS: &[&str] = &[
+    "aws",
+    "azure",
+    "gabia",
+    "hostway",
+    "ktcloud",
+    "navercloud",
+    "nhncloud",
+    "office365",
+    "oracle",
+];
+
 async fn load_cdn_asset_ids<R>(
     env: &Env<R>,
     info: &JobInfo,
@@ -828,10 +841,11 @@ async fn load_cdn_asset_ids<R>(
     let asset_ids: Vec<i64> = targets.hosts.iter().map(|host| host.asset_id).collect();
     let ids: Vec<i64> = sqlx::query_scalar(
         "SELECT DISTINCT asset_id FROM asset_facts
-         WHERE project_id = $1 AND asset_id = ANY($2) AND kind = 'cdn'",
+         WHERE project_id = $1 AND asset_id = ANY($2) AND kind = 'cdn' AND NOT (lower(key) = ANY($3))",
     )
     .bind(info.project_id)
     .bind(&asset_ids)
+    .bind(CLOUD_PROVIDERS)
     .fetch_all(&env.pool)
     .await?;
     Ok(ids.into_iter().collect())

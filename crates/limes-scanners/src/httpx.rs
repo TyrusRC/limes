@@ -156,6 +156,8 @@ struct Record {
     tls: Option<Tls>,
     header: Option<std::collections::HashMap<String, serde_json::Value>>,
     cdn_name: Option<String>,
+    /// `cdn`, `waf` or `cloud`.
+    cdn_type: Option<String>,
 }
 
 fn label(value: Option<String>, max_chars: usize) -> Option<String> {
@@ -219,7 +221,13 @@ pub fn parse_line(line: &str, scope: &Scope) -> Result<Option<Observation>, Pars
         tls_protocol: label(tls.version, MAX_LABEL_CHARS),
         tls_cipher: label(tls.cipher, MAX_LABEL_CHARS),
         headers: kept_headers(record.header),
-        cdn_name: label(record.cdn_name, MAX_LABEL_CHARS),
+        // httpx also names the cloud an address belongs to. A cloud VM is not an edge in front of the host, and
+        // treating it as one would keep it from ever being port scanned.
+        cdn_name: if record.cdn_type.as_deref() == Some("cloud") {
+            None
+        } else {
+            label(record.cdn_name, MAX_LABEL_CHARS)
+        },
     }))))
 }
 
@@ -402,6 +410,12 @@ mod tests {
         assert_eq!(service.tls_self_signed, Some(true));
         assert_eq!(service.tls_sans, ["a.example.com"]);
         assert_eq!(service.cdn_name.as_deref(), Some("cloudflare"));
+        let cloud = r#"{"url":"https://a.example.com","cdn_name":"azure","cdn_type":"cloud"}"#;
+        let Some(Observation::HttpService(service)) = parse_line(cloud, &example_scope()).unwrap()
+        else {
+            panic!("expected an http service");
+        };
+        assert_eq!(service.cdn_name, None);
         let bare = parse_line(r#"{"url":"https://a.example.com"}"#, &example_scope()).unwrap();
         let Some(Observation::HttpService(bare)) = bare else {
             panic!()

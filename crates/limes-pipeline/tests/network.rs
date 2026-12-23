@@ -432,6 +432,32 @@ async fn the_network_stage_skips_addresses_of_cdn_fronted_hosts(pool: PgPool) {
     );
 }
 
+/// A cloud provider recorded as a CDN by an earlier version does not keep its machines from being port scanned.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_network_stage_scans_addresses_of_cloud_hosts(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.groma_tool("groma_report.json");
+    let mut connection = lab.pool.acquire().await.unwrap();
+    assets::record_fact(
+        &mut connection,
+        lab.project,
+        lab.root,
+        "cdn",
+        "azure",
+        &serde_json::json!({ "name": "azure" }),
+        "test",
+    )
+    .await
+    .unwrap();
+    drop(connection);
+    let worker = lab.worker(FakeResolver::public());
+    let run = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+    assert!(lab.tools_dir().join("groma.argv").exists());
+}
+
 /// A nuclei template whose id and class are not a CVE but whose classification names one still merges with groma's
 /// finding of that CVE on the same port.
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
