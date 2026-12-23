@@ -49,12 +49,14 @@ What is built, and how it is protected.
   the scope gate (public only), never hostnames groma would resolve itself. groma's report is read from the job directory
   only if it is a regular file of at most 16 MiB, parsed whole, bounded and sanitised like every other tool output.
   nmap, when the fallback is enabled, runs `-n -Pn -sV` on the open ports groma could not identify, with no scripts.
-- **CVE scanner (nuclei).** The argv is fixed and asserted by a unit test: signed templates only (`-dut`), HTTP only, no
-  redirects (`-dr`), no interactsh callbacks (`-ni`), no private or local addresses (`-lna`), no updates (`-duc`), 20 requests
-  per second, and none of the flags that run code or a browser, fuzz, read the environment or upload results. Templates
-  and nuclei are pinned by version and SHA-256. The image build removes templates that send requests to another host or port
-  than the probed service, because nuclei would attach the scan identity to them. Findings on hosts outside the scope
-  are dropped.
+- **CVE scanner (nuclei).** The argv is fixed and asserted by a unit test: signed templates only (`-dut`), HTTP only,
+  no redirects (`-dr`), no interactsh callbacks (`-ni`), no private or local addresses (`-lna`), no updates (`-duc`),
+  a fixed request rate (`LIMES_NUCLEI_RATE`, 50 per second), and none of the flags that run code or a browser, fuzz,
+  read the environment or upload results. Templates and nuclei are pinned by version and SHA-256. The image build
+  keeps only templates that provably send every request to the probed service (`scripts/unsafe-templates.awk`, which
+  drops what it cannot classify), because nuclei would attach the scan identity to the others. Not covered: a template
+  that builds an `@Host:` annotation at run time, from an answer of the scanned service or with an encoding function.
+  The scope gate runs again before each batch of services. Findings on hosts outside the scope are dropped.
 - **Secrets at rest.** The secret key file (base64, 32 bytes) is required at start-up; config refuses placeholders
   and weak keys and redacts secrets in `Debug`. `limes-crypto` provides AES-256-GCM sealing with key ids; the
   login form's CSRF token is signed with a key derived from the secret key.

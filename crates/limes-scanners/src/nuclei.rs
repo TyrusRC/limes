@@ -23,8 +23,6 @@ pub const TOOL_NAME: &str = "nuclei";
 pub const TEMPLATES_SUBDIRECTORY: &str = "http/cves";
 /// Templates with one of these tags never run.
 pub const EXCLUDED_TAGS: [&str; 4] = ["dos", "fuzz", "intrusive", "bruteforce"];
-/// Requests per second over the whole run.
-const RATE_LIMIT: u32 = 20;
 const CONCURRENCY: u32 = 10;
 /// Errors after which nuclei stops testing a host.
 const MAX_HOST_ERRORS: usize = 30;
@@ -73,6 +71,8 @@ pub struct NucleiInput {
     pub resolvers_file: Option<FilePath>,
     /// `Name: value` lines. They can be secrets, so this is a `0600` file and never inline.
     pub headers_file: Option<FilePath>,
+    /// Requests per second over the whole run.
+    pub rate: u32,
 }
 
 pub fn build_argv(input: &NucleiInput) -> Vec<OsString> {
@@ -92,7 +92,7 @@ pub fn build_argv(input: &NucleiInput) -> Vec<OsString> {
         .flag("-lna")
         .option("-pt", "http")
         .option("-etags", EXCLUDED_TAGS.join(","))
-        .option("-rl", RATE_LIMIT)
+        .option("-rl", input.rate)
         .option("-c", CONCURRENCY)
         .option("-mhe", MAX_HOST_ERRORS)
         .flag("-jsonl")
@@ -322,6 +322,7 @@ mod tests {
             error_log: path("/work/errors.jsonl"),
             resolvers_file: Some(path("/work/resolvers.txt")),
             headers_file: Some(path("/work/secrets/nuclei-headers")),
+            rate: 50,
         }
     }
 
@@ -345,7 +346,7 @@ mod tests {
             "-etags",
             "dos,fuzz,intrusive,bruteforce",
             "-rl",
-            "20",
+            "50",
             "-c",
             "10",
             "-mhe",

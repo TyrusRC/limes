@@ -28,6 +28,37 @@ fn error(template: &str, kind: &str) -> String {
     )
 }
 
+/// A fake httpx that finds a service of `app.example.com` on each port, all with the same status.
+fn httpx(lab: &Lab, ports: std::ops::Range<u16>, status: u16) {
+    let services: String = ports
+        .map(|port| {
+            format!(
+                "echo '{{\"url\":\"http://app.example.com:{port}\",\"input\":\"app.example.com\",\"scheme\":\"http\",\"status_code\":{status},\"host_ip\":\"{PUBLIC_IP}\"}}'\n"
+            )
+        })
+        .collect();
+    lab.tool("httpx", &services);
+}
+
+/// A fake nuclei whose batch with `SERVICE` runs `first`; every other batch finds nothing.
+fn nuclei_with_first_batch(lab: &Lab, first: &str) {
+    lab.tool(
+        "nuclei",
+        &format!(
+            "while [ $# -gt 0 ]; do case \"$1\" in -l) list=\"$2\";; -elog) log=\"$2\";; esac; shift; done\nif grep -qxF '{SERVICE}' \"$list\"; then\n{first}\nfi\nexit 0"
+        ),
+    );
+}
+
+async fn status_at(lab: &Lab, location: &str) -> String {
+    findings(lab, &format!("cve:{CVE}"))
+        .await
+        .into_iter()
+        .find(|found| found.0 == location)
+        .unwrap()
+        .1
+}
+
 /// Fixture tools, a web service on the port groma's CVE is on, and a bundle with `CVE`'s template.
 async fn lab(pool: PgPool) -> Lab {
     let lab = Lab::new(pool).await;
@@ -113,7 +144,7 @@ async fn nuclei_gets_probed_services_only_and_headers_in_a_private_file(pool: Pg
         .into_iter()
         .map(|(stage, _, _)| stage)
         .collect();
-    assert_eq!(stages[5..], ["checks", "nuclei", "crawl", "dast"]);
+    assert_eq!(stages[5..], ["checks", "crawl", "dast", "nuclei"]);
 
     let urls = read("nuclei.urls");
     assert!(urls.lines().any(|url| url == SERVICE), "{urls}");
@@ -283,4 +314,112 @@ async fn a_failed_or_truncated_run_stores_and_closes_nothing(pool: PgPool) {
     assert_ne!(lab.run_status(run).await, "succeeded");
     assert_eq!(status(&lab).await, "open");
     assert!(findings(&lab, "cve:CVE-2020-1111").await.is_empty());
+}
+
+/// Ten services make two batches or more, and these two are never in the same one.
+const FAR_SERVICE: &str = "http://app.example.com:18089";
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn one_failed_batch_leaves_the_others_their_results(pool: PgPool) {
+    let lab = lab(pool).await;
+    httpx(&lab, 18080..18090, 200);
+    let mut config = lab.config();
+    config.nuclei = true;
+    config.timeouts.nuclei = std::time::Duration::from_secs(3);
+    let worker = lab.worker_with(
+        config,
+        FakeResolver::public(),
+        Arc::new(NoIdentity),
+        Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+    );
+    let both = [
+        finding(CVE, SERVICE, Some(CVE)),
+        finding(CVE, FAR_SERVICE, Some(CVE)),
+    ]
+    .join("\n");
+    for failure in [
+        "exit 1",
+        "sleep 30",
+        "echo '{\"template-id\":'",
+        "kill -9 $$",
+        "echo 'not json' > \"$log\"",
+    ] {
+        lab.nuclei_tool(&both, "");
+        scan_ok(&lab, &worker, RunMode::Asm).await;
+        assert_ne!(status_at(&lab, "app.example.com:18089").await, "fixed");
+
+        nuclei_with_first_batch(&lab, failure);
+        scan_ok(&lab, &worker, RunMode::Asm).await;
+        assert_ne!(
+            status_at(&lab, "app.example.com:18080").await,
+            "fixed",
+            "{failure}"
+        );
+        assert_eq!(
+            status_at(&lab, "app.example.com:18089").await,
+            "fixed",
+            "{failure}"
+        );
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_service_that_refuses_the_scanner_keeps_its_finding(pool: PgPool) {
+    let lab = lab(pool).await;
+    httpx(&lab, 18080..18081, 200);
+    lab.nuclei_tool(&finding(CVE, SERVICE, Some(CVE)), "");
+    let worker = worker(&lab);
+    scan_ok(&lab, &worker, RunMode::Asm).await;
+    lab.nuclei_tool("", "");
+    for denied in [401, 403, 429] {
+        httpx(&lab, 18080..18081, denied);
+        scan_ok(&lab, &worker, RunMode::Asm).await;
+        assert_eq!(status(&lab).await, "open", "{denied}");
+    }
+    httpx(&lab, 18080..18081, 404);
+    scan_ok(&lab, &worker, RunMode::Asm).await;
+    assert_eq!(status(&lab).await, "fixed");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_host_that_moves_to_a_private_address_gets_no_further_batch(pool: PgPool) {
+    let lab = lab(pool).await;
+    httpx(&lab, 18080..18090, 200);
+    let both = [
+        finding(CVE, SERVICE, Some(CVE)),
+        finding(CVE, FAR_SERVICE, Some(CVE)),
+    ]
+    .join("\n");
+    lab.nuclei_tool(&both, "");
+    scan_ok(&lab, &worker(&lab), RunMode::Asm).await;
+
+    let tools = lab.tools_dir();
+    let marker = tools.join("moved");
+    let mut config = lab.config();
+    config.nuclei = true;
+    let moving = lab.worker_with(
+        config,
+        FakeResolver::public().private_once_exists(marker.clone()),
+        Arc::new(NoIdentity),
+        Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+    );
+    let _ = std::fs::remove_file(tools.join("nuclei.urls"));
+    lab.tool(
+        "nuclei",
+        &format!(
+            "while [ $# -gt 0 ]; do case \"$1\" in -l) cat \"$2\" >> '{}/nuclei.urls';; esac; shift; done\ntouch '{}'",
+            tools.display(),
+            marker.display()
+        ),
+    );
+    scan_ok(&lab, &moving, RunMode::Asm).await;
+    let urls = std::fs::read_to_string(tools.join("nuclei.urls")).unwrap();
+    assert!(urls.lines().any(|url| url == SERVICE), "{urls}");
+    assert!(!urls.lines().any(|url| url == FAR_SERVICE), "{urls}");
+    assert_eq!(status_at(&lab, "app.example.com:18080").await, "fixed");
+    assert_eq!(status_at(&lab, "app.example.com:18089").await, "open");
+
+    // The address is private from the start: the whole stage is refused.
+    let run = scan(&lab, &moving, RunMode::Asm).await;
+    assert_ne!(lab.run_status(run).await, "succeeded");
 }

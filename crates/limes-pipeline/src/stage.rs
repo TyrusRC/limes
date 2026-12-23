@@ -108,8 +108,8 @@ impl Stage {
 }
 
 /// asm = discovery, resolve, dns, network, probe, checks; full = asm + crawl, dast; check = probe, checks. The
-/// optional stages are not listed: [`next_stage_after`] inserts `nmap_fallback` after `network` and `nuclei` after
-/// `checks` (asm and full runs) when they are enabled.
+/// optional stages are not listed: [`next_stage_after`] inserts `nmap_fallback` after `network` and `nuclei` at the end
+/// (asm and full runs) when they are enabled.
 pub fn stages_for(mode: RunMode) -> &'static [Stage] {
     match mode {
         RunMode::Asm => ASM_STAGES,
@@ -133,24 +133,23 @@ pub fn next_stage(mode: RunMode, stage: Stage) -> Option<Stage> {
     next_stage_after(mode, stage, OptionalStages::default())
 }
 
-/// The stage that follows `stage`. An enabled optional stage runs right after its anchor (`network` or `checks`), and
-/// itself is followed by what followed the anchor. `check` runs only re-probe, so they have no optional stage.
+/// The stage that follows `stage`. `nmap_fallback` runs right after `network`. `nuclei` takes hours on many services, so
+/// it is the last stage: it can neither delay another one nor stop it by failing. `check` runs only re-probe, so they
+/// have no optional stage.
 pub fn next_stage_after(mode: RunMode, stage: Stage, optional: OptionalStages) -> Option<Stage> {
     let stages = stages_for(mode);
     if stage == Stage::NmapFallback {
         return next_stage(mode, Stage::Network);
     }
     if stage == Stage::Nuclei {
-        return next_stage(mode, Stage::Checks);
+        return None;
     }
     let position = stages.iter().position(|candidate| *candidate == stage)?;
     if optional.nmap_fallback && stage == Stage::Network {
         return Some(Stage::NmapFallback);
     }
-    if optional.nuclei && stage == Stage::Checks && mode != RunMode::Check {
-        return Some(Stage::Nuclei);
-    }
-    stages.get(position + 1).copied()
+    let last = (optional.nuclei && mode != RunMode::Check).then_some(Stage::Nuclei);
+    stages.get(position + 1).copied().or(last)
 }
 
 #[cfg(test)]
@@ -181,25 +180,23 @@ mod tests {
     }
 
     #[test]
-    fn nuclei_follows_checks_in_asm_and_full_runs_when_enabled() {
+    fn nuclei_is_the_last_stage_of_asm_and_full_runs_when_enabled() {
         let enabled = OptionalStages {
             nuclei: true,
             ..OptionalStages::default()
         };
-        for mode in [RunMode::Asm, RunMode::Full] {
-            assert_eq!(
-                next_stage_after(mode, Stage::Checks, enabled),
-                Some(Stage::Nuclei)
-            );
+        for (mode, before) in [(RunMode::Asm, Stage::Checks), (RunMode::Full, Stage::Dast)] {
+            assert_eq!(next_stage_after(mode, before, enabled), Some(Stage::Nuclei));
+            assert_eq!(next_stage(mode, before), None);
+            assert_eq!(next_stage_after(mode, Stage::Nuclei, enabled), None);
         }
+        assert_eq!(
+            next_stage_after(RunMode::Full, Stage::Checks, enabled),
+            Some(Stage::Crawl)
+        );
         assert_eq!(
             next_stage_after(RunMode::Check, Stage::Checks, enabled),
             None
-        );
-        assert_eq!(next_stage_after(RunMode::Asm, Stage::Nuclei, enabled), None);
-        assert_eq!(
-            next_stage_after(RunMode::Full, Stage::Nuclei, enabled),
-            Some(Stage::Crawl)
         );
         assert!(Stage::Nuclei.is_active() && !Stage::Nuclei.keeps_partial_output());
     }

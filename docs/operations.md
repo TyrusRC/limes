@@ -36,7 +36,8 @@ dump first. `limes migrate` can also be run by hand: `docker compose run --rm mi
   after changing the base image). apt takes it from the live archive, so the build fails, on purpose, once a point
   release replaces that version; nmap's own library dependencies are not pinned.
 - nuclei templates: `NUCLEI_TEMPLATES_VERSION` and `NUCLEI_TEMPLATES_SHA256`, the `.tar.gz` line of the release's checksums
-  file. The build prints how many templates it kept. After a bump of nuclei, compare `nuclei -h` with the flags in
+  file. The build prints how many templates it kept (4,749 of 4,809 for 10.5.4); a much lower number means that the
+  templates use YAML that `scripts/unsafe-templates.awk` does not know and drops. After a bump of nuclei, compare `nuclei -h` with the flags in
   `crates/limes-scanners/src/nuclei.rs`.
 - Rust: `rust-toolchain.toml` and the `rust:` tag in `Dockerfile` must match.
 

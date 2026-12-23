@@ -71,24 +71,14 @@ fetch groma "${github}/TyrusRC/groma/releases/download/v${GROMA_VERSION}/groma_l
 install -m 0755 "${work}/groma_linux_amd64" "${DESTINATION}/groma"
 
 # The CVE templates of nuclei and the payload lists they read. Only templates whose every request goes to the probed
-# service are kept: the others would contact another port or, with the scan identity attached, another host. Templates
-# their own project marks as weak (.nuclei-ignore) go too. The files are not edited, so their signatures stay valid.
+# service are kept (unsafe-templates.awk names the others): they could contact another port or, with the scan identity
+# attached, another host. Templates their own project marks as weak (.nuclei-ignore) go too. The files are not edited, so their signatures stay valid.
 asset="nuclei-templates-${NUCLEI_TEMPLATES_VERSION}.tar.gz"
 fetch nuclei_templates "${github}/projectdiscovery/nuclei-templates/archive/refs/tags/v${NUCLEI_TEMPLATES_VERSION}.tar.gz" "${asset}"
 templates="${work}/nuclei-templates-${NUCLEI_TEMPLATES_VERSION}"
 tar -xzf "${work}/${asset}" -C "${work}"
-find "${templates}/http/cves" -type f -name '*.yaml' -exec awk '
-  FNR == 1 { in_path = 0 }
-  /^(code|dns|file|headless|javascript|network|self-contained|ssl|tcp|websocket|whois|workflows):/ { print FILENAME }
-  /@Host:/ && !/@Host: *(https?:\/\/|[{][{]Scheme[}][}]:\/\/)?[{][{]Hostname[}][}] *$/ { print FILENAME }
-  /^    path:/ { in_path = 1; if (!/^    path: *$/) print FILENAME; next }
-  in_path && /^ *(#.*)?$/ { next }
-  in_path && /^      *- / {
-    if (!/^ *- *["\047]?[{][{](BaseURL|RootURL|Scheme[}][}]:\/\/[{][{]Hostname)[}][}]/) print FILENAME
-    next
-  }
-  { in_path = 0 }
-' {} + | sort -u >"${work}/dropped-templates"
+find "${templates}/http/cves" -type f -name '*.yaml' -print0 \
+  | LC_ALL=C xargs -0 awk -f "$(dirname "$0")/unsafe-templates.awk" >"${work}/dropped-templates"
 sed -n "s#^ *- *\(http/cves/[A-Za-z0-9/_.-]*\.yaml\) *\$#${templates}/\1#p" "${templates}/.nuclei-ignore" >>"${work}/dropped-templates"
 xargs -r rm -f -- <"${work}/dropped-templates"
 bundle="${DESTINATION}/nuclei-templates"

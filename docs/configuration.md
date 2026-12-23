@@ -29,7 +29,8 @@ Add `--worker` to validate the worker settings too (with Compose: `docker compos
 | `LIMES_GROMA_CACHE_DIR` | no | unset | Absolute path of an existing directory holding groma's KEV/EPSS cache. When set, the worker passes it as `groma scan --intel-cache <dir>`; groma still runs with `--offline` and only reads it, so mount it read-only. Without it the offline scans carry no KEV/EPSS data. Fill it outside Limes, for example from a cron job running `groma scan --intel-cache <dir> <a public host>` with network access (groma keeps the files 24 hours but an offline run uses them at any age). Validated: absolute, existing directory, plain characters only; a bad value stops the worker at start. |
 | `LIMES_VULN_INTEL` | no | `true` | The worker downloads the CISA KEV catalogue (`www.cisa.gov`) and the EPSS scores (`epss.empiricalsecurity.com`) once a day when findings carry CVEs. Both files are fetched whole, so no CVE of yours is sent. `false` turns it off, for example without internet access. |
 | `LIMES_NMAP_FALLBACK` | no | `false` | `true` adds an `nmap_fallback` stage after `network`: nmap `-sV` (no scripts) runs only on open TCP ports that groma left without a service name and product, and fills in what it learns. Off by default; the image ships nmap either way. |
-| `LIMES_NUCLEI` | no | `true` | Runs nuclei's CVE templates on the probed web services after `checks`, in asm and full runs. `false` leaves the stage out. See below. |
+| `LIMES_NUCLEI` | no | `true` | Runs nuclei's CVE templates on the probed web services as the last stage of asm and full runs. `false` leaves the stage out. See below. |
+| `LIMES_NUCLEI_RATE` | no | `50` | Requests per second of a nuclei run, 10 to 500. Each scan slot (`LIMES_SCAN_SLOTS`) can run one. A lower rate is gentler on the scanned services and takes proportionally longer. See below. |
 | `LIMES_KEEP_FAILED_JOBS` | no | `false` | `1` keeps the scratch directory of a failed job for debugging. Every other job directory is deleted when the job ends, and directories older than 24 h are swept when the worker starts. |
 | `LIMES_CONTINUOUS_SCANS` | no | `true` | `false` stops all automatic (scheduled) scans; manual scans still run. |
 | `HOSTNAME` | no | `local` | Only used to name the worker row. |
@@ -54,19 +55,27 @@ scanner (slower on filtered hosts, same results).
 
 ### Known CVEs (nuclei)
 
-The `nuclei` stage (asm and full runs, after `checks`) gives nuclei the root URL of every probed web service, one per
+The `nuclei` stage (the last one of asm and full runs) gives nuclei the root URL of every probed web service, one per
 scheme, host and port, for hosts that pass the scope gate; crawled URLs are not used. It runs the signed HTTP templates
-of `nuclei-templates/http/cves` at 20 requests per second, without redirects, out-of-band callbacks, updates or
+of `nuclei-templates/http/cves` at `LIMES_NUCLEI_RATE` requests per second, without redirects, out-of-band callbacks, updates or
 connections to private addresses, and never the templates tagged `dos`, `fuzz`, `intrusive` or `bruteforce`. The image
-build also leaves out templates that would contact anything but the probed service (`scripts/fetch-tools.sh`).
+build also leaves out every template that is not proven to contact only the probed service
+(`scripts/unsafe-templates.awk`).
 
-- **Duration.** About 6,000 requests, so about five minutes, per service: 12 services an hour. A run handles services in
-  batches of five, each with a time limit of two hours; if a batch fails, the whole stage does and stores nothing.
+- **Duration.** About 6,000 requests per service. At 50 per second that is two minutes: 30 services an hour, 100 services
+  in 3.3 hours. At 10 it is ten minutes per service, at 200 half a minute if the services answer that fast. The run stays
+  `running` and keeps its scan slot until the stage ends, but every other stage has finished by then.
+- **Batches.** Services are tested in batches of five, each with a time limit of two hours. Before each batch the scope gate
+  runs again: a host that is no longer owned or no longer has only public addresses is left out. A batch that fails or
+  times out stores and closes nothing and shows in the command log; the others count. The stage fails only when no batch
+  finished.
 - **Findings.** A CVE is the shared finding `cve:CVE-YYYY-NNNN` at `<hostname>:<port>`; anything else is
   `nuclei:<template id>` at its URL. The CVE id comes from the template's classification or id, never from its references.
-- **Closing.** A finding is closed only when the stage succeeded, its service was in the input, nuclei did not give up on
-  any service of the host, and the template that found it is still in the bundle and ran there without a failed request.
-  A finding whose template was removed by an update stays open until you decide about it.
+- **Closing.** A finding is closed only when its service was in a finished batch, nuclei did not give up on any service
+  of the host, the web probe of the same run did not get a 401, 403 or 429 from the service, and the template that found it is still in the bundle and ran there without a failed request.
+  A finding whose template was removed by an update stays open until you decide about it, and so does one on a service
+  that always asks for a login at its root. nuclei does not report the status of answers that match nothing, so a
+  firewall that starts to block during the stage, or blocks only some paths, can still close a finding.
 - The stage claims no coverage of the vulnerabilities category in the score: it only looks for known CVEs.
 
 ### Monitoring (worker)
@@ -155,7 +164,7 @@ open the secret scan-identity headers of a project (a project with secret header
 Compose passes into the containers only the variables written in `compose.yaml`: the web settings above, the API, MCP
 and OIDC switches (`LIMES_API_ENABLED`, `LIMES_API_WRITES_ENABLED`, `LIMES_MCP_ENABLED`, `LIMES_MCP_WRITES_ENABLED`,
 `LIMES_LOCAL_LOGIN`, `LIMES_OIDC_ISSUER`, `LIMES_OIDC_CLIENT_ID`, `LIMES_OIDC_REDIRECT_URL`) and, for the worker, scan
-slots, continuous scans, `LIMES_VULN_INTEL`, `LIMES_NMAP_FALLBACK`, `LIMES_NUCLEI`, `LIMES_GROMA_PORTS` and `LIMES_PUBLIC_URL`. Anything else (SMTP,
+slots, continuous scans, `LIMES_VULN_INTEL`, `LIMES_NMAP_FALLBACK`, `LIMES_NUCLEI`, `LIMES_NUCLEI_RATE`, `LIMES_GROMA_PORTS` and `LIMES_PUBLIC_URL`. Anything else (SMTP,
 OIDC secrets and domain lists, monitor intervals) needs an `environment:` entry or a secret in your own override file.
 
 `LIMES_IMAGE`, `LIMES_HTTP_PORT`, `LIMES_DOMAIN` and `LIMES_TLS_BIND` (tls profile), `WEB_MEM`, `WORKER_MEM`,

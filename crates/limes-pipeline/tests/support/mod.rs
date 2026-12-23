@@ -32,6 +32,7 @@ pub const PUBLIC_IP: &str = "93.184.216.34";
 pub struct FakeResolver {
     answers: HashMap<String, Vec<IpAddr>>,
     records: HashMap<(String, RecordKind), RecordAnswer>,
+    private_once_exists: Option<PathBuf>,
 }
 
 impl FakeResolver {
@@ -39,7 +40,14 @@ impl FakeResolver {
         Self {
             answers: HashMap::new(),
             records: HashMap::new(),
+            private_once_exists: None,
         }
+    }
+
+    /// Every host moves to a private address when a fake tool creates `marker`.
+    pub fn private_once_exists(mut self, marker: PathBuf) -> Self {
+        self.private_once_exists = Some(marker);
+        self
     }
 
     /// The answer to a record query; a query that is not listed fails like an unreachable server.
@@ -80,6 +88,13 @@ impl Resolve for FakeResolver {
     }
 
     async fn lookup(&self, host: &str) -> io::Result<Vec<IpAddr>> {
+        if self
+            .private_once_exists
+            .as_ref()
+            .is_some_and(|path| path.exists())
+        {
+            return Ok(vec!["10.0.0.1".parse().unwrap()]);
+        }
         Ok(self
             .answers
             .get(host)

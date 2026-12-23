@@ -33,7 +33,7 @@ A Cargo workspace: `bins/limes` is the single binary (`serve`, `worker`, `migrat
 - Delivery: `limes-notify`.
 
 Scan pipeline: `discovery (subfinder) -> resolve and DNS records (dnsx) -> network (groma) -> [nmap fallback] -> probe
-(httpx) -> checks -> nuclei`, and for `full` runs `-> crawl (katana, gau) -> web scan (vigil)`. The nmap fallback runs only when
+(httpx) -> checks`, for `full` runs `-> crawl (katana, gau) -> web scan (vigil)`, and last `-> nuclei`. The nmap fallback runs only when
 `LIMES_NMAP_FALLBACK=true`, and only on open ports groma could not identify; `LIMES_NUCLEI=false` leaves nuclei out. Results are ingested in batches, findings
 are closed only where the scan covered them, and the score is recomputed. The design is in
 `docs/ARCHITECTURE-PLAN.md`.

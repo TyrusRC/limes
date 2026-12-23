@@ -10,6 +10,9 @@ use std::time::Duration;
 
 const DEFAULT_SLOTS: usize = 2;
 const MAX_SLOTS: usize = 256;
+const DEFAULT_NUCLEI_RATE: u32 = 50;
+/// Below 10 a batch of services would not finish within its time limit; above 500 nuclei is a load test.
+const NUCLEI_RATE_RANGE: (u32, u32) = (10, 500);
 const DEFAULT_PER_PROJECT_CAP: i64 = 4;
 const DEFAULT_LEASE_SECONDS: i32 = 60;
 const DEFAULT_WORK_DIR_NAME: &str = "limes-work";
@@ -91,6 +94,8 @@ pub struct WorkerConfig {
     pub nmap_fallback: bool,
     /// Run the CVE templates of nuclei on the probed web services (`LIMES_NUCLEI=false` turns it off).
     pub nuclei: bool,
+    /// Requests per second of a nuclei run (`LIMES_NUCLEI_RATE`).
+    pub nuclei_rate: u32,
     /// What groma scans (`LIMES_GROMA_PORTS`, nmap syntax).
     pub groma_ports: PortSpec,
     /// Directory with groma's KEV/EPSS cache, passed as `--intel-cache` (`LIMES_GROMA_CACHE_DIR`). groma runs offline
@@ -137,6 +142,7 @@ impl WorkerConfig {
             timeouts: StageTimeouts::default(),
             nmap_fallback: false,
             nuclei: true,
+            nuclei_rate: DEFAULT_NUCLEI_RATE,
             groma_ports: default_groma_ports(),
             groma_cache_dir: None,
             vuln_intel: true,
@@ -221,6 +227,9 @@ impl WorkerConfig {
                     ));
                 }
             };
+        }
+        if let Some(rate) = number_setting(&lookup, "LIMES_NUCLEI_RATE", NUCLEI_RATE_RANGE)? {
+            config.nuclei_rate = rate;
         }
         if let Some(text) = lookup("LIMES_NUCLEI").filter(|text| !text.trim().is_empty()) {
             config.nuclei = match text.trim().to_ascii_lowercase().as_str() {
@@ -488,6 +497,16 @@ mod tests {
         assert!(!defaults.nmap_fallback && defaults.nuclei);
         let without_nuclei = WorkerConfig::load(lookup(&[("LIMES_NUCLEI", "false")])).unwrap();
         assert!(!without_nuclei.nuclei);
+        assert_eq!(defaults.nuclei_rate, 50);
+        let slow = WorkerConfig::load(lookup(&[("LIMES_NUCLEI_RATE", "10")])).unwrap();
+        assert_eq!(slow.nuclei_rate, 10);
+        for refused in [
+            &[("LIMES_NUCLEI_RATE", "9")],
+            &[("LIMES_NUCLEI_RATE", "501")],
+            &[("LIMES_NUCLEI_RATE", "fast")],
+        ] {
+            assert!(WorkerConfig::load(lookup(refused)).is_err());
+        }
         assert!(defaults.groma_ports.to_string().starts_with("1-1024,"));
         let custom = WorkerConfig::load(lookup(&[
             ("LIMES_NMAP_FALLBACK", "true"),

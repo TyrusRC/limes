@@ -364,6 +364,7 @@ where
         groma_ports: &env.config.groma_ports,
         groma_cache_dir: env.config.groma_cache_dir.as_deref(),
         nuclei_templates_dir: &nuclei_templates_dir,
+        nuclei_rate: env.config.nuclei_rate,
         unidentified_ports: &unidentified_ports,
     };
     let invocations = plan::build(&plan_input)?;
@@ -404,6 +405,11 @@ where
     let started_epoch = database_epoch(&env.pool).await?;
     let mut findings = Vec::new();
     let mut nuclei_errors = NucleiErrors::default();
+    // Services of nuclei batches that did not finish. The stage goes on without them and fails only when no batch
+    // finished, with the last failure.
+    let mut untested_services: BTreeSet<String> = BTreeSet::new();
+    let mut has_finished_batch = false;
+    let mut batch_failure: Option<Finish> = None;
     let mut incomplete_hosts: HashSet<IpAddr> = HashSet::new();
     let mut answered_hosts: HashSet<IpAddr> = HashSet::new();
     let mut pending = Pending::empty();
@@ -445,6 +451,23 @@ where
             apply_pending(env, info, &mut pending).await?;
         }
         pending.source = invocation.tool.binary_name();
+        if let Some(batch) = &invocation.batch {
+            // The stage runs for hours: what was vetted at its start may not hold any more.
+            let vetted = nuclei_stage::vet_batch(env, info.project_id, info.asset_id, batch).await;
+            let (allowed, refused) = vetted.unwrap_or_else(|refusal| {
+                tracing::warn!(run_id = info.run_id, %refusal, "nuclei batch refused by the scope gate");
+                (Vec::new(), nuclei_stage::service_keys(&batch.services))
+            });
+            untested_services.extend(refused);
+            if allowed.is_empty() {
+                batch_failure = Some(Finish::failed(
+                    "scope_refused: the services no longer pass the scope gate",
+                    FailureKind::Permanent,
+                ));
+                continue;
+            }
+            plan::write_lines(&batch.urls_file, allowed.iter().map(ToString::to_string))?;
+        }
         let step = run_invocation(
             env,
             info,
@@ -472,11 +495,17 @@ where
                         findings.extend(found);
                     }
                     Ok(Report::Nuclei(mut found, errors)) => {
+                        has_finished_batch = true;
                         crate::observation_redaction::redact_observations(&redactor, &mut found);
                         findings.extend(found);
                         nuclei_errors.given_up.extend(errors.given_up);
                         nuclei_errors.failed.extend(errors.failed);
-                        nuclei_errors.unattributed |= errors.unattributed;
+                        // Failed requests that cannot be placed could be any of this batch's.
+                        if let Some(batch) =
+                            invocation.batch.as_ref().filter(|_| errors.unattributed)
+                        {
+                            untested_services.extend(nuclei_stage::service_keys(&batch.services));
+                        }
                     }
                     Ok(Report::Groma(report)) => {
                         incomplete_hosts.extend(
@@ -505,16 +534,34 @@ where
                         pending.observations.extend(found);
                     }
                     Err(()) => {
+                        let error = "the scanner report could not be read";
+                        if let Some(batch) = &invocation.batch {
+                            tracing::warn!(run_id = info.run_id, error, "nuclei batch failed");
+                            untested_services.extend(nuclei_stage::service_keys(&batch.services));
+                            batch_failure = Some(Finish::failed(error, FailureKind::Permanent));
+                            continue;
+                        }
                         return Ok(Finish::Failed {
-                            error: "the scanner report could not be read".to_owned(),
+                            error: error.to_owned(),
                             kind: FailureKind::Permanent,
                             pending,
                         });
                     }
                 }
             }
-            Step::Ended { finish } => return Ok(finish),
+            Step::Ended { finish } => match (&invocation.batch, &finish) {
+                // A stop, a lost lease or a shutdown ends the job; a failed or timed-out batch does not.
+                (Some(batch), Finish::Failed { error, .. }) if !control.token.is_cancelled() => {
+                    tracing::warn!(run_id = info.run_id, %error, "nuclei batch failed");
+                    untested_services.extend(nuclei_stage::service_keys(&batch.services));
+                    batch_failure = Some(finish);
+                }
+                _ => return Ok(finish),
+            },
         }
+    }
+    if let Some(failure) = batch_failure.filter(|_| !has_finished_batch) {
+        return Ok(failure);
     }
     // A host groma reported coverage gaps for was not fully assessed: nothing is removed or closed on it. The same
     // holds for a network scan of an address where no port answered at all: a firewall or rate limit that drops
@@ -531,8 +578,13 @@ where
             && (info.stage != Stage::Network || answered_hosts.contains(address))
     };
     let (covered_asset_ids, nuclei) = if info.stage == Stage::Nuclei {
-        let (covered, coverage) =
-            nuclei_stage::coverage(&targets, &service_urls, nuclei_templates, &nuclei_errors);
+        let (covered, coverage) = nuclei_stage::coverage(
+            &targets,
+            &service_urls,
+            nuclei_templates,
+            &nuclei_errors,
+            untested_services,
+        );
         (covered, Some(coverage))
     } else {
         let covered = targets

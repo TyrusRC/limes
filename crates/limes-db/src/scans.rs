@@ -765,6 +765,8 @@ pub async fn hostnames_under(
 pub struct StageUrl {
     pub asset_id: i64,
     pub url: String,
+    /// The last answer was 401, 403 or 429: the server refuses the scanner, so it shows nothing of what is behind.
+    pub denied: bool,
 }
 
 /// URLs recorded as facts of the given assets: probed services (`http` facts keyed `scheme:port`) and, when
@@ -776,7 +778,9 @@ pub async fn stage_urls(
     include_crawled: bool,
 ) -> Result<Vec<StageUrl>, ScanError> {
     Ok(sqlx::query_as(
-        "SELECT asset_id, value ->> 'url' AS url FROM asset_facts
+        "SELECT asset_id, value ->> 'url' AS url,
+                COALESCE(value ->> 'status' IN ('401', '403', '429'), false) AS denied
+         FROM asset_facts
          WHERE project_id = $1 AND asset_id = ANY($2) AND kind = 'http' AND value ? 'url'
            AND ($3 OR key NOT LIKE 'url:%')
          ORDER BY id LIMIT $4",

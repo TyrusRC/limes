@@ -711,7 +711,7 @@ index (run_id) where status in ('queued','running')
 - A run is a small DAG defined in code. **asm:** discovery → resolve → passive intel + checks → probe/screenshot.
   **full:** asm + crawl (katana and gau URL discovery only) → DAST (vigil) per asset. In asm the order is
   discovery → resolve → dns → network (groma) → [nmap_fallback, off by default] → probe → checks →
-  [nuclei, on by default].
+  [nuclei, on by default]; in full, nuclei comes after DAST. It takes hours, so nothing waits for it.
 - The rule is that **completion of a job enqueues its successors**: when a job finishes it decrements
   `scan_runs.pending_<stage>` with `UPDATE … RETURNING`, and whichever job sees 0 enqueues the next stage, in the same
   transaction. No task ever waits on another, which matches the `test_no_joins` intent by construction.

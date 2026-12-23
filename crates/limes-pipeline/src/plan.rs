@@ -41,7 +41,7 @@ const CRAWL_DEPTH: u8 = 2;
 const VIGIL_OUTPUT_DIR: &str = "vigil-out";
 const KATANA_HEADERS_FILE: &str = "katana-headers";
 const NUCLEI_HEADERS_FILE: &str = "nuclei-headers";
-/// Services handed to one nuclei run. At its fixed request rate the CVE templates take about five minutes per service.
+/// Services handed to one nuclei run. At the default rate the CVE templates take about two minutes per service.
 const NUCLEI_BATCH_SERVICES: usize = 5;
 const VIGIL_CONFIG_FILE: &str = "vigil-config";
 
@@ -93,6 +93,15 @@ pub struct Invocation {
     /// Directories the tool fills with output that may hold request headers (vigil reports quote them). They are
     /// deleted when the stage ends, whatever the outcome.
     pub scratch_dirs: Vec<PathBuf>,
+    /// Only for nuclei.
+    pub batch: Option<ServiceBatch>,
+}
+
+/// The services of one nuclei run. The runner vets their hosts again and writes the list just before the run.
+#[derive(Debug, Clone)]
+pub struct ServiceBatch {
+    pub urls_file: PathBuf,
+    pub services: Vec<Url>,
 }
 
 pub struct PlanInput<'a> {
@@ -108,6 +117,7 @@ pub struct PlanInput<'a> {
     pub groma_ports: &'a PortSpec,
     pub groma_cache_dir: Option<&'a Path>,
     pub nuclei_templates_dir: &'a Path,
+    pub nuclei_rate: u32,
     /// Open TCP ports of the vetted hosts that no scanner has identified yet, for the nmap fallback.
     pub unidentified_ports: &'a [UnidentifiedPort],
 }
@@ -192,6 +202,7 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                     scope: target_scope.clone(),
                     report_file: None,
                     scratch_dirs: Vec::new(),
+                    batch: None,
                 });
             }
             Ok(invocations)
@@ -300,6 +311,7 @@ fn plain(tool: Tool, args: Vec<OsString>, parser: Parser, scope: Scope) -> Invoc
         scope,
         report_file: None,
         scratch_dirs: Vec::new(),
+        batch: None,
     }
 }
 
@@ -371,19 +383,21 @@ fn nuclei_invocations(
             let error_log = input
                 .job_dir
                 .join(format!("nuclei-errors-{index}-{batch}.jsonl"));
+            let urls_file = input.job_dir.join(format!("urls-{index}-{batch}.txt"));
             let argv = build_nuclei_argv(&NucleiInput {
-                urls_file: write_list(
-                    input.job_dir,
-                    &format!("urls-{index}-{batch}.txt"),
-                    chunk.iter().map(ToString::to_string),
-                )?,
+                urls_file: FilePath::parse(&urls_file).map_err(invalid)?,
                 templates_dir: templates_dir.clone(),
                 error_log: FilePath::parse(&error_log).map_err(invalid)?,
                 resolvers_file: resolvers_file.clone(),
                 headers_file: headers_file.clone(),
+                rate: input.nuclei_rate,
             });
             invocations.push(Invocation {
                 report_file: Some(error_log),
+                batch: Some(ServiceBatch {
+                    urls_file,
+                    services: chunk.to_vec(),
+                }),
                 ..plain(
                     Tool::Nuclei,
                     argv,
@@ -555,15 +569,24 @@ fn write_list(
     lines: impl Iterator<Item = String>,
 ) -> Result<FilePath, PipelineError> {
     let path = job_dir.join(name);
+    write_lines(&path, lines)?;
+    FilePath::parse(&path).map_err(invalid)
+}
+
+/// Writes a new private file, one item per line.
+pub(crate) fn write_lines(
+    path: &Path,
+    lines: impl Iterator<Item = String>,
+) -> Result<(), PipelineError> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(FILE_MODE)
-        .open(&path)?;
+        .open(path)?;
     for line in lines {
         writeln!(file, "{line}")?;
     }
-    FilePath::parse(&path).map_err(invalid)
+    Ok(())
 }
 
 fn job_subdir(job_dir: &Path, name: &str) -> Result<FilePath, PipelineError> {
@@ -610,6 +633,7 @@ mod service_url_tests {
         .map(|url| StageUrl {
             asset_id: 1,
             url: url.to_owned(),
+            denied: false,
         })
         .to_vec();
         let names = [Hostname::parse("app.example.com").unwrap()];

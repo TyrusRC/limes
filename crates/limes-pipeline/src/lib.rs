@@ -2,8 +2,8 @@
 //! streams their output into the inventory in transactional batches, and moves a run from stage to stage.
 //!
 //! - Stages: discovery (subfinder), resolve (dnsx), network (groma, then optionally nmap for the services groma could not identify), probe (httpx), checks (pure checks over the
-//!   stored facts, no tool), nuclei (CVE templates, on by default), crawl (katana, gau) and dast (vigil). `asm` = discovery, resolve, dns, network, probe, checks, nuclei;
-//!   `full` = asm + crawl, dast; `check` = probe, checks.
+//!   stored facts, no tool), crawl (katana, gau), dast (vigil) and nuclei (CVE templates, on by default). `asm` = discovery, resolve, dns, network, probe, checks;
+//!   `full` = asm + crawl, dast; both end with nuclei; `check` = probe, checks.
 //! - Scope fails closed at claim time ([`scope`]): nothing active runs against an asset outside the scannable
 //!   tiers or a host with a non-public address, and any error refuses the job.
 //! - A job ends in one transaction that stores the last batch, completes the queue job, enqueues the next stage

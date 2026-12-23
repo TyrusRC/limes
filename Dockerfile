@@ -44,7 +44,7 @@ ARG NUCLEI_TEMPLATES_SHA256=403b5f3f23386ff59f044f374206125f75d8f777af844c53af12
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl unzip \
     && rm -rf /var/lib/apt/lists/*
-COPY scripts/fetch-tools.sh /usr/local/bin/fetch-tools.sh
+COPY scripts/fetch-tools.sh scripts/unsafe-templates.awk /usr/local/bin/
 RUN SUBFINDER_VERSION="$SUBFINDER_VERSION" SUBFINDER_SHA256="$SUBFINDER_SHA256" \
     DNSX_VERSION="$DNSX_VERSION" DNSX_SHA256="$DNSX_SHA256" \
     HTTPX_VERSION="$HTTPX_VERSION" HTTPX_SHA256="$HTTPX_SHA256" \

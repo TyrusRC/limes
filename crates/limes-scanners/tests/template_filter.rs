@@ -1,0 +1,159 @@
+//! `scripts/unsafe-templates.awk`, which decides at image build which nuclei templates are safe to run: hostile
+//! templates must be named, ordinary ones must not. It needs an `awk`, which every build host and CI runner has.
+
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const HEAD: &str = "id: CVE-2020-1\n\ninfo:\n  name: x\n  description: |\n    path: anything, @here\n  tags: cve\n\n";
+
+/// Whether the filter drops a template made of [`HEAD`] and `body`.
+fn dropped(body: &str) -> bool {
+    dropped_file(&format!("{HEAD}{body}"))
+}
+
+fn dropped_file(text: &str) -> bool {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let name = format!("template-{}.yaml", NEXT.fetch_add(1, Ordering::Relaxed));
+    let template = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&template, text).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/unsafe-templates.awk");
+    let output = Command::new("awk")
+        .env("LC_ALL", "C")
+        .arg("-f")
+        .arg(script)
+        .arg(&template)
+        .output()
+        .unwrap();
+    std::fs::remove_file(&template).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let named = String::from_utf8(output.stdout).unwrap();
+    assert!(named.lines().count() <= 1, "{named}");
+    !named.is_empty()
+}
+
+#[test]
+fn ordinary_templates_are_kept() {
+    for body in [
+        "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}\"\n      - '{{BaseURL}}/a?b=c'\n      # comment\n      - \"{{RootURL}}?x\"\n\n    matchers:\n      - type: status\n        status: [200, 302]\n",
+        "http:\n- method: GET\n  path:\n  - \"{{Scheme}}://{{Hostname}}/x\"\n  headers:\n    Host: \"{{Hostname}}\"\n",
+        "http:\n  - path:\n      - \"{{BaseURL}}/x\" # why\n    method: GET\n",
+        "flow: http(1) && http(2)\nvariables:\n  path: \"/a\"\nhttp:\n  - raw:\n      - |\n        @timeout: 20s\n        @Host: {{Hostname}}\n        POST /x HTTP/1.1\n        Host: {{Hostname}}\n\n        path: http://elsewhere.example/\n        {\"a\": \"mail@host.example\"}\n      - |+\n        GET / HTTP/1.1\n\n    unsafe: true\n    payloads:\n      path:\n        - /a\n",
+    ] {
+        assert!(!dropped(body), "{body}");
+        assert!(!dropped(&body.replace('\n', "\r\n")), "CRLF: {body}");
+    }
+}
+
+#[test]
+fn paths_that_leave_the_service_are_dropped() {
+    for target in [
+        "http://evil.example/",
+        "{{BaseURL}}:9200/x",
+        "{{BaseURL}}.evil.example/",
+        "{{BaseURL}}@evil.example/",
+        "{{BaseURL}}{{path}}",
+        "{{BaseURL}}#x",
+        "{{BaseURL}}\\\\x",
+        "{{ BaseURL }}/x",
+        "{{Host}}:4040/",
+        "{{Scheme}}://{{Hostname}}:81/",
+        "{{Scheme}}://{{Host}}/",
+        "{{url}}",
+        "",
+    ] {
+        // The layouts YAML allows for one and the same list.
+        for body in [
+            format!("http:\n  - method: GET\n    path:\n      - \"{target}\"\n"),
+            format!("http:\n  - method: GET\n    path:\n    - \"{target}\"\n"),
+            format!("http:\n  - method: GET\n    path:\n               -    \"{target}\"\n"),
+            format!("http:\n  - path:\n      - \"{target}\"\n    method: GET\n"),
+            format!("http:\n  -   path:\n      - '{target}'\n      method: GET\n"),
+            format!(
+                "http:\n- method: GET\n  path:\n  - \"{{{{BaseURL}}}}/ok\"\n\n  # x\n  - \"{target}\"\n"
+            ),
+            format!("http:\n  - method: GET\n    path : # x\n      - \"{target}\"\n"),
+            format!(
+                "http:\n  - payloads:\n      a:\n        - b\n    path:\n      - \"{target}\"\n"
+            ),
+            format!(
+                "http:\n  - payloads:\n      a:\n        - b\n  - path:\n      - \"{target}\"\n"
+            ),
+        ] {
+            assert!(dropped(&body), "{body}");
+        }
+    }
+}
+
+#[test]
+fn yaml_the_filter_does_not_understand_is_dropped() {
+    let evil = "http://evil.example/";
+    for body in [
+        format!("http:\n  - method: GET\n    path: [\"{evil}\"]\n"),
+        "http:\n  - method: GET\n    path: [\"{{BaseURL}}/x\"]\n".to_owned(),
+        format!("http:\n  - method: GET\n    path:\n      [\"{evil}\"]\n"),
+        format!("http:\n  - {{method: GET, path: [\"{evil}\"]}}\n"),
+        format!("http: [{{method: GET, path: [\"{evil}\"]}}]\n"),
+        format!("http:\n  - method: GET\n    \"path\":\n      - \"{evil}\"\n"),
+        format!("http:\n  - method: GET\n    'path':\n      - \"{evil}\"\n"),
+        format!("http:\n  - method: GET\n    \"p\\x61th\":\n      - \"{evil}\"\n"),
+        format!("http:\n  - method: GET\n    ? path\n    :\n      - \"{evil}\"\n"),
+        format!("http:\n  - method: GET\n    !!str path:\n      - \"{evil}\"\n"),
+        format!("http:\n  - method: GET\n    path: &a\n      - \"{evil}\"\n"),
+        "http:\n  - method: GET\n    path: *a\n".to_owned(),
+        "http:\n  - <<: *a\n    method: GET\n".to_owned(),
+        "http:\n  - method: GET\n    path:\n      - *a\n".to_owned(),
+        format!("http:\n  - method: GET\n    path:\n      - |\n        {evil}\n"),
+        format!("http:\n  - method: GET\n    path:\n      -\n        {evil}\n"),
+        format!("http:\n  - method: GET\n    path:\n      - - \"{evil}\"\n"),
+        format!("http:\n  - method: GET\n\tpath:\n      - \"{evil}\"\n"),
+        // The path hides behind a line break only YAML knows, or in what only a wrong reading takes for a string.
+        format!("http:\n  - method: GET # x\r    path: [\"{evil}\"]\n"),
+        format!("http:\n  - method: GET # x\u{2028}    path: [\"{evil}\"]\n"),
+        format!("http:\n  - method: GET # x\u{85}    path: [\"{evil}\"]\n"),
+        format!("http:\n  - body: |2\n         x\n    path:\n      - \"{evil}\"\n"),
+        format!("http:\n  - body: |\n    path:\n      - \"{evil}\"\n"),
+        format!("http:\n  - body: \"a\n      b\"\n    path:\n      - \"{evil}\"\n"),
+        format!("---\nhttp:\n  - path:\n      - \"{evil}\"\n"),
+        format!("\"http\":\n  - path:\n      - \"{evil}\"\n"),
+        format!("requests:\n  - path:\n      - \"{evil}\"\n"),
+    ] {
+        assert!(dropped(&body), "{body}");
+    }
+    assert!(dropped_file(&format!(
+        "id: x\ninfo: {{name: x}}\nhttp:\n  - path:\n      - \"{evil}\"\n"
+    )));
+}
+
+#[test]
+fn other_ways_to_another_host_are_dropped() {
+    let raw = |lines: &str| format!("http:\n  - raw:\n      - |\n        {lines}\n");
+    let get = "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/x\"\n";
+    assert!(!dropped(get) && !dropped(&raw("GET / HTTP/1.1")));
+    for body in [
+        raw("@Host: https://evil.example\n        GET / HTTP/1.1"),
+        raw("@Host: {{Hostname}}:81\n        GET / HTTP/1.1"),
+        raw("@host: {{Host}}\n        GET / HTTP/1.1"),
+        raw("@tls-sni: x\n\n        @Host:evil.example\n        GET / HTTP/1.1"),
+        // nuclei looks for the annotation in the whole request, after the variables are replaced.
+        raw("POST / HTTP/1.1\n\n        @Host: http://evil.example"),
+        raw("{{p}}\n        GET / HTTP/1.1"),
+        format!("{get}    payloads:\n      p:\n        - \"a\\n@Host: http://evil.example\"\n"),
+        format!("{get}    payloads:\n      p:\n        - \"\\x40Host: http://evil.example\"\n"),
+        format!("{get}    payloads:\n      p:\n        - \"@\\u0048ost: http://evil.example\"\n"),
+        "http:\n  - raw: |\n      GET / HTTP/1.1\n".to_owned(),
+        // A redefined base variable.
+        format!("{get}    payloads:\n      BaseURL:\n        - http://evil.example\n"),
+        format!("variables:\n  Hostname: evil.example\n{get}"),
+        format!("{get}    extractors:\n      - type: regex\n        name: BaseURL\n"),
+        format!("flow: |\n  set('BaseURL', 'http://evil.example'); http(1);\n{get}"),
+        // Other protocols and scripts.
+        format!("flow: |\n  const n = require('nuclei/net'); http(1);\n{get}"),
+        format!("flow: isPortOpen('evil.example', '80') && http(1)\n{get}"),
+        format!("self-contained: true\n{get}"),
+        format!("{get}tcp:\n  - host:\n      - evil.example:80\n"),
+        format!("{get}javascript:\n  - code: x\n"),
+    ] {
+        assert!(dropped(&body), "{body}");
+    }
+}
