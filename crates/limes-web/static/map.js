@@ -1,0 +1,411 @@
+// The security map: internet -> what stands in front -> server address -> host -> what it exposes. Everything
+// starts folded; a click opens a node and shows what it can reach. All text goes in through textContent.
+(() => {
+  const root = document.getElementById("map");
+  if (!root) {
+    return;
+  }
+  const data = JSON.parse(root.dataset.map);
+  const svg = root.querySelector("svg");
+  const panel = root.querySelector(".map-panel");
+  const onlyRisk = root.querySelector("#map-only-risk");
+  const find = root.querySelector("#map-find");
+  const SEVERITY = ["info", "low", "medium", "high", "critical"];
+  const COLUMN = { internet: 60, front: 240, address: 450, host: 690, detail: 1010 };
+  const ROW = 46;
+  const PAGE = 30;
+  const open = new Set(["internet"]);
+  const shown = new Map(); // parent key -> how many children are drawn
+  let selected = null;
+  let nodes = new Map();
+
+  const hosts = data.hosts;
+  const frontOf = (host) => host.front.join(", ") || "Direct";
+  const addressOf = (host) => host.ips[0] || host.cnames[0] || "No address";
+  const worst = (list) => list.reduce((max, host) => Math.max(max, host.sev), -1);
+  const total = (list) => list.reduce((sum, host) => sum + host.findings, 0);
+  const groupBy = (list, key) => {
+    const groups = new Map();
+    for (const host of list) {
+      const name = key(host);
+      if (!groups.has(name)) {
+        groups.set(name, []);
+      }
+      groups.get(name).push(host);
+    }
+    // Worst first, then the busiest.
+    return [...groups].sort((a, b) => worst(b[1]) - worst(a[1]) || b[1].length - a[1].length);
+  };
+  const visibleHosts = () => (onlyRisk.checked ? hosts.filter((host) => host.sev >= 0) : hosts);
+  const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+  // The tree of what is open. Shared things (a second address, a technology) are one node with several parents.
+  function build() {
+    nodes = new Map();
+    const links = [];
+    let row = 0;
+    const add = (key, node, parent) => {
+      let found = nodes.get(key);
+      if (!found) {
+        found = { key, parents: [], y: null, ...node };
+        nodes.set(key, found);
+      }
+      if (parent && !found.parents.includes(parent.key)) {
+        found.parents.push(parent.key);
+        links.push([parent, found]);
+      }
+      return found;
+    };
+    const place = (node, children) => {
+      if (children.length === 0) {
+        row += 1;
+        node.y = row * ROW;
+      } else {
+        node.y = (children[0].y + children[children.length - 1].y) / 2;
+      }
+    };
+    const paged = (parent, items, make) => {
+      const limit = shown.get(parent.key) || PAGE;
+      const children = items.slice(0, limit).map(make).filter(Boolean);
+      if (items.length > limit) {
+        const more = add(
+          `more:${parent.key}`,
+          { kind: "more", column: children[0].column, label: `+${items.length - limit} more`, of: parent.key, sev: -1 },
+          parent,
+        );
+        place(more, []);
+        children.push(more);
+      }
+      return children;
+    };
+
+    const all = visibleHosts();
+    const internet = add("internet", {
+      kind: "internet", column: "internet", label: "Internet", hosts: all, sev: worst(all),
+    });
+    const fronts = paged(internet, groupBy(all, frontOf), ([name, members]) => {
+      const front = add(`front:${name}`, {
+        kind: "front", column: "front", label: name, hosts: members, sev: worst(members), count: members.length,
+      }, internet);
+      const addresses = open.has(front.key)
+        ? paged(front, groupBy(members, addressOf), ([address, behind]) => hostsOf(front, address, behind))
+        : [];
+      place(front, addresses);
+      return front;
+    });
+    place(internet, fronts);
+
+    function hostsOf(front, address, behind) {
+      const node = add(`address:${address}`, {
+        kind: "address", column: "address", label: address,
+        hosts: all.filter((host) => host.ips.includes(address) || addressOf(host) === address),
+        sev: worst(behind), count: behind.length,
+      }, front);
+      if (node.y !== null) {
+        return null;
+      }
+      const children = open.has(node.key)
+        ? paged(node, [...behind].sort((a, b) => b.sev - a.sev || b.findings - a.findings), (host) => hostNode(node, host))
+        : [];
+      place(node, children);
+      return node;
+    }
+
+    function hostNode(parent, host) {
+      const node = add(`host:${host.id}`, {
+        kind: "host", column: "host", label: host.name, hosts: [host], sev: host.sev, count: host.findings,
+        takeover: host.takeover,
+      }, parent);
+      const details = [];
+      if (open.has(node.key)) {
+        const detail = (key, spec) => {
+          const fresh = !nodes.has(key);
+          const child = add(key, { column: "detail", ...spec }, node);
+          if (fresh) {
+            place(child, []);
+            details.push(child);
+          }
+        };
+        for (const finding of host.top) {
+          detail(`finding:${finding.id}`, {
+            kind: "finding", label: finding.title, sev: finding.sev, hosts: [host], finding: finding.id,
+          });
+        }
+        for (const service of host.services) {
+          detail(`service:${host.id}:${service}`, { kind: "service", label: service, sev: -1, hosts: [host] });
+        }
+        for (const tech of host.tech) {
+          detail(`tech:${tech}`, {
+            kind: "tech", label: tech, sev: -1, hosts: all.filter((other) => other.tech.includes(tech)),
+          });
+        }
+        for (const name of host.cnames) {
+          detail(`cname:${name}`, {
+            kind: "name", label: name, sev: -1, hosts: all.filter((other) => other.cnames.includes(name)),
+          });
+        }
+      }
+      place(node, details);
+      return node;
+    }
+
+    // Addresses a host also answers on.
+    for (const node of [...nodes.values()].filter((node) => node.kind === "host")) {
+      for (const ip of node.hosts[0].ips.slice(1)) {
+        const other = nodes.get(`address:${ip}`);
+        if (other) {
+          links.push([other, node]);
+          node.parents.push(other.key);
+        }
+      }
+    }
+    return { links, height: (row + 1) * ROW };
+  }
+
+  const NS = "http://www.w3.org/2000/svg";
+  const element = (name, attributes, parent) => {
+    const made = document.createElementNS(NS, name);
+    for (const [key, value] of Object.entries(attributes)) {
+      made.setAttribute(key, String(value));
+    }
+    parent.appendChild(made);
+    return made;
+  };
+  const GLYPH = {
+    internet: "WWW", front: "CDN", address: "IP", host: "HOST", service: "PORT", tech: "</>", name: "DNS",
+    finding: "!", more: "...",
+  };
+  const shorten = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+  // Everything on a way from the internet to the node, and everything the node leads to.
+  function pathOf(key) {
+    const keys = new Set([key]);
+    const up = [key];
+    while (up.length) {
+      for (const parent of nodes.get(up.pop())?.parents || []) {
+        if (!keys.has(parent)) {
+          keys.add(parent);
+          up.push(parent);
+        }
+      }
+    }
+    const down = new Set([key]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const node of nodes.values()) {
+        if (!down.has(node.key) && node.parents.some((parent) => down.has(parent))) {
+          down.add(node.key);
+          grew = true;
+        }
+      }
+    }
+    return new Set([...keys, ...down]);
+  }
+
+  function draw(focus) {
+    const { links, height } = build();
+    if (selected && !nodes.has(selected)) {
+      selected = null;
+    }
+    const path = selected ? pathOf(selected) : null;
+    svg.replaceChildren();
+    const width = COLUMN.detail + 330;
+    svg.setAttribute("width", width);
+    svg.setAttribute("height", height);
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    for (const [from, to] of links) {
+      const x1 = COLUMN[from.column] + 17;
+      const x2 = COLUMN[to.column] - 17;
+      const middle = (x1 + x2) / 2;
+      const classes = ["g-edge"];
+      if (to.sev >= 3) {
+        classes.push("risk");
+      }
+      if (to.parents[0] !== from.key) {
+        classes.push("shared");
+      }
+      if (path && !(path.has(from.key) && path.has(to.key))) {
+        classes.push("dim");
+      }
+      element("path", { class: classes.join(" "), d: `M${x1} ${from.y} C${middle} ${from.y} ${middle} ${to.y} ${x2} ${to.y}` }, svg);
+    }
+    for (const node of nodes.values()) {
+      const classes = ["g-node", "map-node", `g-${node.kind === "name" ? "external" : node.kind === "address" ? "service" : node.kind}`];
+      if (node.kind === "finding") {
+        classes.push(`sev-fill-${SEVERITY[node.sev]}`);
+      } else if (node.sev >= 2) {
+        classes.push(`ring-${SEVERITY[node.sev]}`);
+      }
+      if (node.takeover) {
+        classes.push("g-takeover");
+      }
+      if (node.key === selected) {
+        classes.push("selected");
+      }
+      if (path && !path.has(node.key)) {
+        classes.push("dim");
+      }
+      const group = element("g", { class: classes.join(" "), tabindex: 0, role: "button", "data-key": node.key }, svg);
+      const x = COLUMN[node.column];
+      const count = node.count > 1 || (node.kind === "host" && node.count) ? ` (${node.count})` : "";
+      element("title", {}, group).textContent = node.label + count;
+      element("circle", { cx: x, cy: node.y, r: 16 }, group);
+      element("text", { class: "g-glyph", x, y: node.y }, group).textContent = GLYPH[node.kind];
+      const detail = node.column === "detail";
+      const below = node.kind === "internet" || node.kind === "front";
+      element("text", {
+        class: "g-label",
+        x: detail ? x + 24 : x,
+        y: detail ? node.y + 4 : below ? node.y + 30 : node.y - 21,
+        "text-anchor": detail ? "start" : "middle",
+      }, group).textContent = shorten(node.label, detail ? 40 : 28) + count;
+    }
+    if (focus) {
+      const again = [...svg.querySelectorAll(".map-node")].find((group) => group.dataset.key === focus);
+      again?.focus();
+    }
+    describe();
+  }
+
+  const line = (tag, text, className) => {
+    const made = document.createElement(tag);
+    made.textContent = text;
+    if (className) {
+      made.className = className;
+    }
+    panel.appendChild(made);
+    return made;
+  };
+  const link = (list, text, href, className) => {
+    const item = document.createElement("li");
+    const anchor = document.createElement("a");
+    anchor.textContent = text;
+    anchor.href = href;
+    item.appendChild(anchor);
+    if (className) {
+      item.className = className;
+    }
+    list.appendChild(item);
+  };
+
+  // What the selected node means for an attacker who holds it.
+  function describe() {
+    panel.replaceChildren();
+    const node = selected && nodes.get(selected);
+    if (!node) {
+      line("p", "Select a node to see how it is reached and what else falls with it.", "muted");
+      return;
+    }
+    line("h2", node.label);
+    let reach = node.hosts;
+    if (node.kind === "host") {
+      const [host] = node.hosts;
+      reach = visibleHosts().filter((other) => other.id === host.id || other.ips.some((ip) => host.ips.includes(ip)));
+      line("p", `Reached from the internet ${host.front.length ? `through ${frontOf(host)}` : "directly"}${host.ips.length ? `, at ${host.ips.join(", ")}` : ""}.`);
+      if (host.takeover) {
+        line("p", "Its DNS name may be claimable by someone else.", "sev-high");
+      }
+    }
+    line("h3", "If this is compromised");
+    const others = reach.length;
+    line("p", node.kind === "host" && others === 1
+      ? "No other host shares its address."
+      : `${plural(others, "host")} ${others === 1 ? "is" : "are"} in reach, with ${plural(total(reach), "open finding")}.`);
+    const hostList = line("ul", "");
+    for (const host of [...reach].sort((a, b) => b.sev - a.sev).slice(0, 15)) {
+      link(hostList, host.name, `${data.base}/assets/${host.id}`, host.sev >= 0 ? `sev-${SEVERITY[host.sev]}` : "");
+    }
+    const findings = reach.flatMap((host) => host.top.map((finding) => ({ ...finding, host: host.name })));
+    if (findings.length) {
+      line("h3", "Ways in");
+      const list = line("ul", "");
+      for (const finding of findings.sort((a, b) => b.sev - a.sev).slice(0, 10)) {
+        link(list, `${finding.title} on ${finding.host}`, `${data.base}/findings/${finding.id}`, `sev-${SEVERITY[finding.sev]}`);
+      }
+    }
+    if (node.kind === "host") {
+      const list = line("ul", "");
+      link(list, "Graph of this asset only", `${data.base}/graph?asset=${node.hosts[0].id}`);
+    }
+  }
+
+  function activate(key) {
+    const node = nodes.get(key);
+    if (!node) {
+      return;
+    }
+    if (node.kind === "more") {
+      shown.set(node.of, (shown.get(node.of) || PAGE) + PAGE);
+      draw();
+      return;
+    }
+    // The first click selects and opens; clicking the selected node again folds it.
+    if (selected === key && open.has(key) && key !== "internet") {
+      open.delete(key);
+    } else {
+      open.add(key);
+    }
+    selected = key;
+    draw(key);
+  }
+
+  function reveal(hostList) {
+    for (const host of hostList) {
+      open.add(`front:${frontOf(host)}`);
+      open.add(`address:${addressOf(host)}`);
+    }
+  }
+
+  svg.addEventListener("click", (event) => {
+    const group = event.target.closest(".map-node");
+    if (group) {
+      activate(group.dataset.key);
+    }
+  });
+  svg.addEventListener("keydown", (event) => {
+    const group = event.target.closest(".map-node");
+    if (group && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      activate(group.dataset.key);
+    }
+  });
+  onlyRisk.addEventListener("change", () => draw());
+  find.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const wanted = new FormData(find).get("host").trim().toLowerCase();
+    const host = hosts.find((h) => h.name === wanted) || hosts.find((h) => wanted && h.name.includes(wanted));
+    if (!host) {
+      return;
+    }
+    onlyRisk.checked = false;
+    reveal([host]);
+    for (const key of [`front:${frontOf(host)}`, `address:${addressOf(host)}`]) {
+      shown.set(key, hosts.length);
+    }
+    shown.set("internet", hosts.length);
+    selected = `host:${host.id}`;
+    open.add(selected);
+    draw(selected);
+    svg.querySelector(".selected")?.scrollIntoView({ block: "center", inline: "center" });
+  });
+  root.querySelector("[data-map-action='risk']").addEventListener("click", () => {
+    reveal(visibleHosts().filter((host) => host.sev >= 3));
+    draw();
+  });
+  root.querySelector("[data-map-action='fold']").addEventListener("click", () => {
+    open.clear();
+    open.add("internet");
+    shown.clear();
+    selected = null;
+    draw();
+  });
+
+  root.hidden = false;
+  document.getElementById("map-fallback")?.setAttribute("hidden", "");
+  // One entry point says nothing on its own: open it.
+  const entries = groupBy(hosts, frontOf);
+  if (entries.length === 1) {
+    open.add(`front:${entries[0][0]}`);
+  }
+  draw();
+})();

@@ -121,6 +121,24 @@ pub async fn links(
     .await?)
 }
 
+/// The project's own hosts and addresses that still exist, for the map.
+pub async fn inventory(
+    pool: &PgPool,
+    project_id: i64,
+    limit: i64,
+) -> Result<Vec<GraphAsset>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT id, value FROM assets
+         WHERE project_id = $1 AND scope_tier IN ('owned_root', 'owned_host')
+           AND kind IN ('root_domain', 'hostname', 'ip') AND state <> 'retired'
+         ORDER BY value, id LIMIT $2",
+    )
+    .bind(project_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?)
+}
+
 /// The assets offered in the page's picker, by name.
 pub async fn picker(
     pool: &PgPool,
