@@ -116,6 +116,7 @@ Contributions need a DCO sign-off and the license grant in `CONTRIBUTING.md`.
 - `docs/configuration.md`: every environment variable
 - `docs/operations.md`: logs, backup and restore, upgrades, pinned versions, retention
 - `docs/web-deployment.md`: reverse proxy and TLS notes
+- `docs/releases.md`: install a released image, verify its signature and SBOM, upgrade (changes: `CHANGELOG.md`)
 - `docs/security-model.md`: the protections and how they work
 - `docs/api.md` and `docs/mcp.md`: the JSON API and the MCP server
 - `docs/MVP-STATUS.md`: audit of the plan against the code (done, partial, missing)
