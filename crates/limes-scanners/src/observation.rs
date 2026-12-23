@@ -69,6 +69,9 @@ pub struct PortService {
     pub name: Option<String>,
     pub product: Option<String>,
     pub version: Option<String>,
+    /// The scanner sent nothing to this port on purpose (a printer or industrial-control port): no other tool may
+    /// probe it either.
+    pub not_probed: bool,
 }
 
 impl PortService {

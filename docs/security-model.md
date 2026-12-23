@@ -66,7 +66,8 @@ What is built, and how it is protected.
   Limes never runs default-credential checks and never passes credentials to groma. Targets are the addresses vetted by
   the scope gate (public only), never hostnames groma would resolve itself. groma's report is read from the job directory
   only if it is a regular file of at most 16 MiB, parsed whole, bounded and sanitised like every other tool output.
-  nmap, when the fallback is enabled, runs `-n -Pn -sV` on the open ports groma could not identify, with no scripts.
+  nmap, when the fallback is enabled, runs `-n -Pn -sV` on the open ports groma could not identify, with no scripts, and
+  never on ports groma reports as `not_probed` (printers and industrial control).
 - **CVE scanner (nuclei).** The argv is fixed and asserted by a unit test: signed templates only (`-dut`), HTTP only,
   no redirects (`-dr`), no interactsh callbacks (`-ni`), no private or local addresses (`-lna`), no updates (`-duc`),
   a fixed request rate (`LIMES_NUCLEI_RATE`, 50 per second), and none of the flags that run code or a browser, fuzz,

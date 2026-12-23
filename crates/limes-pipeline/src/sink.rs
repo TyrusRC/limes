@@ -27,6 +27,9 @@ pub struct FindingBatch {
     pub address_hosts: HashMap<IpAddr, Vec<String>>,
     /// Set by the nuclei stage: a finding of a covered asset closes only when this proves it gone.
     pub nuclei: Option<NucleiCoverage>,
+    /// Set by the network stage: (asset id, port) pairs that are open but whose service groma did not identify or
+    /// probe. No check ran against that service, so findings there stay as they are.
+    pub unchecked_ports: BTreeSet<(i64, u16)>,
 }
 
 /// What a finished nuclei stage looked for, and where. Services are `host:port`.

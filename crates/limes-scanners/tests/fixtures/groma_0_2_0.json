@@ -1,0 +1,193 @@
+{
+  "version": "1.1.0",
+  "tool": "groma",
+  "generated_at": "2026-12-24T01:51:40.804767806+07:00",
+  "targets": [
+    "198.51.100.7"
+  ],
+  "duration_ms": 31543,
+  "findings": [
+    {
+      "id": "3e03c90e-a3da-4251-a074-cc3c60ea5dea",
+      "tool": "groma",
+      "type": "CVE-2024-6387",
+      "severity": "critical",
+      "title": "OpenSSH regreSSHion Remote Code Execution",
+      "description": "A signal handler race condition in OpenSSH's server (sshd) allows unauthenticated remote code execution as root on glibc-based Linux systems. Affects OpenSSH 8.5p1 through 9.7p1, and versions before 4.4p1 not patched for CVE-2006-5051 / CVE-2008-4109.\n",
+      "host": "198.51.100.7",
+      "port": 2222,
+      "protocol": "tcp",
+      "product": "OpenSSH",
+      "version": "9.6",
+      "evidence": "Observed OpenSSH 9.6 on port 2222/tcp — version-based match; the banner names no distribution, and distributions package this product with backported fixes that do not change the version (RHEL's sshd, Debian's nginx); confirm with a credentialed audit (--auth)",
+      "version_unconfirmed": true,
+      "cwe": [
+        "CWE-362"
+      ],
+      "cvss": 8.1,
+      "cvss_vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H",
+      "remediation": "Upgrade to OpenSSH \u003e= 9.8p1.",
+      "references": [
+        "https://nvd.nist.gov/vuln/detail/CVE-2024-6387",
+        "https://www.qualys.com/2024/07/01/cve-2024-6387/regresshion.txt"
+      ],
+      "timestamp": "2026-12-24T01:51:27.786913378+07:00"
+    },
+    {
+      "id": "301333bf-e75b-4e1f-9d5a-f19e4810306d",
+      "tool": "groma",
+      "type": "CVE-2025-26466",
+      "severity": "medium",
+      "title": "OpenSSH Pre-Authentication Memory/CPU Exhaustion DoS",
+      "description": "sshd and ssh in OpenSSH 9.5p1 through 9.9p1 allocate memory for every SSH2_MSG_PING packet received during key exchange, letting an unauthenticated client exhaust server memory and CPU.\n",
+      "host": "198.51.100.7",
+      "port": 2222,
+      "protocol": "tcp",
+      "product": "OpenSSH",
+      "version": "9.6",
+      "evidence": "Observed OpenSSH 9.6 on port 2222/tcp — version-based match; the banner names no distribution, and distributions package this product with backported fixes that do not change the version (RHEL's sshd, Debian's nginx); confirm with a credentialed audit (--auth)",
+      "version_unconfirmed": true,
+      "cwe": [
+        "CWE-770"
+      ],
+      "cvss": 5.9,
+      "cvss_vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H",
+      "remediation": "Upgrade to OpenSSH \u003e= 9.9p2, or limit pre-auth connections with LoginGraceTime/MaxStartups/PerSourcePenalties.",
+      "references": [
+        "https://nvd.nist.gov/vuln/detail/CVE-2025-26466",
+        "https://www.openssh.com/txt/release-9.9p2",
+        "https://www.qualys.com/2025/02/18/openssh-mitm-dos.txt"
+      ],
+      "timestamp": "2026-12-24T01:51:27.786924216+07:00"
+    },
+    {
+      "id": "74431b40-0c74-47be-a45d-06aa7e0a4fce",
+      "tool": "groma",
+      "type": "open_port",
+      "severity": "info",
+      "title": "Port 2222/tcp open",
+      "host": "198.51.100.7",
+      "port": 2222,
+      "protocol": "tcp",
+      "service": "ssh",
+      "service_source": "banner",
+      "product": "OpenSSH",
+      "version": "9.6",
+      "evidence": "Banner: SSH-2.0-OpenSSH_9.6; service ssh",
+      "timestamp": "2026-12-24T01:51:10.763982024+07:00"
+    },
+    {
+      "id": "80bd58a5-51cc-470e-8182-aa15543522c1",
+      "tool": "groma",
+      "type": "open_port",
+      "severity": "info",
+      "title": "Port 6379/tcp open",
+      "host": "198.51.100.7",
+      "port": 6379,
+      "protocol": "tcp",
+      "service": "redis",
+      "service_source": "port",
+      "evidence": "service redis",
+      "timestamp": "2026-12-24T01:51:10.764018954+07:00"
+    },
+    {
+      "id": "810a3d73-439e-4197-9359-1cf689638e45",
+      "tool": "groma",
+      "type": "open_port",
+      "severity": "info",
+      "title": "Port 8443/tcp open",
+      "host": "198.51.100.7",
+      "port": 8443,
+      "protocol": "tcp",
+      "service": "https",
+      "service_source": "port",
+      "evidence": "service https",
+      "timestamp": "2026-12-24T01:51:10.764021027+07:00"
+    },
+    {
+      "id": "0ff5364f-7047-4849-9419-2aa0e5ba2576",
+      "tool": "groma",
+      "type": "open_port",
+      "severity": "info",
+      "title": "Port 9100/tcp open",
+      "host": "198.51.100.7",
+      "port": 9100,
+      "protocol": "tcp",
+      "not_probed": true,
+      "evidence": "not probed: printer or industrial-control port, nothing is sent to it",
+      "timestamp": "2026-12-24T01:51:10.76402295+07:00"
+    },
+    {
+      "id": "d6fdea95-0f60-4f33-b49b-88a7f506589a",
+      "tool": "groma",
+      "type": "open_port",
+      "severity": "info",
+      "title": "Port 18080/tcp open",
+      "host": "198.51.100.7",
+      "port": 18080,
+      "protocol": "tcp",
+      "service": "http",
+      "service_source": "probe",
+      "product": "Python http.server",
+      "version": "3.14.10",
+      "evidence": "Banner: Server: SimpleHTTP/0.6 Python/3.14.10; service http; title \"Directory listing for /\"",
+      "timestamp": "2026-12-24T01:51:10.764023682+07:00"
+    },
+    {
+      "id": "23f50518-097b-4c08-827b-17508d776e11",
+      "tool": "groma",
+      "type": "coverage-gap",
+      "severity": "info",
+      "title": "Coverage gap: a check could not complete",
+      "description": "A check or probe could not complete here, so the scan is incomplete: the absence of a finding on this target is unverified.",
+      "host": "198.51.100.7",
+      "port": 2222,
+      "protocol": "tcp",
+      "service": "ssh",
+      "evidence": "ssh-inspection ssh/2222 FAILED (connection closed by peer)",
+      "remediation": "Re-run the scan for this host, ideally from a source the target does not rate-limit, or with a lower --rate; until then treat the absence of findings on these ports as unverified.",
+      "timestamp": "2026-12-24T01:51:40.804436993+07:00"
+    }
+  ],
+  "summary": {
+    "total_findings": 8,
+    "critical": 1,
+    "high": 0,
+    "medium": 1,
+    "low": 0,
+    "info": 6
+  },
+  "incomplete": true,
+  "hosts": [
+    {
+      "host": "198.51.100.7",
+      "address": "198.51.100.7",
+      "state": "up",
+      "incomplete": true,
+      "tcp_ports": {
+        "open": 5,
+        "closed": 1,
+        "filtered": 0,
+        "rejected": 0,
+        "unchecked": 0
+      }
+    }
+  ],
+  "check_set": {
+    "version": "0.2.0",
+    "sha256": "72fd77b30d26c8489131b5d08ee64b35b65da1d6b4649ca6174c92efe14a3a2c",
+    "checks": 74
+  },
+  "coverage_gaps": [
+    {
+      "host": "198.51.100.7",
+      "port": 2222,
+      "protocol": "tcp",
+      "service": "ssh",
+      "module": "ssh-inspection",
+      "reason": "connection closed by peer",
+      "attempts": 1
+    }
+  ],
+  "tool_version": "0.2.0"
+}

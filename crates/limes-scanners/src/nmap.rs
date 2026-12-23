@@ -149,6 +149,7 @@ pub fn parse_xml(document: &str, scope: &Scope) -> Result<Vec<Observation>, Pars
                             name: field("name")?,
                             product: field("product")?,
                             version: field("version")?,
+                            not_probed: false,
                         };
                         if let Some(last) = report.ports.last_mut() {
                             last.2 = Some(service);

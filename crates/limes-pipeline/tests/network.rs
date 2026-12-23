@@ -153,6 +153,162 @@ async fn the_nmap_fallback_runs_only_for_unidentified_ports_when_enabled(pool: P
     );
 }
 
+/// groma 0.2 names a service after its port number when it learned nothing, and lists the ports it must not touch.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_nmap_fallback_takes_guessed_services_and_leaves_unprobed_and_old_ports_alone(
+    pool: PgPool,
+) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.groma_tool("groma_0_2_0.json");
+    lab.tool(
+        "nmap",
+        &format!(
+            "printf '%s\\n' \"$@\" >> '{tools}/nmap.argv'\ncat <<'LIMES_EOF'\n{NMAP_REDIS_XML}\nLIMES_EOF",
+            tools = lab.tools_dir().display()
+        ),
+    );
+    // Known from an earlier run only; this run does not see it.
+    let mut connection = lab.pool.acquire().await.unwrap();
+    assets::record_fact(
+        &mut connection,
+        lab.project,
+        lab.root,
+        "ports",
+        "tcp:9101",
+        &serde_json::json!({ "address": PUBLIC_IP }),
+        "groma",
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE asset_facts SET last_seen = now() - interval '1 day' WHERE key = 'tcp:9101'",
+    )
+    .execute(&mut *connection)
+    .await
+    .unwrap();
+    drop(connection);
+    let mut config = lab.config();
+    config.nmap_fallback = true;
+    let worker = lab.worker_with(
+        config,
+        FakeResolver::public(),
+        Arc::new(NoIdentity),
+        Arc::new(limes_pipeline::LoggingFindingSink),
+    );
+    let run = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+    let argv = std::fs::read_to_string(lab.tools_dir().join("nmap.argv")).unwrap();
+    let argv: Vec<&str> = argv.lines().collect();
+    let ports: Vec<&str> = argv
+        .windows(2)
+        .filter(|pair| pair[0] == "-p")
+        .map(|pair| pair[1])
+        .collect();
+    assert_eq!(ports, ["6379,8443"]);
+    let stored = ports_of(&lab, lab.root).await;
+    let printer = stored.iter().find(|(key, _, _)| key == "tcp:9100").unwrap();
+    assert_eq!(printer.1["not_probed"], true);
+    let guessed = stored.iter().find(|(key, _, _)| key == "tcp:8443").unwrap();
+    assert!(guessed.1.get("service").is_none(), "{guessed:?}");
+    // The host was incomplete, so the port that was not seen stays.
+    assert!(stored.iter().any(|(key, _, _)| key == "tcp:9101"));
+}
+
+/// A CVE and a weakness found once stay open while groma says, in any of its ways, that it did not check them again,
+/// and close when it did.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn findings_groma_did_not_check_again_stay_open(pool: PgPool) {
+    const CVE: &str = "CVE-2021-23017";
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let port = |extra: &str| {
+        format!(
+            r#"{{"type":"open_port","severity":"info","host":"{PUBLIC_IP}","port":9100,"protocol":"tcp"{extra}}}"#
+        )
+    };
+    let identified = port(r#","service":"http","service_source":"probe""#);
+    let report = |findings: &str, rest: &str| format!(r#"{{"findings":[{findings}]{rest}}}"#);
+    let host = |incomplete: bool| {
+        format!(
+            r#""hosts":[{{"host":"{PUBLIC_IP}","address":"{PUBLIC_IP}","state":"up","incomplete":{incomplete}}}]"#
+        )
+    };
+    lab.groma_report(&report(
+        &format!(
+            r#"{identified},
+            {{"type":"{CVE}","severity":"high","host":"{PUBLIC_IP}","port":9100,"protocol":"tcp"}},
+            {{"type":"weak-thing","severity":"medium","host":"{PUBLIC_IP}","port":9100,"protocol":"tcp"}}"#
+        ),
+        "",
+    ));
+    let worker = lab.worker_with(
+        lab.config(),
+        FakeResolver::public(),
+        Arc::new(NoIdentity),
+        Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+    );
+    let statuses = async || -> Vec<String> {
+        let run = lab.start(RunMode::Asm).await;
+        lab.drain(&worker).await;
+        assert_eq!(lab.run_status(run).await, "succeeded");
+        sqlx::query_scalar(
+            "SELECT f.status FROM findings f JOIN assets a ON a.id = f.asset_id
+             WHERE f.definition_id IN ($1, 'groma:weak-thing') AND a.value = 'app.example.com'",
+        )
+        .bind(format!("cve:{CVE}"))
+        .fetch_all(&lab.pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(statuses().await, ["open", "open"]);
+
+    let complete = format!(r#","incomplete":false,{}"#, host(false));
+    for (what, document) in [
+        (
+            "nvd gap",
+            report(
+                &identified,
+                &format!(
+                    r#","coverage_gaps":[{{"host":"{PUBLIC_IP}","port":9100,"protocol":"tcp","module":"nvd","reason":"x"}}]"#
+                ),
+            ),
+        ),
+        (
+            "incomplete host",
+            report(
+                &identified,
+                &format!(r#","incomplete":true,{}"#, host(true)),
+            ),
+        ),
+        (
+            "incomplete report",
+            report(
+                &identified,
+                &format!(r#","incomplete":true,{}"#, host(false)),
+            ),
+        ),
+        (
+            "not probed",
+            report(&port(r#","not_probed":true"#), &complete),
+        ),
+        (
+            "guessed service",
+            report(
+                &port(r#","service":"jetdirect","service_source":"port""#),
+                &complete,
+            ),
+        ),
+    ] {
+        lab.groma_report(&document);
+        assert_eq!(statuses().await, ["open", "open"], "{what}");
+    }
+
+    lab.groma_report(&report(&identified, &complete));
+    assert_eq!(statuses().await, ["fixed", "fixed"]);
+}
+
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn the_fallback_stage_does_nothing_when_every_service_is_identified(pool: PgPool) {
     let lab = Lab::new(pool).await;
