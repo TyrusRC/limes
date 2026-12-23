@@ -11,28 +11,6 @@ pub struct GraphAsset {
     pub value: String,
 }
 
-/// Assets with open findings, the worst first. Findings under an active waiver do not count.
-pub async fn riskiest_assets(
-    pool: &PgPool,
-    project_id: i64,
-    limit: i64,
-) -> Result<Vec<GraphAsset>, DbError> {
-    let sql = format!(
-        "SELECT a.id, a.value FROM findings f
-         JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id {lateral}
-         WHERE f.project_id = $1 AND f.status IN ('open', 'regressed') AND active_waiver.kind IS NULL
-         GROUP BY a.id
-         ORDER BY max(f.severity) DESC, count(*) FILTER (WHERE f.severity >= 2) DESC, count(*) DESC, a.id
-         LIMIT $2",
-        lateral = waiver_lateral("now()")
-    );
-    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(project_id)
-        .bind(limit)
-        .fetch_all(pool)
-        .await?)
-}
-
 /// One asset of this project, whether or not anything is wrong with it.
 pub async fn asset(
     pool: &PgPool,
@@ -54,6 +32,8 @@ pub struct GraphFinding {
     pub id: i64,
     pub severity: i16,
     pub title: String,
+    pub why_it_matters: String,
+    pub remediation: String,
 }
 
 /// Open findings of the given assets, the worst first.
@@ -63,8 +43,8 @@ pub async fn open_findings(
     asset_ids: &[i64],
 ) -> Result<Vec<GraphFinding>, DbError> {
     let sql = format!(
-        "SELECT asset_id, id, severity, title FROM (
-             SELECT f.asset_id, f.id, f.severity, d.title,
+        "SELECT asset_id, id, severity, title, why_it_matters, remediation FROM (
+             SELECT f.asset_id, f.id, f.severity, d.title, d.why_it_matters, d.remediation,
                     row_number() OVER (PARTITION BY f.asset_id ORDER BY f.severity DESC, f.id) AS place
              FROM findings f
              JOIN finding_definitions d ON d.id = f.definition_id {lateral}

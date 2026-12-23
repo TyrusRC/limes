@@ -9,8 +9,6 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-pub const API_PREFIX: &str = "/api/v1";
-pub const OPENAPI_PATH: &str = "/api/v1/openapi.json";
 pub const SLUG_PARAM: &str = "slug";
 pub const ID_PARAM: &str = "id";
 const INVALID_PARAMETERS: &str = "invalid or unknown parameter";

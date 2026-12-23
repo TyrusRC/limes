@@ -1995,7 +1995,6 @@ dependencies = [
  "limes-api",
  "limes-auth",
  "limes-config",
- "limes-core",
  "limes-crypto",
  "limes-db",
  "limes-mcp",
@@ -2172,7 +2171,6 @@ dependencies = [
  "limes-query",
  "reqwest",
  "rmcp",
- "schemars 1.2.3",
  "serde",
  "serde_json",
  "sqlx",
@@ -2254,7 +2252,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
- "thiserror 2.0.21",
  "tracing",
 ]
 

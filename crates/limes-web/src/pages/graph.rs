@@ -1,14 +1,17 @@
-//! The security graph: the riskiest assets drawn as paths from the internet, left to right, with their open
-//! findings hanging below. The layout is computed here and drawn as SVG, so it needs no script and no inline style.
+//! The attack paths page: the map of how the internet reaches each asset (drawn by `static/map.js`), the combined
+//! weaknesses and the blast radius of a chosen asset.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
 use limes_db::graph_view::{self, GraphAsset, GraphFinding, GraphLink};
 use serde::{Deserialize, Serialize};
 
-use super::support::{base_url, severity_label, shorten};
+use super::{
+    attack_paths::{self, DEPTHS, PathRow, Radius},
+    support::base_url,
+};
 use crate::{
     AppState,
     error::AppError,
@@ -17,296 +20,15 @@ use crate::{
     views::{self, Page, Section},
 };
 
-const LANES: i64 = 8;
-const MAX_EXPOSED: usize = 8;
-const MAX_FINDINGS: usize = 5;
 const PICKER_ASSETS: i64 = 500;
 const MAP_ASSETS: i64 = 3000;
 const MAP_FINDINGS: usize = 6;
 
-const WIDTH: i32 = 1100;
-const X_INTERNET: i32 = 40;
-const X_FRONT: i32 = 180;
-const X_HOST: i32 = 370;
-const X_EXPOSED: i32 = 700;
-const RADIUS: i32 = 18;
-const EXPOSED_STEP: i32 = 52;
-const FINDING_STEP: i32 = 44;
-const LANE_GAP: i32 = 36;
-
 #[derive(Debug, Default, Deserialize)]
 pub struct GraphQuery {
     asset: Option<i64>,
-}
-
-#[derive(Debug, Clone)]
-pub struct Node {
-    x: i32,
-    y: i32,
-    /// The CSS class that colours it.
-    class: String,
-    /// Up to five characters drawn inside the circle.
-    glyph: String,
-    label: String,
-    /// The full text, shown on hover.
-    title: String,
-    href: Option<String>,
-    label_x: i32,
-    label_y: i32,
-    anchor: &'static str,
-}
-
-#[derive(Debug, Clone)]
-pub struct Edge {
-    path: String,
-    class: &'static str,
-}
-
-#[derive(Debug, Default)]
-pub struct Scene {
-    width: i32,
-    height: i32,
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-}
-
-enum Side {
-    Above,
-    Right,
-    Left,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn node(
-    x: i32,
-    y: i32,
-    class: impl Into<String>,
-    glyph: impl Into<String>,
-    text: &str,
-    href: Option<String>,
-    side: &Side,
-) -> Node {
-    let (label_x, label_y, anchor) = match side {
-        Side::Above => (x, y - RADIUS - 8, "middle"),
-        Side::Right => (x + RADIUS + 8, y + 4, "start"),
-        Side::Left => (x - RADIUS - 8, y + 4, "end"),
-    };
-    Node {
-        x,
-        y,
-        class: class.into(),
-        glyph: glyph.into(),
-        label: shorten(text, 44),
-        title: text.to_owned(),
-        href,
-        label_x,
-        label_y,
-        anchor,
-    }
-}
-
-fn line(from: (i32, i32), to: (i32, i32), class: &'static str) -> Edge {
-    let (x1, y1) = (from.0 + RADIUS, from.1);
-    let (x2, y2) = (to.0 - RADIUS, to.1);
-    let middle = x1 + (x2 - x1) / 2;
-    Edge {
-        path: format!("M{x1} {y1} C{middle} {y1} {middle} {y2} {x2} {y2}"),
-        class,
-    }
-}
-
-/// What an asset exposes: services first, then outside names, then technologies; each once.
-fn exposed(links: &[&GraphLink]) -> Vec<(&'static str, String, String)> {
-    let mut services = BTreeSet::new();
-    let mut names = BTreeSet::new();
-    let mut technologies = BTreeSet::new();
-    for link in links.iter().filter(|link| link.edge_kind != "fronted_by") {
-        match link.node_kind.as_str() {
-            "service" => {
-                let (protocol, port) = link.value.split_once(':').unwrap_or(("", &link.value));
-                let name = link.service.as_deref().unwrap_or(protocol);
-                // Keyed by number so 80 sorts before 443.
-                services.insert((
-                    port.parse::<u32>().unwrap_or(u32::MAX),
-                    port.to_owned(),
-                    format!("{name} on {protocol}/{port}"),
-                ));
-            }
-            "tech" => {
-                technologies.insert(link.value.clone());
-            }
-            _ => {
-                let takeover = link.labels.iter().any(|label| label == "takeover_capable");
-                names.insert((link.value.clone(), takeover));
-            }
-        }
-    }
-    services
-        .into_iter()
-        .map(|(_, port, text)| ("g-service", port, text))
-        .chain(names.into_iter().map(|(value, takeover)| {
-            let class = if takeover { "g-takeover" } else { "g-external" };
-            (class, "DNS".to_owned(), value)
-        }))
-        .chain(
-            technologies
-                .into_iter()
-                .map(|value| ("g-tech", "</>".to_owned(), value)),
-        )
-        .collect()
-}
-
-/// One lane per asset: internet, what stands in front, the host, what it exposes; findings below the host.
-pub fn layout(
-    base: &str,
-    assets: &[GraphAsset],
-    findings: &[GraphFinding],
-    links: &[GraphLink],
-) -> Scene {
-    let mut scene = Scene {
-        width: WIDTH,
-        ..Scene::default()
-    };
-    let mut top = 0;
-    for asset in assets {
-        let y = top + RADIUS + 26;
-        let mine: Vec<&GraphLink> = links.iter().filter(|l| l.asset_id == asset.id).collect();
-        let problems: Vec<&GraphFinding> =
-            findings.iter().filter(|f| f.asset_id == asset.id).collect();
-        let worst = problems.iter().map(|f| f.severity).max();
-        let path_class = if worst >= Some(3) {
-            "g-edge risk"
-        } else {
-            "g-edge"
-        };
-        let asset_href = format!("{base}/assets/{}", asset.id);
-
-        scene.nodes.push(node(
-            X_INTERNET,
-            y,
-            "g-internet",
-            "WWW",
-            "Internet",
-            None,
-            &Side::Above,
-        ));
-        let fronts: BTreeSet<&str> = mine
-            .iter()
-            .filter(|l| l.edge_kind == "fronted_by")
-            .map(|l| l.value.as_str())
-            .collect();
-        if fronts.is_empty() {
-            scene
-                .edges
-                .push(line((X_INTERNET, y), (X_HOST, y), path_class));
-        } else {
-            let names = fronts.into_iter().collect::<Vec<_>>().join(", ");
-            let mut front = node(X_FRONT, y, "g-front", "CDN", &names, None, &Side::Above);
-            front.label = shorten(&names, 24);
-            scene.nodes.push(front);
-            scene
-                .edges
-                .push(line((X_INTERNET, y), (X_FRONT, y), path_class));
-            scene
-                .edges
-                .push(line((X_FRONT, y), (X_HOST, y), path_class));
-        }
-        let host_class = worst.map_or_else(
-            || "g-host".to_owned(),
-            |severity| format!("g-host ring-{}", severity_label(severity)),
-        );
-        scene.nodes.push(node(
-            X_HOST,
-            y,
-            host_class,
-            "HOST",
-            &asset.value,
-            Some(asset_href.clone()),
-            &Side::Above,
-        ));
-
-        let targets = exposed(&mine);
-        let hidden = targets.len().saturating_sub(MAX_EXPOSED);
-        let mut row = y;
-        for (class, glyph, text) in targets.into_iter().take(MAX_EXPOSED) {
-            scene.nodes.push(node(
-                X_EXPOSED,
-                row,
-                class,
-                glyph,
-                &text,
-                Some(asset_href.clone()),
-                &Side::Right,
-            ));
-            scene
-                .edges
-                .push(line((X_HOST, y), (X_EXPOSED, row), "g-edge"));
-            row += EXPOSED_STEP;
-        }
-        if hidden > 0 {
-            scene.nodes.push(node(
-                X_EXPOSED,
-                row,
-                "g-more",
-                format!("+{hidden}"),
-                "more, on the asset page",
-                Some(asset_href.clone()),
-                &Side::Right,
-            ));
-            row += EXPOSED_STEP;
-        }
-
-        // Findings hang under the host, one line per title, with their labels to the left.
-        let mut titles: Vec<(&GraphFinding, usize)> = Vec::new();
-        for finding in problems {
-            match titles.iter_mut().find(|(f, _)| f.title == finding.title) {
-                Some((_, count)) => *count += 1,
-                None => titles.push((finding, 1)),
-            }
-        }
-        let more = titles.len().saturating_sub(MAX_FINDINGS);
-        let mut hang = y;
-        for (finding, count) in titles.into_iter().take(MAX_FINDINGS) {
-            hang += FINDING_STEP;
-            let severity = severity_label(finding.severity);
-            let text = if count > 1 {
-                format!("{} ({count})", finding.title)
-            } else {
-                finding.title.clone()
-            };
-            scene.nodes.push(node(
-                X_HOST,
-                hang,
-                format!("g-finding sev-fill-{severity}"),
-                "!",
-                &text,
-                Some(format!("{base}/findings/{}", finding.id)),
-                &Side::Left,
-            ));
-        }
-        if more > 0 {
-            hang += FINDING_STEP;
-            scene.nodes.push(node(
-                X_HOST,
-                hang,
-                "g-more",
-                format!("+{more}"),
-                "more findings",
-                Some(asset_href),
-                &Side::Left,
-            ));
-        }
-        if hang > y {
-            scene.edges.push(Edge {
-                path: format!("M{X_HOST} {} V{}", y + RADIUS, hang - RADIUS),
-                class: path_class,
-            });
-        }
-
-        top = (row - EXPOSED_STEP).max(hang) + RADIUS + LANE_GAP;
-    }
-    scene.height = top.max(1);
-    scene
+    depth: Option<String>,
+    after: Option<i64>,
 }
 
 /// What `static/map.js` draws.
@@ -314,6 +36,8 @@ pub fn layout(
 struct MapData {
     base: String,
     hosts: Vec<MapHost>,
+    /// Why a high or critical finding matters and how to fix it, by title.
+    advice: BTreeMap<String, (String, String)>,
 }
 
 #[derive(Serialize, Default)]
@@ -356,6 +80,7 @@ fn map_data(
         })
         .collect();
     let index: HashMap<i64, usize> = hosts.iter().map(|h| h.id).zip(0..).collect();
+    let mut advice = BTreeMap::new();
     // Worst first already, so the first ones kept are the ones to show.
     for finding in findings {
         let Some(&at) = index.get(&finding.asset_id) else {
@@ -365,6 +90,11 @@ fn map_data(
         host.findings += 1;
         host.sev = host.sev.max(finding.severity);
         if host.top.len() < MAP_FINDINGS {
+            if finding.severity >= 3 {
+                advice
+                    .entry(finding.title.clone())
+                    .or_insert((finding.why_it_matters, finding.remediation));
+            }
             host.top.push(MapFinding {
                 id: finding.id,
                 sev: finding.severity,
@@ -401,6 +131,7 @@ fn map_data(
     MapData {
         base: base.to_owned(),
         hosts,
+        advice,
     }
 }
 
@@ -409,11 +140,17 @@ fn map_data(
 struct GraphPage {
     page: Page,
     base: String,
-    scene: Scene,
     picker: Vec<GraphAsset>,
     selected_asset: i64,
-    /// The map as JSON, only on the page that is not focused on one asset.
+    /// An asset was asked for that is not one of this project.
+    asset_missing: bool,
+    /// What the script draws, as JSON; `None` when there is no asset.
     map: Option<String>,
+    rows: Vec<PathRow>,
+    next_query: Option<String>,
+    depths: &'static [&'static str],
+    selected_depth: String,
+    radius: Option<Radius>,
 }
 
 pub async fn show(
@@ -423,48 +160,57 @@ pub async fn show(
     AppQuery(query): AppQuery<GraphQuery>,
 ) -> Result<Response, AppError> {
     let project_id = scope.project().id;
-    // An id that is not an asset of this project draws nothing.
-    let focus = match query.asset {
-        Some(id) => graph_view::asset(&state.pool, project_id, id)
-            .await?
-            .into_iter()
-            .collect(),
-        None => graph_view::riskiest_assets(&state.pool, project_id, LANES).await?,
-    };
-    let ids: Vec<i64> = focus.iter().map(|asset| asset.id).collect();
-    let findings = graph_view::open_findings(&state.pool, project_id, &ids).await?;
-    let links = graph_view::links(&state.pool, project_id, &ids).await?;
+    let paths = attack_paths::load(
+        &state,
+        project_id,
+        query.after,
+        query.asset,
+        query.depth.as_deref(),
+    )
+    .await?;
     let base = base_url(&scope);
     let mut picker = graph_view::picker(&state.pool, project_id, PICKER_ASSETS).await?;
-    // The focused asset stays selectable even when the list is cut off before it.
-    let selected = match (query.asset, focus.first()) {
-        (Some(_), Some(asset)) => {
-            if !picker.iter().any(|item| item.id == asset.id) {
+    // An id that is not an asset of this project draws nothing.
+    let (assets, selected) = match query.asset {
+        Some(id) => {
+            let focus = graph_view::asset(&state.pool, project_id, id).await?;
+            // The focused asset stays selectable even when the list is cut off before it.
+            if let Some(asset) = &focus
+                && !picker.iter().any(|item| item.id == asset.id)
+            {
                 picker.insert(0, asset.clone());
             }
-            asset.id
+            let selected = focus.as_ref().map_or(0, |asset| asset.id);
+            (focus.into_iter().collect(), selected)
         }
-        _ => 0,
+        None => (
+            graph_view::inventory(&state.pool, project_id, MAP_ASSETS).await?,
+            0,
+        ),
     };
-    let map = if query.asset.is_none() {
-        let assets = graph_view::inventory(&state.pool, project_id, MAP_ASSETS).await?;
+    let map = if assets.is_empty() {
+        None
+    } else {
         let ids: Vec<i64> = assets.iter().map(|asset| asset.id).collect();
         let findings = graph_view::open_findings(&state.pool, project_id, &ids).await?;
         let links = graph_view::links(&state.pool, project_id, &ids).await?;
-        // Strings and numbers only: serialising cannot fail, and without it the static drawing stays.
+        // Strings and numbers only: serialising cannot fail.
         serde_json::to_string(&map_data(&base, assets, findings, links)).ok()
-    } else {
-        None
     };
     Ok(views::render(
         StatusCode::OK,
         &GraphPage {
             map,
-            page: principal.page_in(&scope, Section::Graph),
-            scene: layout(&base, &focus, &findings, &links),
+            page: principal.page_in(&scope, Section::AttackPaths),
             base,
             picker,
             selected_asset: selected,
+            asset_missing: query.asset.is_some() && selected == 0,
+            rows: paths.rows,
+            next_query: paths.next_query,
+            depths: &DEPTHS,
+            selected_depth: paths.selected_depth,
+            radius: paths.radius,
         },
     ))
 }
@@ -490,6 +236,8 @@ mod tests {
             id,
             severity,
             title: title.to_owned(),
+            why_it_matters: format!("why {title}"),
+            remediation: format!("fix {title}"),
         }
     }
 
@@ -498,43 +246,6 @@ mod tests {
             id: 1,
             value: "a.example".to_owned(),
         }]
-    }
-
-    #[test]
-    fn a_lane_runs_from_the_internet_to_what_the_host_exposes() {
-        let links = [
-            link("runs", "tech", "nginx"),
-            link("serves", "service", "tcp:443"),
-            link("serves", "service", "tcp:80"),
-            link("fronted_by", "tech", "cloudflare"),
-        ];
-        let findings = [finding(5, 4, "Bad"), finding(6, 4, "Bad")];
-        let scene = layout("/projects/p", &host(), &findings, &links);
-        let labels: Vec<&str> = scene.nodes.iter().map(|n| n.label.as_str()).collect();
-        assert_eq!(
-            labels,
-            [
-                "Internet",
-                "cloudflare",
-                "a.example",
-                "tcp on tcp/80",
-                "tcp on tcp/443",
-                "nginx",
-                "Bad (2)"
-            ]
-        );
-        assert!(scene.edges.iter().any(|e| e.class == "g-edge risk"));
-        assert!(scene.nodes.iter().all(|n| n.y < scene.height));
-    }
-
-    #[test]
-    fn long_lists_are_folded_and_a_quiet_host_has_no_risk_edge() {
-        let links: Vec<GraphLink> = (0..MAX_EXPOSED + 3)
-            .map(|i| link("runs", "tech", &format!("t{i:02}")))
-            .collect();
-        let scene = layout("/projects/p", &host(), &[], &links);
-        assert!(scene.nodes.iter().any(|n| n.glyph == "+3"));
-        assert!(scene.edges.iter().all(|e| e.class == "g-edge"));
     }
 
     #[test]
@@ -557,11 +268,7 @@ mod tests {
         assert_eq!((only.sev, only.findings), (4, 2));
         assert!(only.ips.contains("203.0.113.7") && only.cnames.contains("acme.github.io"));
         assert!(only.front.contains("cloudflare") && only.services.contains("tcp 443"));
-    }
-
-    #[test]
-    fn nothing_to_draw_gives_an_empty_scene() {
-        let scene = layout("/projects/p", &[], &[], &[]);
-        assert!(scene.nodes.is_empty() && scene.edges.is_empty());
+        // Advice travels only for what an attack path can start from.
+        assert_eq!(data.advice.keys().collect::<Vec<_>>(), ["b"]);
     }
 }

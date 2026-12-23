@@ -11,12 +11,13 @@
   const onlyRisk = root.querySelector("#map-only-risk");
   const find = root.querySelector("#map-find");
   const SEVERITY = ["info", "low", "medium", "high", "critical"];
-  const COLUMN = { internet: 60, front: 240, address: 450, host: 690, detail: 1010 };
+  const COLUMN = { internet: 40, front: 140, address: 280, host: 450, detail: 720 };
   const ROW = 46;
   const PAGE = 30;
   const open = new Set(["internet"]);
   const shown = new Map(); // parent key -> how many children are drawn
   let selected = null;
+  let chosen = null; // the entry of the path list that is shown
   let nodes = new Map();
 
   const hosts = data.hosts;
@@ -36,7 +37,9 @@
     // Worst first, then the busiest.
     return [...groups].sort((a, b) => worst(b[1]) - worst(a[1]) || b[1].length - a[1].length);
   };
-  const visibleHosts = () => (onlyRisk.checked ? hosts.filter((host) => host.sev >= 0) : hosts);
+  const shownHosts = () => (onlyRisk.checked ? hosts.filter((host) => host.sev >= 0) : hosts);
+  // A chosen path is drawn alone: everything else would bury it.
+  const visibleHosts = () => (chosen ? chosen.hosts : shownHosts());
   const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
   // The tree of what is open. Shared things (a second address, a technology) are one node with several parents.
@@ -209,9 +212,12 @@
     }
     const path = selected ? pathOf(selected) : null;
     svg.replaceChildren();
-    const width = COLUMN.detail + 330;
-    svg.setAttribute("width", width);
-    svg.setAttribute("height", height);
+    // Only as wide as what is drawn, and a chosen path shrinks a little to fit rather than scroll.
+    const drawn = [...nodes.values()].map((node) => COLUMN[node.column] + (node.column === "detail" ? 330 : 120));
+    const width = Math.max(...drawn);
+    const scale = chosen ? Math.min(1, Math.max(0.7, (svg.parentElement.clientWidth - 32) / width)) : 1;
+    svg.setAttribute("width", width * scale);
+    svg.setAttribute("height", height * scale);
     svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
     for (const [from, to] of links) {
       const x1 = COLUMN[from.column] + 17;
@@ -250,7 +256,8 @@
       const count = node.count > 1 || (node.kind === "host" && node.count) ? ` (${node.count})` : "";
       element("title", {}, group).textContent = node.label + count;
       element("circle", { cx: x, cy: node.y, r: 16 }, group);
-      element("text", { class: "g-glyph", x, y: node.y }, group).textContent = GLYPH[node.kind];
+      element("text", { class: "g-glyph", x, y: node.y }, group).textContent =
+        node.kind === "front" && node.label === "Direct" ? "\u2192" : GLYPH[node.kind];
       const detail = node.column === "detail";
       const below = node.kind === "internet" || node.kind === "front";
       element("text", {
@@ -293,14 +300,18 @@
     panel.replaceChildren();
     const node = selected && nodes.get(selected);
     if (!node) {
-      line("p", "Select a node to see how it is reached and what else falls with it.", "muted");
+      if (chosen) {
+        describePath();
+      } else {
+        line("p", "Choose a path, or select a node to see how it is reached and what else falls with it.", "muted");
+      }
       return;
     }
     line("h2", node.label);
     let reach = node.hosts;
     if (node.kind === "host") {
       const [host] = node.hosts;
-      reach = visibleHosts().filter((other) => other.id === host.id || other.ips.some((ip) => host.ips.includes(ip)));
+      reach = shownHosts().filter((other) => other.id === host.id || other.ips.some((ip) => host.ips.includes(ip)));
       line("p", `Reached from the internet ${host.front.length ? `through ${frontOf(host)}` : "directly"}${host.ips.length ? `, at ${host.ips.join(", ")}` : ""}.`);
       if (host.takeover) {
         line("p", "Its DNS name may be claimable by someone else.", "sev-high");
@@ -325,8 +336,99 @@
     }
     if (node.kind === "host") {
       const list = line("ul", "");
-      link(list, "Graph of this asset only", `${data.base}/graph?asset=${node.hosts[0].id}`);
+      link(list, "Show only this asset", `${data.base}/attack-paths?asset=${node.hosts[0].id}`);
     }
+  }
+
+  // One entry per problem: the hosts whose worst finding is the same share one fix.
+  const paths = groupBy(hosts.filter((host) => host.sev >= 3), (host) => host.top[0].title)
+    .map(([title, members]) => ({
+      title,
+      hosts: members,
+      sev: worst(members),
+      direct: members.filter((host) => !host.front.length).length,
+    }))
+    .sort((a, b) => b.sev - a.sev || b.direct - a.direct || b.hosts.length - a.hosts.length);
+
+  const chain = (host) => ["Internet", frontOf(host), addressOf(host), host.name].join(" \u2192 ");
+
+  // The steps of the chosen path, and what stops it.
+  function describePath() {
+    const [why, fix] = data.advice[chosen.title] || ["", ""];
+    line("h2", chosen.title);
+    if (why) {
+      line("p", why);
+    }
+    const [first] = chosen.hosts;
+    line("h3", "Steps");
+    const steps = line("ol", "");
+    for (const text of [
+      first.front.length
+        ? `The request passes ${frontOf(first)}. That protects only while the server behind it cannot be reached directly.`
+        : "Nothing stands in front: the server answers the internet itself.",
+      `${first.name} points at ${addressOf(first)}.`,
+      first.services.length ? `It answers on ${first.services.join(", ")}.` : "No open port is recorded for it.",
+      `The weakness: ${chosen.title}.`,
+    ]) {
+      const item = document.createElement("li");
+      item.textContent = text;
+      steps.appendChild(item);
+    }
+    if (fix) {
+      line("h3", "How to stop it");
+      line("p", fix);
+    }
+    line("h3", plural(chosen.hosts.length, "host"));
+    const list = line("ul", "");
+    for (const host of chosen.hosts) {
+      link(list, host.name, `${data.base}/findings/${host.top[0].id}`);
+    }
+  }
+
+  function choose(entry, button) {
+    chosen = entry;
+    selected = null;
+    open.clear();
+    open.add("internet");
+    shown.clear();
+    shown.set("internet", hosts.length);
+    reveal(entry.hosts.slice(0, PAGE));
+    for (const host of entry.hosts.slice(0, PAGE)) {
+      shown.set(`front:${frontOf(host)}`, hosts.length);
+      shown.set(`address:${addressOf(host)}`, hosts.length);
+    }
+    for (const other of root.querySelectorAll(".map-paths button")) {
+      other.setAttribute("aria-pressed", String(other === button));
+    }
+    draw();
+    const canvas = svg.parentElement;
+    canvas.scrollTop = 0;
+    canvas.scrollLeft = 0;
+  }
+
+  const pathList = root.querySelector(".map-paths ol");
+  for (const entry of paths) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("aria-pressed", "false");
+    const part = (text, className) => {
+      const span = document.createElement("span");
+      span.textContent = text;
+      span.className = className;
+      button.appendChild(span);
+    };
+    part(SEVERITY[entry.sev], `badge sev-${SEVERITY[entry.sev]}`);
+    part(entry.title, "path-title");
+    part(entry.hosts.length === 1 ? chain(entry.hosts[0]) : `${entry.hosts.length} hosts, ${entry.direct} with nothing in front`, "muted");
+    button.addEventListener("click", () => choose(entry, button));
+    item.appendChild(button);
+    pathList.appendChild(item);
+  }
+  if (!paths.length) {
+    const item = document.createElement("li");
+    item.textContent = "No host has an open high or critical finding.";
+    pathList.appendChild(item);
   }
 
   function activate(key) {
@@ -378,6 +480,7 @@
       return;
     }
     onlyRisk.checked = false;
+    chosen = null;
     reveal([host]);
     for (const key of [`front:${frontOf(host)}`, `address:${addressOf(host)}`]) {
       shown.set(key, hosts.length);
@@ -397,15 +500,23 @@
     open.add("internet");
     shown.clear();
     selected = null;
+    chosen = null;
+    for (const other of root.querySelectorAll(".map-paths button")) {
+      other.setAttribute("aria-pressed", "false");
+    }
     draw();
   });
 
   root.hidden = false;
-  document.getElementById("map-fallback")?.setAttribute("hidden", "");
   // One entry point says nothing on its own: open it.
   const entries = groupBy(hosts, frontOf);
   if (entries.length === 1) {
     open.add(`front:${entries[0][0]}`);
+  }
+  // One asset alone: show it opened up.
+  if (hosts.length === 1) {
+    reveal(hosts);
+    open.add(`host:${hosts[0].id}`);
   }
   draw();
 })();
