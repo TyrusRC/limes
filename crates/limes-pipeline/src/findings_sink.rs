@@ -489,6 +489,20 @@ struct CveSighting<'a> {
     detail: Option<&'a NetworkDetail>,
 }
 
+/// A match on a version number alone, on a package a distribution may have patched without changing that number, is
+/// shown as low, or medium when the CVE is known to be exploited. A tool that confirms it raises it again.
+fn observed_severity(sighting: &CveSighting<'_>) -> Severity {
+    if sighting.confidence != Confidence::Unverified {
+        return sighting.severity;
+    }
+    let cap = if sighting.detail.is_some_and(|detail| detail.kev) {
+        Severity::Medium
+    } else {
+        Severity::Low
+    };
+    sighting.severity.min(cap)
+}
+
 /// Records a CVE finding so that every tool that reports the same CVE on the same asset and port lands on ONE
 /// finding (`cve:<CVE>` at `<host>:<port>`). The finding keeps what each tool saw (`evidence.tools`), the tools that
 /// currently attest it (`evidence.attested_by`, used to close it only when none does) and the worst severity and
@@ -531,6 +545,11 @@ async fn record_cve_finding(
         },
     )
     .await?;
+    // The definition keeps the severity of the flaw; this finding is only as severe as what was shown about it.
+    let sighting = CveSighting {
+        severity: observed_severity(&sighting),
+        ..sighting
+    };
     let fingerprint = finding::fingerprint(sighting.asset_id, &definition_id, &location);
     let previous =
         findings::evidence_by_fingerprint(transaction, batch.project_id, &fingerprint).await?;

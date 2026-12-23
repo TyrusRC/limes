@@ -67,6 +67,8 @@ fn argv(input: &HttpxInput, redact: bool) -> Vec<OsString> {
             "-irh",
             "-probe",
             "-tls-grab",
+            // Probe both schemes. By default httpx reports only one, and the checks would read the other as absent.
+            "-no-fallback",
         ])
         .option_if_some("-t", input.threads)
         .option_if_some("--http-proxy", input.proxy.as_ref())
@@ -230,7 +232,7 @@ mod tests {
     use crate::header::Header;
     use crate::scope::tests::example_scope;
 
-    const BASE: [&str; 12] = [
+    const BASE: [&str; 13] = [
         "-cl",
         "-ct",
         "-rt",
@@ -243,6 +245,7 @@ mod tests {
         "-irh",
         "-probe",
         "-tls-grab",
+        "-no-fallback",
     ];
     const SECRET: &str = "s3cr3t-token";
 

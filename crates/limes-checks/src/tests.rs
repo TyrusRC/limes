@@ -1,4 +1,5 @@
 use super::*;
+use limes_core::finding::Confidence;
 use limes_core::finding::{Category, CoverageStatus, Severity};
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -224,6 +225,14 @@ fn plain_http_without_https_and_without_redirect() {
         ids(&evaluate(&asset("a.example.com", vec![only_http]))),
         ["web.https_missing"]
     );
+    // Redirecting to an HTTPS service the probe did not reach: reported, but not as verified.
+    let unreached = http(
+        "http:80",
+        json!({ "status": 307, "redirect_location": "https://a.example.com/" }),
+    );
+    let found = evaluate(&asset("a.example.com", vec![unreached]));
+    assert_eq!(ids(&found), ["web.https_missing"]);
+    assert_eq!(found[0].confidence, Confidence::Unverified);
     let both = vec![
         http(
             "http:80",
@@ -235,6 +244,28 @@ fn plain_http_without_https_and_without_redirect() {
         ids(&evaluate(&asset("a.example.com", both))),
         ["web.http_no_redirect"]
     );
+    // A followed redirect leaves no location, only where it ended up.
+    let followed = http(
+        "http:80",
+        json!({ "status": 200, "final_url": "https://a.example.com/" }),
+    );
+    assert!(evaluate(&asset("a.example.com", vec![followed.clone()])).is_empty());
+    let answers_https = http("https:443", json!({ "status": 200 }));
+    assert!(evaluate(&asset("a.example.com", vec![followed, answers_https])).is_empty());
+    // An open port 443 that the probe got nothing from is not proof that there is no HTTPS.
+    let blocked = vec![
+        http("http:80", json!({ "status": 403 })),
+        Fact::new("ports", "tcp:443", json!({ "service": "https" })),
+    ];
+    let found = evaluate(&asset("a.example.com", blocked));
+    assert_eq!(ids(&found), ["web.https_missing"]);
+    assert_eq!(found[0].confidence, Confidence::Unverified);
+    // A probe that was refused saw nothing served in cleartext.
+    for status in [301, 403, 404] {
+        let refused = http("http:80", json!({ "status": status }));
+        let secure = http("https:443", json!({ "status": 200 }));
+        assert!(evaluate(&asset("a.example.com", vec![refused, secure])).is_empty());
+    }
     let redirected = vec![
         http(
             "http:80",
