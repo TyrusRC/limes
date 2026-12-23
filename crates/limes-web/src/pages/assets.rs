@@ -19,15 +19,19 @@ use limes_db::{
     tags::{self, Assigned, Tag, TagCount},
 };
 use serde::Deserialize;
+use serde_json::Value;
 
 use super::{
-    support::{PAGE_SIZE, base_url, choice, clean_body, query_string, severity_label, shorten},
-    targets::Adder,
+    support::{
+        PAGE_SIZE, base_url, choice, clean_body, clean_term, query_string, severity_label, shorten,
+    },
+    targets::{Adder, URL_MESSAGE},
 };
 use crate::{
     AppState,
     error::AppError,
     extract::{AppForm, AppPath, AppQuery},
+    filters,
     flash::{self, Flash},
     policy::{Principal, ProjectScope},
     views::{self, Page, Section},
@@ -50,6 +54,8 @@ const SCOPES: [&str; 5] = [
 ];
 const STATES: [&str; 4] = ["active", "missing", "stale", "retired"];
 const KINDS: [&str; 4] = ["root_domain", "hostname", "ip", "cidr"];
+/// The longest host name.
+const MAX_NAME_CHARS: usize = 253;
 const MAX_REASON_CHARS: usize = 500;
 const MAX_FACT_VALUE_CHARS: usize = 500;
 const MAX_FINDINGS_SHOWN: i64 = 50;
@@ -60,7 +66,31 @@ pub struct AssetQuery {
     state: Option<String>,
     kind: Option<String>,
     tag: Option<String>,
+    q: Option<String>,
     after: Option<i64>,
+}
+
+impl AssetQuery {
+    /// The checked filters; a value the page does not offer is a bad request.
+    pub(super) fn filter(&self) -> Result<AssetFilter, AppError> {
+        let one_of = |value: &Option<String>, allowed: &[&str]| {
+            choice(value.as_deref(), allowed).map(|found| found.map(str::to_owned))
+        };
+        let tag = match self.tag.as_deref() {
+            None | Some("") => None,
+            Some(name) => Some(
+                tag_rules::normalise(name)
+                    .map_err(|_| AppError::BadRequest(StatusCode::BAD_REQUEST))?,
+            ),
+        };
+        Ok(AssetFilter {
+            scope_tier: one_of(&self.scope, &SCOPES)?,
+            state: one_of(&self.state, &STATES)?,
+            kind: one_of(&self.kind, &KINDS)?,
+            tag,
+            value_contains: clean_term(self.q.as_deref(), MAX_NAME_CHARS)?.map(str::to_owned),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -113,6 +143,7 @@ struct Filters {
     state: String,
     kind: String,
     tag: String,
+    q: String,
 }
 
 struct AssetRow {
@@ -132,6 +163,11 @@ struct AssetsPage {
     states: &'static [&'static str],
     kinds: &'static [&'static str],
     tags: Vec<TagCount>,
+    /// How many assets the filters select, on all pages.
+    total: i64,
+    /// These filters without the position, for the first page and the export; may be empty.
+    filter_query: String,
+    is_first_page: bool,
     next_query: Option<String>,
     can_act: bool,
     errors: Vec<String>,
@@ -242,42 +278,41 @@ async fn render_list(
     errors: Vec<String>,
     (form_kind, form_value): (&str, &str),
 ) -> Result<Response, AppError> {
-    let scope_filter = choice(query.scope.as_deref(), &SCOPES)?;
-    let state_filter = choice(query.state.as_deref(), &STATES)?;
-    let kind_filter = choice(query.kind.as_deref(), &KINDS)?;
-    let tag_filter = match query.tag.as_deref() {
-        None | Some("") => None,
-        Some(name) => Some(
-            tag_rules::normalise(name)
-                .map_err(|_| AppError::BadRequest(StatusCode::BAD_REQUEST))?,
-        ),
-    };
-    let filter = AssetFilter {
-        scope_tier: scope_filter.map(str::to_owned),
-        state: state_filter.map(str::to_owned),
-        kind: kind_filter.map(str::to_owned),
-        tag: tag_filter.clone(),
-    };
+    let filter = query.filter()?;
+    let after = query.after.unwrap_or(0).max(0);
     let mut found = assets::list_filtered(
         &state.pool,
         scope.project().id,
         &filter,
-        query.after.unwrap_or(0).max(0),
+        after,
         PAGE_SIZE + 1,
     )
     .await?;
     let has_more = found.len() > PAGE_SIZE as usize;
     found.truncate(PAGE_SIZE as usize);
-    let next_query = match (has_more, found.last()) {
-        (true, Some(last)) => Some(query_string(&[
-            ("scope", scope_filter.unwrap_or_default()),
-            ("state", state_filter.unwrap_or_default()),
-            ("kind", kind_filter.unwrap_or_default()),
-            ("tag", tag_filter.as_deref().unwrap_or_default()),
-            ("after", &last.id.to_string()),
-        ])),
-        _ => None,
+    let total = assets::count_filtered(&state.pool, scope.project().id, &filter).await?;
+    let filters = Filters {
+        scope: filter.scope_tier.unwrap_or_default(),
+        state: filter.state.unwrap_or_default(),
+        kind: filter.kind.unwrap_or_default(),
+        tag: filter.tag.unwrap_or_default(),
+        q: filter.value_contains.unwrap_or_default(),
     };
+    let query_after = |after: &str| {
+        query_string(&[
+            ("scope", &filters.scope),
+            ("state", &filters.state),
+            ("kind", &filters.kind),
+            ("tag", &filters.tag),
+            ("q", &filters.q),
+            ("after", after),
+        ])
+    };
+    let filter_query = query_after("");
+    let next_query = found
+        .last()
+        .filter(|_| has_more)
+        .map(|last| query_after(&last.id.to_string()));
     let ids: Vec<i64> = found.iter().map(|asset| asset.id).collect();
     let mut tag_names = tags::names_for_assets(&state.pool, scope.project().id, &ids).await?;
     let rows = found
@@ -294,16 +329,14 @@ async fn render_list(
             page: principal.page_in(scope, Section::Assets),
             base: base_url(scope),
             rows,
-            filters: Filters {
-                scope: scope_filter.unwrap_or_default().to_owned(),
-                state: state_filter.unwrap_or_default().to_owned(),
-                kind: kind_filter.unwrap_or_default().to_owned(),
-                tag: tag_filter.unwrap_or_default(),
-            },
+            filters,
             scopes: &SCOPES,
             states: &STATES,
             kinds: &KINDS,
             tags: tags::list(&state.pool, scope.project().id).await?,
+            total,
+            filter_query,
+            is_first_page: after == 0,
             next_query,
             can_act: scope.role().allows(limes_core::role::Role::Standard),
             errors,
@@ -335,6 +368,9 @@ pub async fn add(
         Ok(kind) => kind,
         Err(error) => return refuse(vec![asset_error_message(&error)]).await,
     };
+    if form.value.contains("://") {
+        return refuse(vec![URL_MESSAGE.to_owned()]).await;
+    }
     // Shown to the person before anything is stored; the repository normalises again.
     if let Err(error) = asset::normalise(kind, &form.value) {
         return refuse(vec![asset_error_message(&error)]).await;
@@ -371,13 +407,44 @@ pub async fn add(
     }
     Ok(flash::redirect(
         &format!("{}/assets", base_url(&scope)),
-        Flash::AssetSaved,
+        if outcome.added.created || outcome.added.testing_authorised {
+            Flash::AssetSaved
+        } else {
+            Flash::AssetKnown
+        },
         state.config.cookie_secure,
     ))
 }
 
-fn fact_text(value: &serde_json::Value) -> String {
-    shorten(&value.to_string(), MAX_FACT_VALUE_CHARS)
+/// A fact in words: a list as `a, b` and an object as `name: value; name: value`, without quotes and braces.
+fn readable(value: &Value) -> String {
+    match value {
+        Value::Null => "none".to_owned(),
+        Value::Bool(true) => "yes".to_owned(),
+        Value::Bool(false) => "no".to_owned(),
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        Value::Array(items) if items.is_empty() => "none".to_owned(),
+        Value::Array(items) => items.iter().map(nested).collect::<Vec<_>>().join(", "),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, value)| format!("{}: {}", name.replace('_', " "), nested(value)))
+            .collect::<Vec<_>>()
+            .join("; "),
+    }
+}
+
+/// A value inside another one; an object gets brackets, so that its fields stay together.
+fn nested(value: &Value) -> String {
+    if value.is_object() {
+        format!("({})", readable(value))
+    } else {
+        readable(value)
+    }
+}
+
+fn fact_text(value: &Value) -> String {
+    shorten(&readable(value), MAX_FACT_VALUE_CHARS)
 }
 
 pub async fn show(
@@ -834,4 +901,22 @@ pub async fn remove_tag(
         Flash::TagRemoved,
         state.config.cookie_secure,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn facts_read_as_text() {
+        let fact = serde_json::json!({
+            "status": 200, "self_signed": false, "a": ["192.0.2.1", "192.0.2.2"], "aaaa": [],
+            "tls": {"not_after": null},
+        });
+        assert_eq!(
+            fact_text(&fact),
+            "a: 192.0.2.1, 192.0.2.2; aaaa: none; self signed: no; status: 200; tls: (not after: none)"
+        );
+        assert_eq!(fact_text(&Value::from("nginx")), "nginx");
+    }
 }

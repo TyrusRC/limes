@@ -9,7 +9,7 @@ use axum::{
 };
 use limes_db::{
     DbError,
-    alerts::{self, IntegrationKind, NewRule},
+    alerts::{self, EVENT_KINDS, IntegrationKind, NewRule},
     record_audit_event,
 };
 use serde::Deserialize;
@@ -20,14 +20,13 @@ use crate::{
     AppState,
     error::AppError,
     extract::{AppForm, AppPath},
+    filters,
     flash::{self, Flash},
     policy::{Principal, ProjectScope},
     views::{self, Page, Section},
 };
 
 const MAX_NAME_CHARS: usize = 100;
-const MAX_EVENT_KIND_CHARS: usize = 60;
-const MAX_EVENT_KINDS: usize = 20;
 const SEVERITIES: [&str; 5] = ["0", "1", "2", "3", "4"];
 const DIGEST_MODES: [&str; 2] = ["immediate", "daily"];
 
@@ -321,6 +320,7 @@ struct RulesPage {
     base: String,
     rules: Vec<RuleRow>,
     integrations: Vec<IntegrationChoice>,
+    event_kinds: &'static [&'static str],
     errors: Vec<String>,
 }
 
@@ -339,14 +339,10 @@ async fn render_rules(
             id: r.id,
             name: r.name,
             min_severity: severity_label(r.min_severity),
-            kinds: if r.event_kinds.is_empty() {
-                "all".to_owned()
-            } else {
-                r.event_kinds.join(", ")
-            },
+            kinds: kinds_text(&r.event_kinds),
             destination: r
                 .integration_name
-                .unwrap_or_else(|| "in-app notifications".to_owned()),
+                .unwrap_or_else(|| "In-app notifications".to_owned()),
             digest: r.digest_mode,
             is_enabled: r.enabled,
         })
@@ -366,6 +362,7 @@ async fn render_rules(
             base: base_url(scope),
             rules,
             integrations,
+            event_kinds: &EVENT_KINDS,
             errors,
         },
     ))
@@ -379,32 +376,76 @@ pub async fn rules(
     render_rules(&state, &principal, &scope, StatusCode::OK, Vec::new()).await
 }
 
-#[derive(Deserialize)]
-pub struct NewRuleForm {
+#[derive(Default)]
+struct NewRuleForm {
     name: String,
-    #[serde(default)]
     min_severity: String,
-    #[serde(default)]
-    event_kinds: String,
-    #[serde(default)]
+    event_kinds: Vec<String>,
     integration_id: String,
-    #[serde(default)]
     digest_mode: String,
 }
 
-fn is_event_kind(text: &str) -> bool {
-    (1..=MAX_EVENT_KIND_CHARS).contains(&text.len())
-        && text
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
+impl NewRuleForm {
+    /// Read from the pairs of the form, because `event_kinds` repeats: one per ticked box.
+    fn read(pairs: Vec<(String, String)>) -> Self {
+        let mut form = Self::default();
+        for (name, value) in pairs {
+            match name.as_str() {
+                "name" => form.name = value,
+                "min_severity" => form.min_severity = value,
+                "event_kinds" => form.event_kinds.push(value),
+                "integration_id" => form.integration_id = value,
+                "digest_mode" => form.digest_mode = value,
+                _ => {}
+            }
+        }
+        form
+    }
+}
+
+/// What a rule reacts to, in words. A kind that Limes does not write is named, because such a rule stays silent.
+fn kinds_text(kinds: &[String]) -> String {
+    if kinds.is_empty() {
+        return "All".to_owned();
+    }
+    let texts: Vec<String> = kinds
+        .iter()
+        .map(|kind| {
+            if EVENT_KINDS.contains(&kind.as_str()) {
+                filters::words(kind)
+            } else {
+                format!("{kind} (unknown, never matches)")
+            }
+        })
+        .collect();
+    texts.join(", ")
+}
+
+async fn audit_rule(
+    state: &AppState,
+    principal: &Principal,
+    project_id: i64,
+    action: &str,
+    rule_id: i64,
+) -> Result<(), AppError> {
+    record_audit_event(
+        &state.pool,
+        Some(principal.user_id()),
+        Some(project_id),
+        action,
+        &rule_id.to_string(),
+    )
+    .await?;
+    Ok(())
 }
 
 pub async fn create_rule(
     State(state): State<AppState>,
     principal: Principal,
     scope: ProjectScope,
-    AppForm(form): AppForm<NewRuleForm>,
+    AppForm(pairs): AppForm<Vec<(String, String)>>,
 ) -> Result<Response, AppError> {
+    let form = NewRuleForm::read(pairs);
     let refuse = |message: &str| {
         render_rules(
             &state,
@@ -424,19 +465,15 @@ pub async fn create_rule(
         return refuse("Choose immediate or daily.").await;
     };
     let digest_mode = digest_mode.unwrap_or("immediate");
-    let kinds: Vec<String> = form
-        .event_kinds
-        .split(',')
-        .map(str::trim)
-        .filter(|k| !k.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if kinds.len() > MAX_EVENT_KINDS || !kinds.iter().all(|k| is_event_kind(k)) {
-        return refuse(
-            "Event kinds are lower-case words such as finding.new, separated by commas.",
-        )
-        .await;
+    let is_known = |kind: &String| EVENT_KINDS.contains(&kind.as_str());
+    if !form.event_kinds.iter().all(is_known) {
+        return refuse("Choose the events from the list.").await;
     }
+    let kinds: Vec<String> = EVENT_KINDS
+        .iter()
+        .filter(|kind| form.event_kinds.iter().any(|chosen| chosen == *kind))
+        .map(|kind| (*kind).to_owned())
+        .collect();
     let integration_id = match form.integration_id.trim() {
         "" => None,
         text => match text.parse::<i64>() {
@@ -455,8 +492,18 @@ pub async fn create_rule(
         integration_id,
         digest_mode,
     };
-    match alerts::create_rule(&state.pool, scope.project().id, &rule, principal.user_id()).await {
-        Ok(_) => {}
+    let project_id = scope.project().id;
+    match alerts::create_rule(&state.pool, project_id, &rule, principal.user_id()).await {
+        Ok(rule_id) => {
+            audit_rule(
+                &state,
+                &principal,
+                project_id,
+                "alert_rule_created",
+                rule_id,
+            )
+            .await?;
+        }
         Err(DbError::Invalid) => {
             return refuse(
                 "That destination does not exist in this project, or the rule limit is reached.",
@@ -474,6 +521,7 @@ pub async fn create_rule(
 
 pub async fn toggle_rule(
     State(state): State<AppState>,
+    principal: Principal,
     scope: ProjectScope,
     AppPath((_, rule_id)): AppPath<(String, i64)>,
 ) -> Result<Response, AppError> {
@@ -486,7 +534,14 @@ pub async fn toggle_rule(
     let Some(current) = current else {
         return Ok(Redirect::to(&target).into_response());
     };
-    alerts::set_rule_enabled(&state.pool, project_id, rule_id, !current.enabled).await?;
+    if alerts::set_rule_enabled(&state.pool, project_id, rule_id, !current.enabled).await? {
+        let action = if current.enabled {
+            "alert_rule_disabled"
+        } else {
+            "alert_rule_enabled"
+        };
+        audit_rule(&state, &principal, project_id, action, rule_id).await?;
+    }
     Ok(flash::redirect(
         &target,
         Flash::RuleChanged,
@@ -496,11 +551,21 @@ pub async fn toggle_rule(
 
 pub async fn delete_rule(
     State(state): State<AppState>,
+    principal: Principal,
     scope: ProjectScope,
     AppPath((_, rule_id)): AppPath<(String, i64)>,
 ) -> Result<Response, AppError> {
     let target = format!("{}/alert-rules", base_url(&scope));
-    if alerts::delete_rule(&state.pool, scope.project().id, rule_id).await? {
+    let project_id = scope.project().id;
+    if alerts::delete_rule(&state.pool, project_id, rule_id).await? {
+        audit_rule(
+            &state,
+            &principal,
+            project_id,
+            "alert_rule_deleted",
+            rule_id,
+        )
+        .await?;
         return Ok(flash::redirect(
             &target,
             Flash::RuleDeleted,

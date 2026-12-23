@@ -4,13 +4,13 @@
   --accent: #17674a; --accent-ink: #fff; --danger: #b3261e;
   --rail: #0f2a20; --rail-ink: #cfe0d7; --rail-muted: #8fac9f;
   --critical: #8e0e33; --high: #c4432b; --medium: #9a5b00; --low: #2a628f; --info: #66736d;
-  --mark-ink: #fff; --shadow: 0 1px 2px #14211b0f;
+  --mark-ink: #fff; --edge: #14211b33; --shadow: 0 1px 2px #14211b0f;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --ground: #0d1411; --surface: #151f1a; --ink: #e4ece8; --muted: #9db0a7; --line: #26342d; --soft: #1f2b25;
     --accent: #6fcf9f; --accent-ink: #08130e; --danger: #ffb4ab; --rail: #0a1b14;
-    --critical: #ff8fab; --high: #ffb4ab; --medium: #ffcc80; --low: #9ecaff; --info: #9db0a7; --mark-ink: #0d1411; --shadow: none;
+    --critical: #ff8fab; --high: #ffb4ab; --medium: #ffcc80; --low: #9ecaff; --info: #9db0a7; --mark-ink: #0d1411; --edge: #000a; --shadow: none;
   }
 }
 body { font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 0.9375rem; margin: 0; line-height: 1.5; background: var(--ground); color: var(--ink); }
@@ -40,7 +40,7 @@ body:has(.shell-project) .header-menus { margin-left: auto; }
 @media (max-width: 56rem) {
   .shell-project { display: block; }
   body:has(.shell-project) .brand { width: auto; padding-right: 1.2rem; }
-  .section-nav { padding: 0.25rem 0.5rem; overflow-x: auto; }
+  .section-nav { position: relative; padding: 0.25rem 0.5rem; overflow-x: auto; }
   .section-nav ul { display: flex; gap: 0.25rem; white-space: nowrap; }
   .section-nav .nav-heading { display: none; }
   .shell > main { padding: 1rem; }
@@ -51,6 +51,9 @@ body:has(.shell-project) .header-menus { margin-left: auto; }
 .skip-link { position: absolute; left: -999px; }
 .skip-link:focus { left: 0.5rem; top: 0.5rem; background: Canvas; padding: 0.5rem; z-index: 1; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+fieldset.choices { margin: 0 0 1rem; padding: 0.5rem 0.9rem 0.7rem; max-width: 40rem; border: 1px solid var(--line); border-radius: 8px; display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: 0.2rem 1rem; }
+.choices legend { font-weight: 600; font-size: 0.85rem; padding: 0 0.3rem; }
+fieldset.choices label { font-weight: 400; font-size: inherit; margin: 0; }
 .inline-form { display: inline-flex; gap: 0.5rem; align-items: center; margin: 0; }
 .field { margin-bottom: 1rem; }
 .field label { display: block; font-weight: 600; font-size: 0.85rem; margin-bottom: 0.2rem; }
@@ -105,7 +108,7 @@ a.button { display: inline-block; padding: 0.4rem 0.9rem; border: 1px solid curr
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 0.75rem 1rem; }
 .card-critical p { color: var(--critical); } .card-high p { color: var(--high); } .card-medium p { color: var(--medium); } .card-low p { color: var(--low); }
-.card h3 { margin: 0; font-size: 0.875rem; font-weight: 600; text-transform: capitalize; }
+.card h3 { margin: 0; font-size: 0.875rem; font-weight: 600; }
 .card p { margin: 0; font-size: 1.9rem; font-weight: 700; }
 .overdue { color: var(--danger); font-weight: bold; }
 .notes { padding-left: 1.2rem; }
@@ -240,3 +243,12 @@ table.plain th, table.plain td { padding: 0.45rem 0.5rem 0.45rem 0; }
 .scan-text { overflow-wrap: anywhere; }
 th.scan-text { min-width: 9rem; }
 .nowrap { white-space: nowrap; }
+
+/* Small screens; last, to win over the rules above. */
+@media (max-width: 56rem) {
+  /* Positioned, so that the visually hidden texts inside scroll with the table instead of widening the page. The
+     shadows show that there is more to the side. */
+  table { position: relative; background: linear-gradient(to right, var(--surface) 30%, transparent) 0 0 / 2.5rem 100% no-repeat local, linear-gradient(to left, var(--surface) 30%, transparent) 100% 0 / 2.5rem 100% no-repeat local, linear-gradient(to right, var(--edge), transparent) 0 0 / 0.8rem 100% no-repeat scroll, linear-gradient(to left, var(--edge), transparent) 100% 0 / 0.8rem 100% no-repeat scroll, var(--surface); }
+  .filter-bar .field { flex: 1 1 8.5rem; min-width: 0; }
+  .filter-bar .field select, .filter-bar .field input:not([type="checkbox"]) { box-sizing: border-box; width: 100%; min-width: 0; }
+}

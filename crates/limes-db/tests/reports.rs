@@ -127,7 +127,9 @@ async fn csv_exports_neutralise_formulas_and_leave_out_evidence(pool: PgPool) {
     )
     .await
     .unwrap();
-    let csv = reports::assets_csv(&pool, alpha).await.unwrap();
+    let csv = reports::assets_csv(&pool, alpha, &Default::default())
+        .await
+        .unwrap();
     assert!(csv.starts_with("id,kind,value") && csv.contains("example.com"));
     // A workbook is a zip archive; the CSV rows and these come from the same table.
     let workbook = reports::findings_xlsx(&pool, alpha).await.unwrap();

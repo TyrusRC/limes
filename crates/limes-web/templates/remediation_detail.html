@@ -5,13 +5,13 @@
 <h1>{{ request.title }}</h1>
 {% include "_errors.html" %}
 <dl>
-  <dt>Status</dt><dd>{{ request.status }}</dd>
+  <dt>Status</dt><dd>{{ request.status|label }}</dd>
   <dt>Owner</dt><dd>{% if request.owner.is_empty() %}Nobody yet{% else %}{{ request.owner }}{% endif %}</dd>
   <dt>Due</dt><dd{% if request.is_overdue %} class="overdue"{% endif %}>{% if request.due_date.is_empty() %}No due date{% else %}{{ request.due_date }}{% endif %}{% if request.is_overdue %} <span class="badge sev-high">overdue</span>{% endif %}</dd>
-  <dt>Created</dt><dd>{{ request.created_at }}</dd>
+  <dt>Created</dt><dd>{{ request.created_at|when }}</dd>
 </dl>
 {% if is_ready_to_verify %}
-<p class="flash">Every linked finding is fixed: this request is ready to verify. It stays {{ request.status }} until a person changes it.</p>
+<p class="flash">Every linked finding is fixed: this request is ready to verify. Its status stays the same until a person changes it.</p>
 {% endif %}
 
 <h2>Findings</h2>
@@ -26,7 +26,7 @@
       <th scope="row"><a href="{{ base }}/findings/{{ item.finding_id }}">{{ item.title }}</a></th>
       <td>{{ item.asset }}</td>
       <td><code>{{ item.location }}</code></td>
-      <td>{{ item.status }}</td>
+      <td>{{ item.status|label }}</td>
     </tr>
     {% endfor %}
   </tbody>
@@ -67,7 +67,7 @@
 <p>No messages yet.</p>
 {% else %}
 <ul class="notes">
-  {% for message in messages %}<li><strong>{{ message.author }}</strong> <span class="muted">{{ message.created_at }}</span><br>{{ message.body }}</li>{% endfor %}
+  {% for message in messages %}<li><strong>{{ message.author }}</strong> <span class="muted">{{ message.created_at|when }}</span><br>{{ message.body }}</li>{% endfor %}
 </ul>
 {% endif %}
 {% if can_act %}
@@ -86,7 +86,7 @@
 <p>No notes yet.</p>
 {% else %}
 <ul class="notes">
-  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at }}</span><br>{{ note.body }}</li>{% endfor %}
+  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at|when }}</span><br>{{ note.body }}</li>{% endfor %}
 </ul>
 {% endif %}
 {% if can_act %}

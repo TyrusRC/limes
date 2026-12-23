@@ -5,12 +5,12 @@
 <h1>Decision: {{ waiver.definition_title }}</h1>
 {% include "_errors.html" %}
 <dl>
-  <dt>Decision</dt><dd>{{ waiver.kind }}</dd>
-  <dt>State</dt><dd>{{ waiver.state }}</dd>
-  <dt>Applies to</dt><dd>{{ waiver.scope }}{% if let Some(finding_id) = waiver.finding_id %} (<a href="{{ base }}/findings/{{ finding_id }}">finding {{ finding_id }}</a>){% endif %}</dd>
+  <dt>Decision</dt><dd>{{ waiver.kind|label }}</dd>
+  <dt>State</dt><dd>{{ waiver.state|label }}</dd>
+  <dt>Applies to</dt><dd>{{ waiver.scope|label }}{% if let Some(finding_id) = waiver.finding_id %} (<a href="{{ base }}/findings/{{ finding_id }}">finding {{ finding_id }}</a>){% endif %}</dd>
   <dt>Requested by</dt><dd>{{ waiver.requested_by }}</dd>
-  <dt>Created</dt><dd>{{ waiver.created_at }}</dd>
-  <dt>Expires</dt><dd>{% if let Some(expires_at) = waiver.expires_at %}{{ expires_at }}{% else %}Never{% endif %}</dd>
+  <dt>Created</dt><dd>{{ waiver.created_at|when }}</dd>
+  <dt>Expires</dt><dd>{% if let Some(expires_at) = waiver.expires_at %}{{ expires_at|when }}{% else %}Never{% endif %}</dd>
   <dt>Justification</dt><dd>{{ waiver.justification }}</dd>
 </dl>
 
@@ -19,7 +19,7 @@
 <p>No notes yet.</p>
 {% else %}
 <ul class="notes">
-  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at }}</span><br>{{ note.body }}</li>{% endfor %}
+  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at|when }}</span><br>{{ note.body }}</li>{% endfor %}
 </ul>
 {% endif %}
 {% if can_note %}

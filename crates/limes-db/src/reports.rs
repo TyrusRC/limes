@@ -5,7 +5,7 @@
 use crate::DbError;
 use crate::findings::{self, FindingFilter};
 use crate::{
-    assets,
+    assets::{self, AssetFilter},
     audit::{self, AuditFilter, AuditScope},
     overview,
 };
@@ -503,12 +503,19 @@ pub async fn findings_xlsx(pool: &PgPool, project_id: i64) -> Result<Vec<u8>, Db
     findings_table(pool, project_id).await?.xlsx()
 }
 
-pub async fn assets_csv(pool: &PgPool, project_id: i64) -> Result<String, DbError> {
-    Ok(assets_table(pool, project_id).await?.csv())
+/// The assets that pass the filter.
+pub async fn assets_csv(
+    pool: &PgPool,
+    project_id: i64,
+    filter: &AssetFilter,
+) -> Result<String, DbError> {
+    Ok(assets_table(pool, project_id, filter).await?.csv())
 }
 
 pub async fn assets_xlsx(pool: &PgPool, project_id: i64) -> Result<Vec<u8>, DbError> {
-    assets_table(pool, project_id).await?.xlsx()
+    assets_table(pool, project_id, &AssetFilter::default())
+        .await?
+        .xlsx()
 }
 
 /// The newest audit events of `scope` that pass the filter as CSV, capped.
@@ -589,7 +596,11 @@ async fn findings_table(pool: &PgPool, project_id: i64) -> Result<Table, DbError
     })
 }
 
-async fn assets_table(pool: &PgPool, project_id: i64) -> Result<Table, DbError> {
+async fn assets_table(
+    pool: &PgPool,
+    project_id: i64,
+    filter: &AssetFilter,
+) -> Result<Table, DbError> {
     let header = &[
         "id",
         "kind",
@@ -602,7 +613,7 @@ async fn assets_table(pool: &PgPool, project_id: i64) -> Result<Table, DbError> 
     let mut rows = Vec::new();
     let mut after = 0;
     while rows.len() < MAX_EXPORT_ROWS {
-        let page = assets::list(pool, project_id, after, EXPORT_PAGE).await?;
+        let page = assets::list_filtered(pool, project_id, filter, after, EXPORT_PAGE).await?;
         let Some(last) = page.last() else { break };
         after = last.id;
         for a in &page {

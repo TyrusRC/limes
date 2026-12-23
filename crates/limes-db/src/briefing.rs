@@ -170,9 +170,21 @@ pub struct AssetHit {
     pub kind: String,
     pub value: String,
     pub scope_tier: String,
+    /// The address that matched, when the asset's own value did not. Only [`search_assets`] fills it.
+    #[sqlx(default)]
+    pub address: Option<String>,
 }
 
-/// Assets whose value contains `term` (case-insensitive, matched literally), by id.
+/// Whether the text can be part of an IP address, so that a search for a name does not read the facts.
+fn is_address_part(term: &str) -> bool {
+    term.contains(['.', ':'])
+        && term
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || matches!(byte, b'.' | b':'))
+}
+
+/// Assets whose value contains `term` (case-insensitive, matched literally), by id, and after them the ones that
+/// resolve to or were scanned on an address that contains it.
 pub async fn search_assets(
     pool: &PgPool,
     project_id: i64,
@@ -180,12 +192,28 @@ pub async fn search_assets(
     limit: i64,
 ) -> Result<Vec<AssetHit>, DbError> {
     Ok(sqlx::query_as(
-        "SELECT id, kind, value, scope_tier FROM assets
-         WHERE project_id = $1 AND value ILIKE '%' || $2 || '%' ESCAPE '\\' ORDER BY id LIMIT $3",
+        "SELECT a.id, a.kind, a.value, a.scope_tier, seen.address
+         FROM assets a
+         LEFT JOIN LATERAL (
+             SELECT t.address FROM asset_facts f
+             CROSS JOIN LATERAL (VALUES (f.value -> 'addresses'), (f.value -> 'a'), (f.value -> 'aaaa'),
+                                        (jsonb_build_array(f.value -> 'address'))) AS l (list)
+             CROSS JOIN LATERAL jsonb_array_elements_text(
+                 CASE WHEN jsonb_typeof(l.list) = 'array' THEN l.list ELSE '[]' END) AS t (address)
+             WHERE $4 AND f.project_id = a.project_id AND f.asset_id = a.id
+               AND ((f.kind = 'dns' AND f.key IN ('resolution', 'addresses')) OR f.kind = 'ports')
+               AND t.address ILIKE '%' || $2 || '%' ESCAPE '\\'
+               AND a.value NOT ILIKE '%' || $2 || '%' ESCAPE '\\'
+             ORDER BY t.address LIMIT 1
+         ) seen ON true
+         WHERE a.project_id = $1
+           AND (a.value ILIKE '%' || $2 || '%' ESCAPE '\\' OR seen.address IS NOT NULL)
+         ORDER BY seen.address IS NOT NULL, a.id LIMIT $3",
     )
     .bind(project_id)
     .bind(escape_like(term))
     .bind(clamp(limit))
+    .bind(is_address_part(term))
     .fetch_all(pool)
     .await?)
 }

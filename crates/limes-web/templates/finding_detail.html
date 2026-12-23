@@ -6,14 +6,14 @@
 {% include "_errors.html" %}
 <dl>
   <dt>Severity</dt><dd><span class="badge sev-{{ severity }}">{{ severity }}</span></dd>
-  <dt>Status</dt><dd>{{ finding.effective_status }}{% if finding.reopened_count > 0 %} (reopened {{ finding.reopened_count }} times){% endif %}</dd>
-  <dt>Category</dt><dd>{{ finding.category }}</dd>
-  <dt>Confidence</dt><dd>{{ finding.confidence }}</dd>
+  <dt>Status</dt><dd>{{ finding.effective_status|label }}{% if finding.reopened_count > 0 %} (reopened {{ finding.reopened_count }} times){% endif %}</dd>
+  <dt>Category</dt><dd>{{ finding.category|label }}</dd>
+  <dt>Confidence</dt><dd>{{ finding.confidence|label }}</dd>
   <dt>Asset</dt><dd><a href="{{ base }}/assets/{{ finding.asset_id }}">{{ finding.asset_value }}</a></dd>
   {% if has_attack_path %}<dt>Attack path</dt><dd><a href="{{ base }}/attack-paths#finding-{{ finding.id }}">See the path behind this finding</a></dd>{% endif %}
   <dt>Location</dt><dd><code>{{ finding.location }}</code></dd>
-  <dt>First seen</dt><dd>{{ finding.first_seen }}</dd>
-  <dt>Last seen</dt><dd>{{ finding.last_seen }}</dd>
+  <dt>First seen</dt><dd>{{ finding.first_seen|when }}</dd>
+  <dt>Last seen</dt><dd>{{ finding.last_seen|when }}</dd>
 </dl>
 {% if let Some(text) = text %}
 {% if text.informational %}<p class="muted">Informational: this issue never changes the score.</p>{% endif %}
@@ -58,7 +58,7 @@
   <thead><tr><th scope="col">Decision</th><th scope="col">Applies to</th><th scope="col">Justification</th><th scope="col">Expires</th></tr></thead>
   <tbody>
     {% for waiver in waivers %}
-    <tr><th scope="row"><a href="{{ base }}/findings/waivers/{{ waiver.id }}">{{ waiver.kind }}</a></th><td>{{ waiver.scope }}</td><td>{{ waiver.justification }}</td><td>{{ waiver.expires_at }}</td></tr>
+    <tr><th scope="row"><a href="{{ base }}/findings/waivers/{{ waiver.id }}">{{ waiver.kind|label }}</a></th><td>{{ waiver.scope|label }}</td><td>{{ waiver.justification }}</td><td>{{ waiver.expires_at|when }}</td></tr>
     {% endfor %}
   </tbody>
 </table>
@@ -94,7 +94,7 @@
 <p>No notes yet.</p>
 {% else %}
 <ul class="notes">
-  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at }}</span><br>{{ note.body }}</li>{% endfor %}
+  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at|when }}</span><br>{{ note.body }}</li>{% endfor %}
 </ul>
 {% endif %}
 {% if can_note %}

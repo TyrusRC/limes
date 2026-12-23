@@ -14,10 +14,10 @@
     {% for waiver in waivers %}
     <tr>
       <th scope="row"><a href="{{ base }}/findings/waivers/{{ waiver.id }}">{{ waiver.definition_title }}</a></th>
-      <td>{{ waiver.state }}</td>
+      <td>{{ waiver.state|label }}</td>
       <td>{% if waiver.kind == "false_positive" %}False positive{% else %}Accepted risk{% endif %}<br><span class="muted">{{ waiver.justification }}</span></td>
       <td>{% if waiver.scope == "finding" %}One finding{% else if waiver.scope == "definition_all_assets" %}All assets{% else %}Selected assets{% endif %}</td>
-      <td>{% if let Some(expires) = waiver.expires_at %}{{ expires }}{% else %}<span class="muted">Never</span>{% endif %}</td>
+      <td>{% if let Some(expires) = waiver.expires_at %}{{ expires|when }}{% else %}<span class="muted">Never</span>{% endif %}</td>
       <td>{{ waiver.requested_by }}</td>
     </tr>
     {% endfor %}

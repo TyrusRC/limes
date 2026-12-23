@@ -26,7 +26,7 @@
     <tr>
       <td><span class="badge sev-{{ row.severity }}">{{ row.severity }}</span></td>
       <th scope="row"><a href="{{ row.href }}">{{ row.group.title }}</a>{% if row.group.informational %} <span class="muted">(informational)</span>{% endif %}{% if row.group.provisional %} <span class="muted">(provisional)</span>{% endif %}</th>
-      <td>{{ row.group.category }}</td>
+      <td>{{ row.group.category|label }}</td>
       <td>{{ row.group.finding_count }}</td>
       <td>{{ row.group.asset_count }}</td>
       <td>{% if let Some(gain) = row.gain %}{% if gain.project > 0 %}+{{ gain.project }} project<br>{% endif %}<span class="muted">+{{ gain.assets }} asset points</span>{% else %}<span class="muted">Not assessed</span>{% endif %}</td>

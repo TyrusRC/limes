@@ -36,10 +36,10 @@
     <tr>
       {% if can_act %}<td><input type="checkbox" name="finding_id" value="{{ row.id }}" aria-label="Select finding {{ row.id }}"{% if row.is_selected %} checked{% endif %}></td>{% endif %}
       <td><span class="badge sev-{{ row.severity }}">{{ row.severity }}</span></td>
-      <th scope="row"><a href="{{ base }}/findings/{{ row.id }}">{{ row.title }}</a><br><span class="pill">{{ row.category }}</span></th>
+      <th scope="row"><a href="{{ base }}/findings/{{ row.id }}">{{ row.title }}</a><br><span class="pill">{{ row.category|label }}</span></th>
       <td><a href="{{ base }}/assets/{{ row.asset_id }}">{{ row.asset }}</a><br><code class="muted">{{ row.location }}</code></td>
       <td class="nowrap">{% if row.kev %}<span class="badge sev-critical">KEV</span><br>{% endif %}{% if let Some(epss) = row.epss %}EPSS {{ epss }}<br>{% endif %}{% if let Some(cvss) = row.cvss %}CVSS {{ cvss }}{% endif %}</td>
-      <td>{{ row.status }}</td>
+      <td>{{ row.status|label }}</td>
       <td class="nowrap">{{ row.first_seen }}</td>
       <td class="nowrap">{{ row.last_seen }}</td>
     </tr>

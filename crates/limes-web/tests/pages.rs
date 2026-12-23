@@ -410,7 +410,7 @@ async fn starting_and_stopping_a_scan(pool: PgPool) {
     // The run page polls while active.
     let html = text(lab.app.get(&lab.standard, &run_url).await).await;
     assert!(html.contains("hx-get=\"") && html.contains("hx-trigger=\"every 3s\""));
-    assert!(html.contains("Stop this scan") && html.contains("queued"));
+    assert!(html.contains("Stop this scan") && html.contains("Queued"));
     // The included status block is markup, not escaped text.
     assert!(html.contains("<div id=\"run-status\"") && !html.contains("&#60;div"));
     let fragment = text(
@@ -453,7 +453,7 @@ async fn starting_and_stopping_a_scan(pool: PgPool) {
     // A finished run shows no polling and no Stop button.
     let done = text(lab.app.get(&lab.standard, &run_url).await).await;
     assert!(!done.contains("hx-trigger") && !done.contains("Stop this scan"));
-    assert!(done.contains("cancelled"));
+    assert!(done.contains("Cancelled"));
     let again = lab
         .app
         .post(&lab.standard, &format!("{run_url}/stop"), &[])
@@ -3157,4 +3157,176 @@ async fn a_failed_monitor_job_and_a_missing_worker_are_shown(pool: PgPool) {
         .unwrap();
     let page = text(lab.app.get(&lab.reader, "/projects/alpha/monitoring").await).await;
     assert!(!page.contains("No worker is running"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn assets_are_filtered_by_name_counted_and_exported_as_filtered(pool: PgPool) {
+    let lab = lab(pool).await;
+    let html = text(
+        lab.app
+            .get(
+                &lab.reader,
+                "/projects/alpha/assets?q=CAND.&scope=candidate",
+            )
+            .await,
+    )
+    .await;
+    assert!(html.contains("cand.other.org") && !html.contains(">example.com<"));
+    assert!(html.contains("1 asset in total."), "{html}");
+    assert!(html.contains("/projects/alpha/reports/assets.csv?scope=candidate"));
+    let export = |query: &'static str| {
+        let app = &lab.app;
+        let reader = &lab.reader;
+        async move {
+            text(
+                app.get(
+                    reader,
+                    &format!("/projects/alpha/reports/assets.csv?{query}"),
+                )
+                .await,
+            )
+            .await
+        }
+    };
+    let filtered = export("q=cand").await;
+    assert!(filtered.contains("cand.other.org") && !filtered.contains("example.com"));
+    let all = export("").await;
+    assert!(all.contains("cand.other.org") && all.contains("example.com"));
+    // Wildcards are plain text, and a bad filter is refused by the export too.
+    assert!(!export("q=%25").await.contains("cand.other.org"));
+    let bad = lab
+        .app
+        .get(&lab.reader, "/projects/alpha/reports/assets.csv?scope=nope")
+        .await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn search_finds_hosts_by_the_address_they_resolve_to(pool: PgPool) {
+    let lab = lab(pool).await;
+    for (project, asset, address) in [
+        (lab.project, lab.ids.root, "203.0.113.7"),
+        (lab.other_project, lab.other.root, "203.0.113.8"),
+    ] {
+        store_fact(
+            &lab.pool,
+            project,
+            asset,
+            "dns",
+            "resolution",
+            serde_json::json!({"a": [address], "aaaa": ["2001:db8::7"]}),
+        )
+        .await;
+    }
+    let search = async |term: &str| {
+        text(
+            lab.app
+                .get(&lab.reader, &format!("/projects/alpha/search?q={term}"))
+                .await,
+        )
+        .await
+    };
+    let hit = format!("/projects/alpha/assets/{}\"", lab.ids.root);
+    let html = search("203.0.113.").await;
+    assert!(
+        html.contains(&hit) && html.contains("on 203.0.113.7"),
+        "{html}"
+    );
+    assert!(!html.contains("203.0.113.8"), "another project's address");
+    assert!(search("2001:DB8").await.contains(&hit));
+    assert!(search("203.0.113.8").await.contains("No asset matches"));
+    // A name does not say which address it has.
+    assert!(!search("example.com").await.contains("on 203.0.113.7"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_overview_links_lead_to_what_they_count(pool: PgPool) {
+    let lab = lab(pool).await;
+    store_fact(
+        &lab.pool,
+        lab.project,
+        lab.ids.root,
+        "ports",
+        "tcp:8443",
+        serde_json::json!({"service": "https-alt"}),
+    )
+    .await;
+    store_fact(
+        &lab.pool,
+        lab.project,
+        lab.ids.root,
+        "tls",
+        "8443",
+        serde_json::json!({"not_after": "2020-01-01T00:00:00Z"}),
+    )
+    .await;
+    let html = text(lab.app.get(&lab.reader, "/projects/alpha").await).await;
+    for link in [
+        "/projects/alpha/assets/services?port=8443",
+        "/projects/alpha/assets/certificates?expiry=expired",
+        "/projects/alpha/assets/certificates?expiry=30_days",
+        "/projects/alpha/changes?kind=finding.regressed",
+        "/projects/alpha/changes?kind=asset_discovered",
+    ] {
+        assert!(html.contains(link), "{link}: {html}");
+        let page = lab.app.get(&lab.reader, link).await;
+        assert_eq!(page.status(), StatusCode::OK, "{link}");
+    }
+    let listed = text(
+        lab.app
+            .get(
+                &lab.reader,
+                "/projects/alpha/assets/certificates?expiry=expired",
+            )
+            .await,
+    )
+    .await;
+    assert!(listed.contains(">example.com<"), "{listed}");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn stored_names_and_timestamps_are_shown_in_words(pool: PgPool) {
+    let lab = lab(pool).await;
+    for path in [
+        "/projects/alpha/assets".to_owned(),
+        format!("/projects/alpha/assets/{}", lab.ids.root),
+        "/projects/alpha/review".to_owned(),
+        "/projects/alpha/scans".to_owned(),
+        "/projects/alpha/changes".to_owned(),
+        format!("/projects/alpha/findings/{}", lab.ids.finding),
+        format!("/projects/alpha/remediation/{}", lab.ids.request),
+    ] {
+        let html = text(lab.app.get(&lab.admin, &path).await).await;
+        assert!(html.contains(" UTC<"), "{path} shows no time: {html}");
+        assert!(!html.contains("+00<"), "{path} shows a raw timestamp");
+        for raw in [
+            ">owned_root<",
+            ">root_domain<",
+            ">candidate<",
+            ">finding.new<",
+        ] {
+            assert!(!html.contains(raw), "{path} shows {raw}");
+        }
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn adding_an_address_from_the_browser_or_a_known_asset_says_so(pool: PgPool) {
+    let lab = lab(pool).await;
+    let add = async |value: &str| {
+        lab.app
+            .post(
+                &lab.standard,
+                "/projects/alpha/assets",
+                &[("kind", "hostname"), ("value", value)],
+            )
+            .await
+    };
+    let url = add("https://www.example.com/login").await;
+    assert_eq!(url.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(text(url).await.contains("Enter the host name only"));
+    let first = add("www.example.com").await;
+    assert!(header_value(&first, "set-cookie").contains("asset_saved"));
+    let again = add("www.example.com").await;
+    assert!(header_value(&again, "set-cookie").contains("asset_known"));
 }

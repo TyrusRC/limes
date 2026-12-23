@@ -20,8 +20,8 @@
 {% endif %}
 <p>Tokens let a tool such as Claude, over MCP (<code>/mcp</code>) or the JSON API (<code>/api/v1</code>), act as you, within the projects you belong to. Both are off until an administrator enables them.</p>
 <ul>
-  <li><strong>read</strong>: can read data and context (projects, scores, assets, findings, issues, scan runs, change events). It can never change anything.</li>
-  <li><strong>read_write</strong>: can also start and stop scans, only in projects where your role is standard or higher, and only if the administrator enabled writes.</li>
+  <li><strong>Read</strong>: can read data and context (projects, scores, assets, findings, issues, scan runs, change events). It can never change anything.</li>
+  <li><strong>Read and write</strong>: can also start and stop scans, only in projects where your role is standard or higher, and only if the administrator enabled writes.</li>
 </ul>
 <p>A token carries your access and no more: it sees only your projects, and revoking it or deactivating your account stops it at once. Keep it secret; a token that appears in a URL is revoked automatically.</p>
 {% if tokens.is_empty() %}
@@ -35,10 +35,10 @@
     <tr>
       <th scope="row">{{ token.name }}</th>
       <td><code>lmk_{{ token.public_id }}</code></td>
-      <td>{{ token.scope }}</td>
+      <td>{{ token.scope|label }}</td>
       <td>{{ token.expires }}</td>
       <td>{{ token.last_used }}</td>
-      <td>{{ token.status }}</td>
+      <td>{{ token.status|label }}</td>
       <td>
         {% if token.is_usable %}
         <form class="inline-form" method="post" action="/settings/tokens/{{ token.id }}/revoke">
@@ -62,7 +62,7 @@
   <div class="field">
     <label for="token-scope">Scope</label>
     <select id="token-scope" name="scope">
-      {% for scope in scopes %}<option value="{{ scope }}">{{ scope }}</option>{% endfor %}
+      {% for scope in scopes %}<option value="{{ scope }}">{{ scope|label }}</option>{% endfor %}
     </select>
   </div>
   <div class="field">

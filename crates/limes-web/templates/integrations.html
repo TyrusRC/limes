@@ -11,10 +11,10 @@
     {% for item in integrations %}
     <tr>
       <th scope="row">{{ item.name }}</th>
-      <td>{{ item.kind }}</td>
+      <td>{{ item.kind|label }}</td>
       <td>{{ item.target }}</td>
       <td>{% if item.is_set %}set{% if !item.last4.is_empty() %} (ends in {{ item.last4 }}){% endif %}{% else %}not set{% endif %}</td>
-      <td>{% if item.last_status.is_empty() %}none yet{% else %}{{ item.last_status }}{% if !item.last_error.is_empty() %} ({{ item.last_error }}){% endif %}{% endif %}</td>
+      <td>{% if item.last_status.is_empty() %}none yet{% else %}{{ item.last_status|label }}{% if !item.last_error.is_empty() %} ({{ item.last_error }}){% endif %}{% endif %}</td>
       <td>
         <form class="inline-form" method="post" action="{{ base }}/integrations/{{ item.id }}/test">
           <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
@@ -33,7 +33,7 @@
 <form method="post" action="{{ base }}/integrations" autocomplete="off">
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
   <div class="field"><label for="i-kind">Kind</label>
-    <select id="i-kind" name="kind">{% for kind in kinds %}<option value="{{ kind }}">{{ kind }}</option>{% endfor %}</select></div>
+    <select id="i-kind" name="kind">{% for kind in kinds %}<option value="{{ kind }}">{{ kind|label }}</option>{% endfor %}</select></div>
   <div class="field"><label for="i-name">Name</label><input id="i-name" name="name" type="text" maxlength="100" required></div>
   <div class="field"><label for="i-url">URL (webhook endpoint, or Jira site address)</label><input id="i-url" name="url" type="text" maxlength="500"></div>
   <div class="field"><label for="i-key">Jira project key</label><input id="i-key" name="project_key" type="text" maxlength="20"></div>

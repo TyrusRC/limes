@@ -1,10 +1,10 @@
 <div id="run-status"{% if is_active %} hx-get="{{ base }}/scans/{{ run_id }}/status" hx-trigger="every {{ poll_seconds }}s" hx-swap="outerHTML"{% endif %}>
-  <p role="status">Status: <strong>{{ status }}</strong>{% if is_active %} <span class="muted">(refreshes every {{ poll_seconds }} seconds)</span>{% endif %}</p>
+  <p role="status">Status: <strong>{{ status|label }}</strong>{% if is_active %} <span class="muted">(refreshes every {{ poll_seconds }} seconds)</span>{% endif %}</p>
   <dl>
     <dt>Domain</dt><dd>{{ root }}</dd>
-    <dt>Type</dt><dd>{{ mode }}</dd>
-    <dt>Started</dt><dd>{% if started_at.is_empty() %}not yet{% else %}{{ started_at }}{% endif %}</dd>
-    <dt>Finished</dt><dd>{% if finished_at.is_empty() %}not yet{% else %}{{ finished_at }}{% endif %}</dd>
+    <dt>Type</dt><dd>{{ mode|label }}</dd>
+    <dt>Started</dt><dd>{% if started_at.is_empty() %}not yet{% else %}{{ started_at|when }}{% endif %}</dd>
+    <dt>Finished</dt><dd>{% if finished_at.is_empty() %}not yet{% else %}{{ finished_at|when }}{% endif %}</dd>
     {% if !error.is_empty() %}<dt>Problem</dt><dd>{{ error }}</dd>{% endif %}
   </dl>
   {% if can_stop %}
@@ -22,7 +22,7 @@
     <thead><tr><th scope="col">Step</th><th scope="col">Status</th><th scope="col">Attempt</th><th scope="col">Problem</th></tr></thead>
     <tbody>
       {% for job in jobs %}
-      <tr><th scope="row">{{ job.stage }}</th><td>{{ job.status }}</td><td>{{ job.attempt }}</td><td>{{ job.error }}</td></tr>
+      <tr><th scope="row">{{ job.stage }}</th><td>{{ job.status|label }}</td><td>{{ job.attempt }}</td><td>{{ job.error }}</td></tr>
       {% endfor %}
     </tbody>
   </table>
