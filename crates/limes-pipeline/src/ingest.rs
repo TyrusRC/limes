@@ -148,6 +148,12 @@ pub async fn apply_batch(
                         &mut stats,
                     )
                     .await?;
+                    stats.assets_created += assets::record_certificate_names(
+                        connection,
+                        context.project_id,
+                        &service.tls_sans,
+                    )
+                    .await?;
                 }
             }
             Observation::DiscoveredUrl { url, source } => {

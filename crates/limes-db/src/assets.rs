@@ -177,6 +177,46 @@ pub struct DiscoveredHost {
     pub created: bool,
 }
 
+/// Records the names of a served certificate that fall under an owned root. Other names are left alone, since a
+/// shared CDN certificate lists unrelated customers, and wildcards name no host. An asset that already exists is not
+/// touched: being listed in a certificate does not show it is still there. Returns how many were new.
+pub async fn record_certificate_names(
+    connection: &mut PgConnection,
+    project_id: i64,
+    names: &[String],
+) -> Result<u64, DbError> {
+    if names.is_empty() {
+        return Ok(0);
+    }
+    let roots: Vec<String> = sqlx::query_scalar(
+        "SELECT value FROM assets WHERE project_id = $1 AND kind = 'root_domain' AND scope_tier = 'owned_root'",
+    )
+    .bind(project_id)
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut created = 0;
+    for value in names
+        .iter()
+        .filter_map(|name| asset::normalise_hostname(name).ok())
+    {
+        if !roots.iter().any(|root| asset::is_within_root(&value, root)) {
+            continue;
+        }
+        let known: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM assets WHERE project_id = $1 AND value = $2)",
+        )
+        .bind(project_id)
+        .bind(&value)
+        .fetch_one(&mut *connection)
+        .await?;
+        if !known {
+            let found = record_discovered_host(connection, project_id, &value).await?;
+            created += u64::from(found.created);
+        }
+    }
+    Ok(created)
+}
+
 /// Records a hostname a scanner discovered, applying the scope gate: under an owned root of the project it becomes
 /// `owned_host`, anything else a `candidate` that a person has to accept. A candidate is never `active_authorized`,
 /// so discovery can never make something actively testable. An asset that already exists keeps its tier and only

@@ -1,6 +1,6 @@
 //! Parser tests over captured tool output.
 //!
-//! Real samples, copied from the legacy test fixtures: `dnsx.jsonl`, `subdomains_plain.txt` (amass names, read
+//! Real samples, copied from the legacy test fixtures: `dnsx.jsonl`, `subdomains_plain.txt` (host names, read
 //! as bare subfinder lines) and `vigil_report.json`.
 //! Built from each tool's documented output schema, no capture available: `subfinder.jsonl`, `groma_report.json`,
 //! `httpx.jsonl`, `katana.txt`, `gau.txt` and `nmap.xml`.
