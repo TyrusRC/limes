@@ -88,11 +88,6 @@ pub fn routes() -> Vec<Route> {
     route_table()
 }
 
-/// The OpenAPI 3.1 document of the API.
-pub fn openapi_document() -> Value {
-    openapi::document(&route_table())
-}
-
 /// The router that serves `/api/v1/*`. `allowed_hosts` is `LIMES_ALLOWED_HOSTS`; `trusted_proxies` decides when
 /// `X-Real-IP` is believed. The app must be served with connection info.
 pub fn router(

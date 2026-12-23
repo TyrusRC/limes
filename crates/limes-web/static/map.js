@@ -17,6 +17,7 @@
   const open = new Set(["internet"]);
   const shown = new Map(); // parent key -> how many children are drawn
   let selected = null;
+  let chosen = null; // the entry of the path list that is shown
   let nodes = new Map();
 
   const hosts = data.hosts;
@@ -207,7 +208,10 @@
     if (selected && !nodes.has(selected)) {
       selected = null;
     }
-    const path = selected ? pathOf(selected) : null;
+    let path = selected ? pathOf(selected) : null;
+    if (!path && chosen) {
+      path = new Set(chosen.hosts.flatMap((host) => [...pathOf(`host:${host.id}`)]));
+    }
     svg.replaceChildren();
     const width = COLUMN.detail + 330;
     svg.setAttribute("width", width);
@@ -293,7 +297,11 @@
     panel.replaceChildren();
     const node = selected && nodes.get(selected);
     if (!node) {
-      line("p", "Select a node to see how it is reached and what else falls with it.", "muted");
+      if (chosen) {
+        describePath();
+      } else {
+        line("p", "Choose a path, or select a node to see how it is reached and what else falls with it.", "muted");
+      }
       return;
     }
     line("h2", node.label);
@@ -325,8 +333,98 @@
     }
     if (node.kind === "host") {
       const list = line("ul", "");
-      link(list, "Graph of this asset only", `${data.base}/graph?asset=${node.hosts[0].id}`);
+      link(list, "Show only this asset", `${data.base}/attack-paths?asset=${node.hosts[0].id}`);
     }
+  }
+
+  // One entry per problem: the hosts whose worst finding is the same share one fix.
+  const paths = groupBy(hosts.filter((host) => host.sev >= 3), (host) => host.top[0].title)
+    .map(([title, members]) => ({
+      title,
+      hosts: members,
+      sev: worst(members),
+      direct: members.filter((host) => !host.front.length).length,
+    }))
+    .sort((a, b) => b.sev - a.sev || b.direct - a.direct || b.hosts.length - a.hosts.length);
+
+  const chain = (host) => ["Internet", frontOf(host), addressOf(host), host.name].join(" \u2192 ");
+
+  // The steps of the chosen path, and what stops it.
+  function describePath() {
+    const [why, fix] = data.advice[chosen.title] || ["", ""];
+    line("h2", chosen.title);
+    if (why) {
+      line("p", why);
+    }
+    const [first] = chosen.hosts;
+    line("h3", "Steps");
+    const steps = line("ol", "");
+    for (const text of [
+      first.front.length
+        ? `The request passes ${frontOf(first)}. That protects only while the server behind it cannot be reached directly.`
+        : "Nothing stands in front: the server answers the internet itself.",
+      `${first.name} points at ${addressOf(first)}.`,
+      first.services.length ? `It answers on ${first.services.join(", ")}.` : "No open port is recorded for it.",
+      `The weakness: ${chosen.title}.`,
+    ]) {
+      const item = document.createElement("li");
+      item.textContent = text;
+      steps.appendChild(item);
+    }
+    if (fix) {
+      line("h3", "How to stop it");
+      line("p", fix);
+    }
+    line("h3", plural(chosen.hosts.length, "host"));
+    const list = line("ul", "");
+    for (const host of chosen.hosts) {
+      link(list, host.name, `${data.base}/findings/${host.top[0].id}`);
+    }
+  }
+
+  function choose(entry, button) {
+    chosen = entry;
+    selected = null;
+    open.clear();
+    open.add("internet");
+    shown.clear();
+    onlyRisk.checked = true;
+    shown.set("internet", hosts.length);
+    reveal(entry.hosts.slice(0, PAGE));
+    for (const host of entry.hosts.slice(0, PAGE)) {
+      shown.set(`front:${frontOf(host)}`, hosts.length);
+      shown.set(`address:${addressOf(host)}`, hosts.length);
+    }
+    for (const other of root.querySelectorAll(".map-paths button")) {
+      other.setAttribute("aria-pressed", String(other === button));
+    }
+    draw();
+    svg.querySelector(".map-node.g-host:not(.dim)")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  const pathList = root.querySelector(".map-paths ol");
+  for (const entry of paths) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("aria-pressed", "false");
+    const part = (text, className) => {
+      const span = document.createElement("span");
+      span.textContent = text;
+      span.className = className;
+      button.appendChild(span);
+    };
+    part(SEVERITY[entry.sev], `badge sev-${SEVERITY[entry.sev]}`);
+    part(entry.title, "path-title");
+    part(entry.hosts.length === 1 ? chain(entry.hosts[0]) : `${entry.hosts.length} hosts, ${entry.direct} with nothing in front`, "muted");
+    button.addEventListener("click", () => choose(entry, button));
+    item.appendChild(button);
+    pathList.appendChild(item);
+  }
+  if (!paths.length) {
+    const item = document.createElement("li");
+    item.textContent = "No host has an open high or critical finding.";
+    pathList.appendChild(item);
   }
 
   function activate(key) {
@@ -397,15 +495,23 @@
     open.add("internet");
     shown.clear();
     selected = null;
+    chosen = null;
+    for (const other of root.querySelectorAll(".map-paths button")) {
+      other.setAttribute("aria-pressed", "false");
+    }
     draw();
   });
 
   root.hidden = false;
-  document.getElementById("map-fallback")?.setAttribute("hidden", "");
   // One entry point says nothing on its own: open it.
   const entries = groupBy(hosts, frontOf);
   if (entries.length === 1) {
     open.add(`front:${entries[0][0]}`);
+  }
+  // One asset alone: show it opened up.
+  if (hosts.length === 1) {
+    reveal(hosts);
+    open.add(`host:${hosts[0].id}`);
   }
   draw();
 })();

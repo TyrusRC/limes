@@ -152,23 +152,6 @@ pub async fn list_integrations(
     Ok(rows.into_iter().map(Integration::from).collect())
 }
 
-pub async fn find_integration(
-    pool: &PgPool,
-    project_id: i64,
-    integration_id: i64,
-) -> Result<Option<Integration>, DbError> {
-    let sql = format!(
-        "SELECT {INTEGRATION_COLUMNS} FROM alert_integrations i {LAST_DELIVERY_LATERAL}
-         WHERE i.project_id = $1 AND i.id = $2"
-    );
-    let row: Option<IntegrationRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(project_id)
-        .bind(integration_id)
-        .fetch_optional(pool)
-        .await?;
-    Ok(row.map(Integration::from))
-}
-
 /// Deletes the integration; its rules and deliveries go with it. `false` when it is not in this project.
 pub async fn delete_integration(
     pool: &PgPool,
@@ -296,16 +279,6 @@ pub async fn delete_rule(pool: &PgPool, project_id: i64, rule_id: i64) -> Result
         .execute(pool)
         .await?;
     Ok(result.rows_affected() > 0)
-}
-
-/// The distinct event kinds the project has produced, for the rule form.
-pub async fn known_event_kinds(pool: &PgPool, project_id: i64) -> Result<Vec<String>, DbError> {
-    Ok(sqlx::query_scalar(
-        "SELECT DISTINCT kind FROM change_events WHERE project_id = $1 ORDER BY kind LIMIT 100",
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await?)
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]

@@ -119,9 +119,8 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
         .get(
             "/projects/{slug}/attack-paths",
             read_only,
-            attack_paths::list,
+            graph::show,
         )
-        .get("/projects/{slug}/graph", read_only, graph::show)
         .get(
             "/projects/{slug}/vulnerabilities",
             read_only,

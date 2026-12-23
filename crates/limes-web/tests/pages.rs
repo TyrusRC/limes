@@ -2029,7 +2029,7 @@ async fn the_security_graph_draws_own_assets_only_and_escapes_their_names(pool: 
         .await
         .expect("a name only the other project has");
 
-    let html = text(lab.app.get(&lab.reader, "/projects/alpha/graph").await).await;
+    let html = text(lab.app.get(&lab.reader, "/projects/alpha/attack-paths").await).await;
     assert!(html.contains("<svg class=\"graph\""), "{html}");
     assert!(!html.contains(HOSTILE), "{html}");
     assert!(
@@ -2042,7 +2042,7 @@ async fn the_security_graph_draws_own_assets_only_and_escapes_their_names(pool: 
     );
 
     // An asset of the other project draws nothing, so its name cannot be read through this page.
-    let foreign = format!("/projects/alpha/graph?asset={}", lab.other.root);
+    let foreign = format!("/projects/alpha/attack-paths?asset={}", lab.other.root);
     let html = text(lab.app.get(&lab.reader, &foreign).await).await;
     assert!(html.contains("Nothing to draw yet"), "{html}");
     assert!(!html.contains("only-in-beta"), "{html}");
