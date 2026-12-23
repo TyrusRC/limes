@@ -332,6 +332,7 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             Policy::ProjectRole(Role::Admin),
             reports::delete_schedule,
         )
-        .get("/admin/users", Policy::GlobalAdmin, admin::users);
+        .get("/admin/users", Policy::GlobalAdmin, admin::users)
+        .get("/admin/system", Policy::GlobalAdmin, admin::system);
     router.public_static_files(STATIC_URL_PREFIX, STATIC_DIRECTORY)
 }

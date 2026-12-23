@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}System - Limes{% endblock %}
+{% block content %}
+<nav aria-label="Breadcrumb"><a href="/">Projects</a></nav>
+<h1>System</h1>
+<h2>Workers</h2>
+{% if workers.is_empty() %}<p>No worker has registered. Scans stay queued until one runs.</p>{% else %}
+<table>
+  <caption class="visually-hidden">Registered workers</caption>
+  <thead><tr><th scope="col">Name</th><th scope="col">State</th><th scope="col">Last heartbeat</th><th scope="col">Queues</th><th scope="col">Slots</th><th scope="col">Version</th></tr></thead>
+  <tbody>
+    {% for worker in workers %}
+    <tr>
+      <th scope="row">{{ worker.name }}</th>
+      <td>{% if worker.online %}online{% else %}offline{% endif %}</td>
+      <td>{{ worker.last_heartbeat }}</td>
+      <td>{{ worker.queues }}</td>
+      <td>{{ worker.slots }}</td>
+      <td>{{ worker.version }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+<h2>Jobs</h2>
+{% if counts.is_empty() %}<p>The job queue is empty.</p>{% else %}
+<table>
+  <caption class="visually-hidden">Jobs by queue and state</caption>
+  <thead><tr><th scope="col">Queue</th><th scope="col">State</th><th scope="col">Jobs</th></tr></thead>
+  <tbody>
+    {% for row in counts %}
+    <tr><th scope="row">{{ row.queue }}</th><td>{{ row.status }}</td><td>{{ row.count }}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% if !dead.is_empty() %}
+<h2>Dead jobs</h2>
+<table>
+  <caption class="visually-hidden">Most recent jobs that used up their attempts</caption>
+  <thead><tr><th scope="col">Job</th><th scope="col">Kind</th><th scope="col">Project</th><th scope="col">Attempts</th><th scope="col">Last error</th></tr></thead>
+  <tbody>
+    {% for job in dead %}
+    <tr><th scope="row">{{ job.id }}</th><td>{{ job.kind }}</td><td>{{ job.project }}</td><td>{{ job.attempts }}</td><td>{{ job.error }}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}
