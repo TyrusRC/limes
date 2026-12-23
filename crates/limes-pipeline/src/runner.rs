@@ -484,6 +484,13 @@ where
     // A host groma reported coverage gaps for was not fully assessed: nothing is removed or closed on it. The same
     // holds for a network scan of an address where no port answered at all: a firewall or rate limit that drops
     // the probes looks exactly like closed ports, and groma reports it as filtered, not as a gap.
+    // vigil only tests the URLs it is given: a host with none was not tested.
+    let hosts_with_urls: HashSet<String> = service_urls
+        .iter()
+        .chain(&crawled_urls)
+        .filter_map(|url| crate::ingest::UrlParts::parse(&url.url))
+        .map(|parts| parts.host)
+        .collect();
     let proven = |address: &IpAddr| {
         !incomplete_hosts.contains(address)
             && (info.stage != Stage::Network || answered_hosts.contains(address))
@@ -491,7 +498,10 @@ where
     let covered_asset_ids = targets
         .hosts
         .iter()
-        .filter(|host| host.addresses.iter().all(proven))
+        .filter(|host| {
+            host.addresses.iter().all(proven)
+                && (info.stage != Stage::Dast || hosts_with_urls.contains(host.name.as_str()))
+        })
         .map(|host| host.asset_id)
         .collect();
     let tested_asset_ids = targets.hosts.iter().map(|host| host.asset_id).collect();

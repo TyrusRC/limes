@@ -74,13 +74,16 @@ pub struct VigilInput {
     pub output_dir: FilePath,
     pub disabled_detectors: Vec<DetectorName>,
     /// Set when the config file carries request headers other than the User-Agent. vigil's cloud, subdomain-takeover
-    /// and dependency-confusion detectors, and its out-of-band callbacks, use an unscoped client that attaches the
-    /// configured headers to requests to third-party hosts, so they are switched off whenever headers are present.
+    /// and dependency-confusion detectors use an unscoped client that attaches the configured headers to requests
+    /// to third-party hosts, so they are switched off whenever headers are present.
     pub has_identity_headers: bool,
 }
 
 /// vigil detector classes (`--skip`, see `vigil scan --list-detectors`) that reach hosts other than the target.
 pub const THIRD_PARTY_DETECTORS: [&str; 3] = ["cloud", "subdomain-takeover", "dep-confusion"];
+
+/// Longer than any stage timeout.
+const VIGIL_NO_OWN_TIMEOUT: &str = "720h";
 
 /// Always `vigil scan`; `vigil serve` is never built. vigil exits 0 (clean) or 2 (findings over a threshold) on
 /// success.
@@ -89,6 +92,11 @@ pub fn build_argv(input: &VigilInput) -> Vec<OsString> {
         .flag("scan")
         .option("-l", &input.targets_file)
         .option("--profile", input.profile.name())
+        // vigil stops at its own limit (30 minutes by default) and still exits successfully, which would close the
+        // findings it never got to. The stage timeout of the supervisor is the only limit.
+        .option("--timeout", VIGIL_NO_OWN_TIMEOUT)
+        // Out-of-band callbacks go through a public server, which would learn about the targets.
+        .flag("--no-oob")
         .option("--config", &input.config_file)
         .option("--output-dir", &input.output_dir)
         .flag("--json");
@@ -96,9 +104,7 @@ pub fn build_argv(input: &VigilInput) -> Vec<OsString> {
         argv = argv.positional(format!("--no-{}", detector.0));
     }
     if input.has_identity_headers {
-        argv = argv
-            .option("--skip", THIRD_PARTY_DETECTORS.join(","))
-            .flag("--no-oob");
+        argv = argv.option("--skip", THIRD_PARTY_DETECTORS.join(","));
     }
     argv.build()
 }
@@ -276,6 +282,9 @@ mod tests {
                 "/work/targets.txt",
                 "--profile",
                 "normal",
+                "--timeout",
+                "720h",
+                "--no-oob",
                 "--config",
                 "/work/secrets/vigil.yaml",
                 "--output-dir",
@@ -297,10 +306,10 @@ mod tests {
             .position(|argument| *argument == "--skip")
             .unwrap();
         assert_eq!(argv[skip + 1], "cloud,subdomain-takeover,dep-confusion");
-        assert!(argv.contains(&"--no-oob"));
         let plain_argv = build_argv(&input(Vec::new()));
         let plain = argv_strings(&plain_argv);
-        assert!(!plain.contains(&"--skip") && !plain.contains(&"--no-oob"));
+        assert!(!plain.contains(&"--skip"));
+        assert!(plain.contains(&"--no-oob"));
     }
 
     #[test]
