@@ -142,6 +142,8 @@ struct GraphPage {
     base: String,
     picker: Vec<GraphAsset>,
     selected_asset: i64,
+    /// An asset was asked for that is not one of this project.
+    asset_missing: bool,
     /// What the script draws, as JSON; `None` when there is no asset.
     map: Option<String>,
     rows: Vec<PathRow>,
@@ -203,6 +205,7 @@ pub async fn show(
             base,
             picker,
             selected_asset: selected,
+            asset_missing: query.asset.is_some() && selected == 0,
             rows: paths.rows,
             next_query: paths.next_query,
             depths: &DEPTHS,

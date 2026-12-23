@@ -2,11 +2,10 @@
 //! one match, and the blast radius of one chosen asset. Both are read-only and never touch the score.
 
 use limes_db::{
-    assets::{self, AssetFilter},
+    assets,
     briefing::{self, AttackPathRow},
 };
 use limes_graph::{MAX_DEPTH, PathView, attack_path_view, blast_radius};
-use serde::Deserialize;
 
 use super::support::{choice, query_string, severity_label};
 use crate::{AppState, error::AppError};
@@ -17,26 +16,26 @@ const DEFAULT_DEPTH: u8 = 2;
 pub(crate) const DEPTHS: [&str; 4] = ["1", "2", "3", "4"];
 
 pub(crate) struct PathRow {
-    row: AttackPathRow,
-    severity: &'static str,
-    view: Option<PathView>,
+    pub(crate) row: AttackPathRow,
+    pub(crate) severity: &'static str,
+    pub(crate) view: Option<PathView>,
 }
 
 pub(crate) struct RadiusRow {
-    hop: u8,
-    via: String,
-    kind: String,
-    label: String,
-    asset_id: Option<i64>,
-    open_findings: i64,
-    severity: &'static str,
+    pub(crate) hop: u8,
+    pub(crate) via: String,
+    pub(crate) kind: String,
+    pub(crate) label: String,
+    pub(crate) asset_id: Option<i64>,
+    pub(crate) open_findings: i64,
+    pub(crate) severity: &'static str,
 }
 
 pub(crate) struct Radius {
-    asset_value: String,
-    depth: u8,
-    rows: Vec<RadiusRow>,
-    truncated: bool,
+    pub(crate) asset_value: String,
+    pub(crate) depth: u8,
+    pub(crate) rows: Vec<RadiusRow>,
+    pub(crate) truncated: bool,
 }
 
 /// The combination paths of one page and, for a chosen asset, its blast radius.

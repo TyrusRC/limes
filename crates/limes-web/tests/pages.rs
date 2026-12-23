@@ -2029,7 +2029,12 @@ async fn the_security_graph_draws_own_assets_only_and_escapes_their_names(pool: 
         .await
         .expect("a name only the other project has");
 
-    let html = text(lab.app.get(&lab.reader, "/projects/alpha/attack-paths").await).await;
+    let html = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/attack-paths")
+            .await,
+    )
+    .await;
     assert!(html.contains("<svg class=\"graph\""), "{html}");
     assert!(!html.contains(HOSTILE), "{html}");
     assert!(
