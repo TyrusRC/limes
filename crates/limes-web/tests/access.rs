@@ -443,6 +443,7 @@ impl Fixture {
                 "/projects/{slug}/remediation/{request_id}/notes",
                 vec![("body", "a request note".into())],
             ),
+            alpha("GET", "/projects/{slug}/waivers", vec![]),
             alpha("GET", "/projects/{slug}/waivers/{waiver_id}", vec![]),
             alpha(
                 "POST",

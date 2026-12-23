@@ -1,4 +1,4 @@
-//! The detail page of one waiver (an accepted risk or false-positive decision) and its notes.
+//! Waivers (accepted risk and false-positive decisions): the list of a project, one waiver and its notes.
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
@@ -22,6 +22,35 @@ use crate::{
 #[derive(Deserialize)]
 pub struct NoteForm {
     body: String,
+}
+
+/// How many waivers the list shows.
+const LIST_LIMIT: i64 = 500;
+
+#[derive(Template)]
+#[template(path = "waivers.html")]
+struct WaiversPage {
+    page: Page,
+    base: String,
+    waivers: Vec<WaiverDetail>,
+    limit: i64,
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+) -> Result<Response, AppError> {
+    let waivers = findings::list_waivers(&state.pool, scope.project().id, LIST_LIMIT).await?;
+    Ok(views::render(
+        StatusCode::OK,
+        &WaiversPage {
+            page: principal.page_in(&scope, Section::Waivers),
+            base: base_url(&scope),
+            waivers,
+            limit: LIST_LIMIT,
+        },
+    ))
 }
 
 #[derive(Template)]
@@ -69,7 +98,7 @@ async fn render_detail(
     Ok(views::render(
         status,
         &WaiverPage {
-            page: principal.page_in(scope, Section::Issues),
+            page: principal.page_in(scope, Section::Waivers),
             base: base_url(scope),
             waiver,
             notes,
