@@ -1,12 +1,13 @@
-//! The project overview: current score, categories, history, top penalties, severity counts and coverage.
+//! The project overview: how bad things are, what needs attention, what to fix first and what changed.
 
 use axum::{extract::State, http::StatusCode, response::Response};
 use limes_db::{
+    dashboard::{self, WeekChanges},
     findings,
     overview::{self, CategoryView, PenaltyView, SnapshotRow},
 };
 
-use super::support::{base_url, query_string};
+use super::support::{base_url, query_string, severity_label};
 use crate::{
     AppState,
     error::AppError,
@@ -15,6 +16,11 @@ use crate::{
 };
 
 const HISTORY_ROWS: i64 = 30;
+const FIX_FIRST_ROWS: usize = 5;
+const HOST_ROWS: i64 = 8;
+const PORT_ROWS: i64 = 8;
+/// The width of every bar chart's coordinate system.
+const BAR_WIDTH: i64 = 1000;
 const SEVERITY_ORDER: [(usize, &str); 5] = [
     (4, "critical"),
     (3, "high"),
@@ -27,6 +33,66 @@ pub struct SeverityCount {
     pub label: &'static str,
     pub count: i64,
     pub href: String,
+    /// The segment of the stacked bar, in a box [`BAR_WIDTH`] wide.
+    pub x: i64,
+    pub width: i64,
+}
+
+/// A labelled number that links to the list behind it. `width` is its bar against the largest of its group.
+pub struct Item {
+    pub label: String,
+    pub count: i64,
+    pub href: String,
+    pub width: i64,
+}
+
+pub struct FixRow {
+    pub title: String,
+    pub severity: &'static str,
+    pub assets: i64,
+    pub gain: u16,
+    pub href: String,
+}
+
+pub struct HostRow {
+    pub value: String,
+    pub href: String,
+    pub score: Option<i16>,
+    pub severity: &'static str,
+    pub findings: i64,
+}
+
+pub struct CategoryRow {
+    pub name: &'static str,
+    pub score: Option<u16>,
+    pub open_issues: u32,
+    pub checked: i64,
+    pub href: String,
+}
+
+/// Gives every item a bar in proportion to the largest one; a non-zero count is always visible.
+fn scale(mut items: Vec<Item>) -> Vec<Item> {
+    let largest = items.iter().map(|item| item.count).max().unwrap_or(0);
+    for item in &mut items {
+        item.width = match item.count {
+            0 => 0,
+            count => (count * BAR_WIDTH / largest.max(1)).max(8),
+        };
+    }
+    items
+}
+
+/// Lays the severities side by side, leaving a gap between segments.
+fn stack(counts: &mut [SeverityCount]) {
+    const GAP: i64 = 4;
+    let total: i64 = counts.iter().map(|entry| entry.count).sum();
+    let mut x = 0;
+    for entry in counts.iter_mut().filter(|entry| entry.count > 0) {
+        let share = entry.count * BAR_WIDTH / total.max(1);
+        entry.x = x;
+        entry.width = (share - GAP).max(6);
+        x += entry.width + GAP;
+    }
 }
 
 /// SVG points for the score history, oldest to the left, in a 1000 by 950 box.
@@ -65,12 +131,91 @@ pub struct OverviewPage {
     coverage_percent: u16,
     unscored_assets: u32,
     open_issues: u32,
-    categories: Vec<CategoryView>,
-    penalties: Vec<PenaltyView>,
+    delta: Option<Delta>,
+    scored_assets: i64,
+    total_assets: i64,
+    open_findings: i64,
     severities: Vec<SeverityCount>,
+    attention: Vec<Item>,
+    fixes: Vec<FixRow>,
+    week: WeekChanges,
+    categories: Vec<CategoryRow>,
+    hosts: Vec<HostRow>,
+    ports: Vec<Item>,
+    certificates: Vec<Item>,
+    penalties: Vec<PenaltyView>,
     history: Vec<SnapshotRow>,
     trend: Option<Trend>,
     base: String,
+}
+
+/// How far the score moved since the previous stored snapshot.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Delta {
+    points: u16,
+    down: bool,
+}
+
+fn delta(history: &[SnapshotRow]) -> Option<Delta> {
+    let [latest, previous, ..] = history else {
+        return None;
+    };
+    let (latest, previous) = (latest.score?, previous.score?);
+    Some(Delta {
+        points: latest.abs_diff(previous),
+        down: latest < previous,
+    })
+}
+
+async fn fix_first(state: &AppState, project_id: i64, base: &str) -> Result<Vec<FixRow>, AppError> {
+    let mut groups = findings::list_issue_groups(&state.pool, project_id).await?;
+    let gains = overview::issue_gains(&state.pool, project_id).await?;
+    let gain = |id: &str| gains.get(id).copied();
+    groups.sort_by_key(|group| {
+        let gain = gain(&group.definition_id);
+        std::cmp::Reverse((
+            group.worst_severity,
+            gain.map_or(0, |gain| gain.project),
+            gain.map_or(0, |gain| gain.assets),
+        ))
+    });
+    Ok(groups
+        .into_iter()
+        .take(FIX_FIRST_ROWS)
+        .map(|group| FixRow {
+            severity: severity_label(group.worst_severity),
+            assets: group.asset_count,
+            gain: gain(&group.definition_id).map_or(0, |gain| gain.project),
+            href: format!(
+                "{base}/findings?{}",
+                query_string(&[("definition", &group.definition_id)])
+            ),
+            title: group.title,
+        })
+        .collect())
+}
+
+fn category_rows(
+    categories: Vec<CategoryView>,
+    checked: &[(String, i64)],
+    base: &str,
+) -> Vec<CategoryRow> {
+    categories
+        .into_iter()
+        .map(|entry| CategoryRow {
+            href: format!(
+                "{base}/findings?{}",
+                query_string(&[("category", entry.category)])
+            ),
+            checked: checked
+                .iter()
+                .find(|(name, _)| name == entry.category)
+                .map_or(0, |(_, count)| *count),
+            name: entry.category,
+            score: entry.score,
+            open_issues: entry.open_issues,
+        })
+        .collect()
 }
 
 pub async fn show(
@@ -79,21 +224,125 @@ pub async fn show(
     scope: ProjectScope,
 ) -> Result<Response, AppError> {
     let project_id = scope.project().id;
-    let score = overview::current_score(&state.pool, project_id).await?;
-    let counts = findings::severity_counts(&state.pool, project_id).await?;
-    let history = overview::snapshots(&state.pool, project_id, HISTORY_ROWS).await?;
+    let pool = &state.pool;
+    let score = overview::current_score(pool, project_id).await?;
+    let counts = findings::severity_counts(pool, project_id).await?;
+    let history = overview::snapshots(pool, project_id, HISTORY_ROWS).await?;
     let base = base_url(&scope);
-    let severities = SEVERITY_ORDER
+    let findings_link =
+        |key: &str, value: &str| format!("{base}/findings?{}", query_string(&[(key, value)]));
+
+    let mut severities: Vec<SeverityCount> = SEVERITY_ORDER
         .iter()
         .map(|(index, label)| SeverityCount {
             label,
             count: counts[*index],
-            href: format!(
-                "{base}/findings?{}",
-                query_string(&[("severity", label), ("status", "unresolved")])
-            ),
+            href: findings_link("severity", label),
+            x: 0,
+            width: 0,
         })
         .collect();
+    stack(&mut severities);
+
+    let certificates = dashboard::certificate_expiry(pool, project_id).await?;
+    let waiting = dashboard::waiting(pool, project_id).await?;
+    let attention = [
+        (
+            "Findings with an actively exploited CVE",
+            dashboard::known_exploited(pool, project_id).await?,
+            format!("{base}/vulnerabilities"),
+        ),
+        (
+            "Critical findings",
+            counts[4],
+            findings_link("severity", "critical"),
+        ),
+        (
+            "High findings",
+            counts[3],
+            findings_link("severity", "high"),
+        ),
+        (
+            "Expired certificates",
+            certificates.expired,
+            findings_link("category", "encryption"),
+        ),
+        (
+            "Certificates expiring within 30 days",
+            certificates.within_30_days,
+            findings_link("category", "encryption"),
+        ),
+        (
+            "Overdue remediation requests",
+            waiting.overdue_requests,
+            format!("{base}/remediation"),
+        ),
+        (
+            "Scans that failed this week",
+            waiting.failed_runs,
+            format!("{base}/scans"),
+        ),
+        (
+            "Assets waiting for review",
+            waiting.candidates,
+            format!("{base}/review"),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, count, _)| *count > 0)
+    .map(|(label, count, href)| Item {
+        label: label.to_owned(),
+        count,
+        href,
+        width: 0,
+    })
+    .collect();
+
+    let ports = scale(
+        dashboard::open_ports(pool, project_id, PORT_ROWS)
+            .await?
+            .into_iter()
+            .map(|(key, count)| Item {
+                label: key.rsplit_once(':').map_or_else(
+                    || key.clone(),
+                    |(protocol, port)| format!("{port}/{protocol}"),
+                ),
+                count,
+                href: format!("{base}/assets"),
+                width: 0,
+            })
+            .collect(),
+    );
+    let certificate_bars = scale(
+        [
+            ("Expired", certificates.expired),
+            ("Within 30 days", certificates.within_30_days),
+            ("31 to 90 days", certificates.within_90_days),
+            ("Later", certificates.later),
+        ]
+        .into_iter()
+        .map(|(label, count)| Item {
+            label: label.to_owned(),
+            count,
+            href: findings_link("category", "encryption"),
+            width: 0,
+        })
+        .collect(),
+    );
+    let hosts = dashboard::riskiest_hosts(pool, project_id, HOST_ROWS)
+        .await?
+        .into_iter()
+        .map(|host| HostRow {
+            href: format!("{base}/assets/{}", host.asset_id),
+            value: host.value,
+            score: host.score,
+            severity: severity_label(host.worst_severity),
+            findings: host.open_findings,
+        })
+        .collect();
+    let (checked, scored_assets, total_assets) =
+        dashboard::assessed_per_category(pool, project_id).await?;
+
     Ok(views::render(
         StatusCode::OK,
         &OverviewPage {
@@ -104,9 +353,19 @@ pub async fn show(
             coverage_percent: score.coverage_permille / 10,
             unscored_assets: score.unscored_assets,
             open_issues: score.open_issues,
-            categories: score.categories,
-            penalties: score.top_penalties,
+            delta: delta(&history),
+            scored_assets,
+            total_assets,
+            open_findings: counts.iter().sum(),
             severities,
+            attention,
+            fixes: fix_first(&state, project_id, &base).await?,
+            week: dashboard::week_changes(pool, project_id).await?,
+            categories: category_rows(score.categories, &checked, &base),
+            hosts,
+            ports,
+            certificates: certificate_bars,
+            penalties: score.top_penalties,
             trend: trend(&history),
             history,
             base,
@@ -134,6 +393,34 @@ mod tests {
         let trend = trend(&newest_first).expect("two assessed snapshots draw a line");
         assert_eq!(trend.line, "0,450 1000,50");
         assert_eq!(trend.area, "0,950 0,450 1000,50 1000,950");
+    }
+
+    #[test]
+    fn bars_are_scaled_to_the_largest_and_never_hide_a_count() {
+        let item = |count| Item {
+            label: String::new(),
+            count,
+            href: String::new(),
+            width: 0,
+        };
+        let widths: Vec<i64> = scale(vec![item(1000), item(1), item(0)])
+            .iter()
+            .map(|item| item.width)
+            .collect();
+        assert_eq!(widths, [1000, 8, 0]);
+    }
+
+    #[test]
+    fn the_delta_compares_the_two_newest_snapshots() {
+        assert_eq!(
+            delta(&[snapshot(Some(880)), snapshot(Some(900))]),
+            Some(Delta {
+                points: 20,
+                down: true
+            })
+        );
+        assert_eq!(delta(&[snapshot(None), snapshot(Some(900))]), None);
+        assert_eq!(delta(&[snapshot(Some(900))]), None);
     }
 
     #[test]
