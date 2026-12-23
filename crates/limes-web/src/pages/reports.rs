@@ -184,12 +184,16 @@ pub async fn show(
 }
 
 fn csv_response(file_name: &'static str, body: String) -> Response {
-    let mut response = (StatusCode::OK, body).into_response();
+    download("text/csv; charset=utf-8", file_name, body.into_response())
+}
+
+fn download(
+    content_type: &'static str,
+    file_name: &'static str,
+    mut response: Response,
+) -> Response {
     let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/csv; charset=utf-8"),
-    );
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     headers.insert(
         header::CONTENT_DISPOSITION,
         HeaderValue::from_str(&format!("attachment; filename=\"{file_name}\""))
@@ -215,6 +219,32 @@ pub async fn assets_csv(
     Ok(csv_response(
         "assets.csv",
         reports::assets_csv(&state.pool, scope.project().id).await?,
+    ))
+}
+
+const XLSX_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+fn xlsx_response(file_name: &'static str, body: Vec<u8>) -> Response {
+    download(XLSX_TYPE, file_name, body.into_response())
+}
+
+pub async fn findings_xlsx(
+    State(state): State<AppState>,
+    scope: ProjectScope,
+) -> Result<Response, AppError> {
+    Ok(xlsx_response(
+        "findings.xlsx",
+        reports::findings_xlsx(&state.pool, scope.project().id).await?,
+    ))
+}
+
+pub async fn assets_xlsx(
+    State(state): State<AppState>,
+    scope: ProjectScope,
+) -> Result<Response, AppError> {
+    Ok(xlsx_response(
+        "assets.xlsx",
+        reports::assets_xlsx(&state.pool, scope.project().id).await?,
     ))
 }
 

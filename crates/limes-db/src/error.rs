@@ -16,6 +16,9 @@ pub enum DbError {
     /// The change would leave a project without an admin.
     #[error("a project must keep at least one admin")]
     LastAdmin,
+    /// An export file could not be written.
+    #[error("cannot write the export")]
+    Export,
     #[error("database error: {0}")]
     Database(sqlx::Error),
 }
