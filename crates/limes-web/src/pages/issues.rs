@@ -8,7 +8,7 @@ use limes_core::{finding::WaiverKind, role::Role};
 use limes_db::{
     DbError,
     findings::{self, IssueGroup, NewWaiver, WaiverScope},
-    record_audit_event,
+    overview, record_audit_event,
 };
 use serde::Deserialize;
 
@@ -40,7 +40,19 @@ struct IssueRow {
     group: IssueGroup,
     severity: &'static str,
     href: String,
+    /// What fixing this issue everywhere gives back; `None` when the project is not assessed.
+    gain: Option<overview::IssueGain>,
 }
+
+/// One of the issues worth fixing first.
+struct FixFirst {
+    title: String,
+    href: String,
+    gain: overview::IssueGain,
+    asset_count: i64,
+}
+
+const FIX_FIRST_COUNT: usize = 3;
 
 #[derive(Template)]
 #[template(path = "issues.html")]
@@ -48,6 +60,7 @@ struct IssuesPage {
     page: Page,
     base: String,
     rows: Vec<IssueRow>,
+    fix_first: Vec<FixFirst>,
     can_waive: bool,
     expiry_choices: &'static [u32],
     errors: Vec<String>,
@@ -69,8 +82,9 @@ async fn render_list(
     errors: Vec<String>,
 ) -> Result<Response, AppError> {
     let groups = findings::list_issue_groups(&state.pool, scope.project().id).await?;
+    let gains = overview::issue_gains(&state.pool, scope.project().id).await?;
     let base = base_url(scope);
-    let rows = groups
+    let rows: Vec<IssueRow> = groups
         .into_iter()
         .map(|group| IssueRow {
             severity: severity_label(group.worst_severity),
@@ -81,15 +95,32 @@ async fn render_list(
                     ("status", "unresolved")
                 ])
             ),
+            gain: gains.get(&group.definition_id).copied(),
             group,
         })
         .collect();
+    let mut fix_first: Vec<FixFirst> = rows
+        .iter()
+        .filter_map(|row| {
+            let gain = row.gain.filter(|gain| gain.assets > 0)?;
+            Some(FixFirst {
+                title: row.group.title.clone(),
+                href: row.href.clone(),
+                gain,
+                asset_count: row.group.asset_count,
+            })
+        })
+        .collect();
+    // Stable, so equal gains keep the worst-first order of the table.
+    fix_first.sort_by_key(|item| std::cmp::Reverse((item.gain.project, item.gain.assets)));
+    fix_first.truncate(FIX_FIRST_COUNT);
     Ok(views::render(
         status,
         &IssuesPage {
             page: principal.page_in(scope, Section::Issues),
             base,
             rows,
+            fix_first,
             can_waive: scope.role().allows(Role::Standard),
             expiry_choices: &EXPIRY_CHOICES_DAYS,
             errors,
