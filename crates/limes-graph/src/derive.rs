@@ -226,19 +226,21 @@ fn desired_edges(asset_id: i64, facts: &[(i64, String, String, Value)]) -> Vec<D
                     .filter_map(parse_ip)
                     .take(MAX_ADDRESSES)
                 {
-                    add(DesiredEdge {
-                        source: Source::Host,
-                        target: Target::Value {
-                            kind: NodeKind::External,
-                            value: address.to_string(),
-                            labels: vec![],
-                        },
-                        kind: EdgeKind::ResolvesTo,
-                        evidence: tagged(json!({})),
-                    });
+                    add(resolves_to_edge(address, &tagged));
                 }
                 for target in strings(value, "cnames").into_iter().take(MAX_CNAMES) {
                     add(cname_edge(target, &tagged));
+                }
+            }
+            // What the dns stage and the watch store; the resolve stage's `resolution` may be missing.
+            ("dns", "addresses") => {
+                for address in ["a", "aaaa"]
+                    .into_iter()
+                    .flat_map(|field| strings(value, field))
+                    .filter_map(parse_ip)
+                    .take(MAX_ADDRESSES)
+                {
+                    add(resolves_to_edge(address, &tagged));
                 }
             }
             ("dns", "cname_target") => {
@@ -284,6 +286,19 @@ fn desired_edges(asset_id: i64, facts: &[(i64, String, String, Value)]) -> Vec<D
         }
     }
     unique.into_values().collect()
+}
+
+fn resolves_to_edge(address: IpAddr, tagged: &dyn Fn(Value) -> Value) -> DesiredEdge {
+    DesiredEdge {
+        source: Source::Host,
+        target: Target::Value {
+            kind: NodeKind::External,
+            value: address.to_string(),
+            labels: vec![],
+        },
+        kind: EdgeKind::ResolvesTo,
+        evidence: tagged(json!({})),
+    }
 }
 
 fn cname_edge(target: &str, tagged: &dyn Fn(Value) -> Value) -> DesiredEdge {
@@ -348,6 +363,19 @@ fn parse_ip(text: &str) -> Option<IpAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addresses_of_the_dns_stage_are_linked_without_a_resolution_fact() {
+        let facts = vec![(
+            1,
+            "dns".to_owned(),
+            "addresses".to_owned(),
+            json!({ "a": ["203.0.113.7"], "aaaa": ["2001:db8::7"] }),
+        )];
+        let edges = desired_edges(9, &facts);
+        assert_eq!(edges.len(), 2);
+        assert!(edges.iter().all(|edge| edge.kind == EdgeKind::ResolvesTo));
+    }
 
     #[test]
     fn facts_become_the_expected_edges_once_each() {

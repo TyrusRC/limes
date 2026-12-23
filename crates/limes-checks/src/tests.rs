@@ -522,3 +522,14 @@ proptest! {
         let _ = parse_rfc3339(&text);
     }
 }
+
+#[test]
+fn a_looked_up_name_is_assessed_for_dns_whichever_stage_stored_it() {
+    for key in ["resolution", "addresses", "cname_target", "zone"] {
+        let facts = asset("a.example.com", vec![Fact::new("dns", key, json!({}))]);
+        assert!(
+            coverage(&facts).contains(&(Category::Dns, CoverageStatus::Assessed)),
+            "{key}"
+        );
+    }
+}
