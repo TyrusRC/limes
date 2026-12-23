@@ -6,7 +6,8 @@ use limes_core::finding::{
     web_location,
 };
 use limes_db::findings::{
-    self, FindingChange, FindingFilter, NewDefinition, NewWaiver, Observation, WaiverScope,
+    self, BulkOutcome, BulkWaiver, FindingChange, FindingFilter, FindingSort, NewDefinition,
+    NewWaiver, Observation, WaiverScope,
 };
 use limes_db::users::{self, NewUser};
 use limes_db::{DbError, assets, projects};
@@ -1203,4 +1204,257 @@ async fn the_shadow_model_sees_liveness_domains_and_exploit_data(pool: PgPool) {
     assert_eq!(rating.included_hosts, 3);
     // 120 points on the dead name: 950 * (1 - loss / 2^(1/4)).
     assert_eq!(rating.score, Some(700));
+}
+
+async fn give_cve(pool: &PgPool, project_id: i64, finding: i64, cve: &str) {
+    let mut connection = pool.acquire().await.unwrap();
+    findings::record_finding_cve(&mut connection, project_id, finding, cve)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn every_sort_pages_through_all_findings_once_and_filters_use_the_intelligence(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let host = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "a1.example.com",
+    )
+    .await;
+    definition(
+        &pool,
+        "nuclei:x",
+        Source::Nuclei,
+        Category::Vulnerabilities,
+        Severity::High,
+    )
+    .await;
+    let mut ids = Vec::new();
+    for number in 0..5 {
+        let path = format!("https://a1.example.com/{number}");
+        ids.push(
+            observe(&pool, project_id, host, "nuclei:x", &path, 1)
+                .await
+                .id,
+        );
+    }
+    // 0: exploited with a low EPSS; 1: a high EPSS; 2: a CVE nothing is known about; 3 and 4: no CVE.
+    give_cve(&pool, project_id, ids[0], "CVE-2024-0001").await;
+    give_cve(&pool, project_id, ids[1], "CVE-2024-0002").await;
+    give_cve(&pool, project_id, ids[2], "CVE-2024-0003").await;
+    sqlx::query(
+        "INSERT INTO cve_intel (cve, cvss, epss, kev)
+         VALUES ('CVE-2024-0001', 5.0, 0.01, true), ('CVE-2024-0002', 9.8, 0.9, false)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE findings SET first_seen = now() - interval '40 days' WHERE id = $1")
+        .bind(ids[4])
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    for (sort, first) in [
+        (FindingSort::Severity, ids[0]),
+        (FindingSort::Exploitation, ids[0]),
+        (FindingSort::Cvss, ids[1]),
+        (FindingSort::Newest, ids[3]),
+        (FindingSort::Oldest, ids[4]),
+        (FindingSort::LastSeen, ids[4]),
+    ] {
+        let mut seen = Vec::new();
+        let mut after = None;
+        loop {
+            let page = findings::list_findings_sorted(
+                &pool,
+                project_id,
+                &FindingFilter::default(),
+                sort,
+                after,
+                2,
+            )
+            .await
+            .unwrap();
+            let Some(last) = page.last() else { break };
+            after = Some(last.sort_cursor());
+            seen.extend(page.iter().map(|row| row.id));
+        }
+        assert_eq!(seen[0], first, "{sort:?}: {seen:?}");
+        seen.sort_unstable();
+        assert_eq!(seen, ids, "{sort:?} shows every finding exactly once");
+    }
+
+    let base = FindingFilter::default;
+    for (filter, expected) in [
+        (
+            FindingFilter {
+                kev_only: true,
+                ..base()
+            },
+            vec![ids[0]],
+        ),
+        (
+            FindingFilter {
+                min_epss: Some(0.1),
+                ..base()
+            },
+            vec![ids[1]],
+        ),
+        (
+            FindingFilter {
+                has_cve: true,
+                ..base()
+            },
+            ids[..3].to_vec(),
+        ),
+        (
+            FindingFilter {
+                cve: Some("CVE-2024-0003".to_owned()),
+                ..base()
+            },
+            vec![ids[2]],
+        ),
+        (
+            FindingFilter {
+                text: Some("cve-2024-0002".to_owned()),
+                ..base()
+            },
+            vec![ids[1]],
+        ),
+        (
+            FindingFilter {
+                first_seen_within_days: Some(30),
+                ..base()
+            },
+            ids[..4].to_vec(),
+        ),
+        (
+            FindingFilter {
+                older_than_days: Some(30),
+                ..base()
+            },
+            vec![ids[4]],
+        ),
+        (
+            FindingFilter {
+                source: Some(Source::Vigil),
+                ..base()
+            },
+            vec![],
+        ),
+        (
+            FindingFilter {
+                asset_contains: Some("A1.EX".to_owned()),
+                ..base()
+            },
+            ids.clone(),
+        ),
+        // The wildcards of LIKE are plain text.
+        (
+            FindingFilter {
+                asset_contains: Some("a_.ex".to_owned()),
+                ..base()
+            },
+            vec![],
+        ),
+    ] {
+        let mut found: Vec<i64> = list(&pool, project_id, &filter)
+            .await
+            .iter()
+            .map(|row| row.id)
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, expected, "{filter:?}");
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_bulk_waiver_is_all_or_nothing_and_never_leaves_its_project(pool: PgPool) {
+    let (alice, user) = project(&pool, "alice").await;
+    let (bob, bob_user) = project(&pool, "bob").await;
+    definition(
+        &pool,
+        "vigil:git",
+        Source::Vigil,
+        Category::Leakage,
+        Severity::High,
+    )
+    .await;
+    let host = asset(&pool, alice, user, AssetKind::Hostname, "a.example.com").await;
+    let other = asset(&pool, bob, bob_user, AssetKind::Hostname, "b.example.com").await;
+    let one = observe(
+        &pool,
+        alice,
+        host,
+        "vigil:git",
+        "https://a.example.com/1",
+        1,
+    )
+    .await
+    .id;
+    let two = observe(
+        &pool,
+        alice,
+        host,
+        "vigil:git",
+        "https://a.example.com/2",
+        1,
+    )
+    .await
+    .id;
+    let foreign = observe(&pool, bob, other, "vigil:git", "https://b.example.com/", 1)
+        .await
+        .id;
+    let later = now(&pool).await + 86_400;
+    let decide = async |finding_ids: &[i64], justification: &str, expires_at: i64| {
+        findings::waive_findings(
+            &pool,
+            alice,
+            &BulkWaiver {
+                kind: WaiverKind::AcceptedRisk,
+                finding_ids,
+                justification,
+                actor_id: user,
+                expires_at,
+            },
+        )
+        .await
+    };
+    let stored = async || -> (i64, i64) {
+        sqlx::query_as(
+            "SELECT (SELECT count(*) FROM waivers),
+                    (SELECT count(*) FROM audit_events WHERE action = 'finding_waived')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+
+    for (ids, why, expires) in [
+        (vec![one, foreign], "tracked", later),
+        (vec![], "tracked", later),
+        (vec![one], "  ", later),
+        (vec![one], "tracked", later - 2 * 86_400),
+    ] {
+        assert!(
+            matches!(decide(&ids, why, expires).await, Err(DbError::Invalid)),
+            "{ids:?} {why} {expires}"
+        );
+    }
+    assert_eq!(stored().await, (0, 0));
+
+    assert_eq!(
+        decide(&[one, one], "tracked", later).await.unwrap(),
+        BulkOutcome::Waived(1)
+    );
+    // One of the two is covered already, so the other is left alone too.
+    assert_eq!(
+        decide(&[one, two], "tracked", later).await.unwrap(),
+        BulkOutcome::NotOpen(1)
+    );
+    assert_eq!(stored().await, (1, 1));
 }

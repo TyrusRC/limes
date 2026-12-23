@@ -1,62 +1,35 @@
-//! Findings: the filtered list, the finding page with its evidence, waiving (accepted risk, false positive) with a
+//! One finding: its page with the evidence, waiving (accepted risk, false positive) with a
 //! justification and an expiry, and reopening.
-
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
-use limes_core::{
-    finding::{Category, Severity, WaiverKind},
-    role::Role,
-};
+use limes_core::role::Role;
 use limes_db::{
     DbError,
     findings::{
-        self, ActiveWaiver, DefinitionText, FindingFilter, FindingRow, NewWaiver, WaiverScope,
+        self, ActiveWaiver, DefinitionText, FINDING_WAIVED_ACTION, FindingFilter, FindingRow,
+        NewWaiver, WaiverScope,
     },
-    projects::{self, Member},
-    record_audit_event,
+    intel, record_audit_event,
     remediation::{self, MessageRow, NoteTarget},
 };
 use serde::Deserialize;
 
 use super::support::{
-    PAGE_SIZE, base_url, choice, clean_body, query_string, severity_label, shorten,
+    Decision, EXPIRY_CHOICES_DAYS, base_url, clean_body, cvss_text, epss_text, parse_decision,
+    severity_label, shorten,
 };
 use crate::{
     AppState,
     error::AppError,
-    extract::{AppForm, AppPath, AppQuery},
+    extract::{AppForm, AppPath},
     flash::{self, Flash},
     policy::{Principal, ProjectScope},
     views::{self, Page, Section},
 };
 
-const FINDING_WAIVED_ACTION: &str = "finding_waived";
 const FINDING_REOPENED_ACTION: &str = "finding_reopened";
-const STATUSES: [&str; 6] = [
-    "unresolved",
-    "open",
-    "regressed",
-    "waived",
-    "false_positive",
-    "fixed",
-];
-const EXPIRY_CHOICES_DAYS: [u32; 4] = [30, 90, 180, 365];
-const MAX_JUSTIFICATION_CHARS: usize = 2000;
-const MAX_DEFINITION_ID_CHARS: usize = 200;
 const MAX_EVIDENCE_VALUE_CHARS: usize = 5000;
-const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
-
-#[derive(Deserialize, Default)]
-pub struct FindingQuery {
-    severity: Option<String>,
-    status: Option<String>,
-    category: Option<String>,
-    definition: Option<String>,
-    after_severity: Option<i16>,
-    after_id: Option<i64>,
-}
 
 #[derive(Deserialize)]
 pub struct WaiverForm {
@@ -70,39 +43,12 @@ pub struct NoteForm {
     body: String,
 }
 
-#[derive(Default)]
-struct Filters {
-    severity: String,
-    status: String,
-    category: String,
-    definition: String,
-}
-
-struct FindingListRow {
-    id: i64,
-    severity: &'static str,
-    title: String,
-    category: String,
-    asset: String,
-    location: String,
-    status: String,
-    last_seen: String,
-}
-
-#[derive(Template)]
-#[template(path = "findings.html")]
-struct FindingsPage {
-    page: Page,
-    base: String,
-    rows: Vec<FindingListRow>,
-    filters: Filters,
-    severities: Vec<&'static str>,
-    statuses: &'static [&'static str],
-    categories: Vec<&'static str>,
-    next_query: Option<String>,
-    can_request: bool,
-    members: Vec<Member>,
-    errors: Vec<String>,
+struct CveView {
+    cve: String,
+    kev: bool,
+    kev_added: Option<String>,
+    epss: Option<String>,
+    cvss: Option<String>,
 }
 
 struct EvidenceRow {
@@ -126,6 +72,7 @@ struct FindingPage {
     finding: FindingRow,
     severity: &'static str,
     text: Option<DefinitionText>,
+    cves: Vec<CveView>,
     evidence: Vec<EvidenceRow>,
     waivers: Vec<WaiverView>,
     can_waive: bool,
@@ -135,108 +82,6 @@ struct FindingPage {
     can_note: bool,
     has_attack_path: bool,
     errors: Vec<String>,
-}
-
-fn all_severities() -> Vec<&'static str> {
-    Severity::ALL.iter().rev().map(|s| s.as_str()).collect()
-}
-
-fn all_categories() -> Vec<&'static str> {
-    Category::ALL.iter().map(|c| c.as_str()).collect()
-}
-
-pub async fn list(
-    State(state): State<AppState>,
-    principal: Principal,
-    scope: ProjectScope,
-    AppQuery(query): AppQuery<FindingQuery>,
-) -> Result<Response, AppError> {
-    let severity_names = all_severities();
-    let category_names = all_categories();
-    let severity = choice(query.severity.as_deref(), &severity_names)?;
-    let category = choice(query.category.as_deref(), &category_names)?;
-    // The list opens on what still needs work; "all" shows the rest too.
-    let requested = query.status.as_deref().unwrap_or("unresolved");
-    let status = choice(Some(requested).filter(|text| *text != "all"), &STATUSES)?;
-    let definition = query
-        .definition
-        .as_deref()
-        .filter(|text| !text.is_empty() && text.chars().count() <= MAX_DEFINITION_ID_CHARS);
-    let filter = FindingFilter {
-        severity: severity.and_then(|text| text.parse().ok()),
-        category: category.and_then(|text| text.parse().ok()),
-        definition_id: definition.map(str::to_owned),
-        unresolved_only: status == Some("unresolved"),
-        status: status
-            .filter(|text| *text != "unresolved")
-            .and_then(|text| text.parse().ok()),
-        ..FindingFilter::default()
-    };
-    let after = match (query.after_severity, query.after_id) {
-        (Some(severity), Some(id)) => Some(findings::FindingCursor { severity, id }),
-        _ => None,
-    };
-    let mut found = findings::list_findings(
-        &state.pool,
-        scope.project().id,
-        &filter,
-        after,
-        PAGE_SIZE + 1,
-    )
-    .await?;
-    let has_more = found.len() > PAGE_SIZE as usize;
-    found.truncate(PAGE_SIZE as usize);
-    let next_query = match (has_more, found.last()) {
-        (true, Some(last)) => Some(query_string(&[
-            ("severity", severity.unwrap_or_default()),
-            ("status", requested),
-            ("category", category.unwrap_or_default()),
-            ("definition", definition.unwrap_or_default()),
-            ("after_severity", &last.severity.to_string()),
-            ("after_id", &last.id.to_string()),
-        ])),
-        _ => None,
-    };
-    let rows = found
-        .into_iter()
-        .map(|row| FindingListRow {
-            id: row.id,
-            severity: severity_label(row.severity),
-            title: row.definition_title,
-            category: row.category,
-            asset: row.asset_value,
-            location: shorten(&row.location, 120),
-            status: row.effective_status,
-            last_seen: row.last_seen.chars().take(10).collect(),
-        })
-        .collect();
-    let can_request = scope.role().allows(Role::Standard);
-    let members = if can_request {
-        projects::members(&state.pool, scope.project().id).await?
-    } else {
-        Vec::new()
-    };
-    Ok(views::render(
-        StatusCode::OK,
-        &FindingsPage {
-            page: principal.page_in(&scope, Section::Findings),
-            base: base_url(&scope),
-            rows,
-            filters: Filters {
-                severity: severity.unwrap_or_default().to_owned(),
-                status: requested.to_owned(),
-                category: category.unwrap_or_default().to_owned(),
-                definition: definition.unwrap_or_default().to_owned(),
-            },
-            severities: severity_names,
-            statuses: &STATUSES,
-            categories: category_names,
-            next_query,
-            can_request,
-            members,
-            errors: Vec::new(),
-        },
-    ))
 }
 
 /// The evidence object as rows of text. Every value is cut, and the template escapes it.
@@ -315,6 +160,17 @@ async fn render_detail(
     let text = findings::definition_text(&state.pool, &finding.definition_id).await?;
     let waivers =
         findings::active_waivers_for_finding(&state.pool, scope.project().id, finding_id).await?;
+    let cves = intel::finding_cves(&state.pool, scope.project().id, finding_id)
+        .await?
+        .into_iter()
+        .map(|row| CveView {
+            cve: row.cve,
+            kev: row.kev,
+            kev_added: row.kev_added,
+            epss: row.epss.map(epss_text),
+            cvss: row.cvss.map(cvss_text),
+        })
+        .collect();
     let can_act = scope.role().allows(Role::Standard);
     let notes = remediation::list_notes(
         &state.pool,
@@ -337,6 +193,7 @@ async fn render_detail(
             page: principal.page_in(scope, Section::Findings),
             base: base_url(scope),
             severity: severity_label(finding.severity),
+            cves,
             evidence: evidence_rows(&finding.evidence),
             can_waive: can_act && is_unresolved,
             can_reopen: can_act && waivers.iter().any(|waiver| waiver.scope == "finding"),
@@ -350,15 +207,6 @@ async fn render_detail(
             errors,
         },
     ))
-}
-
-fn unix_now() -> i64 {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs()),
-    )
-    .unwrap_or(i64::MAX)
 }
 
 pub async fn waive(
@@ -381,36 +229,13 @@ pub async fn waive(
             vec![message.to_owned()],
         )
     };
-    let kind: WaiverKind = match form.kind.parse() {
-        Ok(kind) => kind,
-        Err(_) => {
-            return refuse(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Choose accepted risk or false positive.",
-            )
-            .await;
-        }
-    };
-    let justification = form.justification.trim();
-    let length = justification.chars().count();
-    if length == 0 || length > MAX_JUSTIFICATION_CHARS {
-        return refuse(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Explain the decision in 1 to 2000 characters.",
-        )
-        .await;
-    }
-    let Some(days) = form
-        .expires_days
-        .parse::<u32>()
-        .ok()
-        .filter(|days| EXPIRY_CHOICES_DAYS.contains(days))
-    else {
-        return refuse(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Choose when the decision expires.",
-        )
-        .await;
+    let Decision {
+        kind,
+        justification,
+        expires_at,
+    } = match parse_decision(&form.kind, &form.justification, &form.expires_days) {
+        Ok(decision) => decision,
+        Err(message) => return refuse(StatusCode::UNPROCESSABLE_ENTITY, message).await,
     };
     if !matches!(finding.effective_status.as_str(), "open" | "regressed") {
         return refuse(
@@ -428,7 +253,7 @@ pub async fn waive(
             scope: WaiverScope::Finding(finding_id),
             justification,
             actor_id: principal.user_id(),
-            expires_at: unix_now() + i64::from(days) * SECONDS_PER_DAY,
+            expires_at,
         },
     )
     .await;

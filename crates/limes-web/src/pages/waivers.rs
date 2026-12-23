@@ -45,7 +45,7 @@ pub async fn list(
     Ok(views::render(
         StatusCode::OK,
         &WaiversPage {
-            page: principal.page_in(&scope, Section::Waivers),
+            page: principal.page_in(&scope, Section::Findings),
             base: base_url(&scope),
             waivers,
             limit: LIST_LIMIT,
@@ -98,7 +98,7 @@ async fn render_detail(
     Ok(views::render(
         status,
         &WaiverPage {
-            page: principal.page_in(scope, Section::Waivers),
+            page: principal.page_in(scope, Section::Findings),
             base: base_url(scope),
             waiver,
             notes,
@@ -142,7 +142,7 @@ pub async fn add_note(
     )
     .await?;
     Ok(flash::redirect(
-        &format!("{}/waivers/{waiver_id}", base_url(&scope)),
+        &format!("{}/findings/waivers/{waiver_id}", base_url(&scope)),
         Flash::NoteSaved,
         state.config.cookie_secure,
     ))

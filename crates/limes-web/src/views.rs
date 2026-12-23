@@ -65,9 +65,6 @@ pub enum Section {
     Review,
     Scans,
     Findings,
-    Issues,
-    Vulnerabilities,
-    Waivers,
     AttackPaths,
     Monitoring,
     Changes,
@@ -78,21 +75,26 @@ pub enum Section {
     AlertRules,
     ScanIdentity,
     Members,
+    Audit,
+    /// Reached from the search box in the header, so it has no link of its own.
+    Search,
 }
 
 impl Section {
     fn is_admin_only(self) -> bool {
         matches!(
             self,
-            Self::Members | Self::Integrations | Self::AlertRules | Self::ScanIdentity
+            Self::Members
+                | Self::Integrations
+                | Self::AlertRules
+                | Self::ScanIdentity
+                | Self::Audit
         )
     }
 
-    const ALL: [(Self, &'static str, &'static str); 18] = [
+    const ALL: [(Self, &'static str, &'static str); 16] = [
         (Self::Overview, "Overview", ""),
-        (Self::Issues, "Issues", "/issues"),
         (Self::Findings, "Findings", "/findings"),
-        (Self::Vulnerabilities, "Vulnerabilities", "/vulnerabilities"),
         (Self::AttackPaths, "Attack paths", "/attack-paths"),
         (Self::Assets, "Assets", "/assets"),
         (Self::Review, "Review", "/review"),
@@ -100,13 +102,13 @@ impl Section {
         (Self::Monitoring, "Monitoring", "/monitoring"),
         (Self::Changes, "Changes", "/changes"),
         (Self::Remediation, "Remediation", "/remediation"),
-        (Self::Waivers, "Waivers", "/waivers"),
         (Self::Notifications, "Notifications", "/notifications"),
         (Self::Reports, "Reports", "/reports"),
         (Self::Integrations, "Integrations", "/integrations"),
         (Self::AlertRules, "Alert rules", "/alert-rules"),
         (Self::ScanIdentity, "Scan identity", "/scan-identity"),
         (Self::Members, "Members", "/members"),
+        (Self::Audit, "Audit log", "/audit"),
     ];
 
     /// The navigation group a section starts, if it is the first of one.
@@ -120,7 +122,7 @@ impl Section {
         }
     }
 
-    /// The links for `slug`; the members page is only offered to admins.
+    /// The links for `slug`; the pages under Settings are only offered to admins.
     pub fn nav(
         self,
         name: &str,

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Decision: {{ waiver.definition_title }} - Limes{% endblock %}
 {% block content %}
-<nav aria-label="Breadcrumb"><a href="{{ base }}/issues">Issues</a></nav>
+<nav aria-label="Breadcrumb"><a href="{{ base }}/findings/waivers">Waivers</a></nav>
 <h1>Decision: {{ waiver.definition_title }}</h1>
 {% include "_errors.html" %}
 <dl>
@@ -23,7 +23,7 @@
 </ul>
 {% endif %}
 {% if can_note %}
-<form method="post" action="{{ base }}/waivers/{{ waiver.id }}/notes">
+<form method="post" action="{{ base }}/findings/waivers/{{ waiver.id }}/notes">
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
   <div class="field">
     <label for="note-body">Add a note</label>

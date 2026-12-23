@@ -1,7 +1,9 @@
 //! Small helpers the project pages share.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use axum::http::StatusCode;
-use limes_core::finding::Severity;
+use limes_core::finding::{Severity, WaiverKind};
 
 use crate::{error::AppError, policy::ProjectScope};
 
@@ -53,6 +55,89 @@ pub fn clean_body(text: &str) -> Result<&str, ()> {
     }
 }
 
+/// How long a waiver may last. There is no "never": every decision comes back for another look.
+pub const EXPIRY_CHOICES_DAYS: [u32; 4] = [30, 90, 180, 365];
+const MAX_JUSTIFICATION_CHARS: usize = 2000;
+const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
+
+/// A checked waiver form: what was decided, why, and until when (Unix seconds).
+#[derive(Debug)]
+pub struct Decision<'a> {
+    pub kind: WaiverKind,
+    pub justification: &'a str,
+    pub expires_at: i64,
+}
+
+/// Checks the fields every waiver form has, or says what to correct.
+pub fn parse_decision<'a>(
+    kind: &str,
+    justification: &'a str,
+    expires_days: &str,
+) -> Result<Decision<'a>, &'static str> {
+    let kind = kind
+        .parse()
+        .map_err(|_| "Choose accepted risk or false positive.")?;
+    let justification = justification.trim();
+    if !(1..=MAX_JUSTIFICATION_CHARS).contains(&justification.chars().count())
+        || justification.contains('\0')
+    {
+        return Err("Explain the decision in 1 to 2000 characters.");
+    }
+    let days = expires_days
+        .parse::<u32>()
+        .ok()
+        .filter(|days| EXPIRY_CHOICES_DAYS.contains(days))
+        .ok_or("Choose when the decision expires.")?;
+    Ok(Decision {
+        kind,
+        justification,
+        expires_at: unix_now() + i64::from(days) * SECONDS_PER_DAY,
+    })
+}
+
+fn unix_now() -> i64 {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs()),
+    )
+    .unwrap_or(i64::MAX)
+}
+
+/// EPSS from which a CVE counts as likely to be exploited; the attack path rules use the same line.
+pub const LIKELY_EPSS: f32 = 0.1;
+
+/// EPSS, a probability, as a percentage.
+pub fn epss_text(epss: f32) -> String {
+    format!("{:.1}%", epss * 100.0)
+}
+
+pub fn cvss_text(cvss: f32) -> String {
+    format!("{cvss:.1}")
+}
+
+/// `CVE-<year>-<number>`, the form the database holds.
+pub fn is_cve(text: &str) -> bool {
+    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    text.strip_prefix("CVE-")
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(year, number)| {
+            year.len() == 4 && number.len() >= 4 && digits(year) && digits(number)
+        })
+}
+
+/// Free text typed into a filter: trimmed, empty means no filter; too long or with a control character is a bad
+/// request.
+pub fn clean_term(value: Option<&str>, max_chars: usize) -> Result<Option<&str>, AppError> {
+    let Some(text) = value.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    if text.chars().count() > max_chars || text.chars().any(char::is_control) {
+        return Err(AppError::BadRequest(StatusCode::BAD_REQUEST));
+    }
+    Ok(Some(text))
+}
+
 pub fn severity_label(severity: i16) -> &'static str {
     Severity::from_i16(severity).map_or("unknown", Severity::as_str)
 }
@@ -72,6 +157,46 @@ mod tests {
     #[test]
     fn query_strings_skip_empty_values_and_encode_the_rest() {
         assert_eq!(query_string(&[("a", ""), ("b", "x y&z")]), "b=x+y%26z");
+    }
+
+    #[test]
+    fn search_terms_are_trimmed_and_bounded() {
+        assert_eq!(clean_term(Some("  a b "), 3).unwrap(), Some("a b"));
+        assert_eq!(clean_term(Some("  "), 3).unwrap(), None);
+        assert!(clean_term(Some("abcd"), 3).is_err());
+        assert!(clean_term(Some("a\0"), 3).is_err());
+    }
+
+    #[test]
+    fn cve_ids_are_recognised() {
+        assert!(is_cve("CVE-2024-0001") && is_cve("CVE-2024-123456"));
+        for bad in [
+            "",
+            "CVE-2024",
+            "CVE-24-0001",
+            "CVE-2024-001",
+            "cve-2024-0001",
+            "CVE-2024-00x1",
+        ] {
+            assert!(!is_cve(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_decision_needs_a_known_kind_a_reason_and_an_offered_expiry() {
+        assert!(parse_decision("accepted_risk", " tracked ", "30").is_ok());
+        for (kind, why, days) in [
+            ("other", "tracked", "30"),
+            ("accepted_risk", "  ", "30"),
+            ("accepted_risk", "tracked", ""),
+            ("accepted_risk", "tracked", "31"),
+        ] {
+            assert!(
+                parse_decision(kind, why, days).is_err(),
+                "{kind} {why} {days}"
+            );
+        }
+        assert!(parse_decision("accepted_risk", &"x".repeat(2001), "30").is_err());
     }
 
     #[test]

@@ -1,24 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ finding.definition_title }} - Limes
-<h2>Notes</h2>
-{% if notes.is_empty() %}
-<p>No notes yet.</p>
-{% else %}
-<ul class="notes">
-  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at }}</span><br>{{ note.body }}</li>{% endfor %}
-</ul>
-{% endif %}
-{% if can_note %}
-<form method="post" action="{{ base }}/findings/{{ finding.id }}/notes">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <div class="field">
-    <label for="note-body">Add a note</label>
-    <textarea id="note-body" name="body" rows="3" maxlength="4000" required></textarea>
-  </div>
-  <button type="submit">Save note</button>
-</form>
-{% endif %}
-{% endblock %}
+{% block title %}{{ finding.definition_title }} - Limes{% endblock %}
 {% block content %}
 <nav aria-label="Breadcrumb"><a href="{{ base }}/findings">Findings</a></nav>
 <h1>{{ finding.definition_title }}</h1>
@@ -41,6 +22,23 @@
 {% if !text.why_it_matters.is_empty() %}<h2>Why it matters</h2><p>{{ text.why_it_matters }}</p>{% endif %}
 {% if !text.remediation.is_empty() %}<h2>How to fix it</h2><p>{{ text.remediation }}</p>{% endif %}
 {% endif %}
+{% if !cves.is_empty() %}
+<h2>Known vulnerabilities</h2>
+<table>
+  <caption class="visually-hidden">CVEs of this finding</caption>
+  <thead><tr><th scope="col">CVE</th><th scope="col">Exploited</th><th scope="col">EPSS</th><th scope="col">CVSS</th></tr></thead>
+  <tbody>
+    {% for row in cves %}
+    <tr>
+      <th scope="row"><a href="{{ base }}/findings?cve={{ row.cve }}">{{ row.cve }}</a></th>
+      <td>{% if row.kev %}<span class="badge sev-critical">KEV</span>{% if let Some(added) = row.kev_added %} <span class="muted">since {{ added }}</span>{% endif %}{% else %}<span class="muted">Not listed</span>{% endif %}</td>
+      <td>{% if let Some(epss) = row.epss %}{{ epss }}{% else %}<span class="muted">No score</span>{% endif %}</td>
+      <td>{% if let Some(cvss) = row.cvss %}{{ cvss }}{% else %}<span class="muted">No score</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
 
 <h2>Evidence</h2>
 {% if evidence.is_empty() %}
@@ -60,7 +58,7 @@
   <thead><tr><th scope="col">Decision</th><th scope="col">Applies to</th><th scope="col">Justification</th><th scope="col">Expires</th></tr></thead>
   <tbody>
     {% for waiver in waivers %}
-    <tr><th scope="row"><a href="{{ base }}/waivers/{{ waiver.id }}">{{ waiver.kind }}</a></th><td>{{ waiver.scope }}</td><td>{{ waiver.justification }}</td><td>{{ waiver.expires_at }}</td></tr>
+    <tr><th scope="row"><a href="{{ base }}/findings/waivers/{{ waiver.id }}">{{ waiver.kind }}</a></th><td>{{ waiver.scope }}</td><td>{{ waiver.justification }}</td><td>{{ waiver.expires_at }}</td></tr>
     {% endfor %}
   </tbody>
 </table>

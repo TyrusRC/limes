@@ -28,21 +28,26 @@ First release: attack-surface management for the root domains you own.
 #### Findings
 - Checks for TLS, DNS and email (SPF, DMARC, CAA, DNSSEC), HTTP headers, risky ports, dangling and claimable names,
   and combinations of these.
-- Scores with a trend and a preview of the next scoring model, an Issues view that shows what fixing each issue gives
-  back, and waivers that always expire.
-- CVE list per project with known-exploited (CISA KEV) marks and EPSS scores.
+- Scores with a trend and a preview of the next scoring model, a view by issue that shows what fixing each one
+  gives back, and waivers that always expire.
+- One Findings section with tabs for all findings, by issue, by CVE with known-exploited (CISA KEV) marks and EPSS
+  scores, and waivers. The old addresses of these pages redirect.
+- Findings filters by asset, source, age and exploitation, sorting, and one decision for several selected findings.
 - An attack paths page with a map of the project that you can move and zoom.
 - A dashboard that says what to do next.
 
 #### Workflow and output
 - Remediation requests and notes.
+- Search over the assets, findings and remediation requests of a project.
 - Alerts by webhook (signed), Slack, Jira and email, plus in-app notifications.
 - Printable reports, CSV and Excel exports and scheduled reports.
 
 #### Access and integration
 - Local accounts, optional OpenID Connect, per-user API tokens, a JSON API (`/api/v1`) and an MCP server (`/mcp` and
   stdio). The API, MCP and their write access are off by default.
-- A System page with worker and job state for global administrators, and an audit log.
+- A System page with worker and job state for global administrators.
+- An audit log page per project for its admins and one for the instance for global administrators, with filters and CSV
+  export.
 
 #### Operation
 - One container image for all roles (linux/amd64), a Docker Compose stack with an optional TLS proxy, database

@@ -1,19 +1,16 @@
-//! Vulnerabilities: the CVEs with open findings, the ones being exploited first.
+//! Findings by CVE: the CVEs with open findings, the ones being exploited first.
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
 use limes_db::intel::{self, ProjectCve};
 
-use super::support::{base_url, query_string};
+use super::support::{LIKELY_EPSS, base_url, cvss_text, epss_text, query_string};
 use crate::{
     AppState,
     error::AppError,
     policy::{Principal, ProjectScope},
     views::{self, Page, Section},
 };
-
-/// EPSS from which a CVE counts as likely to be exploited; the attack path rules use the same line.
-const LIKELY_EPSS: f32 = 0.1;
 
 struct CveRow {
     cve: ProjectCve,
@@ -24,9 +21,10 @@ struct CveRow {
 }
 
 #[derive(Template)]
-#[template(path = "vulnerabilities.html")]
-struct VulnerabilitiesPage {
+#[template(path = "finding_cves.html")]
+struct CvesPage {
     page: Page,
+    base: String,
     rows: Vec<CveRow>,
     exploited: usize,
     likely: usize,
@@ -47,19 +45,20 @@ pub async fn list(
     let rows = cves
         .into_iter()
         .map(|cve| CveRow {
-            epss: cve.epss.map(|epss| format!("{:.1}%", epss * 100.0)),
-            cvss: cve.cvss.map(|cvss| format!("{cvss:.1}")),
+            epss: cve.epss.map(epss_text),
+            cvss: cve.cvss.map(cvss_text),
             href: format!(
                 "{base}/findings?{}",
-                query_string(&[("definition", &cve.definition_id), ("status", "unresolved")])
+                query_string(&[("cve", &cve.cve), ("status", "unresolved")])
             ),
             cve,
         })
         .collect();
     Ok(views::render(
         StatusCode::OK,
-        &VulnerabilitiesPage {
-            page: principal.page_in(&scope, Section::Vulnerabilities),
+        &CvesPage {
+            page: principal.page_in(&scope, Section::Findings),
+            base,
             rows,
             exploited,
             likely,

@@ -11,7 +11,7 @@ project's admin. Each member has one role in the project:
 |---|---|
 | `read_only` | Look at everything in the project. |
 | `standard` | Also add and tag assets, decide candidates, start and stop scans, waive findings, create and update remediation requests, write messages and notes. |
-| `admin` | Also manage members (Members page), turn automatic approval on or off (Review page), verify or close remediation requests. |
+| `admin` | Also manage members (Members page), read the audit log, turn automatic approval on or off (Review page), verify or close remediation requests. |
 
 A global admin acts as admin in every project. A project you are not a member of looks exactly like one that does
 not exist (404). Local accounts are created by an admin with `limes admin create-user`; with OpenID Connect
@@ -77,17 +77,26 @@ there before it ends. `LIMES_NUCLEI_RATE` changes its speed and `LIMES_NUCLEI=fa
 findings and the project score.
 
 ## Findings and waivers
-**Findings** lists every finding with filters for severity, status and category, most severe first. A finding page
+**Findings** lists the unresolved findings, most severe first. Filter by asset, severity, status, category, source,
+when it was first seen, and exploitation (in the CISA KEV catalogue, EPSS of 10% or more, or any CVE), and sort by
+severity, exploitation, CVSS or age. Each row shows KEV, EPSS and CVSS when its CVEs have them. A finding page
 shows what was detected, why it matters, how to fix it, evidence, the decisions covering it and its notes. Statuses are
 `open`, `regressed` (came back after being fixed), `fixed`, `waived` and `false_positive`; a finding is closed
 automatically when a scan that covers it no longer sees it.
 
-**Issues** groups open findings by definition, so one problem on many assets is one row.
+The tabs of the page show the same findings in other ways: **By issue** groups the open ones by definition, so one
+problem on many assets is one row, and says what fixing it gives back; **By CVE** lists the CVEs with open findings,
+known-exploited ones first; **Waivers** lists the decisions described below.
 
 A **waiver** records a decision: *accepted risk* or *false positive*, with a justification (up to 2000 characters)
-and an expiry of 30, 90, 180 or 365 days. Waive one finding from its page, or a whole issue on every asset from the
-Issues page. A waived finding stops counting toward the score until the waiver expires; "Reopen" on the finding page
+and an expiry of 30, 90, 180 or 365 days. Waive one finding from its page, several by ticking
+them in the list ("Waive the selected findings": all of them or none), or a whole issue on every asset from
+**By issue**. A waived finding stops counting toward the score until the waiver expires; "Reopen" on the finding page
 revokes a waiver that names that finding alone. Waivers are audited.
+
+## Search
+The search box at the top of every project page finds assets, findings (by title, location, asset or CVE) and
+remediation requests (by title or owner) in that project. It needs at least 2 characters.
 
 ## Remediation
 On **Findings**, tick the findings that someone must fix, then fill in "Request remediation for the selected
@@ -102,6 +111,12 @@ A request's page lists its findings, a message thread and the owner and due date
 - An active request past its due date is highlighted as overdue.
 - When every finding in a request is fixed, the request shows **ready to verify**. Nothing changes by itself: a
   person still marks it resolved and an admin verifies it.
+
+## Audit log
+Project admins find it under Settings: who did what in the project, newest first, with filters for the dates (UTC), the
+user name and the action, and a CSV download of the filtered entries (the newest 20,000 at most). Global admins also
+have an instance log, linked from the Projects page, with sign-ins, tokens and all projects. The name typed in a failed
+sign-in is only shown when it belongs to a user, because people sometimes type a password there.
 
 ## Scan identity
 Project admins can set what scans send under "Scan identity": a User-Agent, plain headers (shown on the page) and

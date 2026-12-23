@@ -1,10 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Waivers - Limes{% endblock %}
 {% block content %}
-<h1>Waivers</h1>
+<h1>Findings</h1>
+{% let tab = "waivers" %}{% include "_findings_tabs.html" %}
 <p>Findings someone decided not to fix, as accepted risk or false positive. A waiver in force removes its findings from the counts and the score until it expires or is revoked.</p>
 {% if waivers.is_empty() %}
-<div class="empty"><p>No waiver yet.</p><p class="muted">Waive a finding from its page, or a whole issue from <a href="{{ base }}/issues">Issues</a>.</p></div>
+<div class="empty"><p>No waiver yet.</p><p class="muted">Waive a finding from its page, or a whole issue from the <a href="{{ base }}/findings/issues">By issue</a> view.</p></div>
 {% else %}
 <table>
   <caption class="visually-hidden">Waivers, the ones in force first</caption>
@@ -12,7 +13,7 @@
   <tbody>
     {% for waiver in waivers %}
     <tr>
-      <th scope="row"><a href="{{ base }}/waivers/{{ waiver.id }}">{{ waiver.definition_title }}</a></th>
+      <th scope="row"><a href="{{ base }}/findings/waivers/{{ waiver.id }}">{{ waiver.definition_title }}</a></th>
       <td>{{ waiver.state }}</td>
       <td>{% if waiver.kind == "false_positive" %}False positive{% else %}Accepted risk{% endif %}<br><span class="muted">{{ waiver.justification }}</span></td>
       <td>{% if waiver.scope == "finding" %}One finding{% else if waiver.scope == "definition_all_assets" %}All assets{% else %}Selected assets{% endif %}</td>
