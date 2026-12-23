@@ -27,6 +27,7 @@ Add `--worker` to validate the worker settings too (with Compose: `docker compos
 | `LIMES_SCAN_SLOTS` | no | `2` | Jobs run at once, 1 to 256. |
 | `LIMES_GROMA_PORTS` | no | `1-1024` plus common service ports | What the `network` stage scans, in nmap syntax (`22,80,8000-8100`). Validated: digits, commas and ranges only. Every TCP port (`1-65535`) is possible but a full sweep takes groma up to 15 minutes per host. |
 | `LIMES_GROMA_CACHE_DIR` | no | unset | Absolute path of an existing directory holding groma's KEV/EPSS cache. When set, the worker passes it as `groma scan --intel-cache <dir>`; groma still runs with `--offline` and only reads it, so mount it read-only. Without it the offline scans carry no KEV/EPSS data. Fill it outside Limes, for example from a cron job running `groma scan --intel-cache <dir> <a public host>` with network access (groma keeps the files 24 hours but an offline run uses them at any age). Validated: absolute, existing directory, plain characters only; a bad value stops the worker at start. |
+| `LIMES_VULN_INTEL` | no | `true` | The worker downloads the CISA KEV catalogue (`www.cisa.gov`) and the EPSS scores (`epss.empiricalsecurity.com`) once a day when findings carry CVEs. Both files are fetched whole, so no CVE of yours is sent. `false` turns it off, for example without internet access. |
 | `LIMES_NMAP_FALLBACK` | no | `false` | `true` adds an `nmap_fallback` stage after `network`: nmap `-sV` (no scripts) runs only on open TCP ports that groma left without a service name and product, and fills in what it learns. Off by default; the image ships nmap either way. |
 | `LIMES_KEEP_FAILED_JOBS` | no | `false` | `1` keeps the scratch directory of a failed job for debugging. Every other job directory is deleted when the job ends, and directories older than 24 h are swept when the worker starts. |
 | `LIMES_CONTINUOUS_SCANS` | no | `true` | `false` stops all automatic (scheduled) scans; manual scans still run. |
@@ -136,7 +137,7 @@ open the secret scan-identity headers of a project (a project with secret header
 Compose passes into the containers only the variables written in `compose.yaml`: the web settings above, the API, MCP
 and OIDC switches (`LIMES_API_ENABLED`, `LIMES_API_WRITES_ENABLED`, `LIMES_MCP_ENABLED`, `LIMES_MCP_WRITES_ENABLED`,
 `LIMES_LOCAL_LOGIN`, `LIMES_OIDC_ISSUER`, `LIMES_OIDC_CLIENT_ID`, `LIMES_OIDC_REDIRECT_URL`) and, for the worker, scan
-slots, continuous scans, `LIMES_NMAP_FALLBACK`, `LIMES_GROMA_PORTS` and `LIMES_PUBLIC_URL`. Anything else (SMTP,
+slots, continuous scans, `LIMES_VULN_INTEL`, `LIMES_NMAP_FALLBACK`, `LIMES_GROMA_PORTS` and `LIMES_PUBLIC_URL`. Anything else (SMTP,
 OIDC secrets and domain lists, monitor intervals) needs an `environment:` entry or a secret in your own override file.
 
 `LIMES_IMAGE`, `LIMES_HTTP_PORT`, `LIMES_DOMAIN` and `LIMES_TLS_BIND` (tls profile), `WEB_MEM`, `WORKER_MEM`,

@@ -88,6 +88,7 @@ services:
       LIMES_SCAN_SLOTS: ${LIMES_SCAN_SLOTS:-2}
       LIMES_CONTINUOUS_SCANS: ${LIMES_CONTINUOUS_SCANS:-true}
       LIMES_NMAP_FALLBACK: ${LIMES_NMAP_FALLBACK:-false}
+      LIMES_VULN_INTEL: ${LIMES_VULN_INTEL:-true}
       LIMES_GROMA_PORTS: ${LIMES_GROMA_PORTS:-}
       LIMES_PUBLIC_URL: ${LIMES_PUBLIC_URL:-}
     # Job directories: scratch space for scanner output, owned by the unprivileged user.

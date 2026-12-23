@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Vulnerabilities - Limes{% endblock %}
+{% block content %}
+<h1>Vulnerabilities</h1>
+<p>CVEs with open findings. Those known to be exploited come first, then by the chance of exploitation (EPSS). Waived findings are not counted.</p>
+{% if rows.is_empty() %}
+<div class="empty"><p>No open finding names a CVE.</p><p class="muted">CVEs appear when a scan identifies a service version or a check matches a known flaw.</p></div>
+{% else %}
+<div class="cards">
+  <div class="card"><h3>{{ rows.len() }}</h3><span class="muted">CVEs open</span></div>
+  <div class="card"><h3>{{ exploited }}</h3><span class="muted">known exploited (CISA KEV)</span></div>
+  <div class="card"><h3>{{ likely }}</h3><span class="muted">others with EPSS of 10% or more</span></div>
+</div>
+<table>
+  <caption class="visually-hidden">Open CVEs</caption>
+  <thead><tr><th scope="col">CVE</th><th scope="col">Exploited</th><th scope="col">EPSS</th><th scope="col">CVSS</th><th scope="col">Assets</th><th scope="col">Evidence</th></tr></thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <th scope="row"><a href="{{ row.href }}">{{ row.cve.cve }}</a></th>
+      <td>{% if row.cve.kev %}<span class="badge sev-critical">KEV</span>{% if let Some(added) = row.cve.kev_added %} <span class="muted">since {{ added }}</span>{% endif %}{% else %}<span class="muted">Not listed</span>{% endif %}</td>
+      <td>{% if let Some(epss) = row.epss %}{{ epss }}{% else %}<span class="muted">No score</span>{% endif %}</td>
+      <td>{% if let Some(cvss) = row.cvss %}{{ cvss }}{% else %}<span class="muted">No score</span>{% endif %}</td>
+      <td>{{ row.cve.asset_count }}</td>
+      <td>{% if row.cve.confirmed %}Confirmed{% else %}<span class="muted">Version number only</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

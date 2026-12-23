@@ -227,6 +227,7 @@ impl Lab {
         config.shutdown_grace = Duration::from_secs(5);
         config.housekeeping_interval = Duration::from_secs(3600);
         config.continuous_scans = false;
+        config.vuln_intel = false;
         config.lease_seconds = 30;
         config.worker_name = format!("test-worker-{}", self.project);
         config

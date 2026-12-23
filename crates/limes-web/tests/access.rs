@@ -407,6 +407,7 @@ impl Fixture {
                 vec![("enabled", "on".into())],
             ),
             alpha("GET", "/projects/{slug}/issues", vec![]),
+            alpha("GET", "/projects/{slug}/vulnerabilities", vec![]),
             alpha(
                 "POST",
                 "/projects/{slug}/issues/waive",
