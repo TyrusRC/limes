@@ -1,8 +1,8 @@
 //! Behavioural tests of the queue against a real Postgres (`DATABASE_URL`); each test gets its own database.
 
 use limes_jobs::{
-    ClaimOptions, FailureKind, LeaseState, NewJob, Queue, cancel_run, claim, complete, enqueue,
-    extend_lease, fail, listen, reap,
+    ClaimOptions, FailureKind, LeaseState, NewJob, Queue, cancel_run, claim, claim_kinds, complete,
+    enqueue, extend_lease, fail, listen, reap,
 };
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -366,4 +366,28 @@ async fn queues_do_not_share_jobs(pool: PgPool) {
             .len(),
         1
     );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_claim_by_kind_leaves_the_other_jobs_of_the_queue_alone(pool: PgPool) {
+    let theirs = enqueue(&pool, &NewJob::new(Queue::Io, "monitor.ct", 1))
+        .await
+        .unwrap()
+        .unwrap();
+    enqueue(&pool, &NewJob::new(Queue::Io, "alert.deliver", 1))
+        .await
+        .unwrap();
+
+    let claimed = claim_kinds(
+        &pool,
+        Queue::Io,
+        &["alert.deliver"],
+        &options("w1", 10, 100),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].kind, "alert.deliver");
+    assert_eq!(status_of(&pool, theirs).await, "queued");
 }

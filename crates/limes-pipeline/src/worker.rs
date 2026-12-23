@@ -8,6 +8,7 @@ use crate::job_dirs::{
 use crate::runner::{Env, JobControl, process_job};
 use crate::scheduler::{SchedulerOptions, housekeeping_loop};
 use crate::sink::{FindingSink, IdentityProvider};
+use limes_db::monitoring;
 use limes_db::scans;
 use limes_jobs::{ClaimOptions, Job, LeaseState, Queue};
 use limes_net::Resolve;
@@ -233,7 +234,13 @@ async fn claim<R>(env: &Env<R>, batch: i64) -> Result<Vec<Job>, PipelineError> {
     if remaining > 0 {
         options.batch = remaining;
         options.per_project_cap = env.config.monitor.jobs_per_project;
-        jobs.extend(limes_jobs::claim(&env.pool, Queue::Io, &options).await?);
+        // Alert and report jobs on this queue belong to the notify worker.
+        let kinds = [
+            monitoring::CT_KIND,
+            monitoring::DNS_KIND,
+            crate::retention::RETENTION_JOB_KIND,
+        ];
+        jobs.extend(limes_jobs::claim_kinds(&env.pool, Queue::Io, &kinds, &options).await?);
     }
     Ok(jobs)
 }
