@@ -27,9 +27,9 @@ tower-http = { version = "0.7.1", features = ["fs", "limit", "timeout"] }
 
 [dev-dependencies]
 base64 = "0.23"
-rand_core = { version = "0.6", features = ["getrandom"] }
-rsa = "0.9"
-sha2 = "0.10"
+rand = "0.10"
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+sha2 = "0.11"
 http-body-util = "0.1"
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "migrate", "macros"] }
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }

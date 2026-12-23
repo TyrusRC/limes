@@ -13,9 +13,9 @@ use std::{
 use axum::http::{Request, Response, StatusCode};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use limes_auth::{HttpTransport, TransportError};
-use rand_core::OsRng;
+
 use rsa::{
-    RsaPrivateKey,
+    PrivateKey,
     pkcs1v15::SigningKey,
     signature::{SignatureEncoding, Signer},
     traits::PublicKeyParts,
@@ -28,12 +28,12 @@ pub const CLIENT_ID: &str = "limes-web";
 pub const CLIENT_SECRET: &str = "client-secret-for-tests";
 pub const REDIRECT_URL: &str = "https://limes.example.com/login/oidc/callback";
 
-fn key(slot: usize) -> &'static RsaPrivateKey {
-    static KEYS: OnceLock<[RsaPrivateKey; 2]> = OnceLock::new();
+fn key(slot: usize) -> &'static PrivateKey {
+    static KEYS: OnceLock<[PrivateKey; 2]> = OnceLock::new();
     &KEYS.get_or_init(|| {
         [
-            RsaPrivateKey::new(&mut OsRng, 2048).unwrap(),
-            RsaPrivateKey::new(&mut OsRng, 2048).unwrap(),
+            PrivateKey::new(&mut rand::rng(), 2048).unwrap(),
+            PrivateKey::new(&mut rand::rng(), 2048).unwrap(),
         ]
     })[slot]
 }
@@ -194,8 +194,8 @@ impl HttpTransport for FakeTransport {
                     StatusCode::OK,
                     &json!({"keys": [{
                         "kty": "RSA", "use": "sig", "alg": "RS256", "kid": "k1",
-                        "n": B64.encode(public.n().to_bytes_be()),
-                        "e": B64.encode(public.e().to_bytes_be()),
+                        "n": B64.encode(public.n().to_be_bytes()),
+                        "e": B64.encode(public.e().to_be_bytes()),
                     }]}),
                 ))
             }
