@@ -10,6 +10,23 @@
   </div>
   <button type="submit">Show</button>
 </form>
+{% if let Some(map) = map %}
+<div id="map" class="map" data-map="{{ map }}" hidden>
+  <div class="filter-bar">
+    <form id="map-find" class="field"><label for="map-host">Find a host</label><input id="map-host" type="text" name="host" autocomplete="off"></form>
+    <button type="button" data-map-action="risk">Open high and critical</button>
+    <button type="button" data-map-action="fold">Fold all</button>
+    <label><input id="map-only-risk" type="checkbox"> Only hosts with findings</label>
+  </div>
+  <p class="muted">Internet, what stands in front, server address, host, then what it exposes. Click a node to open it and to follow its path; dashed lines are shared links.</p>
+  <div class="map-body">
+    <div class="graph-canvas"><svg class="graph" role="group" aria-label="Security map"></svg></div>
+    <aside class="map-panel" aria-live="polite"></aside>
+  </div>
+</div>
+<script src="/static/map.js" defer></script>
+{% endif %}
+<div id="map-fallback">
 {% if scene.nodes.is_empty() %}
 <p class="empty">Nothing to draw yet. Run a scan, or pick an asset above.</p>
 {% else %}
@@ -26,4 +43,5 @@
 </svg>
 </div>
 {% endif %}
+</div>
 {% endblock %}

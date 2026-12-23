@@ -5,7 +5,7 @@ if (errorSummary) {
 }
 
 // Zoom for the security graph. The drawing comes from the server; this only changes its displayed size.
-const graph = document.querySelector("svg.graph");
+const graph = document.querySelector("#map-fallback svg.graph");
 const graphTools = document.querySelector(".graph-tools");
 if (graph && graphTools) {
   const width = Number(graph.dataset.width);

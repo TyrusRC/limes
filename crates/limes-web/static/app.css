@@ -150,3 +150,15 @@ a:hover .g-node circle, a:focus-visible .g-node circle { stroke: var(--lime); }
   .report tr { break-inside: avoid; }
   a { color: inherit; text-decoration: none; }
 }
+/* The security map (map.js). */
+.map[hidden], #map-fallback[hidden] { display: none; }
+.map-body { display: grid; grid-template-columns: minmax(0, 1fr) 19rem; gap: 1rem; align-items: start; }
+@media (max-width: 70rem) { .map-body { grid-template-columns: minmax(0, 1fr); } }
+.map-panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 0.9rem 1rem; max-height: 75vh; overflow: auto; overflow-wrap: anywhere; }
+.map-panel h2 { margin-top: 0; font-size: 1.1rem; } .map-panel h3 { font-size: 0.95rem; }
+.map-panel ul { padding-left: 1rem; }
+.map-node { cursor: pointer; }
+.map-node:hover circle, .map-node:focus-visible circle, .map-node.selected circle { stroke: var(--lime); }
+.map-node.selected circle { stroke-width: 5; }
+.g-node.dim, .g-edge.dim { opacity: 0.18; }
+.g-edge.shared { stroke-dasharray: 4 4; }

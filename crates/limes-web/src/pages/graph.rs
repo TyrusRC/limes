@@ -1,12 +1,12 @@
 //! The security graph: the riskiest assets drawn as paths from the internet, left to right, with their open
 //! findings hanging below. The layout is computed here and drawn as SVG, so it needs no script and no inline style.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
 use limes_db::graph_view::{self, GraphAsset, GraphFinding, GraphLink};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::support::{base_url, severity_label, shorten};
 use crate::{
@@ -21,6 +21,8 @@ const LANES: i64 = 8;
 const MAX_EXPOSED: usize = 8;
 const MAX_FINDINGS: usize = 5;
 const PICKER_ASSETS: i64 = 500;
+const MAP_ASSETS: i64 = 3000;
+const MAP_FINDINGS: usize = 6;
 
 const WIDTH: i32 = 1100;
 const X_INTERNET: i32 = 40;
@@ -307,6 +309,101 @@ pub fn layout(
     scene
 }
 
+/// What `static/map.js` draws.
+#[derive(Serialize)]
+struct MapData {
+    base: String,
+    hosts: Vec<MapHost>,
+}
+
+#[derive(Serialize, Default)]
+struct MapHost {
+    id: i64,
+    name: String,
+    /// The worst open severity, -1 without findings.
+    sev: i16,
+    findings: usize,
+    /// The worst few findings.
+    top: Vec<MapFinding>,
+    front: BTreeSet<String>,
+    ips: BTreeSet<String>,
+    cnames: BTreeSet<String>,
+    takeover: bool,
+    services: BTreeSet<String>,
+    tech: BTreeSet<String>,
+}
+
+#[derive(Serialize)]
+struct MapFinding {
+    id: i64,
+    sev: i16,
+    title: String,
+}
+
+fn map_data(
+    base: &str,
+    assets: Vec<GraphAsset>,
+    findings: Vec<GraphFinding>,
+    links: Vec<GraphLink>,
+) -> MapData {
+    let mut hosts: Vec<MapHost> = assets
+        .into_iter()
+        .map(|asset| MapHost {
+            id: asset.id,
+            name: asset.value,
+            sev: -1,
+            ..MapHost::default()
+        })
+        .collect();
+    let index: HashMap<i64, usize> = hosts.iter().map(|h| h.id).zip(0..).collect();
+    // Worst first already, so the first ones kept are the ones to show.
+    for finding in findings {
+        let Some(&at) = index.get(&finding.asset_id) else {
+            continue;
+        };
+        let host = &mut hosts[at];
+        host.findings += 1;
+        host.sev = host.sev.max(finding.severity);
+        if host.top.len() < MAP_FINDINGS {
+            host.top.push(MapFinding {
+                id: finding.id,
+                sev: finding.severity,
+                title: finding.title,
+            });
+        }
+    }
+    for link in links {
+        let Some(&at) = index.get(&link.asset_id) else {
+            continue;
+        };
+        let host = &mut hosts[at];
+        match (link.edge_kind.as_str(), link.node_kind.as_str()) {
+            ("fronted_by", _) => {
+                host.front.insert(link.value);
+            }
+            (_, "service") => {
+                let (protocol, port) = link.value.split_once(':').unwrap_or(("", &link.value));
+                let name = link.service.as_deref().unwrap_or(protocol);
+                host.services.insert(format!("{name} {port}"));
+            }
+            (_, "tech") => {
+                host.tech.insert(link.value);
+            }
+            ("resolves_to", _) => {
+                host.ips.insert(link.value);
+            }
+            _ => {
+                host.takeover |= link.labels.iter().any(|label| label == "takeover_capable");
+                host.cnames.insert(link.value);
+            }
+        }
+    }
+    MapData {
+        base: base.to_owned(),
+        hosts,
+    }
+}
+
 #[derive(Template)]
 #[template(path = "graph.html")]
 struct GraphPage {
@@ -315,6 +412,8 @@ struct GraphPage {
     scene: Scene,
     picker: Vec<GraphAsset>,
     selected_asset: i64,
+    /// The map as JSON, only on the page that is not focused on one asset.
+    map: Option<String>,
 }
 
 pub async fn show(
@@ -347,9 +446,20 @@ pub async fn show(
         }
         _ => 0,
     };
+    let map = if query.asset.is_none() {
+        let assets = graph_view::inventory(&state.pool, project_id, MAP_ASSETS).await?;
+        let ids: Vec<i64> = assets.iter().map(|asset| asset.id).collect();
+        let findings = graph_view::open_findings(&state.pool, project_id, &ids).await?;
+        let links = graph_view::links(&state.pool, project_id, &ids).await?;
+        // Strings and numbers only: serialising cannot fail, and without it the static drawing stays.
+        serde_json::to_string(&map_data(&base, assets, findings, links)).ok()
+    } else {
+        None
+    };
     Ok(views::render(
         StatusCode::OK,
         &GraphPage {
+            map,
             page: principal.page_in(&scope, Section::Graph),
             scene: layout(&base, &focus, &findings, &links),
             base,
@@ -425,6 +535,28 @@ mod tests {
         let scene = layout("/projects/p", &host(), &[], &links);
         assert!(scene.nodes.iter().any(|n| n.glyph == "+3"));
         assert!(scene.edges.iter().all(|e| e.class == "g-edge"));
+    }
+
+    #[test]
+    fn the_map_keeps_addresses_apart_from_outside_names() {
+        let links = vec![
+            link("resolves_to", "external", "203.0.113.7"),
+            link("cname", "external", "acme.github.io"),
+            link("fronted_by", "tech", "cloudflare"),
+            link("serves", "service", "tcp:443"),
+        ];
+        let data = map_data(
+            "/projects/p",
+            host(),
+            vec![finding(1, 1, "a"), finding(2, 4, "b")],
+            links,
+        );
+        let [only] = data.hosts.as_slice() else {
+            panic!("one host");
+        };
+        assert_eq!((only.sev, only.findings), (4, 2));
+        assert!(only.ips.contains("203.0.113.7") && only.cnames.contains("acme.github.io"));
+        assert!(only.front.contains("cloudflare") && only.services.contains("tcp 443"));
     }
 
     #[test]
