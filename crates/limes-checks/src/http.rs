@@ -36,10 +36,16 @@ pub(crate) fn check(asset: &AssetFacts) -> Vec<CheckFinding> {
         .filter(|service| !service.is_https && answered(service))
     {
         if !has_https {
+            // A redirect to HTTPS that was never reached may be a failed probe rather than a missing service.
+            let confidence = if redirects_to_https(service.value) {
+                Confidence::Unverified
+            } else {
+                Confidence::Verified
+            };
             findings.push(CheckFinding::new(
                 "web.https_missing",
                 service.key,
-                Confidence::Verified,
+                confidence,
                 json!({}),
             ));
         } else if !redirects_to_https(service.value) {

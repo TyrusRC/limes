@@ -1,4 +1,5 @@
 use super::*;
+use limes_core::finding::Confidence;
 use limes_core::finding::{Category, CoverageStatus, Severity};
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -224,6 +225,14 @@ fn plain_http_without_https_and_without_redirect() {
         ids(&evaluate(&asset("a.example.com", vec![only_http]))),
         ["web.https_missing"]
     );
+    // Redirecting to an HTTPS service the probe did not reach: reported, but not as verified.
+    let unreached = http(
+        "http:80",
+        json!({ "status": 307, "redirect_location": "https://a.example.com/" }),
+    );
+    let found = evaluate(&asset("a.example.com", vec![unreached]));
+    assert_eq!(ids(&found), ["web.https_missing"]);
+    assert_eq!(found[0].confidence, Confidence::Unverified);
     let both = vec![
         http(
             "http:80",

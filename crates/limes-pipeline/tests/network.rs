@@ -361,6 +361,49 @@ async fn one_cve_reported_by_groma_and_vigil_is_one_finding_closed_only_when_bot
     assert_eq!(state[0].4["attested_by"], serde_json::json!(["groma"]));
 }
 
+/// A version-only match on a distribution package is not shown with the severity of the flaw.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_cve_matched_on_a_version_alone_is_capped(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let report = |cve: &str, kev: bool| {
+        format!(
+            r#"{{"id":"{cve}","type":"{cve}","severity":"critical","host":"{PUBLIC_IP}","port":22,"protocol":"tcp","title":"t","kev":{kev},"version_unconfirmed":true}}"#
+        )
+    };
+    lab.groma_report(&format!(
+        r#"{{"findings":[{},{}]}}"#,
+        report("CVE-2024-6387", false),
+        report("CVE-2021-23017", true)
+    ));
+    let worker = lab.worker_with(
+        lab.config(),
+        FakeResolver::public(),
+        Arc::new(NoIdentity),
+        Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+    );
+    let run = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+
+    let stored: Vec<(String, i16, i16, String)> = sqlx::query_as(
+        "SELECT DISTINCT f.definition_id, f.severity, d.default_severity, f.confidence
+         FROM findings f JOIN finding_definitions d ON d.id = f.definition_id
+         WHERE f.definition_id LIKE 'cve:%' ORDER BY 1",
+    )
+    .fetch_all(&lab.pool)
+    .await
+    .unwrap();
+    let unverified = |id: &str, severity| (id.to_owned(), severity, 4, "unverified".to_owned());
+    assert_eq!(
+        stored,
+        [
+            unverified("cve:CVE-2021-23017", 2),
+            unverified("cve:CVE-2024-6387", 1)
+        ]
+    );
+}
+
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn the_network_stage_skips_addresses_of_cdn_fronted_hosts(pool: PgPool) {
     let lab = Lab::new(pool).await;
