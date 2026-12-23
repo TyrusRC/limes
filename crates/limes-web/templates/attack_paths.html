@@ -4,7 +4,7 @@
 <h1>Attack paths</h1>
 <p>Each row is a combination of findings that together make one bigger problem. Attack paths rank the work; they do not change the score.</p>
 {% if rows.is_empty() %}
-<p>There are no open attack paths.</p>
+<p class="empty">No combination of findings matches an attack path rule right now. The <a href="{{ base }}/graph">security graph</a> still shows how your riskiest assets are exposed.</p>
 {% else %}
 {% for item in rows %}
 <section id="finding-{{ item.row.finding_id }}">

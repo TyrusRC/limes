@@ -6,18 +6,27 @@
 <section aria-labelledby="score-heading">
   <h2 id="score-heading">Score</h2>
   <div class="panel">
+  <div class="rating">
+  {% if let Some(grade) = grade %}<span class="grade grade-{{ grade|lower }}" title="Grade">{{ grade }}</span>{% endif %}
   {% if let Some(score) = score %}
-  <p class="score">{{ score }} <span class="muted">of 950</span>{% if let Some(grade) = grade %}, grade {{ grade }}{% endif %}</p>
+  <p class="score">{{ score }} <span class="muted">of 950</span></p>
   {% else %}
   <p class="score">Not assessed</p>
   <p class="muted">No score is shown until at least one category of an owned asset has been checked.</p>
   {% endif %}
+  </div>
   <svg class="ruler" viewBox="0 0 950 34" preserveAspectRatio="none" aria-hidden="true">
     <rect class="band-f" x="0" y="8" width="198" height="14"/><rect class="band-d" x="200" y="8" width="198" height="14"/><rect class="band-c" x="400" y="8" width="198" height="14"/><rect class="band-b" x="600" y="8" width="198" height="14"/><rect class="band-a" x="800" y="8" width="150" height="14"/>
     {% if let Some(score) = score %}<rect class="marker" x="{{ score }}" y="0" width="4" height="30"/>{% endif %}
   </svg>
   <ol class="ruler-scale" aria-hidden="true"><li>F</li><li>D</li><li>C</li><li>B</li><li>A</li></ol>
   <p>{{ open_issues }} open issues. Coverage {{ coverage_percent }}%. {{ unscored_assets }} assets without a score.</p>
+  {% if let Some(trend) = trend %}
+  <svg class="trend" viewBox="0 0 1000 950" preserveAspectRatio="none" role="img" aria-label="Score over the last snapshots">
+    <line x1="0" y1="150" x2="1000" y2="150" vector-effect="non-scaling-stroke"/><line x1="0" y1="550" x2="1000" y2="550" vector-effect="non-scaling-stroke"/><line x1="0" y1="950" x2="1000" y2="950" vector-effect="non-scaling-stroke"/>
+    <polygon points="{{ trend.area }}"/><polyline points="{{ trend.line }}" vector-effect="non-scaling-stroke"/>
+  </svg>
+  {% endif %}
   </div>
 </section>
 
@@ -39,7 +48,7 @@
       {% for category in categories %}
       <tr>
         <th scope="row"><a href="{{ base }}/findings?category={{ category.category }}&amp;status=unresolved">{{ category.category }}</a></th>
-        <td>{% if let Some(score) = category.score %}{{ score }}{% else %}Not assessed{% endif %}</td>
+        <td>{% if let Some(score) = category.score %}<svg class="bar" viewBox="0 0 950 8" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="950" height="8"/><rect class="{% if *score >= 800 %}band-a{% elif *score >= 600 %}band-b{% elif *score >= 400 %}band-c{% elif *score >= 200 %}band-d{% else %}band-f{% endif %}" width="{{ score }}" height="8"/></svg>{{ score }}{% else %}Not assessed{% endif %}</td>
         <td>{{ category.open_issues }}</td>
       </tr>
       {% endfor %}

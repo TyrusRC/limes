@@ -2011,3 +2011,38 @@ async fn waivers_and_their_notes_of_another_project_are_not_found_and_change_not
     );
     assert_eq!(count(&lab.pool, "SELECT count(*) FROM notes").await, 0);
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_security_graph_draws_own_assets_only_and_escapes_their_names(pool: PgPool) {
+    let lab = lab(pool).await;
+    sqlx::query("UPDATE assets SET value = $2 WHERE id = $1")
+        .bind(lab.ids.root)
+        .bind(HOSTILE)
+        .execute(&lab.pool)
+        .await
+        .expect("a hostile name");
+    // Both projects are seeded with the same names, so give the other one a name of its own.
+    sqlx::query("UPDATE assets SET value = 'only-in-beta.example' WHERE id = $1")
+        .bind(lab.other.root)
+        .execute(&lab.pool)
+        .await
+        .expect("a name only the other project has");
+
+    let html = text(lab.app.get(&lab.reader, "/projects/alpha/graph").await).await;
+    assert!(html.contains("<svg class=\"graph\""), "{html}");
+    assert!(!html.contains(HOSTILE), "{html}");
+    assert!(
+        !html.contains(" style=\""),
+        "the CSP allows no inline style"
+    );
+    assert!(
+        !html.contains("only-in-beta"),
+        "another project's asset: {html}"
+    );
+
+    // An asset of the other project draws nothing, so its name cannot be read through this page.
+    let foreign = format!("/projects/alpha/graph?asset={}", lab.other.root);
+    let html = text(lab.app.get(&lab.reader, &foreign).await).await;
+    assert!(html.contains("Nothing to draw yet"), "{html}");
+    assert!(!html.contains("only-in-beta"), "{html}");
+}

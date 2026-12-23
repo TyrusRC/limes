@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Security graph - Limes{% endblock %}
+{% block content %}
+<h1>Security graph</h1>
+<p class="muted">{% if selected_asset == 0 %}The assets with the worst open findings, each as a path from the internet.{% else %}One asset and everything it is connected to. <a href="{{ base }}/graph">Show the riskiest assets</a>{% endif %}</p>
+<form class="filter-bar" method="get" action="{{ base }}/graph">
+  <div class="field">
+    <label for="graph-asset">Focus on an asset</label>
+    <select id="graph-asset" name="asset" required>{% if selected_asset == 0 %}<option value="" disabled selected>Choose an asset</option>{% endif %}{% for item in picker %}<option value="{{ item.id }}"{% if item.id == selected_asset %} selected{% endif %}>{{ item.value }}</option>{% endfor %}</select>
+  </div>
+  <button type="submit">Show</button>
+</form>
+{% if scene.nodes.is_empty() %}
+<p class="empty">Nothing to draw yet. Run a scan, or pick an asset above.</p>
+{% else %}
+<div class="graph-tools" hidden>
+  <button type="button" data-zoom="out" aria-label="Zoom out">&minus;</button>
+  <button type="button" data-zoom="fit">Fit</button>
+  <button type="button" data-zoom="in" aria-label="Zoom in">+</button>
+</div>
+<div class="graph-canvas" tabindex="0">
+<svg class="graph" data-width="{{ scene.width }}" data-height="{{ scene.height }}" width="{{ scene.width }}" height="{{ scene.height }}" viewBox="0 0 {{ scene.width }} {{ scene.height }}" role="group" aria-label="Security graph">
+  {% for edge in scene.edges %}<path class="{{ edge.class }}" d="{{ edge.path }}"/>{% endfor %}
+  {% for node in scene.nodes %}{% if let Some(href) = node.href %}<a href="{{ href }}">{% endif %}<g class="g-node {{ node.class }}"><title>{{ node.title }}</title><circle cx="{{ node.x }}" cy="{{ node.y }}" r="18"/><text class="g-glyph" x="{{ node.x }}" y="{{ node.y }}">{{ node.glyph }}</text><text class="g-label" x="{{ node.label_x }}" y="{{ node.label_y }}" text-anchor="{{ node.anchor }}">{{ node.label }}</text></g>{% if node.href.is_some() %}</a>{% endif %}
+  {% endfor %}
+</svg>
+</div>
+{% endif %}
+{% endblock %}
