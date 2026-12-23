@@ -10,6 +10,7 @@ mod header;
 mod httpx;
 mod json;
 mod nmap;
+mod nuclei;
 mod observation;
 mod sanitize;
 mod scope;
@@ -38,6 +39,12 @@ pub use httpx::{
     redacted_argv as redacted_httpx_argv,
 };
 pub use nmap::{NmapInput, build_argv as build_nmap_argv, parse_xml as parse_nmap_xml};
+pub use nuclei::{
+    FORBIDDEN_FLAGS as NUCLEI_FORBIDDEN_FLAGS, NucleiErrors, NucleiInput,
+    TEMPLATES_SUBDIRECTORY as NUCLEI_TEMPLATES_SUBDIRECTORY, build_argv as build_nuclei_argv,
+    parse_errors as parse_nuclei_errors, parse_report as parse_nuclei_report,
+    runnable_template_id as runnable_nuclei_template_id,
+};
 pub use subfinder::{
     SubfinderInput, build_argv as build_subfinder_argv, parse_line as parse_subfinder_line,
 };

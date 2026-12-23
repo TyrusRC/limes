@@ -19,6 +19,8 @@ pub(crate) struct Streamed {
     pub leftover: Vec<Observation>,
     /// The whole stdout, only for tools that print one report.
     pub document: String,
+    /// Part of stdout was dropped because it was too large.
+    pub truncated: bool,
     pub parse_errors: u64,
 }
 
@@ -42,6 +44,7 @@ pub(crate) async fn consume(
     let collect_document = settings.parser.reads_stdout_document();
     let mut batch: Vec<Observation> = Vec::new();
     let mut document = String::new();
+    let mut truncated = false;
     let mut parse_errors = 0u64;
     let mut last_flush = Instant::now();
     loop {
@@ -60,6 +63,8 @@ pub(crate) async fn consume(
             if document.len() + line.len() < MAX_DOCUMENT_BYTES {
                 document.push_str(&line);
                 document.push('\n');
+            } else {
+                truncated = true;
             }
             continue;
         }
@@ -79,6 +84,7 @@ pub(crate) async fn consume(
     Ok(Streamed {
         leftover: batch,
         document,
+        truncated,
         parse_errors,
     })
 }

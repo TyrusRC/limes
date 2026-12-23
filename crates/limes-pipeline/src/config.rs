@@ -10,9 +10,13 @@ use std::time::Duration;
 
 const DEFAULT_SLOTS: usize = 2;
 const MAX_SLOTS: usize = 256;
+const DEFAULT_NUCLEI_RATE: u32 = 50;
+/// Below 10 a batch of services would not finish within its time limit; above 500 nuclei is a load test.
+const NUCLEI_RATE_RANGE: (u32, u32) = (10, 500);
 const DEFAULT_PER_PROJECT_CAP: i64 = 4;
 const DEFAULT_LEASE_SECONDS: i32 = 60;
 const DEFAULT_WORK_DIR_NAME: &str = "limes-work";
+const NUCLEI_TEMPLATES_DIR: &str = "nuclei-templates";
 
 /// Per-stage time budgets (plan 5.3).
 #[derive(Debug, Clone, Copy)]
@@ -22,6 +26,8 @@ pub struct StageTimeouts {
     pub network: Duration,
     pub nmap_fallback: Duration,
     pub probe: Duration,
+    /// For one nuclei run over a batch of URLs, not for the whole stage.
+    pub nuclei: Duration,
     pub crawl: Duration,
     pub dast: Duration,
 }
@@ -35,6 +41,7 @@ impl Default for StageTimeouts {
             network: hour * 2,
             nmap_fallback: hour,
             probe: hour,
+            nuclei: hour * 2,
             crawl: hour * 2,
             dast: hour * 6,
         }
@@ -51,6 +58,7 @@ impl StageTimeouts {
             Stage::Probe => self.probe,
             // No tool runs in this stage; the probe budget is a generous bound on a database-only pass.
             Stage::Checks | Stage::Dns => self.probe,
+            Stage::Nuclei => self.nuclei,
             Stage::Crawl => self.crawl,
             Stage::Dast => self.dast,
         }
@@ -84,6 +92,10 @@ pub struct WorkerConfig {
     pub timeouts: StageTimeouts,
     /// Run nmap `-sV` on the open ports groma could not identify (`LIMES_NMAP_FALLBACK`, default off).
     pub nmap_fallback: bool,
+    /// Run the CVE templates of nuclei on the probed web services (`LIMES_NUCLEI=false` turns it off).
+    pub nuclei: bool,
+    /// Requests per second of a nuclei run (`LIMES_NUCLEI_RATE`).
+    pub nuclei_rate: u32,
     /// What groma scans (`LIMES_GROMA_PORTS`, nmap syntax).
     pub groma_ports: PortSpec,
     /// Directory with groma's KEV/EPSS cache, passed as `--intel-cache` (`LIMES_GROMA_CACHE_DIR`). groma runs offline
@@ -129,6 +141,8 @@ impl WorkerConfig {
             worker_name: default_worker_name(),
             timeouts: StageTimeouts::default(),
             nmap_fallback: false,
+            nuclei: true,
+            nuclei_rate: DEFAULT_NUCLEI_RATE,
             groma_ports: default_groma_ports(),
             groma_cache_dir: None,
             vuln_intel: true,
@@ -209,6 +223,21 @@ impl WorkerConfig {
                 _ => {
                     return Err(ConfigError::Invalid(
                         "LIMES_NMAP_FALLBACK",
+                        "expected true or false",
+                    ));
+                }
+            };
+        }
+        if let Some(rate) = number_setting(&lookup, "LIMES_NUCLEI_RATE", NUCLEI_RATE_RANGE)? {
+            config.nuclei_rate = rate;
+        }
+        if let Some(text) = lookup("LIMES_NUCLEI").filter(|text| !text.trim().is_empty()) {
+            config.nuclei = match text.trim().to_ascii_lowercase().as_str() {
+                "true" => true,
+                "false" => false,
+                _ => {
+                    return Err(ConfigError::Invalid(
+                        "LIMES_NUCLEI",
                         "expected true or false",
                     ));
                 }
@@ -347,6 +376,7 @@ pub enum Tool {
     Katana,
     Gau,
     Vigil,
+    Nuclei,
 }
 
 impl Tool {
@@ -360,6 +390,7 @@ impl Tool {
             Self::Katana => "katana",
             Self::Gau => "gau",
             Self::Vigil => "vigil",
+            Self::Nuclei => "nuclei",
         }
     }
 
@@ -388,6 +419,11 @@ impl ToolPaths {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The nuclei template bundle, installed next to the binaries.
+    pub fn nuclei_templates_dir(&self) -> PathBuf {
+        self.dir.join(NUCLEI_TEMPLATES_DIR)
     }
 
     /// The tool's absolute path, or `ToolMissing` when it is not an executable regular file.
@@ -458,7 +494,19 @@ mod tests {
             }
         };
         let defaults = WorkerConfig::load(lookup(&[])).unwrap();
-        assert!(!defaults.nmap_fallback);
+        assert!(!defaults.nmap_fallback && defaults.nuclei);
+        let without_nuclei = WorkerConfig::load(lookup(&[("LIMES_NUCLEI", "false")])).unwrap();
+        assert!(!without_nuclei.nuclei);
+        assert_eq!(defaults.nuclei_rate, 50);
+        let slow = WorkerConfig::load(lookup(&[("LIMES_NUCLEI_RATE", "10")])).unwrap();
+        assert_eq!(slow.nuclei_rate, 10);
+        for refused in [
+            &[("LIMES_NUCLEI_RATE", "9")],
+            &[("LIMES_NUCLEI_RATE", "501")],
+            &[("LIMES_NUCLEI_RATE", "fast")],
+        ] {
+            assert!(WorkerConfig::load(lookup(refused)).is_err());
+        }
         assert!(defaults.groma_ports.to_string().starts_with("1-1024,"));
         let custom = WorkerConfig::load(lookup(&[
             ("LIMES_NMAP_FALLBACK", "true"),
@@ -479,6 +527,7 @@ mod tests {
         assert_eq!(cached.groma_cache_dir, Some(cache));
         for bad in [
             ("LIMES_NMAP_FALLBACK", "yes"),
+            ("LIMES_NUCLEI", "1"),
             ("LIMES_GROMA_PORTS", "80;ls"),
             ("LIMES_GROMA_CACHE_DIR", "relative/cache"),
             ("LIMES_GROMA_CACHE_DIR", "/nonexistent/limes-groma-cache"),

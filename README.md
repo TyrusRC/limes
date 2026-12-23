@@ -11,7 +11,7 @@ portfolios, a live feed); `docs/MVP-STATUS.md` lists exactly what is done, parti
   networks, a review queue for discovered candidates, per-asset facts with history and notes.
 - **Scans** (`asm`, `full`, `check`): subfinder discovery, DNS (dnsx), a network stage with groma (port sweep, service
   fingerprints, version-matched CVEs, KEV and EPSS when cached), an optional nmap `-sV` fallback for services groma
-  cannot name, httpx probing, katana and gau crawling, and a vigil web vulnerability scan. Every active stage re-checks
+  cannot name, httpx probing, signed nuclei templates for known CVEs, katana and gau crawling, and a vigil web vulnerability scan. Every active stage re-checks
   that the target is in scope and public.
 - **Findings:** configuration checks (TLS, DNS and email, HTTP headers, risky ports), scanner findings and
   security-graph combination rules share one lifecycle, a score (`limes-score-v2`), waivers that always expire, and an
@@ -33,8 +33,8 @@ A Cargo workspace: `bins/limes` is the single binary (`serve`, `worker`, `migrat
 - Delivery: `limes-notify`.
 
 Scan pipeline: `discovery (subfinder) -> resolve and DNS records (dnsx) -> network (groma) -> [nmap fallback] -> probe
-(httpx) -> checks`, and for `full` runs `-> crawl (katana, gau) -> web scan (vigil)`. The nmap fallback runs only when
-`LIMES_NMAP_FALLBACK=true`, and only on open ports groma could not identify. Results are ingested in batches, findings
+(httpx) -> checks`, for `full` runs `-> crawl (katana, gau) -> web scan (vigil)`, and last `-> nuclei`. The nmap fallback runs only when
+`LIMES_NMAP_FALLBACK=true`, and only on open ports groma could not identify; `LIMES_NUCLEI=false` leaves nuclei out. Results are ingested in batches, findings
 are closed only where the scan covered them, and the score is recomputed. The design is in
 `docs/ARCHITECTURE-PLAN.md`.
 

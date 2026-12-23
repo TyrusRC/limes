@@ -32,6 +32,7 @@ pub const PUBLIC_IP: &str = "93.184.216.34";
 pub struct FakeResolver {
     answers: HashMap<String, Vec<IpAddr>>,
     records: HashMap<(String, RecordKind), RecordAnswer>,
+    private_once_exists: Option<PathBuf>,
 }
 
 impl FakeResolver {
@@ -39,7 +40,14 @@ impl FakeResolver {
         Self {
             answers: HashMap::new(),
             records: HashMap::new(),
+            private_once_exists: None,
         }
+    }
+
+    /// Every host moves to a private address when a fake tool creates `marker`.
+    pub fn private_once_exists(mut self, marker: PathBuf) -> Self {
+        self.private_once_exists = Some(marker);
+        self
     }
 
     /// The answer to a record query; a query that is not listed fails like an unreachable server.
@@ -80,6 +88,13 @@ impl Resolve for FakeResolver {
     }
 
     async fn lookup(&self, host: &str) -> io::Result<Vec<IpAddr>> {
+        if self
+            .private_once_exists
+            .as_ref()
+            .is_some_and(|path| path.exists())
+        {
+            return Ok(vec!["10.0.0.1".parse().unwrap()]);
+        }
         Ok(self
             .answers
             .get(host)
@@ -219,6 +234,33 @@ impl Lab {
         );
     }
 
+    /// Installs a template bundle with these templates only.
+    pub fn nuclei_templates(&self, ids: &[&str]) {
+        let bundle = self.tools_dir().join("nuclei-templates");
+        let _ = std::fs::remove_dir_all(&bundle);
+        let directory = bundle.join("http/cves/2021");
+        std::fs::create_dir_all(&directory).unwrap();
+        for id in ids {
+            std::fs::write(
+                directory.join(format!("{id}.yaml")),
+                format!("id: {id}\ninfo:\n  name: x\n  tags: cve\nhttp:\n  - raw:\n# digest: 00\n"),
+            )
+            .unwrap();
+        }
+    }
+
+    /// A fake nuclei: records its arguments and URL list in the tools directory, prints `findings` and writes
+    /// `errors` to the path given after `-elog` when there are any.
+    pub fn nuclei_tool(&self, findings: &str, errors: &str) {
+        self.tool(
+            "nuclei",
+            &format!(
+                "printf '%s\\n' \"$@\" > '{tools}/nuclei.argv'\nwhile [ $# -gt 0 ]; do case \"$1\" in -elog) log=\"$2\";; -l) cat \"$2\" >> '{tools}/nuclei.urls';; -H) cp \"$2\" '{tools}/nuclei.headers'; stat -c %a \"$2\" > '{tools}/nuclei.mode';; esac; shift; done\ncat > \"$log.new\" <<'LIMES_EOF'\n{errors}\nLIMES_EOF\nif [ -n \"$(cat \"$log.new\")\" ]; then mv \"$log.new\" \"$log\"; fi\ncat <<'LIMES_EOF'\n{findings}\nLIMES_EOF",
+                tools = self.tools_dir().display()
+            ),
+        );
+    }
+
     pub fn config(&self) -> WorkerConfig {
         let mut config = WorkerConfig::new(String::new(), self.tools_dir(), self.work_dir());
         config.heartbeat_interval = Duration::from_millis(50);
@@ -228,6 +270,8 @@ impl Lab {
         config.housekeeping_interval = Duration::from_secs(3600);
         config.continuous_scans = false;
         config.vuln_intel = false;
+        // The nuclei tests switch it on.
+        config.nuclei = false;
         config.lease_seconds = 30;
         config.worker_name = format!("test-worker-{}", self.project);
         config

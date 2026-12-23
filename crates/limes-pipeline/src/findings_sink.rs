@@ -1,4 +1,4 @@
-//! The finding sink that stores vigil findings through `limes_db::findings` and recomputes scores when a run ends.
+//! The finding sink that stores scanner findings through `limes_db::findings` and recomputes scores when a run ends.
 
 use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
@@ -28,6 +28,7 @@ const UNKNOWN_CLASS: &str = "unknown";
 const DEFINITION_VERSION: i32 = 1;
 const VIGIL: &str = "vigil";
 const GROMA: &str = "groma";
+const NUCLEI: &str = "nuclei";
 const HTTPS_PORT: u16 = 443;
 const HTTP_PORT: u16 = 80;
 
@@ -182,7 +183,22 @@ async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError>
             network: network.as_deref(),
         };
         match *tool {
-            VIGIL => store_vigil(&mut transaction, batch, &assets, &incoming, &mut seen).await?,
+            VIGIL | NUCLEI => {
+                let source = if *tool == NUCLEI {
+                    Source::Nuclei
+                } else {
+                    Source::Vigil
+                };
+                store_web(
+                    &mut transaction,
+                    batch,
+                    &assets,
+                    &incoming,
+                    source,
+                    &mut seen,
+                )
+                .await?;
+            }
             GROMA => store_groma(&mut transaction, batch, &assets, &incoming, &mut seen).await?,
             _ => tracing::warn!("dropping a finding from an unknown tool"),
         }
@@ -190,16 +206,21 @@ async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError>
     let covered_sources: &[Source] = match batch.tool {
         VIGIL => &[Source::Vigil],
         GROMA => &[Source::Groma],
+        NUCLEI => &[Source::Nuclei],
         _ => &[],
     };
     for asset_id in &batch.covered_asset_ids {
+        let mut kept = seen.clone();
+        if batch.tool == NUCLEI {
+            kept.extend(untested_nuclei_findings(&mut transaction, batch, *asset_id).await?);
+        }
         findings::mark_fixed_if_covered(
             &mut transaction,
             batch.project_id,
             *asset_id,
             covered_sources,
             batch.run_id,
-            &seen,
+            &kept,
         )
         .await?;
         findings::withdraw_attestations(
@@ -207,10 +228,11 @@ async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError>
             batch.project_id,
             *asset_id,
             batch.tool,
-            &seen,
+            &kept,
         )
         .await?;
-        // The network category is assessed by the port stage itself; groma claims no vulnerability coverage.
+        // The network category is assessed by the port stage itself; groma and nuclei look for known CVEs only and
+        // claim no vulnerability coverage.
         if batch.tool == VIGIL {
             for category in VIGIL_COVERED_CATEGORIES {
                 findings::upsert_coverage(
@@ -229,30 +251,70 @@ async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError>
     Ok(())
 }
 
-async fn store_vigil(
+/// Open findings of an asset that nuclei reported and this stage did not look for again: another service, a template
+/// that left the bundle or no longer runs, or a request that failed. They stay as they are.
+async fn untested_nuclei_findings(
+    transaction: &mut PgConnection,
+    batch: &FindingBatch,
+    asset_id: i64,
+) -> Result<Vec<[u8; 32]>, DbError> {
+    let open = findings::open_nuclei_findings(transaction, batch.project_id, asset_id).await?;
+    Ok(open
+        .into_iter()
+        .filter(|found| {
+            let service = match host_and_port_of_location(&found.location) {
+                Some((host, port)) => format!("{host}:{port}"),
+                // A CVE is located at `host:port` already.
+                None => found.location.clone(),
+            };
+            let was_tested = found.template.as_deref().is_some_and(|template| {
+                batch
+                    .nuclei
+                    .as_ref()
+                    .is_some_and(|coverage| coverage.tested(&service, template))
+            });
+            !was_tested
+        })
+        .map(|found| found.fingerprint)
+        .collect())
+}
+
+/// Stores a finding whose location is a URL: vigil's, or one of a nuclei template.
+async fn store_web(
     transaction: &mut PgConnection,
     batch: &FindingBatch,
     assets: &HashMap<String, i64>,
     incoming: &Incoming<'_>,
+    source: Source,
     seen: &mut Vec<[u8; 32]>,
 ) -> Result<(), DbError> {
-    let Ok(location) = finding::normalise_location(Source::Vigil, incoming.url, None) else {
-        tracing::warn!("dropping a vigil finding with an unusable URL");
+    let tool = if source == Source::Nuclei {
+        NUCLEI
+    } else {
+        VIGIL
+    };
+    let Ok(location) = finding::normalise_location(source, incoming.url, None) else {
+        tracing::warn!("dropping a web finding with an unusable URL");
         return Ok(());
     };
     let Some((host, port)) = host_and_port_of_location(&location) else {
-        tracing::warn!("dropping a vigil finding with an unusable URL");
+        tracing::warn!("dropping a web finding with an unusable URL");
         return Ok(());
     };
     let Some(asset_id) = assets.get(host) else {
-        tracing::warn!("dropping a vigil finding for a host that was not tested");
+        tracing::warn!("dropping a web finding for a host that was not tested");
         return Ok(());
     };
     // A nuclei template for a CVE is the same finding as groma's version match of that CVE on the same port.
-    if let Some(cve) = cve_identifier(incoming.id)
-        .or_else(|| cve_identifier(incoming.class))
-        .or_else(|| incoming.cves.iter().find_map(|text| cve_identifier(text)))
-    {
+    let classified = || incoming.cves.iter().find_map(|text| cve_identifier(text));
+    let named = || cve_identifier(incoming.id).or_else(|| cve_identifier(incoming.class));
+    let cve = if source == Source::Nuclei {
+        // The template's classification is what its author states; the id is only a name.
+        classified().or_else(named)
+    } else {
+        named().or_else(classified)
+    };
+    if let Some(cve) = cve {
         let evidence = json!({
             "id": incoming.id,
             "title": incoming.title,
@@ -268,7 +330,7 @@ async fn store_vigil(
                 host,
                 port: Some(port),
                 cve: &cve,
-                tool: VIGIL,
+                tool,
                 severity: incoming.severity,
                 confidence: Confidence::Likely,
                 title: incoming.title,
@@ -281,15 +343,20 @@ async fn store_vigil(
         return Ok(());
     }
     let slug = class_slug(incoming.class);
-    let definition_id = format!("vigil:{slug}");
+    let definition_id = format!("{tool}:{slug}");
+    let definition_title = if source == Source::Nuclei {
+        incoming.title.to_owned()
+    } else {
+        title_of(&slug)
+    };
     findings::upsert_definition(
         transaction,
         &NewDefinition {
             id: &definition_id,
-            source: Source::Vigil,
+            source,
             category: category_of(&slug),
             labels: &[],
-            title: &title_of(&slug),
+            title: &definition_title,
             description: "",
             why_it_matters: "",
             remediation: "",
@@ -304,7 +371,7 @@ async fn store_vigil(
     )
     .await?;
     let evidence = json!({
-        "tool": "vigil",
+        "tool": tool,
         "id": incoming.id,
         "title": incoming.title,
         "url": incoming.url,
@@ -518,10 +585,10 @@ async fn record_cve_finding(
     };
     let location = finding::normalise_location(Source::Groma, &location, None)
         .map_err(|_| DbError::Invalid)?;
-    let source = if sighting.tool == GROMA {
-        Source::Groma
-    } else {
-        Source::Vigil
+    let source = match sighting.tool {
+        GROMA => Source::Groma,
+        NUCLEI => Source::Nuclei,
+        _ => Source::Vigil,
     };
     findings::insert_definition_if_absent(
         transaction,

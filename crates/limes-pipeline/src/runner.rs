@@ -8,14 +8,17 @@ use crate::ingest::{IngestContext, Removal};
 use crate::plan::{self, IdentityGroup, Invocation, PlanInput};
 use crate::run::{StagePayload, enqueue_stage, priority_for};
 use crate::scope::{self, VettedTargets};
-use crate::sink::{FindingBatch, FindingSink, IdentityProvider};
-use crate::stage::{Stage, next_stage_after};
+use crate::sink::{FindingBatch, FindingSink, IdentityProvider, NucleiCoverage};
+use crate::stage::{OptionalStages, Stage, next_stage_after};
 use crate::stream::{self, StreamSettings, Streamed};
 use limes_db::scans::{self, CommandLog, JobStatus, RunMode, RunStatus};
 use limes_exec::{Limits, Outcome, Redactor, RunSpec, SecretFiles};
 use limes_jobs::{FailureKind, Job};
 use limes_net::Resolve;
-use limes_scanners::{Observation, Scope, parse_groma_report, parse_nmap_xml, parse_vigil_report};
+use limes_scanners::{
+    NucleiErrors, Observation, Scope, parse_groma_report, parse_nmap_xml, parse_nuclei_errors,
+    parse_nuclei_report, parse_vigil_report,
+};
 use sqlx::PgPool;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
@@ -30,6 +33,7 @@ use tokio_util::sync::CancellationToken;
 
 const LINE_CHANNEL_CAPACITY: usize = 1024;
 use crate::job_dirs::{job_dir_path, remove_job_dir};
+use crate::nuclei_stage;
 
 const JOB_DIR_MODE: u32 = 0o700;
 /// Largest report file read back from a tool (the same bound as a streamed document).
@@ -122,6 +126,8 @@ enum Finish {
         tested_asset_ids: Vec<i64>,
         /// Database clock (epoch seconds) from before the tool ran: a fact not touched since is no longer reported.
         started_epoch: f64,
+        /// Only for the nuclei stage.
+        nuclei: Option<NucleiCoverage>,
     },
     Cancelled {
         pending: Pending,
@@ -247,6 +253,7 @@ async fn run_graph_job<R>(env: &Env<R>, job: &Job) {
 pub(crate) fn failure_kind(error: &PipelineError) -> FailureKind {
     match error {
         PipelineError::ToolMissing(_)
+        | PipelineError::TemplatesMissing
         | PipelineError::InvalidPayload
         | PipelineError::InvalidTarget
         | PipelineError::ProviderRejected => FailureKind::Permanent,
@@ -317,6 +324,7 @@ where
                 covered_asset_ids: Vec::new(),
                 tested_asset_ids: Vec::new(),
                 started_epoch: database_epoch(&env.pool).await?,
+                nuclei: None,
             });
         }
         without_edge
@@ -344,6 +352,7 @@ where
     let secrets = SecretFiles::new(&job_dir)?;
     let (service_urls, crawled_urls) = load_urls(env, info, &targets).await?;
     let unidentified_ports = load_unidentified_ports(env, info, &targets).await?;
+    let nuclei_templates_dir = env.tools.nuclei_templates_dir();
     let plan_input = PlanInput {
         stage: info.stage,
         targets: &targets,
@@ -354,9 +363,23 @@ where
         crawled_urls: &crawled_urls,
         groma_ports: &env.config.groma_ports,
         groma_cache_dir: env.config.groma_cache_dir.as_deref(),
+        nuclei_templates_dir: &nuclei_templates_dir,
+        nuclei_rate: env.config.nuclei_rate,
         unidentified_ports: &unidentified_ports,
     };
     let invocations = plan::build(&plan_input)?;
+    let nuclei_templates = if info.stage == Stage::Nuclei && !invocations.is_empty() {
+        let bundle = nuclei_templates_dir.clone();
+        let ids = tokio::task::spawn_blocking(move || nuclei_stage::runnable_templates(&bundle))
+            .await
+            .unwrap_or_default();
+        if ids.is_empty() {
+            return Err(PipelineError::TemplatesMissing);
+        }
+        ids
+    } else {
+        BTreeSet::new()
+    };
     // Tool output that may quote the identity headers goes when the stage ends, on every path including a panic.
     let _scratch = ScratchDirs(
         invocations
@@ -381,6 +404,12 @@ where
     }
     let started_epoch = database_epoch(&env.pool).await?;
     let mut findings = Vec::new();
+    let mut nuclei_errors = NucleiErrors::default();
+    // Services of nuclei batches that did not finish. The stage goes on without them and fails only when no batch
+    // finished, with the last failure.
+    let mut untested_services: BTreeSet<String> = BTreeSet::new();
+    let mut has_finished_batch = false;
+    let mut batch_failure: Option<Finish> = None;
     let mut incomplete_hosts: HashSet<IpAddr> = HashSet::new();
     let mut answered_hosts: HashSet<IpAddr> = HashSet::new();
     let mut pending = Pending::empty();
@@ -422,6 +451,23 @@ where
             apply_pending(env, info, &mut pending).await?;
         }
         pending.source = invocation.tool.binary_name();
+        if let Some(batch) = &invocation.batch {
+            // The stage runs for hours: what was vetted at its start may not hold any more.
+            let vetted = nuclei_stage::vet_batch(env, info.project_id, info.asset_id, batch).await;
+            let (allowed, refused) = vetted.unwrap_or_else(|refusal| {
+                tracing::warn!(run_id = info.run_id, %refusal, "nuclei batch refused by the scope gate");
+                (Vec::new(), nuclei_stage::service_keys(&batch.services))
+            });
+            untested_services.extend(refused);
+            if allowed.is_empty() {
+                batch_failure = Some(Finish::failed(
+                    "scope_refused: the services no longer pass the scope gate",
+                    FailureKind::Permanent,
+                ));
+                continue;
+            }
+            plan::write_lines(&batch.urls_file, allowed.iter().map(ToString::to_string))?;
+        }
         let step = run_invocation(
             env,
             info,
@@ -437,11 +483,29 @@ where
         match step {
             Step::Done { streamed } => {
                 pending.observations = streamed.leftover;
-                match read_tool_report(invocation, &streamed.document, &job_dir).await {
+                let report = if streamed.truncated && invocation.parser.reads_stdout_document() {
+                    Err(())
+                } else {
+                    read_tool_report(invocation, &streamed.document, &job_dir).await
+                };
+                match report {
                     Ok(Report::None) => {}
                     Ok(Report::Vigil(mut found)) => {
                         crate::observation_redaction::redact_observations(&redactor, &mut found);
                         findings.extend(found);
+                    }
+                    Ok(Report::Nuclei(mut found, errors)) => {
+                        has_finished_batch = true;
+                        crate::observation_redaction::redact_observations(&redactor, &mut found);
+                        findings.extend(found);
+                        nuclei_errors.given_up.extend(errors.given_up);
+                        nuclei_errors.failed.extend(errors.failed);
+                        // Failed requests that cannot be placed could be any of this batch's.
+                        if let Some(batch) =
+                            invocation.batch.as_ref().filter(|_| errors.unattributed)
+                        {
+                            untested_services.extend(nuclei_stage::service_keys(&batch.services));
+                        }
                     }
                     Ok(Report::Groma(report)) => {
                         incomplete_hosts.extend(
@@ -470,16 +534,34 @@ where
                         pending.observations.extend(found);
                     }
                     Err(()) => {
+                        let error = "the scanner report could not be read";
+                        if let Some(batch) = &invocation.batch {
+                            tracing::warn!(run_id = info.run_id, error, "nuclei batch failed");
+                            untested_services.extend(nuclei_stage::service_keys(&batch.services));
+                            batch_failure = Some(Finish::failed(error, FailureKind::Permanent));
+                            continue;
+                        }
                         return Ok(Finish::Failed {
-                            error: "the scanner report could not be read".to_owned(),
+                            error: error.to_owned(),
                             kind: FailureKind::Permanent,
                             pending,
                         });
                     }
                 }
             }
-            Step::Ended { finish } => return Ok(finish),
+            Step::Ended { finish } => match (&invocation.batch, &finish) {
+                // A stop, a lost lease or a shutdown ends the job; a failed or timed-out batch does not.
+                (Some(batch), Finish::Failed { error, .. }) if !control.token.is_cancelled() => {
+                    tracing::warn!(run_id = info.run_id, %error, "nuclei batch failed");
+                    untested_services.extend(nuclei_stage::service_keys(&batch.services));
+                    batch_failure = Some(finish);
+                }
+                _ => return Ok(finish),
+            },
         }
+    }
+    if let Some(failure) = batch_failure.filter(|_| !has_finished_batch) {
+        return Ok(failure);
     }
     // A host groma reported coverage gaps for was not fully assessed: nothing is removed or closed on it. The same
     // holds for a network scan of an address where no port answered at all: a firewall or rate limit that drops
@@ -495,15 +577,27 @@ where
         !incomplete_hosts.contains(address)
             && (info.stage != Stage::Network || answered_hosts.contains(address))
     };
-    let covered_asset_ids = targets
-        .hosts
-        .iter()
-        .filter(|host| {
-            host.addresses.iter().all(proven)
-                && (info.stage != Stage::Dast || hosts_with_urls.contains(host.name.as_str()))
-        })
-        .map(|host| host.asset_id)
-        .collect();
+    let (covered_asset_ids, nuclei) = if info.stage == Stage::Nuclei {
+        let (covered, coverage) = nuclei_stage::coverage(
+            &targets,
+            &service_urls,
+            nuclei_templates,
+            &nuclei_errors,
+            untested_services,
+        );
+        (covered, Some(coverage))
+    } else {
+        let covered = targets
+            .hosts
+            .iter()
+            .filter(|host| {
+                host.addresses.iter().all(proven)
+                    && (info.stage != Stage::Dast || hosts_with_urls.contains(host.name.as_str()))
+            })
+            .map(|host| host.asset_id)
+            .collect();
+        (covered, None)
+    };
     let tested_asset_ids = targets.hosts.iter().map(|host| host.asset_id).collect();
     Ok(Finish::Succeeded {
         pending,
@@ -511,6 +605,7 @@ where
         covered_asset_ids,
         tested_asset_ids,
         started_epoch,
+        nuclei,
     })
 }
 
@@ -552,6 +647,7 @@ where
         covered_asset_ids: Vec::new(),
         tested_asset_ids: Vec::new(),
         started_epoch: 0.0,
+        nuclei: None,
     })
 }
 
@@ -595,6 +691,7 @@ async fn run_checks<R>(
         covered_asset_ids: Vec::new(),
         tested_asset_ids: Vec::new(),
         started_epoch: 0.0,
+        nuclei: None,
     })
 }
 
@@ -602,6 +699,7 @@ async fn run_checks<R>(
 enum Report {
     None,
     Vigil(Vec<Observation>),
+    Nuclei(Vec<Observation>, NucleiErrors),
     Groma(limes_scanners::GromaReport),
     Nmap(Vec<Observation>),
 }
@@ -618,6 +716,27 @@ async fn read_tool_report(
         plan::Parser::VigilReport => parse_vigil_report(stdout_document, scope)
             .map(Report::Vigil)
             .map_err(|_| ()),
+        plan::Parser::NucleiReport => {
+            let found = parse_nuclei_report(stdout_document, scope).map_err(|_| ())?;
+            let path = invocation.report_file.clone().ok_or(())?;
+            // nuclei creates the error log with the first error. A log that cannot be read closes nothing.
+            let errors =
+                tokio::task::spawn_blocking(move || match std::fs::symlink_metadata(&path) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        NucleiErrors::default()
+                    }
+                    _ => read_report_file(&path).map_or_else(
+                        |()| NucleiErrors {
+                            unattributed: true,
+                            ..NucleiErrors::default()
+                        },
+                        |log| parse_nuclei_errors(&log),
+                    ),
+                })
+                .await
+                .map_err(|_| ())?;
+            Ok(Report::Nuclei(found, errors))
+        }
         plan::Parser::NmapXml => parse_nmap_xml(stdout_document, scope)
             .map(Report::Nmap)
             .map_err(|_| ()),
@@ -730,7 +849,10 @@ async fn run_invocation<R>(
     drop(connection);
 
     let streamed = match consumed {
-        Ok(streamed) => streamed,
+        Ok(mut streamed) => {
+            streamed.truncated |= result.stdout_truncated;
+            streamed
+        }
         Err(error) => {
             return Ok(Step::Ended {
                 finish: Finish::failed(
@@ -968,7 +1090,7 @@ async fn load_urls<R>(
     info: &JobInfo,
     targets: &VettedTargets,
 ) -> Result<(Vec<scans::StageUrl>, Vec<scans::StageUrl>), PipelineError> {
-    if !matches!(info.stage, Stage::Crawl | Stage::Dast) {
+    if !matches!(info.stage, Stage::Nuclei | Stage::Crawl | Stage::Dast) {
         return Ok((Vec::new(), Vec::new()));
     }
     let asset_ids: Vec<i64> = targets.hosts.iter().map(|host| host.asset_id).collect();
@@ -1007,18 +1129,21 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
             covered_asset_ids,
             tested_asset_ids,
             started_epoch,
+            nuclei,
         } => {
             let removal = Removal {
                 asset_ids: covered_asset_ids.clone(),
                 started_epoch,
             };
-            if matches!(info.stage, Stage::Dast | Stage::Network) {
+            let finding_tool = match info.stage {
+                Stage::Dast => Some("vigil"),
+                Stage::Nuclei => Some("nuclei"),
+                Stage::Network => Some("groma"),
+                _ => None,
+            };
+            if let Some(tool) = finding_tool {
                 let batch = FindingBatch {
-                    tool: if info.stage == Stage::Dast {
-                        "vigil"
-                    } else {
-                        "groma"
-                    },
+                    tool,
                     project_id: info.project_id,
                     run_id: info.run_id,
                     scan_job_id: info.scan_job_id,
@@ -1026,6 +1151,7 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
                     covered_asset_ids,
                     tested_asset_ids,
                     address_hosts: pending.address_hosts.clone(),
+                    nuclei,
                 };
                 if env.findings.submit(batch).await.is_err() {
                     let end = End::Failed {
@@ -1071,7 +1197,14 @@ async fn complete_job<R>(
     }
     set_scan_job_final(&mut transaction, info, JobStatus::Succeeded, None).await?;
     if run.run_status() != RunStatus::Cancelling
-        && let Some(next) = next_stage_after(info.mode, info.stage, env.config.nmap_fallback)
+        && let Some(next) = next_stage_after(
+            info.mode,
+            info.stage,
+            OptionalStages {
+                nmap_fallback: env.config.nmap_fallback,
+                nuclei: env.config.nuclei,
+            },
+        )
     {
         enqueue_stage(
             &mut transaction,

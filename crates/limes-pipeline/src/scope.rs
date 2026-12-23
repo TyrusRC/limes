@@ -7,7 +7,7 @@ use limes_db::scans::{self, ScanAsset};
 use limes_net::{Resolve, resolve_vetted};
 use limes_scanners::Hostname;
 use sqlx::PgPool;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use tokio::task::JoinSet;
@@ -94,6 +94,23 @@ where
         return Err(ScopeRefusal::NoVettedTargets);
     }
     Ok(VettedTargets { root, hosts })
+}
+
+/// Applies the gate for an active stage again to `names`, which [`authorise`] let through earlier in the same job: a
+/// job can outlast a DNS change or a decision about an asset. Returns the hosts that still pass, possibly none.
+pub async fn reauthorise<R>(
+    pool: &PgPool,
+    resolver: &Arc<R>,
+    project_id: i64,
+    root_asset_id: i64,
+    names: &HashSet<String>,
+) -> Result<Vec<VettedHost>, ScopeRefusal>
+where
+    R: Resolve + Send + Sync + 'static,
+{
+    let (_, mut candidates) = load_candidates(pool, project_id, root_asset_id).await?;
+    candidates.retain(|(_, name)| names.contains(name.as_str()));
+    Ok(vet_addresses(resolver, candidates).await)
 }
 
 async fn load_candidates(

@@ -22,6 +22,8 @@ pub enum PipelineError {
     Io(#[from] std::io::Error),
     #[error("tool binary `{0}` is missing or not executable in the tools directory")]
     ToolMissing(&'static str),
+    #[error("the nuclei template bundle is missing or empty in the tools directory")]
+    TemplatesMissing,
     #[error("the job payload is invalid")]
     InvalidPayload,
     #[error("a target or identity header was refused by validation")]

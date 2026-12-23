@@ -9,7 +9,7 @@
 {% endblock %}
 {% block content %}
 <h1>Scan identity</h1>
-<p class="muted">What scans send to your hosts. Secret header values are stored encrypted and are never shown again; the page shows only that they are set (and the last four characters of a long value). They go only to the HTTP tools that need them (httpx, katana, vigil), only to the host they are meant for, and are redacted from every log and result. While a scan runs with headers set, vigil skips its cloud, subdomain-takeover and dependency-confusion checks, because those would send them to third-party hosts.</p>
+<p class="muted">What scans send to your hosts. Secret header values are stored encrypted and are never shown again; the page shows only that they are set (and the last four characters of a long value). They go only to the HTTP tools that need them (httpx, katana, nuclei, vigil), only to the host they are meant for, and are redacted from every log and result. While a scan runs with headers set, vigil skips its cloud, subdomain-takeover and dependency-confusion checks, because those would send them to third-party hosts.</p>
 {% include "_errors.html" %}
 <h2>User-Agent</h2>
 <form method="post" action="{{ base }}/scan-identity" autocomplete="off">

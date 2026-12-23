@@ -252,6 +252,43 @@ pub async fn evidence_by_fingerprint(
     .await?)
 }
 
+/// An open finding that nuclei reported, with what is needed to tell whether a later scan looked for it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenNucleiFinding {
+    pub fingerprint: [u8; 32],
+    pub location: String,
+    /// The template that found it last.
+    pub template: Option<String>,
+}
+
+/// The open and regressed findings of an asset that nuclei attests: its own definitions and shared `cve:` ones.
+pub async fn open_nuclei_findings(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+) -> Result<Vec<OpenNucleiFinding>, DbError> {
+    let rows: Vec<(Vec<u8>, String, Option<String>)> = sqlx::query_as(
+        "SELECT f.fingerprint, f.location,
+                COALESCE(f.evidence #>> '{tools,nuclei,report,id}', f.evidence ->> 'id')
+         FROM findings f JOIN finding_definitions d ON d.id = f.definition_id
+         WHERE f.project_id = $1 AND f.asset_id = $2 AND f.status IN ('open', 'regressed')
+           AND CASE WHEN d.id LIKE 'cve:%' THEN (f.evidence -> 'attested_by') ? 'nuclei' ELSE d.source = 'nuclei' END",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .fetch_all(connection)
+    .await?;
+    rows.into_iter()
+        .map(|(fingerprint, location, template)| {
+            Ok(OpenNucleiFinding {
+                fingerprint: fingerprint.try_into().map_err(|_| DbError::Invalid)?,
+                location,
+                template,
+            })
+        })
+        .collect()
+}
+
 /// Links a finding to a CVE (idempotent).
 pub async fn record_finding_cve(
     connection: &mut PgConnection,
