@@ -317,6 +317,7 @@ impl Fixture {
                 ],
             ),
             plain("GET", "/admin/users"),
+            plain("GET", "/admin/system"),
             alpha("GET", "/projects/{slug}", vec![]),
             alpha("GET", "/projects/{slug}/members", vec![]),
             alpha(

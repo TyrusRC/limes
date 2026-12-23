@@ -288,6 +288,15 @@ pub struct AdminUsersPage {
     pub users: Vec<UserRow>,
 }
 
+#[derive(Template)]
+#[template(path = "admin_system.html")]
+pub struct AdminSystemPage {
+    pub page: Page,
+    pub workers: Vec<limes_db::system::Worker>,
+    pub counts: Vec<limes_db::system::JobCount>,
+    pub dead: Vec<limes_db::system::DeadJob>,
+}
+
 /// A token as listed: no secret and no hash, only what identifies and describes it.
 pub struct TokenRow {
     pub id: i64,
