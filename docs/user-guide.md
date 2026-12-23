@@ -94,6 +94,10 @@ them in the list ("Waive the selected findings": all of them or none), or a whol
 **By issue**. A waived finding stops counting toward the score until the waiver expires; "Reopen" on the finding page
 revokes a waiver that names that finding alone. Waivers are audited.
 
+## Search
+The search box at the top of every project page finds assets, findings (by title, location, asset or CVE) and
+remediation requests (by title or owner) in that project. It needs at least 2 characters.
+
 ## Remediation
 On **Findings**, tick the findings that someone must fix, then fill in "Request remediation for the selected
 findings": a title, an owner (a project member, or a free-text name for someone without an account) and an optional

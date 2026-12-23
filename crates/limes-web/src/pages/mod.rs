@@ -26,6 +26,7 @@ mod reports;
 mod review;
 mod scan_identity;
 mod scans;
+mod search;
 mod sso;
 mod support;
 mod targets;
@@ -52,6 +53,7 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
         .get("/", Policy::Authenticated, home::index)
         .post("/projects", Policy::GlobalAdmin, projects::create)
         .get("/projects/{slug}", read_only, overview::show)
+        .get("/projects/{slug}/search", read_only, search::show)
         .get("/projects/{slug}/assets", read_only, assets::list)
         .post("/projects/{slug}/assets", standard, assets::add)
         .post("/projects/{slug}/assets/bulk", standard, targets::add_bulk)

@@ -370,6 +370,7 @@ impl Fixture {
                 ],
             ),
             alpha("GET", "/projects/{slug}/changes", vec![]),
+            alpha("GET", "/projects/{slug}/search", vec![]),
             alpha("GET", "/projects/{slug}/assets/{asset_id}", vec![]),
             alpha("POST", "/projects/{slug}/assets/{asset_id}/accept", vec![]),
             alpha("POST", "/projects/{slug}/assets/{asset_id}/reject", vec![]),

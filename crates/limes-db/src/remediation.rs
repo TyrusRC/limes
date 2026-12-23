@@ -4,7 +4,7 @@
 //! database refuse a finding, member or parent from another project. Each change records an audit event in the same
 //! transaction, so a change and its trail cannot separate.
 
-use crate::{DbError, record_audit_event};
+use crate::{DbError, briefing::escape_like, record_audit_event};
 use sqlx::PgPool;
 use std::str::FromStr;
 
@@ -224,6 +224,27 @@ pub async fn list_requests(
         .bind(project_id)
         .bind(status.map(RequestStatus::as_str))
         .bind(after)
+        .bind(limit.clamp(1, MAX_PAGE_SIZE))
+        .fetch_all(pool)
+        .await?)
+}
+
+/// Requests whose title or owner contains `term` (matched literally, without regard to case), newest first.
+pub async fn search_requests(
+    pool: &PgPool,
+    project_id: i64,
+    term: &str,
+    limit: i64,
+) -> Result<Vec<RequestRow>, DbError> {
+    let sql = select_with(
+        "WHERE r.project_id = $1
+           AND (r.title ILIKE '%' || $2 || '%' ESCAPE '\\'
+                OR COALESCE(u.username::text, r.owner_name, '') ILIKE '%' || $2 || '%' ESCAPE '\\')
+         ORDER BY r.id DESC LIMIT $3",
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(escape_like(term))
         .bind(limit.clamp(1, MAX_PAGE_SIZE))
         .fetch_all(pool)
         .await?)

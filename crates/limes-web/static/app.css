@@ -22,6 +22,8 @@ h2 { font-size: 1.05rem; margin: 1.75rem 0 0.75rem; }
 .brand::before { content: ""; width: 0.85rem; height: 0.85rem; border-radius: 50% 0 50% 50%; background: var(--lime); }
 body:has(.shell-project) .brand { box-sizing: border-box; align-self: stretch; width: 14rem; margin-left: -1.25rem; padding-left: 1.2rem; background: var(--rail); color: #fff; }
 body:has(.shell-project) .header-menus { margin-left: auto; }
+.header-search { flex: 0 1 24rem; min-width: 0; margin: 0 1.25rem; }
+.header-search input { box-sizing: border-box; width: 100%; min-width: 0; }
 .menu-list { color: var(--ink); }
 .shell > main { box-sizing: border-box; min-width: 0; max-width: 78rem; margin: 0 auto; padding: 1.75rem 2rem 3rem; }
 .shell-project { display: grid; grid-template-columns: 14rem minmax(0, 1fr); min-height: calc(100vh - 3.5rem); }
@@ -50,7 +52,7 @@ body:has(.shell-project) .header-menus { margin-left: auto; }
 .inline-form { display: inline-flex; gap: 0.5rem; align-items: center; margin: 0; }
 .field { margin-bottom: 1rem; }
 .field label { display: block; font-weight: 600; font-size: 0.85rem; margin-bottom: 0.2rem; }
-input[type="text"], input[type="password"], select { font: inherit; padding: 0.42rem 0.6rem; min-width: 14rem; max-width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); }
+input[type="text"], input[type="password"], input[type="search"], input[type="date"], select { font: inherit; padding: 0.42rem 0.6rem; min-width: 14rem; max-width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); }
 button { font: inherit; font-weight: 600; padding: 0.42rem 1rem; cursor: pointer; background: var(--accent); color: var(--accent-ink); border: 1px solid var(--accent); border-radius: 8px; }
 button:hover { filter: brightness(1.08); }
 .hint, .muted { color: var(--muted); }

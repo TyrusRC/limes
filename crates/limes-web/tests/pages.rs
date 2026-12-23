@@ -1098,6 +1098,7 @@ async fn hostile_text_renders_escaped_on_every_page(pool: PgPool) {
         format!("/projects/alpha/findings/{}", lab.ids.finding),
         "/projects/alpha/findings/issues".to_owned(),
         "/projects/alpha/findings/waivers".to_owned(),
+        "/projects/alpha/search?q=script".to_owned(),
         "/projects/alpha/members".to_owned(),
         "/".to_owned(),
     ];
@@ -2848,4 +2849,61 @@ async fn a_bulk_waiver_is_role_checked_validated_audited_and_stays_in_the_projec
     );
     let again = lab.app.post(&lab.standard, url, &good).await;
     assert_eq!(again.status(), StatusCode::CONFLICT);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn search_finds_assets_findings_and_requests_of_this_project_only(pool: PgPool) {
+    let lab = lab(pool).await;
+    // The same kinds of rows in the other project, with names that must never show up here.
+    for sql in [
+        "UPDATE assets SET value = 'zebra-beta.example' WHERE id = $1",
+        "UPDATE findings SET location = 'https://zebra-beta.example/' WHERE asset_id = $1",
+        "UPDATE remediation_requests SET title = 'zebra-beta request'
+         WHERE project_id = (SELECT project_id FROM assets WHERE id = $1)",
+    ] {
+        sqlx::query(sql)
+            .bind(lab.other.root)
+            .execute(&lab.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE remediation_requests SET title = 'Fix example.com' WHERE id = $1")
+        .bind(lab.ids.request)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let search = async |term: &str| {
+        text(
+            lab.app
+                .get(&lab.reader, &format!("/projects/alpha/search?q={term}"))
+                .await,
+        )
+        .await
+    };
+    let html = search("EXAMPLE.com").await;
+    for path in [
+        format!("/projects/alpha/assets/{}\"", lab.ids.root),
+        format!("/projects/alpha/findings/{}\"", lab.ids.finding),
+        format!("/projects/alpha/remediation/{}\"", lab.ids.request),
+    ] {
+        assert!(html.contains(&path), "{path}: {html}");
+    }
+    let html = search("zebra-beta").await;
+    for nothing in [
+        "No asset matches",
+        "No finding matches",
+        "No remediation request matches",
+    ] {
+        assert!(html.contains(nothing), "{html}");
+    }
+    // LIKE wildcards are plain text, and one character is not searched.
+    assert!(search("%25%25").await.contains("No asset matches"));
+    assert!(search("e").await.contains("at least 2 characters"));
+    assert_eq!(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/search?q=a%00b")
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
 }

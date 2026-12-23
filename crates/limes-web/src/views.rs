@@ -75,6 +75,8 @@ pub enum Section {
     AlertRules,
     ScanIdentity,
     Members,
+    /// Reached from the search box in the header, so it has no link of its own.
+    Search,
 }
 
 impl Section {

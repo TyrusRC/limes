@@ -38,6 +38,7 @@ First release: attack-surface management for the root domains you own.
 
 #### Workflow and output
 - Remediation requests and notes.
+- Search over the assets, findings and remediation requests of a project.
 - Alerts by webhook (signed), Slack, Jira and email, plus in-app notifications.
 - Printable reports, CSV and Excel exports and scheduled reports.
 
