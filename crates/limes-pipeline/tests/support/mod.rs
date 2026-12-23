@@ -354,3 +354,11 @@ pub fn read_pid(path: &Path) -> u32 {
         .parse()
         .unwrap()
 }
+
+/// A groma report where the host answered on 443 and nothing else. An empty report would mean the host was silent,
+/// which proves nothing about its other ports.
+pub fn answering_on_443() -> String {
+    format!(
+        r#"{{"findings":[{{"type":"open_port","severity":"info","host":"{PUBLIC_IP}","port":443,"protocol":"tcp"}}]}}"#
+    )
+}

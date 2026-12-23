@@ -19,8 +19,10 @@ pub struct FindingBatch {
     pub scan_job_id: i64,
     /// Only `Observation::Finding` values.
     pub observations: Vec<Observation>,
-    /// The assets the successful stage actually tested. Only these may have findings closed or coverage recorded.
+    /// The assets the stage tested completely. Only these may have findings closed or coverage recorded.
     pub covered_asset_ids: Vec<i64>,
+    /// Every asset the stage ran against. A finding seen on one is stored even when its test was incomplete.
+    pub tested_asset_ids: Vec<i64>,
     /// Which hostnames of the covered assets resolved to each scanned address: a network scanner reports addresses.
     pub address_hosts: HashMap<IpAddr, Vec<String>>,
 }

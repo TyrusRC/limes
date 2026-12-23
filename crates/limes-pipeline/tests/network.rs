@@ -178,7 +178,8 @@ async fn the_fallback_stage_does_nothing_when_every_service_is_identified(pool: 
 }
 
 /// Establishes `tcp:6379` with a good report, then checks that a stage that crashed, timed out, produced garbage or
-/// reported a coverage gap removes nothing, and that a clean empty report removes it.
+/// reported a coverage gap or heard nothing from the host removes nothing, and that a report where the host
+/// answered on another port only removes it.
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn a_failed_or_incomplete_network_stage_removes_nothing(pool: PgPool) {
     let lab = Lab::new(pool).await;
@@ -200,13 +201,17 @@ async fn a_failed_or_incomplete_network_stage_removes_nothing(pool: PgPool) {
     lab.drain(&worker).await;
     assert_eq!(ports_of(&lab, lab.root).await.len(), 1);
 
-    let failures: [(&str, String); 5] = [
+    let failures: [(&str, String); 6] = [
         ("crash", "exit 3".to_owned()),
         ("timeout", "sleep 5".to_owned()),
         ("garbage report", {
             "while [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then echo 'not json' > \"$2\"; fi; shift; done".to_owned()
         }),
         ("no report", "true".to_owned()),
+        // What a firewall that drops every probe looks like: a clean report with no open port.
+        ("silent host", {
+            "while [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then echo '{\"findings\":[]}' > \"$2\"; fi; shift; done".to_owned()
+        }),
         // Exit 0 and a report, but groma says it could not settle everything on the host.
         ("coverage gap", {
             format!(
@@ -232,10 +237,12 @@ async fn a_failed_or_incomplete_network_stage_removes_nothing(pool: PgPool) {
             .unwrap();
     }
 
-    lab.groma_report(r#"{"findings":[]}"#);
+    lab.groma_report(&open_redis.replace("6379", "443"));
     lab.start(RunMode::Asm).await;
     lab.drain(&worker).await;
-    assert!(ports_of(&lab, lab.root).await.is_empty());
+    let ports = ports_of(&lab, lab.root).await;
+    assert_eq!(ports.len(), 1);
+    assert!(format!("{ports:?}").contains("tcp:443"), "{ports:?}");
 }
 
 /// httpx finds the web service on app.example.com:18080 that vigil then tests, as in a real run (a probe that sees
@@ -334,7 +341,7 @@ async fn one_cve_reported_by_groma_and_vigil_is_one_finding_closed_only_when_bot
     assert!(links >= 1);
 
     // groma stops reporting it but vigil still does: it stays open, attested by vigil only.
-    lab.groma_report(r#"{"findings":[]}"#);
+    lab.groma_report(&support::answering_on_443());
     let second = lab.start(RunMode::Full).await;
     lab.drain(&worker).await;
     assert_eq!(lab.run_status(second).await, "succeeded");

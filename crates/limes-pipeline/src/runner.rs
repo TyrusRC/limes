@@ -119,6 +119,7 @@ enum Finish {
         pending: Pending,
         findings: Vec<Observation>,
         covered_asset_ids: Vec<i64>,
+        tested_asset_ids: Vec<i64>,
         /// Database clock (epoch seconds) from before the tool ran: a fact not touched since is no longer reported.
         started_epoch: f64,
     },
@@ -314,6 +315,7 @@ where
                 pending: Pending::empty(),
                 findings: Vec::new(),
                 covered_asset_ids: Vec::new(),
+                tested_asset_ids: Vec::new(),
                 started_epoch: database_epoch(&env.pool).await?,
             });
         }
@@ -379,6 +381,7 @@ where
     let started_epoch = database_epoch(&env.pool).await?;
     let mut findings = Vec::new();
     let mut incomplete_hosts: HashSet<IpAddr> = HashSet::new();
+    let mut answered_hosts: HashSet<IpAddr> = HashSet::new();
     let mut pending = Pending::empty();
     pending.address_hosts = address_hosts;
     let mut env_vars = tool_environment(env, &job_dir);
@@ -425,6 +428,9 @@ where
                             if matches!(observation, Observation::Finding { .. }) {
                                 findings.push(observation);
                             } else {
+                                if let Observation::OpenPort { address, .. } = &observation {
+                                    answered_hosts.insert(*address);
+                                }
                                 pending.observations.push(observation);
                             }
                         }
@@ -445,21 +451,25 @@ where
             Step::Ended { finish } => return Ok(finish),
         }
     }
-    // A host groma reported coverage gaps for was not fully assessed: nothing is removed or closed on it.
+    // A host groma reported coverage gaps for was not fully assessed: nothing is removed or closed on it. The same
+    // holds for a network scan of an address where no port answered at all: a firewall or rate limit that drops
+    // the probes looks exactly like closed ports, and groma reports it as filtered, not as a gap.
+    let proven = |address: &IpAddr| {
+        !incomplete_hosts.contains(address)
+            && (info.stage != Stage::Network || answered_hosts.contains(address))
+    };
     let covered_asset_ids = targets
         .hosts
         .iter()
-        .filter(|host| {
-            host.addresses
-                .iter()
-                .all(|address| !incomplete_hosts.contains(address))
-        })
+        .filter(|host| host.addresses.iter().all(proven))
         .map(|host| host.asset_id)
         .collect();
+    let tested_asset_ids = targets.hosts.iter().map(|host| host.asset_id).collect();
     Ok(Finish::Succeeded {
         pending,
         findings,
         covered_asset_ids,
+        tested_asset_ids,
         started_epoch,
     })
 }
@@ -500,6 +510,7 @@ where
         pending: Pending::empty(),
         findings: Vec::new(),
         covered_asset_ids: Vec::new(),
+        tested_asset_ids: Vec::new(),
         started_epoch: 0.0,
     })
 }
@@ -542,6 +553,7 @@ async fn run_checks<R>(
         pending: Pending::empty(),
         findings: Vec::new(),
         covered_asset_ids: Vec::new(),
+        tested_asset_ids: Vec::new(),
         started_epoch: 0.0,
     })
 }
@@ -953,6 +965,7 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
             pending,
             findings,
             covered_asset_ids,
+            tested_asset_ids,
             started_epoch,
         } => {
             let removal = Removal {
@@ -971,6 +984,7 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
                     scan_job_id: info.scan_job_id,
                     observations: findings,
                     covered_asset_ids,
+                    tested_asset_ids,
                     address_hosts: pending.address_hosts.clone(),
                 };
                 if env.findings.submit(batch).await.is_err() {

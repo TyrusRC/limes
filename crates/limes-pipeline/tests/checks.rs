@@ -256,10 +256,11 @@ async fn a_port_that_is_no_longer_reported_is_removed_and_its_finding_closes(poo
         .await
         .unwrap();
 
-    lab.groma_report(r#"{"findings":[]}"#);
+    lab.groma_report(&support::answering_on_443());
     lab.start(RunMode::Asm).await;
     lab.drain(&worker).await;
-    assert_eq!(port_facts(&lab).await, 0);
+    // The 443 that answered is all that is left.
+    assert_eq!(port_facts(&lab).await, 1);
     let history: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM asset_fact_history WHERE asset_id = $1 AND kind = 'ports' AND key = 'tcp:6379'",
     )

@@ -119,7 +119,7 @@ fn severity_of(severity: ScannerSeverity) -> Severity {
     }
 }
 
-async fn covered_assets_by_value(
+async fn assets_by_value(
     connection: &mut PgConnection,
     project_id: i64,
     asset_ids: &[i64],
@@ -152,8 +152,7 @@ struct Incoming<'a> {
 async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError> {
     let mut transaction = pool.begin().await?;
     let assets =
-        covered_assets_by_value(&mut transaction, batch.project_id, &batch.covered_asset_ids)
-            .await?;
+        assets_by_value(&mut transaction, batch.project_id, &batch.tested_asset_ids).await?;
     let mut seen: Vec<[u8; 32]> = Vec::new();
     for observation in &batch.observations {
         let Observation::Finding {
