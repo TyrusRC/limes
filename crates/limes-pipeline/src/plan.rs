@@ -146,7 +146,12 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                 "hosts.txt",
                 names.iter().map(ToString::to_string),
             )?;
-            let argv = build_dnsx_argv(&DnsxInput { hosts_file });
+            let argv = build_dnsx_argv(&DnsxInput {
+                hosts_file,
+                resolvers: std::fs::read_to_string(RESOLV_CONF)
+                    .map(|text| nameservers(&text))
+                    .unwrap_or_default(),
+            });
             Ok(vec![plain(
                 Tool::Dnsx,
                 argv,
@@ -465,4 +470,37 @@ fn job_subdir(job_dir: &Path, name: &str) -> Result<FilePath, PipelineError> {
     let path: PathBuf = job_dir.join(name);
     std::fs::DirBuilder::new().mode(DIR_MODE).create(&path)?;
     FilePath::parse(&path).map_err(invalid)
+}
+
+/// Where the system says which resolvers to ask; the guarded lookups use the same ones.
+const RESOLV_CONF: &str = "/etc/resolv.conf";
+
+fn nameservers(resolv_conf: &str) -> Vec<IpAddr> {
+    resolv_conf
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next() == Some("nameserver"))
+                .then(|| words.next()?.parse().ok())
+                .flatten()
+        })
+        .take(3)
+        .collect()
+}
+
+#[cfg(test)]
+mod resolver_tests {
+    use super::*;
+
+    #[test]
+    fn nameserver_lines_are_read_and_the_rest_ignored() {
+        let text = "# nameserver 9.9.9.9\nsearch lan\nnameserver 127.0.0.11\nnameserver fe80::1%eth0\nnameserver ::1\noptions ndots:0\n";
+        assert_eq!(
+            nameservers(text),
+            [
+                "127.0.0.11".parse::<IpAddr>().unwrap(),
+                "::1".parse().unwrap()
+            ]
+        );
+    }
 }

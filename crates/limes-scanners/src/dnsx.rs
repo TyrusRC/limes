@@ -1,7 +1,7 @@
 //! dnsx: bulk DNS resolution (A, AAAA, CNAME). Reads JSONL from stdout.
 
 use std::ffi::OsString;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use serde::Deserialize;
 
@@ -16,12 +16,21 @@ use crate::target::{FilePath, Hostname};
 #[derive(Debug, Clone)]
 pub struct DnsxInput {
     pub hosts_file: FilePath,
+    /// The resolvers to ask. Empty leaves dnsx its built-in public ones, which many networks do not let out.
+    pub resolvers: Vec<IpAddr>,
 }
 
 pub fn build_argv(input: &DnsxInput) -> Vec<OsString> {
+    let resolvers = input
+        .resolvers
+        .iter()
+        .map(|address| SocketAddr::new(*address, 53).to_string())
+        .collect::<Vec<_>>()
+        .join(",");
     Argv::new()
         .option("-l", &input.hosts_file)
         .flags(&["-a", "-aaaa", "-cname", "-resp", "-json", "-silent"])
+        .option_if_some("-r", Some(resolvers).filter(|list| !list.is_empty()))
         .build()
 }
 
@@ -88,6 +97,7 @@ mod tests {
     fn argv_is_exact() {
         let input = DnsxInput {
             hosts_file: FilePath::parse(Path::new("/work/hosts.txt")).unwrap(),
+            resolvers: vec!["127.0.0.11".parse().unwrap(), "::1".parse().unwrap()],
         };
         assert_eq!(
             argv_strings(&build_argv(&input)),
@@ -99,7 +109,9 @@ mod tests {
                 "-cname",
                 "-resp",
                 "-json",
-                "-silent"
+                "-silent",
+                "-r",
+                "127.0.0.11:53,[::1]:53"
             ]
         );
     }

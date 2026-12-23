@@ -295,6 +295,11 @@ where
     R: Resolve + Send + Sync + 'static,
 {
     let reusable = resolved_in_this_run(pool, project_id, run_id, targets).await?;
+    if reusable.is_empty() && !targets.hosts.is_empty() {
+        tracing::warn!(
+            "the resolve stage stored no address for any host; check that dnsx can reach a resolver"
+        );
+    }
     let collected = collect_all(resolver, targets, &reusable).await;
     let mut transaction = pool.begin().await?;
     for records in &collected {

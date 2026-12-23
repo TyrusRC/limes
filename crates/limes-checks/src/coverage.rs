@@ -39,8 +39,11 @@ pub fn coverage(asset: &AssetFacts) -> Vec<(Category, CoverageStatus)> {
             },
         ));
     }
-    // A root with no address has no resolution fact, yet its zone records were judged.
-    if asset.get("dns", "resolution").is_some() || asset.get("dns", "zone").is_some() {
+    // Any of these means the name was looked up; a root with no address has only its zone records.
+    let dns_looked_up = ["resolution", "addresses", "cname_target", "zone"]
+        .iter()
+        .any(|key| asset.get("dns", key).is_some());
+    if dns_looked_up {
         entries.push((Category::Dns, Assessed));
     }
     if asset.of_kind("ports").next().is_some() {
