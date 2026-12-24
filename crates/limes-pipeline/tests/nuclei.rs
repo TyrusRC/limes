@@ -438,18 +438,34 @@ async fn service_technologies(lab: &Lab) -> Option<Value> {
     .unwrap()
 }
 
+/// `source` of `app.example.com`'s `http` fact at `SERVICE`'s scheme and port.
+async fn service_http_source(lab: &Lab) -> Option<String> {
+    let key = SERVICE.split_once("://").unwrap().1;
+    let key = format!("http:{}", key.rsplit_once(':').unwrap().1);
+    sqlx::query_scalar::<_, String>(
+        "SELECT f.source FROM asset_facts f JOIN assets a ON a.id = f.asset_id
+         WHERE a.value = 'app.example.com' AND f.kind = 'http' AND f.key = $1",
+    )
+    .bind(key)
+    .fetch_optional(&lab.pool)
+    .await
+    .unwrap()
+}
+
+/// A `http/technologies` match's JSON line: `product` metadata when given, otherwise none.
+fn technology(id: &str, product: Option<&str>) -> String {
+    let metadata = product.map_or(String::new(), |product| {
+        format!(r#","metadata":{{"product":"{product}"}}"#)
+    });
+    format!(
+        r#"{{"template-id":"{id}","template":"http/technologies/{id}.yaml","info":{{"name":"Some Thing Detect","severity":"info"{metadata}}},"matched-at":"{SERVICE}"}}"#
+    )
+}
+
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn a_technology_match_is_merged_into_the_http_fact_not_a_finding(pool: PgPool) {
     let lab = lab(pool).await;
     httpx(&lab, 18080..18081, 200);
-    let technology = |id: &str, product: Option<&str>| {
-        let metadata = product.map_or(String::new(), |product| {
-            format!(r#","metadata":{{"product":"{product}"}}"#)
-        });
-        format!(
-            r#"{{"template-id":"{id}","template":"http/technologies/{id}.yaml","info":{{"name":"Some Thing Detect","severity":"info"{metadata}}},"matched-at":"{SERVICE}"}}"#
-        )
-    };
     let document = [
         technology("wordpress-detect", Some("wordpress")),
         technology("abyss-web-server", None),
@@ -465,4 +481,41 @@ async fn a_technology_match_is_merged_into_the_http_fact_not_a_finding(pool: PgP
     );
     assert!(findings(&lab, "nuclei:wordpress-detect").await.is_empty());
     assert!(findings(&lab, "nuclei:abyss-web-server").await.is_empty());
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn merging_a_technology_keeps_the_fact_attributed_to_httpx(pool: PgPool) {
+    let lab = lab(pool).await;
+    httpx(&lab, 18080..18081, 200);
+    lab.nuclei_tool(&technology("wordpress-detect", Some("wordpress")), "");
+    scan_ok(&lab, &worker(&lab), RunMode::Asm).await;
+
+    assert_eq!(service_technologies(&lab).await, Some(json!(["wordpress"])));
+    // httpx wrote every other field of this fact; merging a technology into it must not reattribute the whole fact
+    // to nuclei.
+    assert_eq!(service_http_source(&lab).await.as_deref(), Some("httpx"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_stale_technology_is_gone_once_nuclei_stops_matching_it(pool: PgPool) {
+    let lab = lab(pool).await;
+    lab.tool(
+        "httpx",
+        &format!(
+            "echo '{{\"url\":\"{SERVICE}\",\"input\":\"app.example.com\",\"scheme\":\"http\",\"status_code\":200,\"host_ip\":\"{PUBLIC_IP}\",\"tech\":[\"Nginx\"]}}'"
+        ),
+    );
+    lab.nuclei_tool(&technology("wordpress-detect", Some("wordpress")), "");
+    scan_ok(&lab, &worker(&lab), RunMode::Asm).await;
+    assert_eq!(
+        service_technologies(&lab).await,
+        Some(json!(["Nginx", "wordpress"]))
+    );
+
+    // nuclei no longer matches (the service was patched, or the template was removed); httpx still finds the same
+    // technology it always did. The next probe's full rewrite of `technologies` is what drops the stale entry, not
+    // any cleanup of nuclei's own: merging must never grow into something that has to be undone later.
+    lab.nuclei_tool("", "");
+    scan_ok(&lab, &worker(&lab), RunMode::Asm).await;
+    assert_eq!(service_technologies(&lab).await, Some(json!(["Nginx"])));
 }

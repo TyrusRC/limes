@@ -176,10 +176,23 @@ pub async fn apply_batch(
                         .await?
                 {
                     merge_technology(&mut value, name);
-                    fact(
-                        connection, context, asset_id, "http", &key, &value, &mut stats,
+                    // Not the generic `fact()` helper: it would stamp this stage's own source (`nuclei`) on a fact
+                    // that httpx wrote the rest of, misattributing it until the next probe. The merge keeps the
+                    // fact's current source.
+                    let change = assets::merge_fact_value(
+                        connection,
+                        context.project_id,
+                        asset_id,
+                        "http",
+                        &key,
+                        &value,
                     )
                     .await?;
+                    match change {
+                        assets::FactChange::New => stats.facts_new += 1,
+                        assets::FactChange::Changed => stats.facts_changed += 1,
+                        assets::FactChange::Unchanged => stats.facts_unchanged += 1,
+                    }
                 }
                 // Without an existing `http` fact for this service (the probe stage never ran, or found nothing
                 // there), there is nothing honest to merge the technology into, so it is dropped.
