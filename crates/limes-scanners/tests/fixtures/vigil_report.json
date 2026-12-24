@@ -1,1 +1,74 @@
-{"version":"1.0","tool":"vigil","scan_result":{"findings":[{"id":"f1","type":"sql-injection","severity":"high","confidence":"confirmed","title":"SQLi","url":"https://t.test/a?id=1","parameter":"id","cwe":["CWE-89"],"top10":["A03:2025"],"cvss":8.2,"evidence":"SQL syntax error","request":"GET /a?id=1","response":"HTTP/1.1 500","remediation":"Parameterize","verified":true}],"technologies":["nginx"]},"summary":{}}
+{
+  "version": "1.0.0",
+  "tool": "vigil",
+  "schema_version": "1.1",
+  "engine": {
+    "name": "vigil",
+    "version": "v0.1.0",
+    "commit": "9f33a76"
+  },
+  "generated_at": "2026-12-24T05:51:36.824874542+07:00",
+  "complete": true,
+  "targets": [
+    {
+      "url": "https://t.test/search?q=a",
+      "status": "complete",
+      "pages": 1
+    }
+  ],
+  "scan_result": {
+    "targets": [
+      "https://t.test/search?q=a"
+    ],
+    "findings": [
+      {
+        "id": "d65b6361-bf52-476a-8b32-a2ae33e23033",
+        "tool": "xss-detector",
+        "class": "cross-site-scripting",
+        "fingerprint": "571e7f5f03f1a4b2b788338b6d9d301b",
+        "type": "Cross-Site Scripting (XSS)",
+        "severity": "high",
+        "confidence": "confirmed",
+        "title": "Cross-Site Scripting (XSS)",
+        "description": "reflected XSS vulnerability in 'q' parameter (html context)",
+        "url": "https://t.test/search?q=a",
+        "parameter": "q",
+        "evidence": "<script>alert(1)</script>\nverified: injected marker reflected with unencoded angle brackets",
+        "request": "GET /search?q=%3Cscript%3Ealert%281%29%3C%2Fscript%3E HTTP/1.1\r\nHost: t.test\r\nUser-Agent: limes-test\r\nAccept-Encoding: gzip\r\n\r\n",
+        "response": "HTTP/1.0 200 OK\r\nContent-Length: 57\r\nContent-Type: text/html\r\nDate: Wed, 23 Dec 2026 22:50:36 GMT\r\nServer: BaseHTTP/0.6 Python/3.14.10\r\nSet-Cookie: session=[redacted]; Path=/\r\n\r\n<html><p>Results for <script>alert(1)</script></p></html>",
+        "wstg": [
+          "WSTG-INJT-02"
+        ],
+        "top10": [
+          "A05:2025"
+        ],
+        "cwe": [
+          "CWE-79"
+        ],
+        "cvss": 5.1,
+        "cvss_vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:A/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N",
+        "reproduce": "curl -sk -i -H 'User-Agent: limes-test' 'https://t.test/search?q=%3Cscript%3Ealert%281%29%3C%2Fscript%3E'",
+        "remediation": "Implement proper output encoding based on context. Use Content-Security-Policy headers. Validate and sanitize all user input.",
+        "verified": true,
+        "timestamp": "2026-12-24T05:50:36.914639132+07:00",
+        "metadata": {
+          "param_context": null,
+          "verification": "reflection-unencoded"
+        }
+      }
+    ],
+    "tools_run": 1,
+    "tools_skipped": 0,
+    "start_time": "2026-12-24T05:50:20.5634901+07:00",
+    "end_time": "2026-12-24T05:51:36.821140207+07:00",
+    "duration": 76257650107
+  },
+  "summary": {
+    "TotalFindings": 25,
+    "Critical": 1,
+    "High": 7,
+    "Medium": 12,
+    "Low": 4,
+    "Info": 1
+  }
+}

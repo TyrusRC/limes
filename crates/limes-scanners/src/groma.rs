@@ -442,6 +442,7 @@ fn finding_of(
         references: clean_list(&finding.references.unwrap_or_default(), MAX_URL_CHARS),
         cves: Vec::new(),
         network: Some(Box::new(detail)),
+        engine: None,
     }
 }
 

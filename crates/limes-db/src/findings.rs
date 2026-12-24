@@ -164,11 +164,18 @@ pub async fn record_finding(
     project_id: i64,
     observation: &Observation<'_>,
 ) -> Result<RecordedFinding, DbError> {
-    let fingerprint = finding::fingerprint(
-        observation.asset_id,
-        observation.definition_id,
-        observation.location,
-    );
+    record_keyed_finding(connection, project_id, observation, observation.location).await
+}
+
+/// [`record_finding`] for a scanner that identifies its findings itself: `key` takes the place of the location in the
+/// finding's identity, and the stored location follows what the scanner reported last.
+pub async fn record_keyed_finding(
+    connection: &mut PgConnection,
+    project_id: i64,
+    observation: &Observation<'_>,
+    key: &str,
+) -> Result<RecordedFinding, DbError> {
+    let fingerprint = finding::fingerprint(observation.asset_id, observation.definition_id, key);
     // Read the current status under a row lock first: inside the upsert statement itself the old row is not
     // reliably visible after the update.
     let prior_status: Option<String> = sqlx::query_scalar(
@@ -189,7 +196,7 @@ pub async fn record_finding(
             first_seen = CASE WHEN findings.status = 'fixed' THEN now() ELSE findings.first_seen END,
             fixed_at = CASE WHEN findings.status = 'fixed' THEN NULL ELSE findings.fixed_at END,
             last_seen = now(), severity = excluded.severity, confidence = excluded.confidence,
-            evidence = excluded.evidence, last_run_id = excluded.last_run_id
+            evidence = excluded.evidence, last_run_id = excluded.last_run_id, location = excluded.location
          RETURNING id, (xmax = 0)",
     )
     .bind(project_id)
@@ -252,13 +259,135 @@ pub async fn evidence_by_fingerprint(
     .await?)
 }
 
+/// A finding stored before its scanner had an identity of its own (`evidence.fingerprint`).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct UnkeyedFinding {
+    pub id: i64,
+    pub definition_id: String,
+    pub location: String,
+    pub is_open: bool,
+    /// What the scanner called it, and what it saw.
+    pub title: String,
+    pub evidence: String,
+}
+
+/// The findings of an asset from `source` that carry no scanner identity yet, open ones first, then oldest first.
+/// Shared `cve:` findings are left out: a CVE at a port is its own identity.
+pub async fn unkeyed_findings(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+    source: Source,
+) -> Result<Vec<UnkeyedFinding>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT f.id, f.definition_id, f.location, f.status IN ('open', 'regressed') AS is_open,
+                COALESCE(f.evidence ->> 'title', '') AS title, COALESCE(f.evidence ->> 'evidence', '') AS evidence
+         FROM findings f JOIN finding_definitions d ON d.id = f.definition_id
+         WHERE f.project_id = $1 AND f.asset_id = $2 AND d.source = $3 AND d.id NOT LIKE 'cve:%'
+           AND NOT (f.evidence ? 'fingerprint')
+         ORDER BY is_open DESC, f.first_seen, f.id
+         FOR UPDATE OF f",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(source.as_str())
+    .fetch_all(connection)
+    .await?)
+}
+
+/// Gives a stored finding the identity its scanner now reports for it, so its history, notes, requests and waivers go
+/// on. An active waiver of its old definition keeps covering this finding, but not others of the new definition, which
+/// can be broader. The definition must exist and no finding may have the new identity yet.
+pub async fn rekey_finding(
+    connection: &mut PgConnection,
+    project_id: i64,
+    finding_id: i64,
+    asset_id: i64,
+    definition_id: &str,
+    key: &str,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO waivers (project_id, kind, scope, definition_id, finding_id, justification, requested_by,
+                              approver_id, approved_at, expires_at, created_at)
+         SELECT w.project_id, w.kind, 'finding', $3, f.id, w.justification, w.requested_by, w.approver_id,
+                w.approved_at, w.expires_at, w.created_at
+         FROM findings f JOIN waivers w ON w.project_id = f.project_id AND w.definition_id = f.definition_id
+         WHERE f.project_id = $1 AND f.id = $2 AND f.definition_id <> $3 AND w.revoked_at IS NULL
+           AND (w.expires_at IS NULL OR w.expires_at > now())
+           AND (w.scope = 'definition_all_assets'
+                OR (w.scope = 'definition_selected_assets' AND EXISTS (
+                       SELECT 1 FROM waiver_assets wa WHERE wa.waiver_id = w.id AND wa.asset_id = f.asset_id)))",
+    )
+    .bind(project_id)
+    .bind(finding_id)
+    .bind(definition_id)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query("UPDATE waivers SET definition_id = $3 WHERE project_id = $1 AND finding_id = $2")
+        .bind(project_id)
+        .bind(finding_id)
+        .bind(definition_id)
+        .execute(&mut *connection)
+        .await?;
+    let fingerprint = finding::fingerprint(asset_id, definition_id, key);
+    let updated = sqlx::query(
+        "UPDATE findings SET definition_id = $4, fingerprint = $5
+         WHERE project_id = $1 AND id = $2 AND asset_id = $3",
+    )
+    .bind(project_id)
+    .bind(finding_id)
+    .bind(asset_id)
+    .bind(definition_id)
+    .bind(fingerprint.as_slice())
+    .execute(connection)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(DbError::Invalid);
+    }
+    Ok(())
+}
+
+/// Drops stored findings that the scanner now reports as part of another one. One that people worked on is closed
+/// instead of deleted, so their notes, waivers and requests stay.
+pub async fn drop_merged_findings(
+    connection: &mut PgConnection,
+    project_id: i64,
+    finding_ids: &[i64],
+) -> Result<(), DbError> {
+    if finding_ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "DELETE FROM findings f WHERE f.project_id = $1 AND f.id = ANY($2)
+           AND NOT EXISTS (SELECT 1 FROM waivers w WHERE w.finding_id = f.id)
+           AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.finding_id = f.id)
+           AND NOT EXISTS (SELECT 1 FROM remediation_items r WHERE r.finding_id = f.id)",
+    )
+    .bind(project_id)
+    .bind(finding_ids)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query(
+        "UPDATE findings SET status = 'fixed', fixed_at = now()
+         WHERE project_id = $1 AND id = ANY($2) AND status IN ('open', 'regressed')",
+    )
+    .bind(project_id)
+    .bind(finding_ids)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
 /// An open finding that a tool reported, with what is needed to tell whether a later scan looked for it again.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct OpenToolFinding {
     pub fingerprint: [u8; 32],
+    pub definition_id: String,
     pub location: String,
     /// The id the tool gave it last; for nuclei, the template.
     pub report_id: Option<String>,
+    /// The title the tool gave it last.
+    pub report_title: Option<String>,
 }
 
 /// The open and regressed findings of an asset that `tool` attests: its own definitions and shared `cve:` ones.
@@ -268,9 +397,10 @@ pub async fn open_tool_findings(
     asset_id: i64,
     tool: &str,
 ) -> Result<Vec<OpenToolFinding>, DbError> {
-    let rows: Vec<(Vec<u8>, String, Option<String>)> = sqlx::query_as(
-        "SELECT f.fingerprint, f.location,
-                COALESCE(f.evidence #>> ARRAY['tools', $3, 'report', 'id'], f.evidence ->> 'id')
+    Ok(sqlx::query_as(
+        "SELECT f.fingerprint, f.definition_id, f.location,
+                COALESCE(f.evidence #>> ARRAY['tools', $3, 'report', 'id'], f.evidence ->> 'id') AS report_id,
+                COALESCE(f.evidence #>> ARRAY['tools', $3, 'report', 'title'], f.evidence ->> 'title') AS report_title
          FROM findings f JOIN finding_definitions d ON d.id = f.definition_id
          WHERE f.project_id = $1 AND f.asset_id = $2 AND f.status IN ('open', 'regressed')
            AND CASE WHEN d.id LIKE 'cve:%' THEN (f.evidence -> 'attested_by') ? $3 ELSE d.source = $3 END",
@@ -279,16 +409,7 @@ pub async fn open_tool_findings(
     .bind(asset_id)
     .bind(tool)
     .fetch_all(connection)
-    .await?;
-    rows.into_iter()
-        .map(|(fingerprint, location, report_id)| {
-            Ok(OpenToolFinding {
-                fingerprint: fingerprint.try_into().map_err(|_| DbError::Invalid)?,
-                location,
-                report_id,
-            })
-        })
-        .collect()
+    .await?)
 }
 
 /// Links a finding to a CVE (idempotent).

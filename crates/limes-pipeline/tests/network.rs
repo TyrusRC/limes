@@ -507,7 +507,7 @@ async fn one_cve_reported_by_groma_and_vigil_is_one_finding_closed_only_when_bot
     assert!(state[0].4["tools"].get("groma").is_none());
 
     // vigil stops too: now it is fixed.
-    lab.tool("vigil", "echo '{\"scan_result\":{\"findings\":[]}}'");
+    lab.vigil_tool("");
     let third = lab.start(RunMode::Full).await;
     lab.drain(&worker).await;
     assert_eq!(lab.run_status(third).await, "succeeded");

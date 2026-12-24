@@ -21,12 +21,17 @@ pub(crate) fn redact_observation(redactor: &Redactor, observation: &mut Observat
             url,
             evidence,
             references,
+            engine,
             ..
         } => {
             for text in [id, class, title, url, evidence] {
                 clean(text);
             }
             references.iter_mut().for_each(clean);
+            if let Some(engine) = engine {
+                clean(&mut engine.label);
+                engine.parameter.iter_mut().for_each(clean);
+            }
         }
         Observation::HttpService(service) => {
             clean(&mut service.url);

@@ -1,7 +1,7 @@
 //! Collaborators the worker is handed rather than owns, so later branches can plug in without touching the runtime.
 
 use limes_scanners::Observation;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::future::Future;
 use std::net::IpAddr;
@@ -27,6 +27,8 @@ pub struct FindingBatch {
     pub address_hosts: HashMap<IpAddr, Vec<String>>,
     /// Set by the nuclei stage: a finding of a covered asset closes only when this proves it gone.
     pub nuclei: Option<NucleiCoverage>,
+    /// Set by the DAST stage: a finding of a covered asset closes only when this proves it gone.
+    pub vigil: Option<VigilCoverage>,
     /// Set by the network stage: (asset id, port) pairs that are open but whose service groma did not identify or
     /// probe. No check ran against that service, so findings there stay as they are.
     pub unchecked_ports: BTreeSet<(i64, u16)>,
@@ -52,6 +54,16 @@ impl NucleiCoverage {
                 .failed
                 .contains(&(service.to_owned(), template.to_owned()))
     }
+}
+
+/// What a finished vigil stage tested to the end. A scan that was cut short succeeds all the same, so this is the only
+/// proof that a missing finding is gone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VigilCoverage {
+    /// The services (`host:port`) vigil was given, and whether every target on them was completed.
+    pub services: BTreeMap<String, bool>,
+    /// Normalised locations of the targets that were completed.
+    pub pages: BTreeSet<String>,
 }
 
 #[derive(Debug, thiserror::Error)]

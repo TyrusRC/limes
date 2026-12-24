@@ -212,6 +212,7 @@ fn observation_of(finding: RawFinding, scope: &Scope) -> Option<Observation> {
             .map(|id| id.to_ascii_uppercase())
             .collect(),
         network: None,
+        engine: None,
     })
 }
 
@@ -452,6 +453,7 @@ mod tests {
                 references: vec!["https://nvd.nist.gov/vuln/detail/CVE-1999-0001".into()],
                 cves: vec!["CVE-2021-41773".into()],
                 network: None,
+                engine: None,
             }
         );
         // A reference names a related CVE, never the finding's own.

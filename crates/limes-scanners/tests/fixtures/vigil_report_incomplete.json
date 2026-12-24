@@ -1,0 +1,232 @@
+{
+  "version": "1.0.0",
+  "tool": "vigil",
+  "schema_version": "1.1",
+  "engine": {
+    "name": "vigil",
+    "version": "v0.1.0",
+    "commit": "9f33a76"
+  },
+  "generated_at": "2026-12-24T05:54:10.508850714+07:00",
+  "complete": false,
+  "stop_reason": "target_unreachable",
+  "targets": [
+    {
+      "url": "https://t.test/item?id=1",
+      "status": "complete",
+      "pages": 1
+    },
+    {
+      "url": "https://down.t.test/",
+      "status": "incomplete",
+      "stop_reason": "target_unreachable",
+      "pages": 1,
+      "errors": [
+        "the host does not answer (447 of 447 requests failed)"
+      ]
+    }
+  ],
+  "scan_result": {
+    "targets": [
+      "https://t.test/item?id=1",
+      "https://down.t.test/"
+    ],
+    "findings": [
+      {
+        "id": "e9a0c915-425f-442b-991c-96945b735eeb",
+        "tool": "tls-analyzer",
+        "class": "missing-https",
+        "fingerprint": "eb43e8799b5bc8252e0ed6166cdf6291",
+        "type": "Missing HTTPS",
+        "severity": "high",
+        "confidence": "confirmed",
+        "title": "Missing HTTPS",
+        "description": "The target does not use HTTPS encryption. All data transmitted between the client and server is sent in plaintext, making it vulnerable to eavesdropping and man-in-the-middle attacks.",
+        "url": "https://t.test/item?id=1",
+        "evidence": "URL scheme: http (not https)",
+        "request": "GET /item?id=1 HTTP/1.1\r\nHost: t.test\r\nUser-Agent: limes-test\r\nAccept-Encoding: gzip\r\n\r\n",
+        "response": "HTTP/1.0 200 OK\r\nContent-Length: 21\r\nContent-Type: text/html\r\nDate: Wed, 23 Dec 2026 22:50:21 GMT\r\nServer: BaseHTTP/0.6 Python/3.14.10\r\nSet-Cookie: session=[redacted]; Path=/\r\n\r\n<html>Item one</html>",
+        "wstg": [
+          "WSTG-CRYP-01"
+        ],
+        "top10": [
+          "A04:2025"
+        ],
+        "cwe": [
+          "CWE-319"
+        ],
+        "cvss": 6.3,
+        "cvss_vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N",
+        "reproduce": "curl -sk -i -H 'User-Agent: limes-test' 'https://t.test/item?id=1'",
+        "remediation": "Enable HTTPS by obtaining and installing an SSL/TLS certificate. Use Let's Encrypt for free certificates. Redirect all HTTP traffic to HTTPS. Enable HSTS headers.",
+        "timestamp": "2026-12-24T05:50:39.685309851+07:00"
+      },
+      {
+        "id": "f32a0168-4bc4-4705-bee2-6c50f13d6c64",
+        "tool": "tls-analyzer",
+        "class": "missing-https",
+        "fingerprint": "709c90f18a36179466d418b7808ad71e",
+        "type": "Missing HTTPS",
+        "severity": "high",
+        "confidence": "confirmed",
+        "title": "Missing HTTPS",
+        "description": "The target does not use HTTPS encryption. All data transmitted between the client and server is sent in plaintext, making it vulnerable to eavesdropping and man-in-the-middle attacks.",
+        "url": "https://down.t.test/",
+        "evidence": "URL scheme: http (not https)",
+        "request": "GET https://down.t.test/?input=URL scheme: http (not https) HTTP/1.1\nHost: down.t.test\nUser-Agent: vigil/1.0\nAccept: */*\n",
+        "wstg": [
+          "WSTG-CRYP-01"
+        ],
+        "top10": [
+          "A04:2025"
+        ],
+        "cwe": [
+          "CWE-319"
+        ],
+        "cvss": 6.3,
+        "cvss_vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N",
+        "reproduce": "curl -sk -i -H 'User-Agent: vigil/1.0' -H 'Accept: */*' 'https://down.t.test/'",
+        "remediation": "Enable HTTPS by obtaining and installing an SSL/TLS certificate. Use Let's Encrypt for free certificates. Redirect all HTTP traffic to HTTPS. Enable HSTS headers.",
+        "timestamp": "2026-12-24T05:51:34.739568726+07:00"
+      },
+      {
+        "id": "8211c88e-816d-4572-a529-68d566c0e6ed",
+        "tool": "secheaders-detector",
+        "class": "missing-security-header",
+        "fingerprint": "12fc2a90f55bd4294fee561a826fe822",
+        "type": "Missing Security Header",
+        "severity": "high",
+        "confidence": "high",
+        "title": "Missing Security Header",
+        "description": "Security header 'Content-Security-Policy' is missing. Prevents XSS, clickjacking, and other code injection attacks by specifying allowed content sources",
+        "url": "https://t.test/item?id=1",
+        "parameter": "Content-Security-Policy",
+        "evidence": "Header 'Content-Security-Policy' was not present in the response",
+        "request": "GET /item?id=1 HTTP/1.1\r\nHost: t.test\r\nUser-Agent: limes-test\r\nAccept-Encoding: gzip\r\n\r\n",
+        "response": "HTTP/1.0 200 OK\r\nContent-Length: 21\r\nContent-Type: text/html\r\nDate: Wed, 23 Dec 2026 22:50:21 GMT\r\nServer: BaseHTTP/0.6 Python/3.14.10\r\nSet-Cookie: session=[redacted]; Path=/\r\n\r\n<html>Item one</html>",
+        "wstg": [
+          "WSTG-CONF-12"
+        ],
+        "top10": [
+          "A02:2025"
+        ],
+        "cwe": [
+          "CWE-79"
+        ],
+        "cvss": 5.1,
+        "cvss_vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:A/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N",
+        "reproduce": "curl -sk -i -H 'User-Agent: limes-test' 'https://t.test/item?id=1'",
+        "remediation": "Implement a Content-Security-Policy header with strict source restrictions. Avoid 'unsafe-inline' and 'unsafe-eval'",
+        "references": [
+          "https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP"
+        ],
+        "timestamp": "2026-12-24T05:50:40.935147619+07:00"
+      },
+      {
+        "id": "17372391-0ff4-471d-b54a-d6e952c56158",
+        "tool": "secheaders-detector",
+        "class": "missing-security-header",
+        "fingerprint": "2d06ca6a633160528574aebbed135aaf",
+        "type": "Missing Security Header",
+        "severity": "medium",
+        "confidence": "high",
+        "title": "Missing Security Header",
+        "description": "Security header 'X-Frame-Options' is missing. Protects against clickjacking attacks by controlling whether the page can be embedded in frames",
+        "url": "https://t.test/item?id=1",
+        "parameter": "X-Frame-Options",
+        "evidence": "Header 'X-Frame-Options' was not present in the response",
+        "request": "GET /item?id=1 HTTP/1.1\r\nHost: t.test\r\nUser-Agent: limes-test\r\nAccept-Encoding: gzip\r\n\r\n",
+        "response": "HTTP/1.0 200 OK\r\nContent-Length: 21\r\nContent-Type: text/html\r\nDate: Wed, 23 Dec 2026 22:50:21 GMT\r\nServer: BaseHTTP/0.6 Python/3.14.10\r\nSet-Cookie: session=[redacted]; Path=/\r\n\r\n<html>Item one</html>",
+        "wstg": [
+          "WSTG-CONF-14"
+        ],
+        "top10": [
+          "A02:2025"
+        ],
+        "cwe": [
+          "CWE-1021"
+        ],
+        "cvss": 5.1,
+        "cvss_vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:A/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N",
+        "reproduce": "curl -sk -i -H 'User-Agent: limes-test' 'https://t.test/item?id=1'",
+        "remediation": "Set X-Frame-Options to 'DENY' or 'SAMEORIGIN' to prevent clickjacking attacks",
+        "references": [
+          "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Frame-Options"
+        ],
+        "timestamp": "2026-12-24T05:50:40.935133772+07:00"
+      },
+      {
+        "id": "143be7ef-3257-449f-803f-97630313947c",
+        "tool": "storage-detector/missing-secure",
+        "class": "cookie-session-misconfiguration",
+        "fingerprint": "2b187c5328b059dc0fc45a8545d1c60e",
+        "type": "Cookie/Session Misconfiguration",
+        "severity": "medium",
+        "confidence": "medium",
+        "title": "Cookie/Session Misconfiguration",
+        "description": "Cookie 'session' is missing the Secure flag; it may be transmitted over unencrypted HTTP",
+        "url": "https://t.test/item?id=1",
+        "parameter": "session",
+        "evidence": "Set-Cookie: session=[redacted]; (no Secure flag)",
+        "request": "GET /item?id=1 HTTP/1.1\r\nHost: t.test\r\nUser-Agent: limes-test\r\nAccept-Encoding: gzip\r\n\r\n",
+        "response": "HTTP/1.0 200 OK\r\nContent-Length: 21\r\nContent-Type: text/html\r\nDate: Wed, 23 Dec 2026 22:50:21 GMT\r\nServer: BaseHTTP/0.6 Python/3.14.10\r\nSet-Cookie: session=[redacted]; Path=/\r\n\r\n<html>Item one</html>",
+        "wstg": [
+          "WSTG-SESS-02"
+        ],
+        "top10": [
+          "A02:2025"
+        ],
+        "cwe": [
+          "CWE-614"
+        ],
+        "cvss": 5.1,
+        "cvss_vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:A/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N",
+        "reproduce": "curl -sk -i -H 'User-Agent: limes-test' 'https://t.test/item?id=1'",
+        "remediation": "Set Secure, HttpOnly, and SameSite=Strict on all session cookies. Avoid overly broad Domain attributes. Use high-entropy, cryptographically random session IDs (minimum 128 bits). Regenerate session IDs after authentication to prevent session fixation.",
+        "timestamp": "2026-12-24T05:50:41.484364793+07:00"
+      },
+      {
+        "id": "d8e99fe3-57da-4505-8b5d-6a01ab9a9145",
+        "tool": "cspaudit",
+        "class": "csp-absent",
+        "fingerprint": "09d3c668c90db80ec26bebee268c8eb5",
+        "type": "No Content-Security-Policy header",
+        "severity": "info",
+        "confidence": "high",
+        "title": "No Content-Security-Policy header",
+        "description": "The response carries no Content-Security-Policy header — neither enforcing nor report-only. CSP is one of the most effective XSS mitigations; its absence is informational here because the secheaders detector already covers the broader missing-headers picture.",
+        "url": "https://t.test/item?id=1",
+        "request": "GET /item?id=1 HTTP/1.1\r\nHost: t.test\r\nUser-Agent: limes-test\r\nAccept-Encoding: gzip\r\n\r\n",
+        "response": "HTTP/1.0 200 OK\r\nContent-Length: 21\r\nContent-Type: text/html\r\nDate: Wed, 23 Dec 2026 22:50:21 GMT\r\nServer: BaseHTTP/0.6 Python/3.14.10\r\nSet-Cookie: session=[redacted]; Path=/\r\n\r\n<html>Item one</html>",
+        "wstg": [
+          "WSTG-CLNT-09"
+        ],
+        "top10": [
+          "A05:2021"
+        ],
+        "cwe": [
+          "CWE-1021"
+        ],
+        "reproduce": "curl -sk -i -H 'User-Agent: limes-test' 'https://t.test/item?id=1'",
+        "remediation": "Ship a CSP header. Start in report-only mode to collect violations from real traffic, then migrate to the enforcing header.",
+        "timestamp": "2026-12-24T05:50:40.634953691+07:00"
+      }
+    ],
+    "tools_run": 1,
+    "tools_skipped": 0,
+    "start_time": "2026-12-24T05:50:20.531202958+07:00",
+    "end_time": "2026-12-24T05:54:10.503153171+07:00",
+    "duration": 229971950226,
+    "errors": [
+      "https://down.t.test/: the host does not answer (447 of 447 requests failed)"
+    ]
+  },
+  "summary": {
+    "TotalFindings": 23,
+    "Critical": 0,
+    "High": 7,
+    "Medium": 11,
+    "Low": 4,
+    "Info": 1
+  }
+}

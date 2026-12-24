@@ -46,11 +46,10 @@ What is built, and how it is protected.
   invocation, so a header meant for one host is not sent to another; redirects stay on the same host (`-fhr`, `-dr`,
   vigil's default scope). The redactor is seeded with every secret value and its URL-encoded, JSON-escaped and base64
   forms, so a tool that echoes a header has it removed from stored output. Without the instance secret key a project
-  that has secret headers does not scan. vigil: its cloud, subdomain-takeover and dependency-confusion detectors (and its
-  out-of-band callbacks) use an unscoped HTTP client that attaches the configured headers to requests to third-party
-  hosts. So whenever a group of hosts has any header other than the User-Agent, vigil is started with
-  `--skip cloud,subdomain-takeover,dep-confusion --no-oob` (a test asserts the argv); those checks do not run for
-  authenticated scans. vigil's report directory, which can quote request headers, is deleted when the stage ends on every
+  that has secret headers does not scan. vigil always runs with `--safe --no-oob`
+  (a test asserts the argv): no check that stores data, locks accounts, loads the target or contacts a third party
+  (cloud storage, package registries, takeover candidates, out-of-band callbacks), so the headers go to the scanned
+  hosts only. vigil's report directory, which can quote request headers, is deleted when the stage ends on every
   path, and stale `secrets` and `vigil-out*` directories are removed when a worker starts. Header names that carry
   credentials (`Authorization`, `Cookie`, names containing token, secret, key, auth, password or session) can only be saved
   as secrets. Known exposure: while httpx runs, its inline `-H` values are readable in `/proc/<pid>/cmdline` by

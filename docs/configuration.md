@@ -55,6 +55,12 @@ scan without the catalogue cannot say a CVE is not exploited. groma's KEV/EPSS d
 worker runs it with `--offline` and `HOME` set to the empty job directory, so unless a cache is provided the report
 carries no KEV or EPSS values.
 
+vigil's findings are matched by the fingerprint vigil gives them. Findings stored by vigil before 0.1.0 have none: the
+first scan that sees one again gives the stored finding its new identity, so its history, notes, requests and waivers go
+on. A waiver of a whole old definition then covers that finding only; waive the new definition again if you want it to
+cover more. A vigil finding is closed only when vigil reports the target as `complete`; what was cut short, and what
+only a check that Limes switches off (`--safe`, browser checks) could see, stays open.
+
 Run `groma`'s SYN scanner only with `CAP_NET_RAW`; the container drops all capabilities, so groma uses its TCP-connect
 scanner (slower on filtered hosts, same results).
 

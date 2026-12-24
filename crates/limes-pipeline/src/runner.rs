@@ -8,7 +8,7 @@ use crate::ingest::{IngestContext, Removal};
 use crate::plan::{self, IdentityGroup, Invocation, PlanInput};
 use crate::run::{StagePayload, enqueue_stage, is_web_only, priority_for};
 use crate::scope::{self, VettedTargets};
-use crate::sink::{FindingBatch, FindingSink, IdentityProvider, NucleiCoverage};
+use crate::sink::{FindingBatch, FindingSink, IdentityProvider, NucleiCoverage, VigilCoverage};
 use crate::stage::{OptionalStages, Stage, next_stage_for};
 use crate::stream::{self, StreamSettings, Streamed};
 use limes_db::scans::{self, CommandLog, JobStatus, RunMode, RunStatus};
@@ -16,7 +16,7 @@ use limes_exec::{Limits, Outcome, Redactor, RunSpec, SecretFiles};
 use limes_jobs::{FailureKind, Job};
 use limes_net::Resolve;
 use limes_scanners::{
-    NucleiErrors, Observation, PortService, Scope, parse_groma_report, parse_nmap_xml,
+    NucleiErrors, Observation, PortService, Scope, VigilReport, parse_groma_report, parse_nmap_xml,
     parse_nuclei_errors, parse_nuclei_report, parse_vigil_report,
 };
 use sqlx::PgPool;
@@ -128,6 +128,8 @@ enum Finish {
         started_epoch: f64,
         /// Only for the nuclei stage.
         nuclei: Option<NucleiCoverage>,
+        /// Only for the DAST stage.
+        vigil: Option<Box<VigilCoverage>>,
         /// Only for the network stage: see [`FindingBatch::unchecked_ports`].
         unchecked_ports: BTreeSet<(i64, u16)>,
     },
@@ -327,6 +329,7 @@ where
                 tested_asset_ids: Vec::new(),
                 started_epoch: database_epoch(&env.pool).await?,
                 nuclei: None,
+                vigil: None,
                 unchecked_ports: BTreeSet::new(),
             });
         }
@@ -407,6 +410,7 @@ where
     }
     let started_epoch = database_epoch(&env.pool).await?;
     let mut findings = Vec::new();
+    let mut vigil_targets = Vec::new();
     let mut nuclei_errors = NucleiErrors::default();
     // Services of nuclei batches that did not finish. The stage goes on without them and fails only when no batch
     // finished, with the last failure.
@@ -496,9 +500,13 @@ where
                 };
                 match report {
                     Ok(Report::None) => {}
-                    Ok(Report::Vigil(mut found)) => {
-                        crate::observation_redaction::redact_observations(&redactor, &mut found);
-                        findings.extend(found);
+                    Ok(Report::Vigil(mut report)) => {
+                        crate::observation_redaction::redact_observations(
+                            &redactor,
+                            &mut report.findings,
+                        );
+                        findings.extend(report.findings);
+                        vigil_targets.extend(report.targets);
                     }
                     Ok(Report::Nuclei(mut found, errors)) => {
                         has_finished_batch = true;
@@ -582,13 +590,9 @@ where
     // A host groma reported as incomplete was not fully assessed: nothing is removed or closed on it. The same
     // holds for a network scan of an address where no port answered at all: a firewall or rate limit that drops
     // the probes looks exactly like closed ports, and groma reports it as filtered, not as a gap.
-    // vigil only tests the URLs it is given: a host with none was not tested.
-    let hosts_with_urls: HashSet<String> = service_urls
-        .iter()
-        .chain(&crawled_urls)
-        .filter_map(|url| crate::ingest::UrlParts::parse(&url.url))
-        .map(|parts| parts.host)
-        .collect();
+    // vigil only tests the URLs it is given: a host with none, or with none completed, was not tested.
+    let vigil =
+        (info.stage == Stage::Dast).then(|| crate::vigil_findings::coverage(&vigil_targets));
     let proven = |address: &IpAddr| {
         !has_unplaced_gap
             && !incomplete_hosts.contains(address)
@@ -609,7 +613,9 @@ where
             .iter()
             .filter(|host| {
                 host.addresses.iter().all(proven)
-                    && (info.stage != Stage::Dast || hosts_with_urls.contains(host.name.as_str()))
+                    && vigil
+                        .as_ref()
+                        .is_none_or(|coverage| coverage.tested_any_of(host.name.as_str()))
             })
             .map(|host| host.asset_id)
             .collect();
@@ -633,6 +639,7 @@ where
         tested_asset_ids,
         started_epoch,
         nuclei,
+        vigil: vigil.map(Box::new),
         unchecked_ports,
     })
 }
@@ -676,6 +683,7 @@ where
         tested_asset_ids: Vec::new(),
         started_epoch: 0.0,
         nuclei: None,
+        vigil: None,
         unchecked_ports: BTreeSet::new(),
     })
 }
@@ -721,6 +729,7 @@ async fn run_checks<R>(
         tested_asset_ids: Vec::new(),
         started_epoch: 0.0,
         nuclei: None,
+        vigil: None,
         unchecked_ports: BTreeSet::new(),
     })
 }
@@ -728,7 +737,7 @@ async fn run_checks<R>(
 /// What a finished tool's report held.
 enum Report {
     None,
-    Vigil(Vec<Observation>),
+    Vigil(VigilReport),
     Nuclei(Vec<Observation>, NucleiErrors),
     Groma(limes_scanners::GromaReport),
     Nmap(Vec<Observation>),
@@ -1175,6 +1184,7 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
             tested_asset_ids,
             started_epoch,
             nuclei,
+            vigil,
             unchecked_ports,
         } => {
             let removal = Removal {
@@ -1198,6 +1208,7 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
                     tested_asset_ids,
                     address_hosts: pending.address_hosts.clone(),
                     nuclei,
+                    vigil: vigil.map(|coverage| *coverage),
                     unchecked_ports,
                 };
                 if env.findings.submit(batch).await.is_err() {
