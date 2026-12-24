@@ -33,6 +33,7 @@ const FILE_MODE: u32 = 0o600;
 /// nuclei's `ssl` requests also fetch the revocation list and issuer that the target's certificate names, with a client
 /// that ignores `-lna`: a certificate could send the worker to any address. A proxy that cannot exist stops those
 /// fetches; the TLS connections themselves do not use it. Go never proxies loopback, so that stays reachable.
+/// The runner also gives this run a `PATH` without `openssl`.
 const SSL_ENVIRONMENT: &[(&str, &str)] = &[
     ("HTTP_PROXY", "http://127.0.0.1:0"),
     ("HTTPS_PROXY", "http://127.0.0.1:0"),
@@ -126,6 +127,8 @@ pub struct ServiceBatch {
 pub struct PlanInput<'a> {
     pub stage: Stage,
     pub targets: &'a VettedTargets,
+    /// The names for nuclei's `dns` templates, which need no address ([`crate::scope::dns_targets`]).
+    pub dns_names: &'a [Hostname],
     pub job_dir: &'a Path,
     /// The target hosts split by the identity that applies to them: a header reaches only the hosts of its group.
     pub identity_groups: &'a [IdentityGroup],
@@ -488,7 +491,7 @@ fn nuclei_invocations(
     if !input.targets.web_only {
         let names = input.targets.names();
         if protocols.contains(&ScanProtocol::Dns) {
-            let lines: Vec<String> = names.iter().map(ToString::to_string).collect();
+            let lines: Vec<String> = input.dns_names.iter().map(ToString::to_string).collect();
             runs.push((ScanProtocol::Dns, 0, lines, None));
         }
         if protocols.contains(&ScanProtocol::Ssl) {
@@ -544,7 +547,11 @@ fn nuclei_invocations(
                     Tool::Nuclei,
                     argv,
                     Parser::NucleiReport,
-                    target_scope.clone(),
+                    if protocol == ScanProtocol::Dns {
+                        Scope::new(input.dns_names.to_vec(), Vec::new())
+                    } else {
+                        target_scope.clone()
+                    },
                 )
             });
         }

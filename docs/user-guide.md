@@ -119,7 +119,8 @@ A scan also has a level, set when you start it and, per target, for its schedule
 
 Raw network and javascript templates of nuclei are not run at any level. A host outside your root domains gets the web
 checks only. A scan closes only what it asked again: a `standard` scan leaves DNS and TLS findings as they are, a port
-that was closed or no longer speaks TLS keeps its findings open, and so does a DNS check for a name that did not answer
+that was closed or no longer speaks TLS keeps its findings open (a server that now refuses an old TLS version or weak
+cipher, but still answers the other TLS checks, closes the finding), and so does a DNS check for a name that did not answer
 (a deleted record included: close such a finding yourself).
 
 ## Findings and waivers

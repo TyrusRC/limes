@@ -12,10 +12,12 @@ use sqlx::PgPool;
 use std::collections::{BTreeSet, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::task::JoinSet;
 
 /// Hostnames resolved at the same time while vetting.
 const RESOLVE_CONCURRENCY: usize = 32;
+const DNS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Why a job was refused. Reasons are fixed strings, safe to store and show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -158,6 +160,59 @@ where
     candidates.retain(|(_, name)| names.contains(name.as_str()));
     let (hosts, _) = vet_addresses(resolver, candidates, &rules, stage).await;
     Ok(hosts)
+}
+
+/// The names a `dns` query may be asked about: the tier and exclusion rules of the gate without its need for an
+/// address, so that a dangling CNAME or a mail-only domain is looked at. A query only reaches the resolvers. A name
+/// with an address inside an excluded range is left out. Nothing outside the owned roots.
+pub async fn dns_targets<R>(
+    pool: &PgPool,
+    resolver: &Arc<R>,
+    project_id: i64,
+    root_asset_id: i64,
+) -> Result<VettedTargets, ScopeRefusal>
+where
+    R: Resolve + Send + Sync + 'static,
+{
+    let (root, web_only, candidates, rules) =
+        load_candidates(pool, project_id, root_asset_id).await?;
+    let mut hosts = Vec::new();
+    let mut pending = candidates.into_iter().filter(|_| !web_only);
+    loop {
+        let mut lookups = JoinSet::new();
+        for (asset_id, name) in pending.by_ref().take(RESOLVE_CONCURRENCY) {
+            let resolver = Arc::clone(resolver);
+            lookups.spawn(async move {
+                let answer =
+                    tokio::time::timeout(DNS_TIMEOUT, resolver.lookup(name.as_str())).await;
+                (asset_id, name, answer)
+            });
+        }
+        if lookups.is_empty() {
+            break;
+        }
+        while let Some(joined) = lookups.join_next().await {
+            let Ok((asset_id, name, answer)) = joined else {
+                continue;
+            };
+            let is_excluded = matches!(answer, Ok(Ok(addresses))
+                if addresses.iter().any(|address| is_excluded_address(&rules, *address)));
+            if !is_excluded {
+                hosts.push(VettedHost {
+                    asset_id,
+                    name,
+                    addresses: Vec::new(),
+                    partly_excluded: false,
+                });
+            }
+        }
+    }
+    hosts.sort_by_key(|host| host.asset_id);
+    Ok(VettedTargets {
+        root,
+        web_only,
+        hosts,
+    })
 }
 
 async fn load_candidates(

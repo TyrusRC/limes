@@ -4,7 +4,7 @@
 use crate::ingest::UrlParts;
 use crate::plan::ServiceBatch;
 use crate::runner::Env;
-use crate::scope::{self, ScopeRefusal, VettedTargets};
+use crate::scope::{self, ScopeRefusal, VettedHost};
 use crate::sink::{NucleiCoverage, service_key};
 use crate::stage::Stage;
 use limes_core::scan_level::{ScanLevel, ScanProfile, ScanProtocol};
@@ -13,7 +13,7 @@ use limes_net::Resolve;
 use limes_scanners::{
     NUCLEI_TEMPLATE_SUBDIRECTORIES, NucleiErrors, NucleiTemplate, runnable_nuclei_template,
 };
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 const LIGHT_DIRECTORIES: [&str; 2] = ["http/exposures", "http/technologies"];
@@ -54,13 +54,21 @@ fn is_selected(profile: &ScanProfile, template: &NucleiTemplate) -> bool {
         && (profile.tags.is_empty() || template.tags.iter().any(|tag| profile.tags.contains(tag)))
 }
 
-/// The templates a run of this profile runs, each with its protocol. An unreadable directory or template is left out:
-/// what is not known to have run proves nothing, and only these can close a finding.
-pub(crate) fn runnable_templates(
-    bundle: &Path,
-    profile: &ScanProfile,
-) -> BTreeSet<(ScanProtocol, String)> {
-    let mut ids = BTreeSet::new();
+/// The templates a run of this profile runs.
+#[derive(Debug, Default)]
+pub(crate) struct Templates {
+    /// Each id with its protocol.
+    pub ids: BTreeSet<(ScanProtocol, String)>,
+    /// The `ssl` ids that ask for a TLS version or cipher suite.
+    constrained: BTreeSet<String>,
+    /// The ids of templates whose file is named differently: the error log names the file.
+    ids_of_stem: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// The templates a run of this profile runs. An unreadable directory or template is left out: what is not known to
+/// have run proves nothing, and only these can close a finding.
+pub(crate) fn runnable_templates(bundle: &Path, profile: &ScanProfile) -> Templates {
+    let mut templates = Templates::default();
     for protocol in profile.run_protocols() {
         let mut directories: Vec<_> = template_directories(profile.level, protocol)
             .iter()
@@ -80,25 +88,70 @@ pub(crate) fn runnable_templates(
                                 .extension()
                                 .is_some_and(|extension| extension == "yaml") =>
                     {
-                        ids.extend(
-                            std::fs::read_to_string(&path)
-                                .ok()
-                                .and_then(|text| runnable_nuclei_template(&text, protocol.as_str()))
-                                .filter(|found| is_selected(profile, found))
-                                .map(|found| found.id)
-                                // The error log names the file, a finding names the id: they must agree.
-                                .filter(|id| {
-                                    path.file_stem().is_some_and(|stem| stem == id.as_str())
-                                })
-                                .map(|id| (protocol, id)),
-                        );
+                        let Some(found) = std::fs::read_to_string(&path)
+                            .ok()
+                            .and_then(|text| runnable_nuclei_template(&text, protocol.as_str()))
+                            .filter(|found| is_selected(profile, found))
+                        else {
+                            continue;
+                        };
+                        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                            continue;
+                        };
+                        if stem != found.id {
+                            templates
+                                .ids_of_stem
+                                .entry(stem.to_owned())
+                                .or_default()
+                                .insert(found.id.clone());
+                        }
+                        if protocol == ScanProtocol::Ssl && found.constrains_handshake {
+                            templates.constrained.insert(found.id.clone());
+                        }
+                        templates.ids.insert((protocol, found.id));
                     }
                     _ => {}
                 }
             }
         }
     }
-    ids
+    templates
+}
+
+/// The failed (target, template id) pairs that prove nothing.
+///
+/// nuclei logs a server's TLS refusal like a dial error or a timeout ("could not connect to host"), so it is told
+/// apart by what else the target answered: when every `ssl` template that asks for no version or cipher got through,
+/// a failed probe for one is the server's answer (for example, the old version is now switched off).
+fn failed_requests(templates: &Templates, errors: &NucleiErrors) -> BTreeSet<(String, String)> {
+    let mut failed = errors.failed.clone();
+    for (service, name) in &errors.failed {
+        for id in templates.ids_of_stem.get(name).into_iter().flatten() {
+            failed.insert((service.clone(), id.clone()));
+        }
+    }
+    let unconstrained: BTreeSet<&str> = templates
+        .ids
+        .iter()
+        .filter(|(protocol, id)| {
+            *protocol == ScanProtocol::Ssl && !templates.constrained.contains(id)
+        })
+        .map(|(_, id)| id.as_str())
+        .collect();
+    if unconstrained.is_empty() {
+        return failed;
+    }
+    let unanswered: BTreeSet<String> = failed
+        .iter()
+        .filter(|(_, id)| unconstrained.contains(id.as_str()))
+        .map(|(service, _)| service.clone())
+        .collect();
+    failed.retain(|(service, id)| {
+        !service.starts_with("ssl://")
+            || unanswered.contains(service)
+            || !templates.constrained.contains(id)
+    });
+    failed
 }
 
 /// The host and port a line of a target list is about.
@@ -133,15 +186,22 @@ where
 {
     let host_of = |line: &String| target_of(batch.protocol, line).map(|(host, _)| host);
     let names: HashSet<String> = batch.services.iter().filter_map(host_of).collect();
-    let vetted = scope::reauthorise(
-        &env.pool,
-        &env.resolver,
-        project_id,
-        root_asset_id,
-        Stage::Nuclei,
-        &names,
-    )
-    .await?;
+    // dns templates only ask the resolvers, so their names need no address.
+    let vetted = if batch.protocol == ScanProtocol::Dns {
+        scope::dns_targets(&env.pool, &env.resolver, project_id, root_asset_id)
+            .await?
+            .hosts
+    } else {
+        scope::reauthorise(
+            &env.pool,
+            &env.resolver,
+            project_id,
+            root_asset_id,
+            Stage::Nuclei,
+            &names,
+        )
+        .await?
+    };
     let (allowed, refused): (Vec<String>, Vec<String>) =
         batch.services.iter().cloned().partition(|line| {
             host_of(line).is_some_and(|host| vetted.iter().any(|found| found.name.as_str() == host))
@@ -155,16 +215,16 @@ where
 /// refuse the scanner prove nothing, and neither does a target nuclei gave up on; a host it gave up on as a web server
 /// has none of its web services covered.
 pub(crate) fn coverage(
-    targets: &VettedTargets,
+    hosts: &[VettedHost],
     planned: &BTreeSet<String>,
     service_urls: &[StageUrl],
-    templates: BTreeSet<(ScanProtocol, String)>,
+    templates: Templates,
     errors: &NucleiErrors,
     mut untested: BTreeSet<String>,
 ) -> (Vec<i64>, NucleiCoverage) {
     let mut coverage = NucleiCoverage {
-        templates,
-        failed: errors.failed.clone(),
+        failed: failed_requests(&templates, errors),
+        templates: templates.ids,
         services: BTreeSet::new(),
     };
     let mut covered = Vec::new();
@@ -176,7 +236,7 @@ pub(crate) fn coverage(
             .filter_map(|found| UrlParts::parse(&found.url))
             .filter_map(|parts| service_key(ScanProtocol::Http, &parts.host, Some(parts.port))),
     );
-    for host in &targets.hosts {
+    for host in hosts {
         let name = host.name.as_str();
         let is_of_host = |service: &&String| {
             let target = service
@@ -220,12 +280,27 @@ mod tests {
         ] {
             std::fs::write(year.join(file), template(id)).unwrap();
         }
+        let found = runnable_templates(bundle.path(), &ScanProfile::default());
         assert_eq!(
-            runnable_templates(bundle.path(), &ScanProfile::default()),
-            BTreeSet::from([(ScanProtocol::Http, "CVE-2021-1000".to_owned())])
+            found.ids,
+            ["CVE-2021-1000", "CVE-2021-9999"]
+                .map(|id| (ScanProtocol::Http, id.to_owned()))
+                .into()
+        );
+        let errors = NucleiErrors {
+            failed: [("a:80".to_owned(), "CVE-2021-1001".to_owned())].into(),
+            ..NucleiErrors::default()
+        };
+        assert!(
+            failed_requests(&found, &errors)
+                .contains(&("a:80".to_owned(), "CVE-2021-9999".to_owned()))
         );
         let missing = bundle.path().join("missing");
-        assert!(runnable_templates(&missing, &ScanProfile::default()).is_empty());
+        assert!(
+            runnable_templates(&missing, &ScanProfile::default())
+                .ids
+                .is_empty()
+        );
     }
 
     #[test]
@@ -262,6 +337,7 @@ mod tests {
         }
         let ids = |profile: &ScanProfile| {
             runnable_templates(bundle.path(), profile)
+                .ids
                 .into_iter()
                 .map(|(_, id)| id)
                 .collect::<Vec<_>>()
@@ -292,5 +368,30 @@ mod tests {
             ids(&custom(&["wordpress", "misconfig"], &["low"])),
             ["open-panel"]
         );
+    }
+
+    #[test]
+    fn a_refused_tls_version_is_an_answer_only_when_the_rest_got_through() {
+        let bundle = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(bundle.path().join("ssl")).unwrap();
+        for (id, request) in [
+            ("expired", "  - address: x\n"),
+            ("old-tls", "  - address: x\n    min_version: tls10\n"),
+        ] {
+            let text = format!("id: {id}\ninfo:\n  tags: x\nssl:\n{request}# digest: 00\n");
+            std::fs::write(bundle.path().join(format!("ssl/{id}.yaml")), text).unwrap();
+        }
+        let found = runnable_templates(bundle.path(), &ScanProfile::of_level(ScanLevel::Maximum));
+        let failed = |pairs: &[(&str, &str)]| NucleiErrors {
+            failed: pairs
+                .iter()
+                .map(|(service, id)| (format!("ssl://{service}"), (*id).to_owned()))
+                .collect(),
+            ..NucleiErrors::default()
+        };
+        let errors = failed(&[("up:443", "old-tls")]);
+        assert!(failed_requests(&found, &errors).is_empty());
+        let errors = failed(&[("down:443", "old-tls"), ("down:443", "expired")]);
+        assert_eq!(failed_requests(&found, &errors), errors.failed);
     }
 }

@@ -38,6 +38,8 @@ First release: attack-surface management for the root domains you own.
   any new scan. Global administrators can retry failed jobs on the System page. Both are audited.
 
 #### Scan levels
+- The `dns` templates also run for names without an address (dangling CNAMEs, mail-only domains), a TLS weakness that
+  was fixed closes its finding, and the `ssl` run can no longer fall back to the `openssl` binary.
 - Maximum, and Custom unless narrowed, also run the vetted nuclei `dns` templates on each host name and `ssl` templates
   on the ports where TLS was seen. Custom can pick web, DNS and TLS separately (also through MCP). Raw network and
   javascript templates are not run.

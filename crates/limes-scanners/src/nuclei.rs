@@ -159,6 +159,8 @@ pub struct TemplateInfo {
     pub severity: String,
     /// Lower case.
     pub tags: Vec<String>,
+    /// It asks for a TLS version or cipher suite, which a server may rightly refuse.
+    pub constrains_handshake: bool,
 }
 
 /// The top-level keys under which a template makes requests.
@@ -210,6 +212,12 @@ pub fn runnable_template(template: &str, protocol: &str) -> Option<TemplateInfo>
             .unwrap_or("unknown")
             .to_ascii_lowercase(),
         tags,
+        constrains_handshake: template.lines().any(|line| {
+            let line = line.trim_start().trim_start_matches("- ");
+            ["min_version:", "max_version:", "cipher_suites:"]
+                .iter()
+                .any(|key| line.starts_with(key))
+        }),
     })
 }
 
@@ -414,8 +422,9 @@ pub fn parse_errors(log: &str) -> NucleiErrors {
         for service in services {
             let count = counts.entry(service.clone()).or_default();
             *count += 1;
-            // A dns run never drops a host, and a name that does not exist is an error for every query of it.
-            if (*count >= MAX_HOST_ERRORS && protocol != Some("dns"))
+            // nuclei only drops web hosts. A name that does not exist is an error for every dns query of it, and a
+            // server that refuses old TLS versions is one for every probe of them.
+            if (*count >= MAX_HOST_ERRORS && !matches!(protocol, Some("dns" | "ssl")))
                 || entry.kind.as_deref() == Some(PERMANENT_ERROR)
             {
                 errors.given_up.insert(service.clone());

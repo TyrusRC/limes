@@ -605,7 +605,7 @@ fn protocol_nuclei(lab: &Lab) {
         "nuclei",
         &format!(
             "while [ $# -gt 0 ]; do case \"$1\" in -l) list=\"$2\";; -elog) log=\"$2\";; -pt) pt=\"$2\";; esac; shift; done\n\
-             cd '{}'\ncat \"$list\" >> nuclei.$pt.list\necho \"$HTTPS_PROXY\" > nuclei.$pt.proxy\n\
+             cd '{}'\necho \"$PATH\" > nuclei.$pt.path\nPATH=\"$PATH:/usr/bin:/bin\"\ncat \"$list\" >> nuclei.$pt.list\necho \"$HTTPS_PROXY\" > nuclei.$pt.proxy\n\
              if [ -f nuclei.$pt.errors ]; then cp nuclei.$pt.errors \"$log\"; fi\n\
              if [ -f nuclei.$pt.out ]; then cat nuclei.$pt.out; fi",
             lab.tools_dir().display()
@@ -672,6 +672,9 @@ async fn maximum_also_asks_dns_and_tls_and_closes_only_what_it_asked_again(pool:
     // Only the TLS run may not follow the URLs a certificate names.
     assert_eq!(read("nuclei.ssl.proxy").trim(), "http://127.0.0.1:0");
     assert_eq!(read("nuclei.dns.proxy").trim(), "");
+    // Nor may it find an `openssl` to fall back to.
+    assert_eq!(read("nuclei.ssl.path").trim(), tools.to_str().unwrap());
+    assert!(read("nuclei.dns.path").contains("/usr/bin"));
     assert_eq!(stored().await, expected("open", "open"));
 
     for name in ["nuclei.dns.out", "nuclei.ssl.out", "nuclei.ssl.list"] {
@@ -729,4 +732,39 @@ async fn a_host_outside_the_roots_gets_no_dns_or_tls_templates(pool: PgPool) {
     assert_eq!(read("nuclei.http.list"), "https://demo.partner.test\n");
     assert_eq!(read("nuclei.dns.list"), "");
     assert_eq!(read("nuclei.ssl.list"), "");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_name_without_an_address_gets_the_dns_templates_only(pool: PgPool) {
+    let lab = lab(pool).await;
+    protocol_bundle(&lab);
+    protocol_nuclei(&lab);
+    limes_db::assets::add_target(
+        &lab.pool,
+        lab.project,
+        limes_core::asset::AssetKind::Hostname,
+        "mail.example.com",
+        lab.user,
+        true,
+    )
+    .await
+    .unwrap();
+    let mut config = lab.config();
+    config.nuclei = true;
+    let worker = lab.worker_with(
+        config,
+        FakeResolver::public().with("mail.example.com", &[]),
+        Arc::new(NoIdentity),
+        Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+    );
+    scan_level(&lab, &worker, ScanLevel::Maximum).await;
+    let read = |name: &str| std::fs::read_to_string(lab.tools_dir().join(name)).unwrap_or_default();
+    assert!(
+        read("nuclei.dns.list")
+            .lines()
+            .any(|line| line == "mail.example.com")
+    );
+    for list in ["nuclei.http.list", "nuclei.ssl.list"] {
+        assert!(!read(list).contains("mail.example.com"), "{list}");
+    }
 }

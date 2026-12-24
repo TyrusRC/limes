@@ -7,11 +7,11 @@ use crate::error::PipelineError;
 use crate::ingest::{IngestContext, Removal};
 use crate::plan::{self, IdentityGroup, Invocation, PlanInput};
 use crate::run::{StagePayload, enqueue_stage, is_web_only, priority_for};
-use crate::scope::{self, VettedTargets};
+use crate::scope::{self, ScopeRefusal, VettedTargets};
 use crate::sink::{FindingBatch, FindingSink, IdentityProvider, NucleiCoverage, VigilCoverage};
 use crate::stage::{OptionalStages, Stage, next_stage_for};
 use crate::stream::{self, StreamSettings, Streamed};
-use limes_core::scan_level::{ScanLevel, ScanProfile};
+use limes_core::scan_level::{ScanLevel, ScanProfile, ScanProtocol};
 use limes_db::scans::{self, CommandLog, JobStatus, RunMode, RunStatus};
 use limes_exec::{Limits, Outcome, Redactor, RunSpec, SecretFiles};
 use limes_jobs::{FailureKind, Job};
@@ -307,17 +307,32 @@ where
             pending: Pending::empty(),
         });
     }
-    let targets = match scope::authorise(
+    let dns_targets = if info.stage == Stage::Nuclei
+        && info.profile.run_protocols().contains(&ScanProtocol::Dns)
+    {
+        scope::dns_targets(&env.pool, &env.resolver, info.project_id, info.asset_id)
+            .await
+            .ok()
+            .filter(|targets| !targets.hosts.is_empty())
+    } else {
+        None
+    };
+    let authorised = scope::authorise(
         &env.pool,
         &env.resolver,
         info.project_id,
         info.asset_id,
         info.stage,
     )
-    .await
-    {
-        Ok(targets) => targets,
-        Err(refusal) => {
+    .await;
+    let targets = match (authorised, &dns_targets) {
+        (Ok(targets), _) => targets,
+        // No host has a usable address, but their names can still be asked about.
+        (Err(ScopeRefusal::NoVettedTargets | ScopeRefusal::Excluded), Some(dns)) => VettedTargets {
+            hosts: Vec::new(),
+            ..dns.clone()
+        },
+        (Err(refusal), _) => {
             tracing::warn!(run_id = info.run_id, stage = info.stage.as_str(), %refusal, "job refused by the scope gate");
             return Ok(Finish::failed(
                 format!("scope_refused: {refusal}"),
@@ -369,9 +384,12 @@ where
     let web_ports = load_web_ports(env, info, &targets).await?;
     let tls_ports = load_tls_ports(env, info, &targets).await?;
     let nuclei_templates_dir = env.tools.nuclei_templates_dir();
+    let dns_hosts = dns_targets.map(|targets| targets.hosts).unwrap_or_default();
+    let dns_names: Vec<_> = dns_hosts.iter().map(|host| host.name.clone()).collect();
     let plan_input = PlanInput {
         stage: info.stage,
         targets: &targets,
+        dns_names: &dns_names,
         job_dir: &job_dir,
         identity_groups: &identity_groups,
         secrets: &secrets,
@@ -390,26 +408,27 @@ where
     let nuclei_templates = if info.stage == Stage::Nuclei && !invocations.is_empty() {
         let bundle = nuclei_templates_dir.clone();
         let profile = info.profile.clone();
-        let ids = tokio::task::spawn_blocking(move || {
+        let found = tokio::task::spawn_blocking(move || {
             nuclei_stage::runnable_templates(&bundle, &profile)
         })
         .await
         .unwrap_or_default();
-        if ids.is_empty() {
+        if found.ids.is_empty() {
             return Err(if info.profile.level == ScanLevel::Custom {
                 PipelineError::NothingSelected
             } else {
                 PipelineError::TemplatesMissing
             });
         }
-        ids
+        found
     } else {
-        BTreeSet::new()
+        nuclei_stage::Templates::default()
     };
     // nuclei fails when it is left without a template, which a selection can do to one protocol.
     invocations.retain(|invocation| {
         invocation.batch.as_ref().is_none_or(|batch| {
             nuclei_templates
+                .ids
                 .iter()
                 .any(|(protocol, _)| *protocol == batch.protocol)
         })
@@ -575,6 +594,26 @@ where
             }
             plan::write_lines(&batch.urls_file, allowed.into_iter())?;
         }
+        let is_tls_run = invocation
+            .batch
+            .as_ref()
+            .is_some_and(|batch| batch.protocol == ScanProtocol::Ssl);
+        // tlsx falls back to an `openssl` on the PATH, which resolves the name again without nuclei's local-network
+        // deny.
+        let own_env;
+        let tool_env = if is_tls_run {
+            own_env = [
+                env_vars.clone(),
+                vec![(
+                    OsString::from("PATH"),
+                    env.tools.dir().as_os_str().to_owned(),
+                )],
+            ]
+            .concat();
+            &own_env
+        } else {
+            &env_vars
+        };
         let step = run_invocation(
             env,
             info,
@@ -583,7 +622,7 @@ where
             invocation,
             program,
             &job_dir,
-            &env_vars,
+            tool_env,
             &pending.address_hosts,
         )
         .await?;
@@ -722,8 +761,14 @@ where
             && (info.stage != Stage::Network || answered_hosts.contains(address))
     };
     let (covered_asset_ids, nuclei) = if info.stage == Stage::Nuclei {
+        let mut hosts = targets.hosts.clone();
+        hosts.extend(
+            dns_hosts
+                .into_iter()
+                .filter(|host| targets.hosts.iter().all(|seen| seen.name != host.name)),
+        );
         let (covered, coverage) = nuclei_stage::coverage(
-            &targets,
+            &hosts,
             &planned_services,
             &service_urls,
             nuclei_templates,
