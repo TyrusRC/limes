@@ -81,6 +81,10 @@ tar -xzf "${work}/${asset}" -C "${work}"
 parts=(http/cves http/exposures http/technologies)
 find "${parts[@]/#/${templates}/}" -type f -name '*.yaml' -print0 \
   | LC_ALL=C xargs -0 awk -f "$(dirname "$0")/unsafe-templates.awk" >"${work}/dropped-templates"
+# Whatever changes or runs something on a target never ships.
+find "${parts[@]/#/${templates}/}" -type f -name '*.yaml' -print0 \
+  | LC_ALL=C xargs -0 awk -v ids="$(dirname "$0")/denied-templates.txt" -f "$(dirname "$0")/intrusive-templates.awk" \
+    >>"${work}/dropped-templates"
 sed -n "s#^ *- *\(http/\(cves\|exposures\|technologies\)/[A-Za-z0-9/_.-]*\.yaml\) *\$#${templates}/\1#p" "${templates}/.nuclei-ignore" >>"${work}/dropped-templates"
 xargs -r rm -f -- <"${work}/dropped-templates"
 bundle="${DESTINATION}/nuclei-templates"

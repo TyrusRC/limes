@@ -23,8 +23,28 @@ pub const TOOL_NAME: &str = "nuclei";
 pub const TEMPLATE_SUBDIRECTORIES: [&str; 3] = ["http/cves", "http/exposures", "http/technologies"];
 /// The subdirectory whose matches are inventory (a technology fingerprint), not a finding.
 const TECHNOLOGIES_SUBDIRECTORY: &str = "http/technologies/";
-/// Templates with one of these tags never run.
-pub const EXCLUDED_TAGS: [&str; 4] = ["dos", "fuzz", "intrusive", "bruteforce"];
+/// Templates with one of these tags never run: they flood or fuzz, log in with default credentials, or change or run
+/// something on the target. The image build drops them too (`scripts/intrusive-templates.awk`), with those only their
+/// requests give away and those named in `scripts/denied-templates.txt`.
+pub const EXCLUDED_TAGS: [&str; 17] = [
+    "dos",
+    "fuzz",
+    "intrusive",
+    "bruteforce",
+    "brute-force",
+    "default-login",
+    "rce",
+    "cmdi",
+    "code-injection",
+    "ssti",
+    "deserialization",
+    "fileupload",
+    "file-upload",
+    "smuggling",
+    "desync",
+    "prototype-pollution",
+    "creds-stuffing",
+];
 const CONCURRENCY: u32 = 10;
 /// Errors after which nuclei stops testing a host.
 const MAX_HOST_ERRORS: usize = 30;
@@ -381,7 +401,8 @@ mod tests {
             "-pt",
             "http",
             "-etags",
-            "dos,fuzz,intrusive,bruteforce",
+            "dos,fuzz,intrusive,bruteforce,brute-force,default-login,rce,cmdi,code-injection,ssti,deserialization,\
+             fileupload,file-upload,smuggling,desync,prototype-pollution,creds-stuffing",
             "-rl",
             "50",
             "-c",
@@ -421,7 +442,7 @@ mod tests {
         }
     }
 
-    const TEMPLATE: &str = "id: CVE-2021-1\n\ninfo:\n  name: x\n  tags: cve,rce\n\nhttp:\n  - method: GET\n# digest: 4a0a\n";
+    const TEMPLATE: &str = "id: CVE-2021-1\n\ninfo:\n  name: x\n  tags: cve,xss\n\nhttp:\n  - method: GET\n# digest: 4a0a\n";
 
     #[test]
     fn only_templates_that_really_run_count() {
@@ -435,10 +456,11 @@ mod tests {
             Some("CVE-2021-1")
         );
         for (from, to) in [
-            ("cve,rce", "cve, DoS"),
-            ("cve,rce", "intrusive,cve"),
-            ("  tags: cve,rce\n", ""),
-            ("  tags: cve,rce\n", "  tags:\n    - cve\n"),
+            ("cve,xss", "cve, DoS"),
+            ("cve,xss", "cve,rce"),
+            ("cve,xss", "intrusive,cve"),
+            ("  tags: cve,xss\n", ""),
+            ("  tags: cve,xss\n", "  tags:\n    - cve\n"),
             ("# digest: 4a0a\n", ""),
             ("method: GET", "raw: '{{interactsh-url}}'"),
             ("http:", "code:"),

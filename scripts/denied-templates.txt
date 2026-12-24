@@ -1,0 +1,27 @@
+# Nuclei templates that never run at any scan level, by id (official and custom bundles). The image build removes them;
+# scripts/intrusive-templates.awk also drops whole kinds by tag and content. Add an id with a short reason.
+
+# Writes a JSP webshell on the target.
+CVE-2022-22965
+spring4shell-cve-2022-22965
+# Escapes the Lua sandbox and runs a command.
+CVE-2022-0543
+redis-cve-2022-0543-sandbox-escape
+# Request smuggling probes can corrupt other users' requests.
+te-cl-http-smuggling
+cl-te-http-smuggling
+# Make the target fetch third parties, internal services or cloud metadata.
+open-proxy-external
+open-proxy-internal
+open-proxy-localhost
+open-proxy-portscan
+open-socks-proxy
+connect-proxy-enabled
+metadata-service-alibaba
+metadata-service-aws
+metadata-service-azure
+metadata-service-digitalocean
+metadata-service-gcp
+metadata-service-hetzner
+metadata-service-openstack
+metadata-service-oracle
