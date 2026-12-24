@@ -218,6 +218,98 @@ async fn open_fixed_seen_again_is_regressed(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn finding_timeline_lists_every_transition_in_order_and_stays_in_its_project(pool: PgPool) {
+    let (alice, user) = project(&pool, "alice").await;
+    let (bob, _) = project(&pool, "bob").await;
+    let host = asset(&pool, alice, user, AssetKind::Hostname, "a.example.com").await;
+    definition(
+        &pool,
+        "vigil:git",
+        Source::Vigil,
+        Category::Leakage,
+        Severity::High,
+    )
+    .await;
+
+    let first = observe(
+        &pool,
+        alice,
+        host,
+        "vigil:git",
+        "https://a.example.com/.git",
+        1,
+    )
+    .await;
+    assert_eq!(close(&pool, alice, host, &[Source::Vigil], 2, &[]).await, 1);
+    observe(
+        &pool,
+        alice,
+        host,
+        "vigil:git",
+        "https://a.example.com/.git",
+        3,
+    )
+    .await;
+    let expires = now(&pool).await + 3600;
+    findings::create_waiver(
+        &pool,
+        alice,
+        &waiver(WaiverScope::Finding(first.id), user, expires),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        findings::reopen_finding(&pool, alice, first.id, user)
+            .await
+            .unwrap(),
+        1
+    );
+
+    let kinds = |events: Vec<findings::FindingEvent>| -> Vec<String> {
+        events.into_iter().map(|event| event.kind).collect()
+    };
+    assert_eq!(
+        kinds(
+            findings::finding_timeline(&pool, alice, first.id)
+                .await
+                .unwrap()
+        ),
+        vec![
+            "finding.new",
+            "finding.fixed",
+            "finding.regressed",
+            "finding.waived",
+            "finding.reopened",
+        ],
+        "oldest first, one event per transition"
+    );
+
+    // Another project never sees this finding's timeline.
+    assert!(
+        findings::finding_timeline(&pool, bob, first.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Reopening again revokes nothing (there is no active waiver any more), so it writes no further event.
+    assert_eq!(
+        findings::reopen_finding(&pool, alice, first.id, user)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        findings::finding_timeline(&pool, alice, first.id)
+            .await
+            .unwrap()
+            .len(),
+        5,
+        "a no-op reopen writes no event"
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn waived_and_false_positive_keep_their_status_when_seen_again(pool: PgPool) {
     let (project_id, user) = project(&pool, "alice").await;
     let host = asset(
@@ -1424,10 +1516,11 @@ async fn a_bulk_waiver_is_all_or_nothing_and_never_leaves_its_project(pool: PgPo
         )
         .await
     };
-    let stored = async || -> (i64, i64) {
+    let stored = async || -> (i64, i64, i64) {
         sqlx::query_as(
             "SELECT (SELECT count(*) FROM waivers),
-                    (SELECT count(*) FROM audit_events WHERE action = 'finding_waived')",
+                    (SELECT count(*) FROM audit_events WHERE action = 'finding_waived'),
+                    (SELECT count(*) FROM change_events WHERE kind = 'finding.waived')",
         )
         .fetch_one(&pool)
         .await
@@ -1445,18 +1538,37 @@ async fn a_bulk_waiver_is_all_or_nothing_and_never_leaves_its_project(pool: PgPo
             "{ids:?} {why} {expires}"
         );
     }
-    assert_eq!(stored().await, (0, 0));
+    assert_eq!(stored().await, (0, 0, 0));
 
     assert_eq!(
         decide(&[one, one], "tracked", later).await.unwrap(),
         BulkOutcome::Waived(1)
     );
-    // One of the two is covered already, so the other is left alone too.
+    // One of the two is covered already, so the other is left alone too; the rollback this causes must not have
+    // left behind a timeline event for either finding.
     assert_eq!(
         decide(&[one, two], "tracked", later).await.unwrap(),
         BulkOutcome::NotOpen(1)
     );
-    assert_eq!(stored().await, (1, 1));
+    assert_eq!(stored().await, (1, 1, 1));
+    assert_eq!(
+        findings::finding_timeline(&pool, alice, one)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|event| event.kind)
+            .collect::<Vec<_>>(),
+        vec!["finding.new", "finding.waived"],
+        "only the successful decision wrote a timeline event, once"
+    );
+    assert!(
+        findings::finding_timeline(&pool, alice, two)
+            .await
+            .unwrap()
+            .into_iter()
+            .all(|event| event.kind != "finding.waived"),
+        "the finding left alone by the rollback got no event either"
+    );
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]

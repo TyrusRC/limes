@@ -12,7 +12,7 @@
 </header>
 {% include "_errors.html" %}
 {% if finding.status == "regressed" %}
-<p class="note note-warn">This finding came back{% if finding.reopened_count > 0 %} (reopened {{ finding.reopened_count }} time{% if finding.reopened_count != 1 %}s{% endif %}){% endif %}: it was previously fixed or under a decision that no longer covers it, and a scan found it again.</p>
+<p class="note note-warn">This finding came back{% if finding.reopened_count > 0 %} (reopened {{ finding.reopened_count }} time{% if finding.reopened_count != 1 %}s{% endif %}){% endif %}: it was previously fixed, and a scan found it again.</p>
 {% endif %}
 {% if can_waive %}
 {% call ui::drawer("waive-form", "Waive this finding", is_open) %}
