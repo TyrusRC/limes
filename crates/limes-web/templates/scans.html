@@ -34,8 +34,33 @@
 </form>
 {% endcall %}
 {% endif %}
+{% if !runs.is_empty() || is_filtered %}
+<form class="filter-bar" method="get" action="{{ base }}/scans">
+  {% if !sort.current.is_empty() %}<input type="hidden" name="sort" value="{{ sort.current }}">{% endif %}
+  <div class="field">
+    <label for="filter-type">Type</label>
+    <select id="filter-type" name="run_type"><option value="">Any</option>{% for mode in modes %}<option value="{{ mode }}"{% if **mode == filter_type %} selected{% endif %}>{{ mode|label }}</option>{% endfor %}</select>
+  </div>
+  <div class="field">
+    <label for="filter-status">Status</label>
+    <select id="filter-status" name="status"><option value="">Any</option>{% for status in statuses %}<option value="{{ status }}"{% if **status == filter_status %} selected{% endif %}>{{ status|label }}</option>{% endfor %}</select>
+  </div>
+  <div class="field">
+    <label for="filter-from">From (UTC)</label>
+    <input id="filter-from" name="from" type="date" value="{{ from }}">
+  </div>
+  <div class="field">
+    <label for="filter-to">To (UTC)</label>
+    <input id="filter-to" name="to" type="date" value="{{ to }}">
+  </div>
+  <button type="submit" class="secondary">Apply filters</button>
+  <a href="{{ base }}/scans">Clear</a>
+</form>
+{% endif %}
 {% if runs.is_empty() %}
-{% if has_target %}
+{% if is_filtered %}
+{% call ui::empty("radar", "No scan matches", "No scan of this project fits these filters.") %}{% if !from.is_empty() && !to.is_empty() && from > to %}<p>The From date is after the To date.</p>{% endif %}{% endcall %}
+{% elif has_target %}
 {% call ui::empty("radar", "No scan has run yet", "The first scan fills the inventory and gives this project its rating.") %}{% if can_act && !is_open %}<button type="button" popovertarget="start-scan">Start the first scan</button>{% endif %}{% endcall %}
 {% else %}
 {% call ui::empty("radar", "Nothing to scan yet", "Scans start from a root domain you own.") %}{% if can_act %}<a class="button" href="{{ base }}/assets#add-asset">Add a root domain</a>{% endif %}{% endcall %}
@@ -48,7 +73,7 @@
     {% for run in runs %}
     <tr>
       <th scope="row"><a href="{{ base }}/scans/{{ run.id }}">#{{ run.id }}</a></th>
-      <td>{{ run.root }}</td><td>{{ run.mode|label }}</td><td><span class="state {{ super::support::run_state_class(&run.status) }}">{{ run.status|label }}</span></td><td>{% call ui::when(run.created_at) %}{% endcall %}</td><td>{% call ui::when(run.finished_at) %}{% endcall %}</td>
+      <td>{{ run.root }}</td><td>{{ run.mode|label }}</td><td><span class="state {{ super::support::run_state_class(&run.status) }}">{{ run.status|label }}</span>{% if let Some(progress) = run.progress %} <span class="muted">{{ progress.done }} of {{ progress.total }} steps</span>{% endif %}</td><td>{% call ui::when(run.created_at) %}{% endcall %}</td><td>{% call ui::when(run.finished_at) %}{% endcall %}</td>
     </tr>
     {% endfor %}
   </tbody>

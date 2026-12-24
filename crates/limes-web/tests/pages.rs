@@ -4193,3 +4193,118 @@ async fn remediation_rules_and_manual_grouping_work_from_the_pages(pool: PgPool)
         1
     );
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_failed_step_is_retried_as_a_new_run_after_the_same_checks(pool: PgPool) {
+    let lab = lab(pool).await;
+    let root = lab.ids.root.to_string();
+    let started = lab
+        .app
+        .post(
+            &lab.standard,
+            "/projects/alpha/scans",
+            &[("asset_id", &root), ("mode", "asm")],
+        )
+        .await;
+    let run_url = location(&started);
+    let run_id: i64 = run_url.rsplit('/').next().unwrap().parse().unwrap();
+    let retry_url = format!("{run_url}/retry");
+
+    // Running: progress on the run page and in the list, nothing to retry.
+    let html = text(lab.app.get(&lab.standard, &run_url).await).await;
+    assert!(html.contains("0 of 6 steps finished") && !html.contains("Retry failed step"));
+    let list = text(lab.app.get(&lab.standard, "/projects/alpha/scans").await).await;
+    assert!(list.contains("0 of 6 steps"));
+
+    for statement in [
+        "UPDATE scan_jobs SET status = 'failed', stage = 'probe' WHERE run_id = $1",
+        "UPDATE jobs SET status = 'dead', kind = 'stage.probe' WHERE run_id = $1",
+        "UPDATE scan_runs SET status = 'failed', finished_at = now() WHERE id = $1",
+    ] {
+        sqlx::query(statement)
+            .bind(run_id)
+            .execute(&lab.pool)
+            .await
+            .unwrap();
+    }
+    let html = text(lab.app.get(&lab.standard, &run_url).await).await;
+    assert!(html.contains("Retry failed step") && !html.contains("steps finished"));
+    let reader_html = text(lab.app.get(&lab.reader, &run_url).await).await;
+    assert!(!reader_html.contains("Retry failed step"));
+    let refused = lab.app.post(&lab.reader, &retry_url, &[]).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+    // A target that lost its approval is not scanned again.
+    sqlx::query("UPDATE assets SET scope_tier = 'candidate' WHERE id = $1")
+        .bind(lab.ids.root)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let denied = lab.app.post(&lab.standard, &retry_url, &[]).await;
+    assert_eq!(location(&denied), run_url);
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'scan_step_retried'"
+        )
+        .await,
+        0
+    );
+    sqlx::query("UPDATE assets SET scope_tier = 'owned_root' WHERE id = $1")
+        .bind(lab.ids.root)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+
+    let retried = lab.app.post(&lab.standard, &retry_url, &[]).await;
+    let new_url = location(&retried);
+    assert_ne!(new_url, run_url);
+    let new_run: i64 = new_url.rsplit('/').next().unwrap().parse().unwrap();
+    let stages: Vec<(String, String)> =
+        sqlx::query_as("SELECT stage, status FROM scan_jobs WHERE run_id = $1")
+            .bind(new_run)
+            .fetch_all(&lab.pool)
+            .await
+            .unwrap();
+    assert_eq!(stages, [("probe".to_owned(), "queued".to_owned())]);
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'scan_step_retried'"
+        )
+        .await,
+        1
+    );
+    let html = text(lab.app.get(&lab.standard, &new_url).await).await;
+    assert!(html.contains("0 of 2 steps finished"));
+
+    // The old run is stale now.
+    let again = lab.app.post(&lab.standard, &retry_url, &[]).await;
+    assert_eq!(location(&again), run_url);
+    let html = text(lab.app.get(&lab.standard, &run_url).await).await;
+    assert!(!html.contains("Retry failed step"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_run_history_is_filtered(pool: PgPool) {
+    let lab = lab(pool).await;
+    // The seeded run is a finished `check` run.
+    for (query, is_listed) in [
+        ("run_type=check&status=succeeded", true),
+        ("run_type=&status=&from=&to=", true),
+        ("run_type=full", false),
+        ("status=failed", false),
+        ("from=2000-01-01&to=2199-01-01", true),
+        ("to=2000-01-01", false),
+        ("from=2199-01-01", false),
+    ] {
+        let url = format!("/projects/alpha/scans?{query}");
+        let html = text(lab.app.get(&lab.reader, &url).await).await;
+        assert_eq!(!html.contains("No scan matches"), is_listed, "{query}");
+    }
+    for query in ["run_type=all", "status=%27--", "from=yesterday"] {
+        let url = format!("/projects/alpha/scans?{query}");
+        let response = lab.app.get(&lab.reader, &url).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+    }
+}

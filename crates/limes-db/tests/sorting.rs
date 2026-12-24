@@ -196,7 +196,7 @@ async fn audit_changes_remediation_and_scans_page_in_every_order(pool: PgPool) {
     }
     for key in ["", "run", "target", "mode", "status", "finished"] {
         let paged = walk!(i64::MAX, cursor, {
-            scans::list_runs_sorted(&pool, project, key, cursor, 2)
+            scans::list_runs_sorted(&pool, project, &Default::default(), key, cursor, 2)
                 .await
                 .unwrap()
         });

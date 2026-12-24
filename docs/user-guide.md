@@ -95,7 +95,16 @@ Scans, then pick a target (an owned root domain, or an authorised host outside t
 For a host outside your root domains the discovery and network steps are left out.
 
 Only one scan per target runs at a time. The run page shows each stage and its status, refreshes while it runs, and
-has a Stop button; a stopped scan ends when its current step has stopped. Set `LIMES_NMAP_FALLBACK=true` to let nmap
+has a Stop button; a stopped scan ends when its current step has stopped. While a scan runs, the list and the run page
+show how many of its steps have finished; a few steps are only planned late, so the total can still grow. The list can
+be narrowed by type, status and the day (UTC) a scan was created.
+
+When a step has failed, **Retry failed step** on the run page starts a new scan of the same target, type and level at
+that step; the old scan stays as it was. The target must still be approved for scanning and have no scan in flight, and
+every step passes the scope check again. It is not offered once a newer scan of the target exists, or more than 7 days
+after the scan ended; the same 7-day limit applies to failed jobs. A retry of the nmap
+fallback starts at the network step, whose results it needs. Global administrators can also retry failed jobs on the
+System page: a scan step the same way, the other jobs (monitoring, alerts, reports) by queueing them again. Set `LIMES_NMAP_FALLBACK=true` to let nmap
 identify services groma could not (see `docs/configuration.md`). The nuclei step comes last and takes about two minutes per
 web service (30 services an hour), so it dominates the length of a scan of many hosts; the results of the other steps are
 there before it ends. `LIMES_NUCLEI_RATE` changes its speed and `LIMES_NUCLEI=false` leaves it out. A finished scan updates

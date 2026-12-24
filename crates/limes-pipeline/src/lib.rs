@@ -48,7 +48,7 @@ pub use identity::DatabaseIdentity;
 pub use ingest::BATCH_SIZE;
 pub use intel::{FeedSource, SystemFeeds, sync_intel};
 pub use retention::{RETENTION_JOB_KIND, enqueue_retention_sweep};
-pub use run::{StagePayload, enqueue_stage, priority_for, start_run};
+pub use run::{Retried, StagePayload, enqueue_stage, priority_for, retry_failed_step, start_run};
 pub use runner::JobControl;
 pub use scheduler::{
     SchedulerOptions, enqueue_due_monitoring, enqueue_due_scans, reap_expired_leases,
@@ -59,7 +59,7 @@ pub use sink::{
 };
 pub use stage::{
     OptionalStages, Stage, first_stage, first_stage_for, next_stage, next_stage_after,
-    next_stage_for, stages_for,
+    next_stage_for, stages_for, total_steps,
 };
 pub use worker::Worker;
 

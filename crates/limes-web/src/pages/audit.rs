@@ -104,7 +104,7 @@ fn target(event: &AuditRow, base: &str, assets: &HashMap<i64, String>) -> Option
         });
     }
     let (path, name) = match event.action.as_str() {
-        "scan_started" | "scan_stop_requested" => ("scans", "Scan"),
+        "scan_started" | "scan_stop_requested" | "scan_step_retried" => ("scans", "Scan"),
         "finding_waived" | "finding_reopened" => ("findings", "Finding"),
         "remediation_created"
         | "remediation_updated"

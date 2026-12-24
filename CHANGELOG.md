@@ -22,6 +22,11 @@ First release: attack-surface management for the root domains you own.
 - A report can be limited to one target, a lowest severity and a first-seen period, and can be deleted. A deleted weekly
   or monthly report is not generated again.
 
+#### Run history
+- The scan list filters by type, status and date (UTC), and running scans show how many steps have finished.
+- A failed step can be retried: a new scan of the same target and level starts at that step, after the same checks as
+  any new scan. Global administrators can retry failed jobs on the System page. Both are audited.
+
 #### Scan levels
 - Light, standard, maximum and custom levels for a scan and for each root's scheduled scans; a level only closes what it
   looked for itself.

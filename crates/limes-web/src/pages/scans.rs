@@ -1,4 +1,5 @@
-//! Scans: starting a run, the run list, a run with its stage jobs and redacted command logs, and Stop.
+//! Scans: starting a run, the filtered run list, a run with its progress, stage jobs and redacted command logs, Stop
+//! and the retry of a failed step.
 //!
 //! The run page refreshes its status fragment every few seconds while the run is active; the fragment of a
 //! finished run carries no polling attributes, so the polling stops by itself.
@@ -12,13 +13,14 @@ use limes_core::scan_level::ScanProfile;
 use limes_db::{
     assets::{self, AssetFilter},
     record_audit_event,
-    scans::{self, CommandLogRow, RunMode, RunStatus, RunTrigger, ScanError},
+    scans::{self, CommandLogRow, RunFilter, RunMode, RunStatus, RunTrigger, ScanError, ScanJob},
 };
-use limes_pipeline::{PipelineError, start_run};
+use limes_pipeline::{PipelineError, Stage, retry_failed_step, start_run, total_steps};
 use serde::Deserialize;
 
+use super::remediation::parse_due_date;
 use super::scan_level::{LevelFields, LevelView};
-use super::support::{PAGE_SIZE, SortColumn, Sorter, base_url, query_string};
+use super::support::{PAGE_SIZE, SortColumn, Sorter, base_url, choice, query_string};
 use crate::{
     AppState,
     error::AppError,
@@ -32,6 +34,16 @@ use crate::{
 const SCAN_STARTED_ACTION: &str = "scan_started";
 const SCAN_STOP_REQUESTED_ACTION: &str = "scan_stop_requested";
 const MODES: [&str; 3] = ["asm", "full", "check"];
+const STATUSES: [&str; 7] = [
+    "queued",
+    "running",
+    "cancelling",
+    "succeeded",
+    "partial",
+    "failed",
+    "cancelled",
+];
+const SCAN_STEP_RETRIED_ACTION: &str = "scan_step_retried";
 const POLL_SECONDS: u8 = 3;
 const SORT_COLUMNS: [SortColumn; 5] = [
     ("run", "ascending"),
@@ -51,6 +63,11 @@ pub struct RunQuery {
     /// The scan type the form starts with, for links such as "Re-check this asset".
     mode: Option<String>,
     sort: Option<String>,
+    // The history filters. Not `mode`: that one preselects the form.
+    run_type: Option<String>,
+    status: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +85,15 @@ struct RunRow {
     root: String,
     created_at: String,
     finished_at: String,
+    /// Only while the run is active.
+    progress: Option<Progress>,
+}
+
+/// How many steps of a run have ended.
+#[derive(Clone, Copy)]
+struct Progress {
+    done: usize,
+    total: usize,
 }
 
 struct RootChoice {
@@ -85,6 +111,12 @@ struct ScansPage {
     /// Hosts outside the owned roots that may be tested.
     hosts: Vec<RootChoice>,
     modes: &'static [&'static str],
+    statuses: &'static [&'static str],
+    filter_type: String,
+    filter_status: String,
+    from: String,
+    to: String,
+    is_filtered: bool,
     sort: Sorter,
     next_query: Option<String>,
     can_act: bool,
@@ -130,6 +162,10 @@ struct RunStatusFragment {
     is_active: bool,
     can_stop: bool,
     poll_seconds: u8,
+    progress: Option<Progress>,
+    /// The stage a retry would run again; empty when there is none or the caller may not.
+    retry_stage: String,
+    csrf_token: String,
 }
 
 /// The run page: the layout of a project page around the status fragment, whose fields the template reads
@@ -148,6 +184,38 @@ impl std::ops::Deref for RunPage {
     fn deref(&self) -> &Self::Target {
         &self.run
     }
+}
+
+/// `None` for a finished run or one without a planned step.
+async fn progress(
+    state: &AppState,
+    project_id: i64,
+    run: &scans::Run,
+    root: &str,
+    jobs: &[ScanJob],
+) -> Result<Option<Progress>, AppError> {
+    if run.run_status().is_terminal() {
+        return Ok(None);
+    }
+    let (Some(mode), Some(last)) = (
+        RunMode::parse(&run.mode),
+        jobs.last().and_then(|job| Stage::parse(&job.stage)),
+    ) else {
+        return Ok(None);
+    };
+    let mut connection = state
+        .pool
+        .acquire()
+        .await
+        .map_err(limes_db::DbError::from)?;
+    let web_only = scans::is_web_only(&mut connection, project_id, root).await?;
+    Ok(Some(Progress {
+        done: jobs
+            .iter()
+            .filter(|job| !matches!(job.status.as_str(), "queued" | "running"))
+            .count(),
+        total: total_steps(mode, web_only, jobs.len(), last),
+    }))
 }
 
 async fn root_values(
@@ -187,15 +255,41 @@ async fn render_list(
     level: LevelView,
 ) -> Result<Response, AppError> {
     let project_id = scope.project().id;
+    let allowed = |value: &Option<String>, list: &[&str]| {
+        choice(value.as_deref(), list).map(|chosen| chosen.map(str::to_owned))
+    };
+    let day = |value: &Option<String>| {
+        parse_due_date(value.as_deref().unwrap_or_default())
+            .map_err(|_| AppError::BadRequest(StatusCode::BAD_REQUEST))
+    };
+    let filter = RunFilter {
+        mode: allowed(&query.run_type, &MODES)?,
+        status: allowed(&query.status, &STATUSES)?,
+        from: day(&query.from)?,
+        to: day(&query.to)?,
+    };
+    let is_filtered = filter.mode.is_some()
+        || filter.status.is_some()
+        || filter.from.is_some()
+        || filter.to.is_some();
+    let [filter_type, filter_status, from, to] =
+        [&filter.mode, &filter.status, &filter.from, &filter.to]
+            .map(|value| value.clone().unwrap_or_default());
     let sort = Sorter::new(
         format!("{}/scans", base_url(scope)),
         &SORT_COLUMNS,
         query.sort.as_deref(),
-        Vec::new(),
+        vec![
+            ("run_type", filter_type.clone()),
+            ("status", filter_status.clone()),
+            ("from", from.clone()),
+            ("to", to.clone()),
+        ],
     )?;
     let mut runs = scans::list_runs_sorted(
         &state.pool,
         project_id,
+        &filter,
         sort.current,
         query.before.unwrap_or(i64::MAX),
         PAGE_SIZE + 1,
@@ -206,6 +300,10 @@ async fn render_list(
     runs.truncate(PAGE_SIZE as usize);
     let next_query = match (has_more, runs.last()) {
         (true, Some(last)) => Some(query_string(&[
+            ("run_type", &filter_type),
+            ("status", &filter_status),
+            ("from", &from),
+            ("to", &to),
             ("sort", sort.current),
             ("before", &last.id.to_string()),
         ])),
@@ -217,20 +315,30 @@ async fn render_list(
         runs.iter().filter_map(|run| run.root_asset_id),
     )
     .await?;
-    let rows = runs
-        .into_iter()
-        .map(|run| RunRow {
-            root: run
-                .root_asset_id
-                .and_then(|id| values.get(&id).cloned())
-                .unwrap_or_default(),
+    let mut rows = Vec::with_capacity(runs.len());
+    for run in runs {
+        let root = run
+            .root_asset_id
+            .and_then(|id| values.get(&id).cloned())
+            .unwrap_or_default();
+        let progress = if run.run_status().is_terminal() {
+            None
+        } else {
+            let jobs = scans::list_scan_jobs(&state.pool, project_id, run.id)
+                .await
+                .map_err(scan_failure)?;
+            progress(state, project_id, &run, &root, &jobs).await?
+        };
+        rows.push(RunRow {
+            root,
+            progress,
             id: run.id,
             mode: run.mode,
             status: run.status,
             created_at: run.created_at,
             finished_at: run.finished_at.unwrap_or_default(),
-        })
-        .collect();
+        });
+    }
     let root_filter = AssetFilter {
         scope_tier: Some("owned_root".to_owned()),
         kind: Some("root_domain".to_owned()),
@@ -262,6 +370,12 @@ async fn render_list(
             roots,
             hosts,
             modes: &MODES,
+            statuses: &STATUSES,
+            filter_type,
+            filter_status,
+            from,
+            to,
+            is_filtered,
             sort,
             next_query,
             selected: query.asset.unwrap_or(0),
@@ -402,6 +516,7 @@ fn command_view(log: CommandLogRow) -> CommandView {
 /// `None` when the run is not in this project.
 async fn load_status(
     state: &AppState,
+    principal: &Principal,
     scope: &ProjectScope,
     run_id: i64,
 ) -> Result<Option<RunStatusFragment>, AppError> {
@@ -427,15 +542,34 @@ async fn load_status(
     }
     let root = root_values(state, project_id, run.root_asset_id.into_iter()).await?;
     let is_active = !run.run_status().is_terminal();
+    let root = run
+        .root_asset_id
+        .and_then(|id| root.get(&id).cloned())
+        .unwrap_or_default();
+    let progress = progress(state, project_id, &run, &root, &jobs).await?;
+    let retry_stage = if !is_active && scope.role().allows(Role::Standard) {
+        let mut connection = state
+            .pool
+            .acquire()
+            .await
+            .map_err(limes_db::DbError::from)?;
+        scans::failed_step(&mut connection, project_id, run_id)
+            .await
+            .map_err(scan_failure)?
+            .map(|step| step.stage)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     Ok(Some(RunStatusFragment {
+        progress,
+        retry_stage,
+        csrf_token: principal.page().csrf_token,
         base: base_url(scope),
         run_id,
         mode: run.mode.clone(),
         level: run.scan_level.clone(),
-        root: run
-            .root_asset_id
-            .and_then(|id| root.get(&id).cloned())
-            .unwrap_or_default(),
+        root,
         error: run.error.clone().unwrap_or_default(),
         started_at: run.started_at.clone().unwrap_or_default(),
         finished_at: run.finished_at.clone().unwrap_or_default(),
@@ -464,7 +598,7 @@ pub async fn show(
     scope: ProjectScope,
     AppPath((_, run_id)): AppPath<(String, i64)>,
 ) -> Result<Response, AppError> {
-    let Some(status) = load_status(&state, &scope, run_id).await? else {
+    let Some(status) = load_status(&state, &principal, &scope, run_id).await? else {
         return Ok(views::not_found(principal.page()));
     };
     Ok(views::render(
@@ -483,7 +617,7 @@ pub async fn status(
     scope: ProjectScope,
     AppPath((_, run_id)): AppPath<(String, i64)>,
 ) -> Result<Response, AppError> {
-    let Some(fragment) = load_status(&state, &scope, run_id).await? else {
+    let Some(fragment) = load_status(&state, &principal, &scope, run_id).await? else {
         return Ok(views::not_found(principal.page()));
     };
     Ok(views::render(StatusCode::OK, &fragment))
@@ -515,5 +649,71 @@ pub async fn stop(
             Ok(flash::redirect(&target, Flash::RunAlreadyFinished, secure))
         }
         Err(error) => Err(scan_failure(error)),
+    }
+}
+
+/// Runs the failed step of a finished run again, as a new run.
+pub async fn retry(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, run_id)): AppPath<(String, i64)>,
+) -> Result<Response, AppError> {
+    let project_id = scope.project().id;
+    let secure = state.config.cookie_secure;
+    let old_run = format!("{}/scans/{run_id}", base_url(&scope));
+    match retry_step(&state, project_id, run_id, principal.user_id()).await? {
+        Ok(new_run) => Ok(flash::redirect(
+            &format!("{}/scans/{new_run}", base_url(&scope)),
+            Flash::StepRetried,
+            secure,
+        )),
+        Err(ScanError::NotFound) => Ok(views::not_found(principal.page())),
+        Err(refusal) => Ok(flash::redirect(&old_run, retry_refusal(refusal)?, secure)),
+    }
+}
+
+/// The retry shared with the system page: queues it and records it. The inner error is why nothing was queued.
+pub(super) async fn retry_step(
+    state: &AppState,
+    project_id: i64,
+    run_id: i64,
+    user_id: i64,
+) -> Result<Result<i64, ScanError>, AppError> {
+    let mut transaction = state.pool.begin().await.map_err(limes_db::DbError::from)?;
+    let retried = match retry_failed_step(&mut transaction, project_id, run_id, user_id).await {
+        Ok(retried) => retried,
+        Err(PipelineError::Scans(refusal)) => return Ok(Err(refusal)),
+        Err(error) => {
+            tracing::error!(%error, "retrying a step failed");
+            return Err(AppError::Internal);
+        }
+    };
+    record_audit_event(
+        &mut *transaction,
+        Some(user_id),
+        Some(project_id),
+        SCAN_STEP_RETRIED_ACTION,
+        &format!(
+            "{}:{} of run {run_id}",
+            retried.run_id,
+            retried.stage.as_str()
+        ),
+    )
+    .await?;
+    transaction
+        .commit()
+        .await
+        .map_err(limes_db::DbError::from)?;
+    Ok(Ok(retried.run_id))
+}
+
+/// The notice for a refused retry; a database failure stays an error.
+pub(super) fn retry_refusal(refusal: ScanError) -> Result<Flash, AppError> {
+    match refusal {
+        ScanError::NotRetryable | ScanError::NotFound => Ok(Flash::RetryNotPossible),
+        ScanError::NotScannableRoot => Ok(Flash::RetryNotApproved),
+        ScanError::RunInFlight => Ok(Flash::RetryInFlight),
+        other => Err(scan_failure(other)),
     }
 }

@@ -398,6 +398,12 @@ impl Fixture {
             plain("POST", "/admin/sso"),
             plain("POST", "/admin/sso/discover"),
             plain("POST", "/admin/sso/remove"),
+            spec(
+                "POST",
+                "/admin/system/jobs/{job_id}/retry",
+                "/admin/system/jobs/1/retry".into(),
+                vec![],
+            ),
             plain("GET", "/admin/audit"),
             plain("GET", "/admin/audit.csv"),
             alpha("GET", "/projects/{slug}/audit", vec![]),
@@ -493,6 +499,7 @@ impl Fixture {
             alpha("GET", "/projects/{slug}/scans/{run_id}", vec![]),
             alpha("GET", "/projects/{slug}/scans/{run_id}/status", vec![]),
             alpha("POST", "/projects/{slug}/scans/{run_id}/stop", vec![]),
+            alpha("POST", "/projects/{slug}/scans/{run_id}/retry", vec![]),
             alpha("GET", "/projects/{slug}/findings", vec![]),
             alpha("GET", "/projects/{slug}/findings/{finding_id}", vec![]),
             alpha(

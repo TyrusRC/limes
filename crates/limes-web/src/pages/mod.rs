@@ -185,6 +185,11 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             standard,
             scans::stop,
         )
+        .post(
+            "/projects/{slug}/scans/{run_id}/retry",
+            standard,
+            scans::retry,
+        )
         .get("/projects/{slug}/findings", read_only, finding_list::list)
         .post(
             "/projects/{slug}/findings/waive",
@@ -618,6 +623,11 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             sso_settings::remove,
         )
         .get("/admin/system", Policy::GlobalAdmin, admin::system)
+        .post(
+            "/admin/system/jobs/{job_id}/retry",
+            Policy::GlobalAdmin,
+            admin::retry_job,
+        )
         .get(
             "/projects/{slug}/audit",
             Policy::ProjectRole(Role::Admin),
