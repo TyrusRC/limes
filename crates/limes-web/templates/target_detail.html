@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}{{ target.value }} - Targets - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <p><a href="{{ base }}/targets">Targets</a></p>
+    <h1>{{ target.value }}</h1>
+    <p class="lede">{{ target.kind|label }}, {{ target.state|label }}. The numbers cover it and everything under it.</p>
+  </div>
+  <div class="page-actions">
+    <a class="button secondary" href="{{ base }}/assets/{{ target.id }}">Asset details</a>
+    {% if can_act && target.is_scannable && !is_running %}<a class="button" href="{{ base }}/scans?asset={{ target.id }}#start-scan">{% call ui::icon("play") %}{% endcall %}Start scan</a>{% endif %}
+  </div>
+</header>
+<div class="dash">
+<a class="kpi span-3" href="{{ base }}/assets?target={{ target.id }}"><span class="kpi-label">Assets</span><span class="kpi-value">{{ assets }}</span></a>
+<div class="kpi span-3"><span class="kpi-label">Services</span><span class="kpi-value">{{ services }}</span><span class="kpi-note">Web services and open ports</span></div>
+<a class="kpi span-3" href="{{ base }}/findings?target={{ target.id }}"><span class="kpi-label">Open findings</span><span class="kpi-value">{{ open_findings }}</span></a>
+<div class="kpi span-3">
+  <span class="kpi-label">Next scan</span>
+  <span class="kpi-value">{% if !target.is_scheduled %}<span class="muted">Not scheduled</span>{% else if let Some(at) = target.next_scan_at.as_ref() %}{% call ui::when(at) %}{% endcall %}{% else %}Due now{% endif %}</span>
+  <span class="kpi-note">{% if target.is_scannable %}Cadence: {{ target.cadence_tier|label }}. <a href="{{ base }}/assets/{{ target.id }}#scanning">{% if can_act %}Change schedule{% else %}See schedule{% endif %}</a>{% else %}Networks are not scanned on a schedule{% endif %}</span>
+  <span class="kpi-note">Last scan: {% if let Some(at) = target.last_scan_at.as_ref() %}{% call ui::when(at) %}{% endcall %}{% else %}never{% endif %}</span>
+</div>
+
+<section class="tile span-4" aria-labelledby="attention-heading">
+  <h2 id="attention-heading">Needs attention</h2>
+  {% if attention.is_empty() %}
+  <p class="muted">Nothing needs attention.</p>
+  {% else %}
+  <ul class="counts">{% for item in attention %}<li><a href="{{ item.href }}">{{ item.text }}</a></li>{% endfor %}</ul>
+  {% endif %}
+  {% if !severities.is_empty() %}
+  <ul class="legend">{% for severity in severities %}<li><a href="{{ base }}/findings?target={{ target.id }}&amp;severity={{ severity.label }}"><span class="swatch swatch-{{ severity.label }}"></span>{{ severity.label }} <strong>{{ severity.count }}</strong></a></li>{% endfor %}</ul>
+  {% endif %}
+</section>
+
+<section class="tile span-8" aria-labelledby="fix-heading">
+  <div class="tile-head"><h2 id="fix-heading">Fix first</h2><a href="{{ base }}/findings?target={{ target.id }}">All findings here</a></div>
+  {% if fixes.is_empty() %}
+  <p class="muted">There are no open issues under this target.</p>
+  {% else %}
+  <table class="plain">
+    <thead><tr><th scope="col">Severity</th><th scope="col">Issue</th><th scope="col" class="num">Assets</th></tr></thead>
+    <tbody>
+      {% for fix in fixes %}
+      <tr><td>{% call ui::severity(fix.severity) %}{% endcall %}</td><th scope="row"><a href="{{ fix.href }}">{{ fix.title }}</a>{% if fix.is_exploited %} <span class="pill">Known exploited</span>{% endif %}</th><td class="num">{{ fix.assets }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+
+<section class="tile span-4" aria-labelledby="run-heading">
+  <div class="tile-head"><h2 id="run-heading">Scan runs</h2><a href="{{ base }}/scans">All scans</a></div>
+  {% if runs.is_empty() %}
+  <p class="muted">No scan of this target has run.</p>
+  {% else %}
+  <ul class="activity">
+    {% for run in runs %}<li><a href="{{ base }}/scans/{{ run.id }}">#{{ run.id }} {{ run.mode|label }}</a> <span class="state {{ super::support::run_state_class(&run.status) }}">{{ run.status|label }}</span><span class="sub">{% if let Some(at) = run.finished_at.as_ref() %}Finished {% call ui::when(at) %}{% endcall %}{% else %}Created {% call ui::when(run.created_at) %}{% endcall %}{% endif %}</span></li>{% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="tile span-8" aria-labelledby="change-heading">
+  <div class="tile-head"><h2 id="change-heading">Recent changes here</h2><a href="{{ base }}/changes">All project changes</a></div>
+  {% if changes.is_empty() %}
+  <p class="muted">Nothing has changed under this target yet.</p>
+  {% else %}
+  <ul class="activity">
+    {% for event in changes %}<li>{% call ui::severity(event.severity) %}{% endcall %} {{ event.title }}<span class="sub">{% if let Some((id, value)) = event.asset.as_ref() %}<a href="{{ base }}/assets/{{ id }}">{{ value }}</a> &middot; {% endif %}{% call ui::when(event.created_at) %}{% endcall %}</span></li>{% endfor %}
+  </ul>
+  {% endif %}
+</section>
+</div>
+{% endblock %}

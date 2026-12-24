@@ -84,6 +84,7 @@
 <datalist id="category-names"><option value="cobrand"></option><option value="demo"></option>{% for option in tags %}{% if option.name != "cobrand" && option.name != "demo" %}<option value="{{ option.name }}"></option>{% endif %}{% endfor %}</datalist>
 {% endif %}
 <form class="filter-bar" method="get" action="{{ base }}/assets">
+  {% if !filters.target.is_empty() %}<input type="hidden" name="target" value="{{ filters.target }}">{% endif %}
   {% if !sort.current.is_empty() %}<input type="hidden" name="sort" value="{{ sort.current }}">{% endif %}
   <div class="field">
     <label for="filter-q">Name contains</label>
@@ -113,6 +114,9 @@
   <button type="submit" class="secondary">Apply filters</button>
   {% if is_filtered %}<a href="{{ base }}/assets">Clear</a>{% endif %}
 </form>
+{% if !filters.target.is_empty() %}
+<p class="note">Showing only what lies under {% if let Some(name) = target_name.as_ref() %}<a href="{{ base }}/targets/{{ filters.target }}">{{ name }}</a>{% else %}a target that is not in this project{% endif %}. <a href="{{ base }}/assets">Show all assets</a></p>
+{% endif %}
 {% if rows.is_empty() %}
 {% if is_filtered || !is_first_page %}
 {% call ui::empty("search", "No assets match", "Nothing in the inventory fits these filters.") %}<a class="button secondary" href="{{ base }}/assets">Clear the filters</a>{% endcall %}

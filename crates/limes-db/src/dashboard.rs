@@ -141,10 +141,11 @@ pub struct TargetProblem {
     pub failed_run_id: Option<i64>,
 }
 
-/// The targets with at least one problem, by name.
+/// The targets with at least one problem, by name; only `asset_id` when given.
 pub async fn target_problems(
     pool: &PgPool,
     project_id: i64,
+    asset_id: Option<i64>,
 ) -> Result<Vec<TargetProblem>, DbError> {
     Ok(sqlx::query_as(
         "SELECT * FROM (
@@ -160,7 +161,7 @@ pub async fn target_problems(
                        AND r.status IN ('succeeded', 'partial', 'failed')
                      ORDER BY r.id DESC LIMIT 1) AS failed_run_id
              FROM assets a
-             WHERE a.project_id = $1 AND a.state = 'active'
+             WHERE a.project_id = $1 AND ($3::bigint IS NULL OR a.id = $3) AND a.state = 'active'
                AND ((a.kind = 'root_domain' AND a.scope_tier = 'owned_root')
                     OR (a.kind = 'hostname'
                         AND (a.scope_tier = 'owned_host' OR (a.scope_tier = 'co_brand' AND a.active_authorized))
@@ -171,6 +172,7 @@ pub async fn target_problems(
     )
     .bind(project_id)
     .bind(STALE_SCAN_DAYS)
+    .bind(asset_id)
     .fetch_all(pool)
     .await?)
 }

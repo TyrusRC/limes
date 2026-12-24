@@ -455,9 +455,11 @@ pub struct AssetFilter {
     pub tag: Option<String>,
     /// Part of the name or address, in any letter case and matched literally.
     pub value_contains: Option<String>,
+    /// Only assets under this root domain or network.
+    pub target_id: Option<i64>,
 }
 
-/// The conditions of an [`AssetFilter`], with the project as `$1` and the filter's values as `$2` to `$6`.
+/// The conditions of an [`AssetFilter`], with the project as `$1` and the filter's values as `$2` to `$7`.
 const FILTERED: &str = r"
     project_id = $1
       AND ($2::text IS NULL OR scope_tier = $2)
@@ -466,7 +468,8 @@ const FILTERED: &str = r"
       AND ($5::text IS NULL OR EXISTS (
            SELECT 1 FROM asset_tags link JOIN tags t ON t.project_id = link.project_id AND t.id = link.tag_id
            WHERE link.project_id = assets.project_id AND link.asset_id = assets.id AND t.name = $5))
-      AND ($6::text IS NULL OR value ILIKE '%' || $6 || '%' ESCAPE '\')";
+      AND ($6::text IS NULL OR value ILIKE '%' || $6 || '%' ESCAPE '\')
+      AND ($7::bigint IS NULL OR id IN (SELECT m.asset_id FROM target_assets($1, $7) m))";
 
 const ASSET_COLUMNS: &str = "id, kind, value, scope_tier, state, cadence_tier, scheduled_mode,
     next_scan_at::text AS next_scan_at, first_seen::text AS first_seen, last_seen::text AS last_seen";
@@ -522,7 +525,7 @@ pub async fn list_sorted(
 ) -> Result<Vec<Asset>, DbError> {
     let sql = match asset_order(sort) {
         None => format!(
-            "SELECT {ASSET_COLUMNS} FROM assets WHERE {FILTERED} AND id > $7 ORDER BY id LIMIT $8"
+            "SELECT {ASSET_COLUMNS} FROM assets WHERE {FILTERED} AND id > $8 ORDER BY id LIMIT $9"
         ),
         Some(order) => format!(
             "WITH ranked AS (
@@ -531,8 +534,8 @@ pub async fn list_sorted(
              )
              SELECT {ASSET_COLUMNS} FROM assets JOIN ranked ON ranked_id = id
              WHERE {FILTERED}
-               AND place > COALESCE((SELECT place FROM ranked WHERE ranked_id = $7), 0)
-             ORDER BY place LIMIT $8"
+               AND place > COALESCE((SELECT place FROM ranked WHERE ranked_id = $8), 0)
+             ORDER BY place LIMIT $9"
         ),
     };
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -542,6 +545,7 @@ pub async fn list_sorted(
         .bind(filter.kind.as_deref())
         .bind(filter.tag.as_deref())
         .bind(filter.value_contains.as_deref().map(escape_like))
+        .bind(filter.target_id)
         .bind(after_id)
         .bind(limit.clamp(1, MAX_PAGE_SIZE))
         .fetch_all(pool)
@@ -562,6 +566,7 @@ pub async fn count_filtered(
         .bind(filter.kind.as_deref())
         .bind(filter.tag.as_deref())
         .bind(filter.value_contains.as_deref().map(escape_like))
+        .bind(filter.target_id)
         .fetch_one(pool)
         .await?)
 }

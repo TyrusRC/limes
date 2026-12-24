@@ -260,6 +260,7 @@ impl Fixture {
             let path = template
                 .replace("{slug}", "alpha")
                 .replace("{user_id}", &target.to_string())
+                .replace("{target_id}", &ids.root.to_string())
                 .replace("{asset_id}", &ids.candidate.to_string())
                 .replace("{tag_id}", "1")
                 .replace("{run_id}", &ids.run.to_string())
@@ -462,6 +463,8 @@ impl Fixture {
                 ],
             ),
             alpha("GET", "/projects/{slug}/changes", vec![]),
+            alpha("GET", "/projects/{slug}/targets", vec![]),
+            alpha("GET", "/projects/{slug}/targets/{target_id}", vec![]),
             alpha("GET", "/projects/{slug}/search", vec![]),
             alpha("GET", "/projects/{slug}/assets/{asset_id}", vec![]),
             alpha("POST", "/projects/{slug}/assets/{asset_id}/accept", vec![]),

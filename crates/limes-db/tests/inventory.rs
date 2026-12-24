@@ -709,3 +709,72 @@ async fn the_expiry_summary_counts_what_the_certificates_view_lists(pool: PgPool
         .unwrap();
     assert_eq!(other.expired + other.later, 0);
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn target_counts_stay_inside_the_project_and_skip_undecided_targets(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    let add = async |project: i64, kind: &str, value: &str, tier: &str| -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO assets (project_id, kind, value, scope_tier) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (project_id, kind, value) DO UPDATE SET scope_tier = excluded.scope_tier
+             RETURNING id",
+        )
+        .bind(project)
+        .bind(kind)
+        .bind(value)
+        .bind(tier)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap()
+    };
+    let root = add(lab.alpha, "root_domain", "example.com", "owned_root").await;
+    let network = add(lab.alpha, "cidr", "198.51.100.0/24", "owned_host").await;
+    let host = lab.host(lab.alpha, "a.example.com").await;
+    let address = add(lab.alpha, "ip", "198.51.100.7", "owned_host").await;
+    for (asset, port) in [(host, "tcp:22"), (host, "tcp:25"), (address, "tcp:80")] {
+        lab.fact(lab.alpha, asset, "ports", port, json!({})).await;
+    }
+    let ids = [root, network];
+    let count = async || {
+        let totals = limes_db::targets::totals(&lab.pool, lab.alpha, &ids)
+            .await
+            .unwrap();
+        let services = inventory::services_per_target(&lab.pool, lab.alpha, &ids)
+            .await
+            .unwrap();
+        ids.map(|id| (totals[&id].assets, services[&id]))
+    };
+    assert_eq!(count().await, [(2, 2), (2, 1)]);
+
+    // The same names, addresses and services in another project.
+    add(lab.beta, "cidr", "198.51.100.0/24", "owned_host").await;
+    let twin = lab.host(lab.beta, "a.example.com").await;
+    let other = lab.host(lab.beta, "b.example.com").await;
+    let twin_address = add(lab.beta, "ip", "198.51.100.7", "owned_host").await;
+    for asset in [twin, other, twin_address] {
+        lab.fact(lab.beta, asset, "ports", "tcp:443", json!({}))
+            .await;
+    }
+    assert_eq!(count().await, [(2, 2), (2, 1)]);
+
+    // One target alone is counted as it is in a list of several.
+    for (id, expected) in [(root, 2), (network, 1)] {
+        let services = inventory::services_per_target(&lab.pool, lab.alpha, &[id])
+            .await
+            .unwrap();
+        assert_eq!(services[&id], expected);
+    }
+
+    let undecided_root = add(lab.alpha, "root_domain", "example.org", "candidate").await;
+    let undecided_network = add(lab.alpha, "cidr", "203.0.113.0/24", "rejected").await;
+    add(lab.alpha, "hostname", "a.example.org", "owned_host").await;
+    add(lab.alpha, "ip", "203.0.113.7", "owned_host").await;
+    for id in [undecided_root, undecided_network] {
+        for ids in [vec![id], vec![id, root]] {
+            let totals = limes_db::targets::totals(&lab.pool, lab.alpha, &ids)
+                .await
+                .unwrap();
+            assert!(!totals.contains_key(&id), "{ids:?}");
+        }
+    }
+}

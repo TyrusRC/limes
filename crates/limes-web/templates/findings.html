@@ -35,11 +35,15 @@
   {% if !filters.definition.is_empty() %}<input type="hidden" name="definition" value="{{ filters.definition }}">{% endif %}
   {% if !filters.cve.is_empty() %}<input type="hidden" name="cve" value="{{ filters.cve }}">{% endif %}
   {% if !filters.q.is_empty() %}<input type="hidden" name="q" value="{{ filters.q }}">{% endif %}
+  {% if !filters.target.is_empty() %}<input type="hidden" name="target" value="{{ filters.target }}">{% endif %}
   <button type="submit" class="secondary">Apply filters</button>
   {% if is_filtered %}<a href="{{ base }}/findings">Clear</a>{% endif %}
 </form>
 {% if !filters.definition.is_empty() || !filters.cve.is_empty() || !filters.q.is_empty() %}
 <p class="note">Showing only{% if !filters.definition.is_empty() %} the issue <code>{{ filters.definition }}</code>{% endif %}{% if !filters.cve.is_empty() %} {{ filters.cve }}{% endif %}{% if !filters.q.is_empty() %} findings that mention <strong>{{ filters.q }}</strong>{% endif %}. <a href="{{ base }}/findings">Show all findings</a></p>
+{% endif %}
+{% if !filters.target.is_empty() %}
+<p class="note">Showing only findings under {% if let Some(name) = target_name.as_ref() %}<a href="{{ base }}/targets/{{ filters.target }}">{{ name }}</a>{% else %}a target that is not in this project{% endif %}. <a href="{{ base }}/findings">Show all findings</a></p>
 {% endif %}
 {% include "_errors.html" %}
 {% if rows.is_empty() %}

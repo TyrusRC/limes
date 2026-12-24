@@ -31,6 +31,7 @@ mod remediation;
 mod remediation_rules;
 mod reports;
 mod review;
+mod roots;
 mod scan_identity;
 mod scan_level;
 mod scans;
@@ -78,6 +79,12 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
         .post("/projects/{slug}/assets", standard, assets::add)
         .post("/projects/{slug}/assets/bulk", standard, targets::add_bulk)
         .get("/projects/{slug}/changes", read_only, changes::list)
+        .get("/projects/{slug}/targets", read_only, roots::list)
+        .get(
+            "/projects/{slug}/targets/{target_id}",
+            read_only,
+            roots::show,
+        )
         .get(
             "/projects/{slug}/assets/services",
             read_only,

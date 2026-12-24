@@ -209,7 +209,7 @@ async fn targets_that_need_a_look_and_weekly_totals(pool: PgPool) {
     let (_, project) = seed(&pool).await;
     // New and scheduled: nothing to say.
     assert!(
-        dashboard::target_problems(&pool, project)
+        dashboard::target_problems(&pool, project, None)
             .await
             .unwrap()
             .is_empty()
@@ -225,7 +225,9 @@ async fn targets_that_need_a_look_and_weekly_totals(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    let problems = dashboard::target_problems(&pool, project).await.unwrap();
+    let problems = dashboard::target_problems(&pool, project, None)
+        .await
+        .unwrap();
     assert_eq!(problems.len(), 1, "hosts under the root are not targets");
     assert!(problems[0].is_stale && !problems[0].is_unscheduled);
     assert!(problems[0].failed_run_id.is_some());
@@ -233,7 +235,9 @@ async fn targets_that_need_a_look_and_weekly_totals(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let problems = dashboard::target_problems(&pool, project).await.unwrap();
+    let problems = dashboard::target_problems(&pool, project, None)
+        .await
+        .unwrap();
     assert!(problems[0].is_unscheduled && !problems[0].is_stale);
 
     let weeks = dashboard::weekly_totals(&pool, project, 12).await.unwrap();

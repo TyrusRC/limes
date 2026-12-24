@@ -33,6 +33,7 @@ pub mod sessions;
 pub mod sla;
 pub mod system;
 pub mod tags;
+pub mod targets;
 pub mod totp;
 pub mod users;
 

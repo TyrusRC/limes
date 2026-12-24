@@ -454,6 +454,25 @@ pub async fn list_runs(
     .await?)
 }
 
+/// The newest runs of one target.
+pub async fn list_target_runs(
+    pool: &PgPool,
+    project_id: i64,
+    root_asset_id: i64,
+    limit: i64,
+) -> Result<Vec<Run>, ScanError> {
+    Ok(sqlx::query_as(concat!(
+        "SELECT ",
+        run_columns!(),
+        " FROM scan_runs WHERE project_id = $1 AND root_asset_id = $2 ORDER BY id DESC LIMIT $3"
+    ))
+    .bind(project_id)
+    .bind(root_asset_id)
+    .bind(limit.clamp(1, MAX_RUN_PAGE_SIZE))
+    .fetch_all(pool)
+    .await?)
+}
+
 /// What the run history is narrowed to; an unset field matches every run. The values are bound, never spliced.
 #[derive(Debug, Clone, Default)]
 pub struct RunFilter {

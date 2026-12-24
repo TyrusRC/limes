@@ -18,6 +18,11 @@ First release: attack-surface management for the root domains you own.
   first seen.
 - Reports, the score history and the briefing give the number of open manual findings next to the scored counts.
 
+#### Targets
+- A Targets page lists each root domain and network with its assets, services, open findings by severity, last and
+  next scan and latest run. A page per target shows its runs, what needs attention, what to fix first and recent
+  changes. The asset and finding lists can be limited to one target.
+
 #### Web hygiene checks
 - Findings for a short or invalid Strict-Transport-Security lifetime, a Content-Security-Policy that does not limit
   scripts, `Referrer-Policy: unsafe-url`, cookies from HTTPS without `Secure`, and session cookies without `HttpOnly`.
