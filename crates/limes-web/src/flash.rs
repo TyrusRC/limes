@@ -94,9 +94,11 @@ pub enum Flash {
     ProjectRestored,
     ProjectDeleted,
     ReportDeleted,
+    SsoSaved,
+    SsoRemoved,
 }
 
-const ALL: [Flash; 65] = [
+const ALL: [Flash; 67] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -162,6 +164,8 @@ const ALL: [Flash; 65] = [
     Flash::ProjectRestored,
     Flash::ProjectDeleted,
     Flash::ReportDeleted,
+    Flash::SsoSaved,
+    Flash::SsoRemoved,
 ];
 
 impl Flash {
@@ -232,6 +236,8 @@ impl Flash {
             Self::ProjectRestored => "project_restored",
             Self::ProjectDeleted => "project_deleted",
             Self::ReportDeleted => "report_deleted",
+            Self::SsoSaved => "sso_saved",
+            Self::SsoRemoved => "sso_removed",
         }
     }
 
@@ -341,6 +347,8 @@ impl Flash {
             Self::ProjectRestored => "The project was restored.",
             Self::ProjectDeleted => "The project and its data were deleted.",
             Self::ReportDeleted => "The report was deleted.",
+            Self::SsoSaved => "The single sign-on settings were saved.",
+            Self::SsoRemoved => "The saved single sign-on settings were removed.",
         }
     }
 

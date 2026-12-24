@@ -3,7 +3,9 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use hmac::{Hmac, KeyInit, Mac};
-use limes_auth::{HttpTransport, Identity, OidcError, OidcProvider, OidcSettings, TransportError};
+use limes_auth::{
+    ClaimMapping, HttpTransport, Identity, OidcError, OidcProvider, OidcSettings, TransportError,
+};
 use openidconnect::http::{Request, Response};
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature as EcSignature, SigningKey as EcKey};
@@ -166,6 +168,14 @@ impl Scenario {
 
     /// Discovers, begins and completes a login; `id_token` builds the token from the nonce of the request.
     async fn login(self, id_token: impl FnOnce(&str) -> String) -> Result<Identity, OidcError> {
+        self.login_with(Default::default(), id_token).await
+    }
+
+    async fn login_with(
+        self,
+        mapping: ClaimMapping,
+        id_token: impl FnOnce(&str) -> String,
+    ) -> Result<Identity, OidcError> {
         let canned = Canned::new(self.discovery, &self.jwks);
         let settings = OidcSettings {
             issuer: ISSUER.into(),
@@ -174,6 +184,7 @@ impl Scenario {
             redirect_url: "https://limes.example.com/callback".into(),
             extra_scopes: vec!["groups".into()],
             groups_claim: Some("groups".into()),
+            claims: mapping,
         };
         let provider = OidcProvider::discover(&canned, settings).await?;
         let (url, pending) = provider.begin();
@@ -205,6 +216,7 @@ fn expected_identity() -> Identity {
         subject: "user-1".into(),
         email: None,
         email_verified: false,
+        name: None,
         groups: Vec::new(),
         are_groups_omitted: false,
     }
@@ -372,6 +384,7 @@ async fn a_callback_with_the_wrong_state_is_refused_before_any_token_call() {
         redirect_url: "https://limes.example.com/callback".into(),
         extra_scopes: Vec::new(),
         groups_claim: None,
+        claims: Default::default(),
     };
     let provider = OidcProvider::discover(&canned, settings).await.unwrap();
     let (_, pending) = provider.begin();
@@ -404,4 +417,42 @@ async fn an_oversized_subject_is_refused() {
     assert!(matches!(result, Err(OidcError::Claim(_))));
     let longest = rsa_login(|claims| claims["sub"] = json!("s".repeat(255))).await;
     assert!(longest.is_ok());
+}
+
+/// Signs in with `mapping`; the token carries `extra` on top of the usual claims.
+async fn mapped_login(mapping: ClaimMapping, extra: Value) -> Identity {
+    Scenario::rsa()
+        .login_with(mapping, |nonce| {
+            let mut claims = claims(nonce);
+            for (key, value) in extra.as_object().unwrap() {
+                claims[key.as_str()] = value.clone();
+            }
+            rs256(rsa_key(2048), &claims)
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_mapped_email_claim_is_verified_only_when_it_is_the_verified_address_or_trusted() {
+    let mapping = |trust_email| ClaimMapping {
+        email: Some("mail".into()),
+        name: Some("nick".into()),
+        trust_email,
+    };
+    let other = json!({"mail": "a@example.org", "email": "b@example.org", "email_verified": true,
+                       "nick": " Ada\u{7} ", "name": "ignored"});
+    let identity = mapped_login(mapping(false), other.clone()).await;
+    assert_eq!(identity.email.as_deref(), Some("a@example.org"));
+    assert!(!identity.email_verified);
+    assert_eq!(identity.name.as_deref(), Some("Ada"));
+    assert!(mapped_login(mapping(true), other).await.email_verified);
+
+    let same = json!({"mail": "A@example.org", "email": "a@example.org", "email_verified": true});
+    assert!(mapped_login(mapping(false), same).await.email_verified);
+
+    // No mapped claim is no email, whatever is trusted.
+    let missing = json!({"email": "a@example.org", "email_verified": true});
+    let identity = mapped_login(mapping(true), missing).await;
+    assert!(identity.email.is_none() && !identity.email_verified);
 }

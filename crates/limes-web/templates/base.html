@@ -53,6 +53,7 @@
         {% if page.is_global_admin %}
         <li class="nav-heading">Administration</li>
         <li><a href="/admin/users"{% if page.here == "users" %} aria-current="page"{% endif %} title="Users">{% call ui::icon("users") %}{% endcall %}<span class="nav-label">Users</span></a></li>
+        <li><a href="/admin/sso"{% if page.here == "sso" %} aria-current="page"{% endif %} title="Single sign-on">{% call ui::icon("fingerprint") %}{% endcall %}<span class="nav-label">Single sign-on</span></a></li>
         <li><a href="/admin/system"{% if page.here == "system" %} aria-current="page"{% endif %} title="System">{% call ui::icon("server") %}{% endcall %}<span class="nav-label">System</span></a></li>
         <li><a href="/admin/audit"{% if page.here == "audit" %} aria-current="page"{% endif %} title="Audit log">{% call ui::icon("scroll-text") %}{% endcall %}<span class="nav-label">Audit log</span></a></li>
         {% endif %}
@@ -70,6 +71,7 @@
           <li><a href="/settings/account">Your account</a></li>
           <li><a href="/settings/tokens">API tokens</a></li>
           {% if page.is_global_admin %}<li><a href="/admin/users">Users</a></li>
+          <li><a href="/admin/sso">Single sign-on</a></li>
           <li><a href="/admin/system">System</a></li>
           <li><a href="/admin/audit">Audit log</a></li>{% endif %}
         </ul>

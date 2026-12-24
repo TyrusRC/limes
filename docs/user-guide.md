@@ -21,7 +21,8 @@ MCP tokens never write, or global administrator) and makes password reset links;
 reset also revokes the user's API tokens. **Sign out** ends all of a user's sessions and leaves their password and API tokens alone. A role set there is kept, whatever single sign-on groups say. Disabling signs the user out everywhere
 and revokes their API tokens for good. Under **Account**, **Your account**, everyone changes their own password and signs out
 their other sessions, and can turn on two-step sign-in with an authenticator app. Keep its recovery codes; without them
-and the device, a global admin has to reset it on the Users page (or `limes admin reset-totp` on the server). With OpenID Connect
+and the device, a global admin has to reset it on the Users page (or `limes admin reset-totp` on the server). A global admin sets up OpenID Connect under **Single sign-on** (or the operator does with environment variables,
+see `docs/configuration.md`). With OpenID Connect
 configured, people can sign in through the provider but still see nothing until a project admin adds them.
 
 ## Project settings

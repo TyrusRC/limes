@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% block title %}Single sign-on - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Single sign-on</h1>
+    <p class="lede">One OpenID Connect provider (authorization code with PKCE). What you save here replaces the <code>LIMES_OIDC_*</code> environment variables.</p>
+  </div>
+</header>
+{% include "_errors.html" %}
+{% if !is_saved %}
+<p class="notice">{% if has_environment %}Single sign-on is set up by environment variables. Saving here replaces all of them, so fill in every setting you rely on.{% else %}Single sign-on is not set up.{% endif %}</p>
+{% endif %}
+<section class="panel form-panel">
+<form method="post" action="/admin/sso">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  {% if secret_pending %}<input type="hidden" name="secret_pending" value="true">{% endif %}
+  <div class="field">
+    <label class="check"><input name="enabled" type="checkbox" value="yes"{% if fields.enabled %} checked{% endif %}> Enable single sign-on</label>
+    <p class="hint">Saved but not enabled means no single sign-on, whatever the environment says.</p>
+  </div>
+  <h2>Provider</h2>
+  <div class="field">
+    <label for="display-name">Display name</label>
+    <input id="display-name" name="display_name" type="text" value="{{ fields.display_name }}" maxlength="100" required>
+    <p class="hint">The sign-in button says "Sign in with" and this name.</p>
+  </div>
+  <div class="field">
+    <label for="issuer-url">Issuer URL</label>
+    <input id="issuer-url" name="issuer_url" type="text" value="{{ fields.issuer_url }}" maxlength="500" autocomplete="off" required>
+    {% if !has_local_login %}<p class="notice">Password sign-in is off. If you change the issuer URL and the new provider does not work, nobody can sign in until someone with server access turns password sign-in on again. See "Locked out after an issuer change" in the configuration guide.</p>{% endif %}
+  </div>
+  {% if let Some(found) = endpoints %}
+  <dl>
+    <dt>Authorization endpoint</dt><dd><code>{{ found.authorization }}</code></dd>
+    <dt>Token endpoint</dt><dd><code>{{ found.token }}</code></dd>
+    <dt>Key set</dt><dd><code>{{ found.jwks }}</code></dd>
+    {% if let Some(userinfo) = found.userinfo %}<dt>User info endpoint</dt><dd><code>{{ userinfo }}</code></dd>{% endif %}
+  </dl>
+  {% endif %}
+  <div class="field">
+    <label for="client-id">Client ID</label>
+    <input id="client-id" name="client_id" type="text" value="{{ fields.client_id }}" maxlength="255" autocomplete="off" required>
+  </div>
+  <div class="field">
+    <label for="client-secret">Client secret</label>
+    <input id="client-secret" name="client_secret" type="password" maxlength="1024" autocomplete="new-password">
+    <p class="hint">{% if has_secret %}A secret is stored. Leave empty to keep it.{% else %}Leave empty for a public client (PKCE only).{% endif %} It is stored encrypted and never shown again.</p>
+    {% if has_secret %}<label class="check"><input name="remove_secret" type="checkbox" value="yes"> Remove the stored secret</label>{% endif %}
+  </div>
+  <div class="field">
+    <label for="redirect-url">Redirect URL</label>
+    <input id="redirect-url" name="redirect_url" type="text" value="{{ fields.redirect_url }}" maxlength="500" autocomplete="off" required>
+    <p class="hint">Register exactly this URL at the provider.</p>
+  </div>
+  <div class="field">
+    <label for="scopes">Scopes</label>
+    <input id="scopes" name="scopes" type="text" value="{{ fields.scopes }}" maxlength="1000" autocomplete="off">
+    <p class="hint">Separated by spaces; <code>openid</code> is always asked for.</p>
+  </div>
+  <h2>Claims</h2>
+  <div class="field">
+    <label for="email-claim">Email claim</label>
+    <input id="email-claim" name="email_claim" type="text" value="{{ fields.email_claim }}" maxlength="200" placeholder="email" autocomplete="off">
+    <label class="check"><input name="trust_email_claim" type="checkbox" value="yes"{% if fields.trust_email_claim %} checked{% endif %}> Treat a claim other than email as a verified address</label>
+    <p class="hint">Only if users cannot change that claim at the provider: a verified address can link or create an account.</p>
+  </div>
+  <div class="field">
+    <label for="name-claim">Name claim</label>
+    <input id="name-claim" name="name_claim" type="text" value="{{ fields.name_claim }}" maxlength="200" placeholder="name" autocomplete="off">
+    <p class="hint">Shown on the Users page.</p>
+  </div>
+  <div class="field">
+    <label for="groups-claim">Groups claim</label>
+    <input id="groups-claim" name="groups_claim" type="text" value="{{ fields.groups_claim }}" maxlength="200" autocomplete="off">
+    <p class="hint">Empty turns the groups mapping off.</p>
+  </div>
+  <div class="field">
+    <label for="admin-groups">Global admin groups</label>
+    <textarea id="admin-groups" name="admin_groups" rows="3" maxlength="2000">{{ fields.admin_groups }}</textarea>
+    <p class="hint">One group per line.</p>
+  </div>
+  <div class="field">
+    <label for="project-groups">Project groups</label>
+    <textarea id="project-groups" name="project_groups" rows="3" maxlength="2000">{{ fields.project_groups }}</textarea>
+    <p class="hint">One <code>group=project:role</code> per line, with role <code>read_only</code>, <code>standard</code> or <code>admin</code>.</p>
+  </div>
+  <h2>Who may sign in</h2>
+  <div class="field">
+    <label for="domains">Allowed email domains</label>
+    <input id="domains" name="allowed_email_domains" type="text" value="{{ fields.allowed_email_domains }}" maxlength="2000" autocomplete="off">
+    <p class="hint">Separated by commas. Empty allows any.</p>
+  </div>
+  <div class="field">
+    <label class="check"><input name="link_by_email" type="checkbox" value="yes"{% if fields.link_by_email %} checked{% endif %}> Link to an existing account with the same verified email (never to a global admin)</label>
+    <label class="check"><input name="auto_provision" type="checkbox" value="yes"{% if fields.auto_provision %} checked{% endif %}> Create an account at the first sign-in</label>
+  </div>
+  <p>
+    <button type="submit">Save</button>
+    <button type="submit" class="secondary" formaction="/admin/sso/discover" formnovalidate>Check discovery</button>
+  </p>
+</form>
+</section>
+{% if is_saved %}
+<section class="panel">
+  <h2>Remove these settings</h2>
+  <p>Deletes the saved provider and its client secret. {% if has_environment %}The environment variables apply again.{% else %}Single sign-on is then off.{% endif %}</p>
+  <form method="post" action="/admin/sso/remove">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <button type="submit" class="danger-outline">Remove</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

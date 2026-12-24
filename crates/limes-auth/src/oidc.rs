@@ -79,7 +79,30 @@ pub struct OidcSettings {
     pub extra_scopes: Vec<String>,
     /// The ID-token claim that lists the user's groups; `None` reads no groups.
     pub groups_claim: Option<String>,
+    pub claims: ClaimMapping,
 }
+
+/// Which ID-token claims hold the email and the name, when they are not the standard `email` and `name`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClaimMapping {
+    pub email: Option<String>,
+    pub name: Option<String>,
+    /// Treat the mapped email claim as verified. Without this a claim other than `email` counts as verified only
+    /// when it holds the same address as `email` and the provider says that one is verified.
+    pub trust_email: bool,
+}
+
+/// The endpoints a provider published in its discovery document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderEndpoints {
+    pub authorization: String,
+    pub token: String,
+    pub jwks: String,
+    pub userinfo: Option<String>,
+}
+
+/// Longest display name kept from the name claim.
+const MAX_NAME_CHARS: usize = 200;
 
 /// The values to keep server-side between the redirect and the callback. Single use: [`OidcProvider::complete`]
 /// consumes it.
@@ -130,6 +153,8 @@ pub struct Identity {
     pub subject: String,
     pub email: Option<String>,
     pub email_verified: bool,
+    /// For display only; the provider's users can usually choose it.
+    pub name: Option<String>,
     /// From the configured groups claim; empty when there is none.
     pub groups: Vec<String>,
     /// The provider left the groups out of the token and named another place to get them (Entra ID does this for
@@ -143,9 +168,15 @@ pub struct OidcProvider<T> {
     client_id: ClientId,
     extra_scopes: Vec<Scope>,
     groups_claim: Option<String>,
+    claims: ClaimMapping,
+    endpoints: ProviderEndpoints,
 }
 
 impl<T: HttpTransport> OidcProvider<T> {
+    pub fn endpoints(&self) -> &ProviderEndpoints {
+        &self.endpoints
+    }
+
     /// Runs discovery (which also fetches the key set) and checks what the provider published.
     pub async fn discover(transport: T, settings: OidcSettings) -> Result<Self, OidcError> {
         let issuer = IssuerUrl::new(settings.issuer)
@@ -163,6 +194,12 @@ impl<T: HttpTransport> OidcProvider<T> {
             .ok_or(OidcError::Metadata("no token endpoint"))?;
         require_https(token_endpoint.url())?;
         reject_weak_rsa_keys(metadata.jwks())?;
+        let endpoints = ProviderEndpoints {
+            authorization: metadata.authorization_endpoint().to_string(),
+            token: token_endpoint.to_string(),
+            jwks: metadata.jwks_uri().to_string(),
+            userinfo: metadata.userinfo_endpoint().map(ToString::to_string),
+        };
 
         let client_id = ClientId::new(settings.client_id);
         let client = CoreClient::from_provider_metadata(
@@ -177,6 +214,8 @@ impl<T: HttpTransport> OidcProvider<T> {
             client_id,
             extra_scopes: settings.extra_scopes.into_iter().map(Scope::new).collect(),
             groups_claim: settings.groups_claim,
+            claims: settings.claims,
+            endpoints,
         })
     }
 
@@ -250,18 +289,46 @@ impl<T: HttpTransport> OidcProvider<T> {
         if issuer.len() > MAX_ISSUER_BYTES {
             return Err(OidcError::Claim("iss length"));
         }
-        // The token's signature and claims are verified above, so its payload can be read again for a claim the
+        // The token's signature and claims are verified above, so its payload can be read again for claims the
         // crate does not know.
+        let payload = payload_of(&id_token.to_string());
         let (groups, are_groups_omitted) = self
             .groups_claim
             .as_deref()
-            .map(|claim| groups_in(&id_token.to_string(), claim))
+            .map(|claim| groups_in(&payload, claim))
             .unwrap_or_default();
+        let standard_email = claims.email().map(|email| email.as_str().to_owned());
+        let standard_verified = claims.email_verified().unwrap_or(false);
+        let (email, email_verified) = match self.claims.email.as_deref() {
+            None | Some("email") => (standard_email, standard_verified),
+            Some(claim) => {
+                let mapped = text_claim(&payload, claim);
+                let is_verified = mapped.is_some()
+                    && (self.claims.trust_email
+                        || (standard_verified
+                            && mapped
+                                .as_deref()
+                                .zip(standard_email.as_deref())
+                                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))));
+                (mapped, is_verified)
+            }
+        };
+        let name = text_claim(&payload, self.claims.name.as_deref().unwrap_or("name"))
+            .map(|name| {
+                name.chars()
+                    .filter(|c| !c.is_control())
+                    .take(MAX_NAME_CHARS)
+                    .collect::<String>()
+                    .trim()
+                    .to_owned()
+            })
+            .filter(|name| !name.is_empty());
         Ok(Identity {
             issuer,
             subject,
-            email: claims.email().map(|email| email.as_str().to_owned()),
-            email_verified: claims.email_verified().unwrap_or(false),
+            email,
+            email_verified,
+            name,
             groups,
             are_groups_omitted,
         })
@@ -308,16 +375,24 @@ async fn call<T: HttpTransport>(
     Ok(response)
 }
 
-/// The groups a verified ID token names under `claim`: a list of texts, or one text. Anything else, or no such
-/// claim, is no groups, which gives no rights. The second value is true when the token says that the claim exists but
-/// was left out (`_claim_names`, OpenID Connect Core 5.6.2).
-fn groups_in(verified_token: &str, claim: &str) -> (Vec<String>, bool) {
-    let payload = verified_token
+/// The claims of an already verified ID token.
+fn payload_of(verified_token: &str) -> serde_json::Value {
+    verified_token
         .split('.')
         .nth(1)
         .and_then(|part| URL_SAFE_NO_PAD.decode(part).ok())
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .unwrap_or_default();
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn text_claim(payload: &serde_json::Value, claim: &str) -> Option<String> {
+    payload.get(claim)?.as_str().map(str::to_owned)
+}
+
+/// The groups a verified ID token names under `claim`: a list of texts, or one text. Anything else, or no such
+/// claim, is no groups, which gives no rights. The second value is true when the token says that the claim exists but
+/// was left out (`_claim_names`, OpenID Connect Core 5.6.2).
+fn groups_in(payload: &serde_json::Value, claim: &str) -> (Vec<String>, bool) {
     match payload.get(claim) {
         Some(serde_json::Value::String(group)) => (vec![group.clone()], false),
         Some(serde_json::Value::Array(groups)) => (

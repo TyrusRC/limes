@@ -272,8 +272,8 @@ pub struct LoginPage {
     pub page: Page,
     pub next: String,
     pub errors: Vec<String>,
-    /// Show the single sign-on button.
-    pub sso_enabled: bool,
+    /// The name on the single sign-on button; `None` shows no button.
+    pub sso_label: Option<String>,
     /// Show the password form.
     pub local_login: bool,
 }

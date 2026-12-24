@@ -211,8 +211,9 @@ the run history of the workflow in Power Automate. A workflow belongs to the per
 
 ## OIDC and MCP
 
-Local accounts always work unless you turn the password form off. OpenID Connect is off unless `LIMES_OIDC_ISSUER`
-is set; then `LIMES_OIDC_CLIENT_ID` and `LIMES_OIDC_REDIRECT_URL` are required too. `limes check-config` reports a
+Local accounts always work unless you turn the password form off. OpenID Connect is set up either on the **Single
+sign-on** page (global administrators, see below) or with the variables here. It is off unless a provider is saved and
+enabled there, or `LIMES_OIDC_ISSUER` is set; then `LIMES_OIDC_CLIENT_ID` and `LIMES_OIDC_REDIRECT_URL` are required too. `limes check-config` reports a
 bad combination.
 
 | Variable | Required | Default | Meaning |
@@ -230,6 +231,21 @@ bad combination.
 | `LIMES_OIDC_GROUPS_CLAIM` | turns the groups mapping on | none (off) | Name of the top-level ID-token claim that lists the user's groups, for example `groups`. Needs at least one of the next two. |
 | `LIMES_OIDC_ADMIN_GROUPS` | no | empty | Groups whose members are global admins, separated by `;`. |
 | `LIMES_OIDC_PROJECT_GROUPS` | no | empty | `group=project:role` entries separated by `;`, with the project's short name and `read_only`, `standard` or `admin`. With several matching groups the highest role counts. |
+
+**Single sign-on page.** `/admin/sso` holds one provider. While one is saved there it replaces **all** `LIMES_OIDC_*`
+variables, enabled or not; **Remove** deletes it and the variables apply again. Nothing is copied from the variables, so
+enter every setting you rely on, including the client secret. A change applies at the next sign-in, without a restart.
+
+- Saving fetches the issuer's `.well-known/openid-configuration` and key set and is refused if that fails. **Check
+  discovery** shows the endpoints found without saving.
+- The client secret is stored encrypted with the key of `LIMES_SECRET_KEY_FILE` and is never shown again. Leaving the
+  field empty keeps it, but only while the issuer URL and client ID stay the same. If the key changes, or the saved
+  settings cannot be used for another reason, single sign-on is off (and an error is logged) until they are saved again.
+- **Email claim** defaults to `email`. Another claim counts as a verified address only when it equals a verified
+  `email`, or when you tick the box that trusts it. Do that only if users cannot edit the claim at the provider.
+- **Name claim** defaults to `name`; it is shown on the Users page and used for nothing else.
+- With `LIMES_LOCAL_LOGIN=false` (which still needs the variables to be set) the page refuses to disable single
+  sign-on. If a saved provider does not work and locks everyone out, set `LIMES_LOCAL_LOGIN=true` and restart.
 
 The provider is reached only through the guarded HTTP client (https, public addresses, no redirects). Sign-in
 through OIDC never links to a global admin, and promotes one only through the groups mapping.
@@ -256,6 +272,16 @@ No claim counts as no groups.
 the last global admin counts an account with a password as one that can sign in, also while the password form is off, so
 it cannot keep you from being locked out. To get back in, set `LIMES_LOCAL_LOGIN=true`, restart, and if needed run
 `limes admin create-user --username <name> --global-admin` or `limes admin reset-password --username <name>` on the server.
+
+**Locked out after an issuer change.** A saved provider is only checked through discovery, so a wrong or unusable new
+issuer can be saved and then fail every sign-in. With password sign-in off, recover on the server:
+
+1. Set `LIMES_LOCAL_LOGIN=true` and restart. Keep the `LIMES_OIDC_*` variables as they are.
+2. Get a global admin password: `limes admin reset-password --username <name>` for an existing global admin, or
+   `limes admin create-user --username <name> --global-admin` for a new one.
+3. Sign in with that password, open `/admin/sso`, and either correct the issuer URL (enter the client secret again) or
+   choose **Remove** to go back to the environment settings.
+4. Sign in through the provider with a global admin account, then set `LIMES_LOCAL_LOGIN=false` and restart.
 
 ## API tokens and the MCP server
 

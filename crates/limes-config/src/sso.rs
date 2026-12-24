@@ -205,6 +205,14 @@ fn parse_scopes(text: &str) -> Result<Vec<String>, ConfigError> {
         .collect())
 }
 
+/// The same checks as for the `LIMES_OIDC_*` variables, for settings that come from somewhere else (the web
+/// pages): `lookup` answers to the variable names. `None` when it gives no issuer.
+pub fn oidc_from(
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<Option<OidcConfig>, ConfigError> {
+    load(&lookup, &|_| None)
+}
+
 pub(crate) fn load(
     lookup: &impl Fn(&str) -> Option<String>,
     read_file: &impl Fn(&str) -> Option<String>,

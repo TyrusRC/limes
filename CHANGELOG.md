@@ -97,6 +97,9 @@ First release: attack-surface management for the root domains you own.
 - A Users page for global administrators: create local users with a one-time link to set their password, disable and
   enable them, end their sessions, set the global role and make password reset links, which also revoke the user's API tokens.
 - An account page to change your own password and sign out your other sessions.
+- Global administrators can set up the OpenID Connect provider on the **Single sign-on** page instead of with
+  environment variables: discovery check, encrypted client secret, claim names, groups mapping and an on/off switch.
+  The name the provider gives is shown on the Users page.
 - Optional two-step sign-in (TOTP) with recovery codes and a lock after ten wrong codes for local users, and `limes admin reset-totp`.
 - Optional mapping of an OpenID Connect groups claim to global administrator and project roles (off by default). Roles,
   demotions and removals made by hand win over it, and a password sign-in takes its rights back.
