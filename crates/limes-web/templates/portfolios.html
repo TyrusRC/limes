@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Portfolios - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Portfolios</h1>
+    <p class="lede">Groups of projects. You see the projects you have access to.</p>
+  </div>
+</header>
+{% include "_errors.html" %}
+{% if portfolios.is_empty() %}
+{% call ui::empty("folder", "No portfolios", "A global administrator groups projects into portfolios.") %}{% endcall %}
+{% else %}
+<table>
+  <caption class="visually-hidden">Portfolios by name</caption>
+  <thead><tr><th scope="col">Portfolio</th><th scope="col" class="num">Projects</th></tr></thead>
+  <tbody>
+    {% for portfolio in portfolios %}<tr><th scope="row"><a href="/portfolios/{{ portfolio.id }}">{{ portfolio.name }}</a></th><td class="num">{{ portfolio.project_count }}</td></tr>{% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% if can_manage %}
+<section class="panel">
+  <h2>Add a portfolio</h2>
+  <form method="post" action="/portfolios">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <div class="field"><label for="pf-name">Name</label><input id="pf-name" name="name" type="text" maxlength="{{ max_name_chars }}" required></div>
+    <button type="submit">Add portfolio</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

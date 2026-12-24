@@ -47,22 +47,27 @@ const TARGETS: &str = "
     ) newest ON true
     WHERE t.project_id = $1 AND t.kind IN ('root_domain', 'cidr') AND t.scope_tier NOT IN ('candidate', 'rejected')";
 
-/// One page of targets by name. `after_id` is the last target of the page before, or 0 for the first page.
+/// One page of targets by name. `after_id` is the last target of the page before, or 0 for the first page. With a
+/// subsidiary, only the roots that belong to it.
 pub async fn list(
     pool: &PgPool,
     project_id: i64,
+    subsidiary_id: Option<i64>,
     after_id: i64,
     limit: i64,
 ) -> Result<Vec<Target>, DbError> {
     let sql = format!(
         "{TARGETS} AND ($2 = 0 OR (t.value, t.id) >
              (SELECT a.value, a.id FROM assets a WHERE a.project_id = $1 AND a.id = $2))
+           AND ($4::bigint IS NULL OR t.id IN
+                (SELECT m.asset_id FROM subsidiary_members($1) m WHERE m.subsidiary_id = $4))
          ORDER BY t.value, t.id LIMIT $3"
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(project_id)
         .bind(after_id)
         .bind(limit)
+        .bind(subsidiary_id)
         .fetch_all(pool)
         .await?)
 }

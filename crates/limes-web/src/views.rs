@@ -72,6 +72,7 @@ fn badge_text(count: i64) -> Option<String> {
 pub enum Section {
     Overview,
     Targets,
+    Subsidiaries,
     Assets,
     Review,
     Scans,
@@ -111,11 +112,12 @@ impl Section {
         )
     }
 
-    const ALL: [(Self, &'static str, &'static str); 21] = [
+    const ALL: [(Self, &'static str, &'static str); 22] = [
         (Self::Overview, "Overview", ""),
         (Self::Findings, "Findings", "/findings"),
         (Self::AttackPaths, "Attack paths", "/attack-paths"),
         (Self::Targets, "Targets", "/targets"),
+        (Self::Subsidiaries, "Subsidiaries", "/subsidiaries"),
         (Self::Assets, "Assets", "/assets"),
         (Self::Review, "Review", "/review"),
         (Self::Scans, "Scans", "/scans"),
@@ -156,6 +158,7 @@ impl Section {
             Self::Findings => "triangle-alert",
             Self::AttackPaths => "route",
             Self::Targets => "globe",
+            Self::Subsidiaries => "folder",
             Self::Assets => "boxes",
             Self::Review => "inbox",
             Self::Scans => "radar",

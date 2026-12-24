@@ -121,6 +121,8 @@ struct Fixture {
     target_id: i64,
     worker_id: i64,
     ids: ProjectIds,
+    /// The ids of `alpha` and `beta`.
+    projects: [i64; 2],
 }
 
 async fn fixture(pool: PgPool) -> Fixture {
@@ -150,6 +152,21 @@ async fn fixture(pool: PgPool) -> Fixture {
         beta: seed_project(&pool, beta, other).await,
     };
     let alerts = seed_alerts(&pool, alpha, admin).await;
+    // Both projects are in one portfolio, so every signed-in actor of the matrix sees it.
+    assert!(
+        limes_db::subsidiaries::create(&pool, alpha, "Unit", admin)
+            .await
+            .unwrap()
+    );
+    let portfolio = limes_db::portfolios::create(&pool, "Group", global)
+        .await
+        .unwrap()
+        .unwrap();
+    for project_id in [alpha, beta] {
+        limes_db::portfolios::add_project(&pool, portfolio, project_id, global)
+            .await
+            .unwrap();
+    }
     let app = app(pool);
     let anonymous = app.anonymous().await;
     Fixture {
@@ -160,6 +177,7 @@ async fn fixture(pool: PgPool) -> Fixture {
         worker_id: worker,
         target_id: target,
         ids,
+        projects: [alpha, beta],
     }
 }
 
@@ -269,6 +287,7 @@ impl Fixture {
         let target = self.target_id;
         let ids = self.ids.alpha;
         let alert_ids = self.alerts;
+        let [alpha_id, beta_id] = self.projects;
         let spec = |method, template, path: String, fields: Vec<(&'static str, String)>| Spec {
             method,
             template,
@@ -294,6 +313,9 @@ impl Fixture {
                 .replace("{report_id}", &alert_ids.report.to_string())
                 .replace("{schedule_id}", &alert_ids.schedule.to_string())
                 .replace("{header_id}", &alert_ids.identity_header.to_string())
+                .replace("{subsidiary_id}", "1")
+                .replace("{portfolio_id}", "1")
+                .replace("{project_id}", &beta_id.to_string())
                 .replace("{exclusion_id}", "1")
                 .replace("{remediation_rule_id}", "1");
             spec(method, template, path, fields)
@@ -511,6 +533,41 @@ impl Fixture {
             alpha("GET", "/projects/{slug}/targets", vec![]),
             alpha("GET", "/projects/{slug}/targets/{target_id}", vec![]),
             alpha("GET", "/projects/{slug}/search", vec![]),
+            alpha("GET", "/projects/{slug}/subsidiaries", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/subsidiaries",
+                vec![("name", "Matrix unit".into())],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/targets/{target_id}/subsidiary",
+                vec![("subsidiary_id", String::new())],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/subsidiaries/{subsidiary_id}/delete",
+                vec![],
+            ),
+            plain("GET", "/portfolios"),
+            spec(
+                "POST",
+                "/portfolios",
+                "/portfolios".into(),
+                vec![("name", "Matrix group".into())],
+            ),
+            alpha("GET", "/portfolios/{portfolio_id}", vec![]),
+            alpha(
+                "POST",
+                "/portfolios/{portfolio_id}/projects",
+                vec![("project_id", alpha_id.to_string())],
+            ),
+            alpha(
+                "POST",
+                "/portfolios/{portfolio_id}/projects/{project_id}/remove",
+                vec![],
+            ),
+            alpha("POST", "/portfolios/{portfolio_id}/delete", vec![]),
             alpha("GET", "/projects/{slug}/assets/{asset_id}", vec![]),
             alpha("POST", "/projects/{slug}/assets/{asset_id}/accept", vec![]),
             alpha("POST", "/projects/{slug}/assets/{asset_id}/reject", vec![]),

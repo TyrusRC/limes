@@ -4781,3 +4781,90 @@ async fn a_target_counts_what_lies_under_it_and_its_links_list_the_same(pool: Pg
     let foreign = get(format!("assets?target={}", lab.other.root)).await;
     assert!(foreign.contains("not in this project") && foreign.contains("No assets match"));
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_portfolio_page_never_shows_a_project_the_reader_cannot_see(pool: PgPool) {
+    let lab = lab(pool).await;
+    let portfolio = limes_db::portfolios::create(&lab.pool, "<b>Group</b>", lab.other_admin)
+        .await
+        .unwrap()
+        .unwrap();
+    let only_beta = limes_db::portfolios::create(&lab.pool, "Secret", lab.other_admin)
+        .await
+        .unwrap()
+        .unwrap();
+    for (id, project) in [
+        (portfolio, lab.project),
+        (portfolio, lab.other_project),
+        (only_beta, lab.other_project),
+    ] {
+        limes_db::portfolios::add_project(&lab.pool, id, project, lab.other_admin)
+            .await
+            .unwrap();
+    }
+    let list = text(lab.app.get(&lab.reader, "/portfolios").await).await;
+    assert!(
+        !list.contains("Secret") && !list.contains("<b>Group"),
+        "{list}"
+    );
+    let path = format!("/portfolios/{portfolio}");
+    let page = text(lab.app.get(&lab.reader, &path).await).await;
+    assert!(page.contains("Alpha") && !page.contains("Beta"), "{page}");
+    // One seeded finding in each project; only the visible one is counted.
+    assert!(
+        page.contains("Open findings in the projects listed here: 1."),
+        "{page}"
+    );
+    let hidden = lab
+        .app
+        .get(&lab.reader, &format!("/portfolios/{only_beta}"))
+        .await;
+    assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_target_is_assigned_to_a_subsidiary_and_the_lists_filter_by_it(pool: PgPool) {
+    let lab = lab(pool).await;
+    let created = lab
+        .app
+        .post(
+            &lab.admin,
+            "/projects/alpha/subsidiaries",
+            &[("name", "Europe")],
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::SEE_OTHER);
+    let unit = limes_db::subsidiaries::list(&lab.pool, lab.project)
+        .await
+        .unwrap()[0]
+        .id;
+    let id = unit.to_string();
+    let assigned = lab
+        .app
+        .post(
+            &lab.admin,
+            &format!("/projects/alpha/targets/{}/subsidiary", lab.ids.root),
+            &[("subsidiary_id", id.as_str())],
+        )
+        .await;
+    assert_eq!(assigned.status(), StatusCode::SEE_OTHER);
+    for path in ["assets", "findings", "targets"] {
+        let page = text(
+            lab.app
+                .get(
+                    &lab.reader,
+                    &format!("/projects/alpha/{path}?subsidiary={unit}"),
+                )
+                .await,
+        )
+        .await;
+        assert!(page.contains("example.com"), "{path}: {page}");
+    }
+    let summary = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/subsidiaries")
+            .await,
+    )
+    .await;
+    assert!(summary.contains("Europe"), "{summary}");
+}

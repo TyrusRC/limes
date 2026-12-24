@@ -39,6 +39,13 @@ First release: attack-surface management for the root domains you own.
 - The **Manual** mark also shows on issue views (findings by issue, Fix first, the report's top issues), in the list
   of findings to add to a remediation request, and in the title of alerts and change entries.
 
+#### Subsidiaries and portfolios
+- A project admin can define subsidiaries and assign them to root domains and networks; everything under a target
+  belongs to its unit. Targets, assets and findings can be filtered by subsidiary, and a Subsidiaries page sums each
+  one up.
+- A global admin can group projects into portfolios. A portfolio page shows each project's score, open findings by
+  severity and last scan, limited to the projects the reader can see.
+
 #### Targets
 - The services count of a target opens the services list limited to it, and "All changes here" opens the changes list
   limited to it.

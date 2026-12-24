@@ -18,6 +18,7 @@ use limes_db::{
         SortCursor,
     },
     projects::{self, Member},
+    subsidiaries::{self, Subsidiary},
     targets,
 };
 use serde::Deserialize;
@@ -95,6 +96,8 @@ pub struct FindingQuery {
     q: Option<String>,
     /// A root domain or network: only findings under it.
     target: Option<i64>,
+    /// Only findings of assets of this subsidiary.
+    subsidiary: Option<i64>,
     sort: Option<String>,
     after_key: Option<f64>,
     after_id: Option<i64>,
@@ -115,6 +118,8 @@ struct Filters {
     q: String,
     /// Empty without a target filter.
     target: String,
+    /// Empty without a subsidiary filter.
+    subsidiary: String,
     sort: String,
 }
 
@@ -133,6 +138,7 @@ impl Filters {
             ("cve", &self.cve),
             ("q", &self.q),
             ("target", &self.target),
+            ("subsidiary", &self.subsidiary),
             ("sort", &self.sort),
         ]
     }
@@ -163,6 +169,7 @@ impl Filters {
             cve: filled(&self.cve),
             text: filled(&self.q),
             target_id: self.target.parse().ok(),
+            subsidiary_id: self.subsidiary.parse().ok(),
             has_cve: self.exploitation == "cve",
             kev_only: self.exploitation == "kev",
             min_epss: (self.exploitation == "likely").then_some(LIKELY_EPSS),
@@ -214,6 +221,9 @@ fn parse_filters(query: &FindingQuery) -> Result<Filters, AppError> {
         cve,
         q: term(&query.q, MAX_TEXT_CHARS)?,
         target: query.target.map_or_else(String::new, |id| id.to_string()),
+        subsidiary: query
+            .subsidiary
+            .map_or_else(String::new, |id| id.to_string()),
         sort: one_of(&query.sort, &values(&SORTS), DEFAULT_SORT)?,
     })
 }
@@ -392,6 +402,7 @@ struct FindingsPage {
     filters: Filters,
     /// The name of the target the list is limited to, when it is one of this project.
     target_name: Option<String>,
+    subsidiaries: Vec<Subsidiary>,
     selects: Vec<SelectField>,
     /// This page's own query, so a decision comes back to the same rows.
     current_query: String,
@@ -466,6 +477,7 @@ async fn render(
             .map(|target| target.value),
         None => None,
     };
+    let subsidiaries = subsidiaries::list(&state.pool, scope.project().id).await?;
     let has_exploitation = found
         .iter()
         .any(|row| row.kev || row.epss.is_some() || row.cvss.is_some());
@@ -509,6 +521,7 @@ async fn render(
             filter_query,
             filters,
             target_name,
+            subsidiaries,
             current_query,
             next_query,
             can_act,

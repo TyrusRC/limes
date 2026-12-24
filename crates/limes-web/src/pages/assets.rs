@@ -20,6 +20,7 @@ use limes_db::{
     overview::{self, IssueGain},
     record_audit_event,
     remediation::{self, MessageRow, NoteTarget},
+    subsidiaries::{self, Subsidiary},
     tags::{self, Assigned, Tag, TagCount},
     targets,
 };
@@ -87,6 +88,7 @@ pub struct AssetQuery {
     q: Option<String>,
     /// A root domain or network: only what lies under it.
     target: Option<i64>,
+    subsidiary: Option<i64>,
     after: Option<i64>,
     sort: Option<String>,
 }
@@ -111,6 +113,7 @@ impl AssetQuery {
             tag,
             value_contains: clean_term(self.q.as_deref(), MAX_NAME_CHARS)?.map(str::to_owned),
             target_id: self.target,
+            subsidiary_id: self.subsidiary,
         })
     }
 }
@@ -171,6 +174,8 @@ struct Filters {
     q: String,
     /// Empty without a target filter.
     target: String,
+    /// Empty without a subsidiary filter.
+    subsidiary: String,
 }
 
 struct AssetRow {
@@ -197,6 +202,7 @@ struct AssetsPage {
     filters: Filters,
     /// The name of the target the list is limited to, when it is one of this project.
     target_name: Option<String>,
+    subsidiaries: Vec<Subsidiary>,
     scopes: &'static [&'static str],
     states: &'static [&'static str],
     kinds: &'static [&'static str],
@@ -387,6 +393,9 @@ async fn render_list(
         target: filter
             .target_id
             .map_or_else(String::new, |id| id.to_string()),
+        subsidiary: filter
+            .subsidiary_id
+            .map_or_else(String::new, |id| id.to_string()),
     };
     let target_name = match filter.target_id {
         Some(id) => targets::find(&state.pool, scope.project().id, id)
@@ -402,6 +411,7 @@ async fn render_list(
             ("tag", &filters.tag),
             ("q", &filters.q),
             ("target", &filters.target),
+            ("subsidiary", &filters.subsidiary),
             ("sort", sort_key),
             ("after", after),
         ])
@@ -417,6 +427,7 @@ async fn render_list(
             ("tag", filters.tag.clone()),
             ("q", filters.q.clone()),
             ("target", filters.target.clone()),
+            ("subsidiary", filters.subsidiary.clone()),
         ],
     )?;
     let filter_query = query_after("");
@@ -461,10 +472,12 @@ async fn render_list(
                 && filters.kind.is_empty()
                 && filters.tag.is_empty()
                 && filters.q.is_empty()
-                && filters.target.is_empty()),
+                && filters.target.is_empty()
+                && filters.subsidiary.is_empty()),
             rows,
             filters,
             target_name,
+            subsidiaries: subsidiaries::list(&state.pool, scope.project().id).await?,
             scopes: &SCOPES,
             states: &STATES,
             kinds: &KINDS,

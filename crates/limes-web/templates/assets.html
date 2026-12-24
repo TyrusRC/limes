@@ -98,6 +98,12 @@
     <label for="filter-scope">Scope</label>
     <select id="filter-scope" name="scope"><option value="">Any</option>{% for option in scopes %}<option value="{{ option }}"{% if **option == filters.scope %} selected{% endif %}>{{ option|label }}</option>{% endfor %}</select>
   </div>
+  {% if !subsidiaries.is_empty() %}
+  <div class="field">
+    <label for="filter-subsidiary">Subsidiary</label>
+    <select id="filter-subsidiary" name="subsidiary"><option value="">Any</option>{% for unit in subsidiaries %}<option value="{{ unit.id }}"{% if unit.id.to_string() == filters.subsidiary %} selected{% endif %}>{{ unit.name }}</option>{% endfor %}</select>
+  </div>
+  {% endif %}
   <details class="more-filters"{% if has_more_filters %} open{% endif %}>
     <summary>More filters{% call ui::icon("chevron-down") %}{% endcall %}</summary>
     <div>

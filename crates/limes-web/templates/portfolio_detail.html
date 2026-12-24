@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}{{ portfolio.name }} - Portfolios - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <p><a href="/portfolios">Portfolios</a></p>
+    <h1>{{ portfolio.name }}</h1>
+    <p class="lede">Open findings in the projects listed here: {{ total_findings }}.{% for (label, count) in totals %} <span class="badge sev-{{ label }}">{{ count }} {{ label }}</span>{% endfor %}</p>
+  </div>
+  {% if can_manage %}<div class="page-actions">{% call ui::confirm("delete-portfolio", "Delete", "danger-outline", "this portfolio", "Delete this portfolio?", "Its projects and their data are kept.", format!("/portfolios/{}/delete", self.portfolio.id), page.csrf_token) %}{% endcall %}</div>{% endif %}
+</header>
+{% if rows.is_empty() %}
+{% call ui::empty("folder", "No projects", "Add a project to this portfolio.") %}{% endcall %}
+{% else %}
+<table>
+  <caption class="visually-hidden">Projects by name</caption>
+  <thead><tr><th scope="col">Project</th><th scope="col" class="num">Score</th><th scope="col">Open findings</th><th scope="col">Last scan</th>{% if can_manage %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <th scope="row"><a href="/projects/{{ row.project.slug }}">{{ row.project.name }}</a></th>
+      <td class="num">{% if let Some(score) = row.project.score %}{{ score }}{% if let Some(grade) = row.project.grade.as_ref() %} ({{ grade }}){% endif %}{% else %}<span class="muted">Not assessed</span>{% endif %}</td>
+      <td>{% if row.open_findings == 0 %}<span class="muted">None</span>{% else %}<a href="/projects/{{ row.project.slug }}/findings">{{ row.open_findings }}</a>{% for (label, count) in row.severities %} <span class="badge sev-{{ label }}">{{ count }} {{ label }}</span>{% endfor %}{% endif %}</td>
+      <td>{% if let Some(at) = row.project.last_scan.as_ref() %}{% call ui::when(at) %}{% endcall %}{% else %}<span class="muted">Never</span>{% endif %}</td>
+      {% if can_manage %}<td><form method="post" action="/portfolios/{{ portfolio.id }}/projects/{{ row.project.id }}/remove"><input type="hidden" name="csrf_token" value="{{ page.csrf_token }}"><button type="submit" class="quiet">Remove<span class="visually-hidden"> {{ row.project.name }}</span></button></form></td>{% endif %}
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% if can_manage && !choices.is_empty() %}
+<section class="panel">
+  <h2>Add a project</h2>
+  <form method="post" action="/portfolios/{{ portfolio.id }}/projects">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <div class="field"><label for="pf-project">Project</label><select id="pf-project" name="project_id">{% for choice in choices %}<option value="{{ choice.id }}">{{ choice.name }}</option>{% endfor %}</select></div>
+    <button type="submit">Add project</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}
