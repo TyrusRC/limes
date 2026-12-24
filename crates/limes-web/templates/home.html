@@ -50,4 +50,10 @@
   {% endfor %}
 </ul>
 {% endif %}
+{% if !archived.is_empty() %}
+<h2>Archived projects</h2>
+<ul>
+  {% for project in archived %}<li><a href="/projects/{{ project.slug }}/settings">{{ project.name }}</a></li>{% endfor %}
+</ul>
+{% endif %}
 {% endblock %}

@@ -11,7 +11,8 @@ use crate::{
 };
 use rust_xlsxwriter::Workbook;
 use serde::{Deserialize, Serialize};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, types::Json};
+use std::collections::{BTreeMap, BTreeSet};
 
 const REPORT_FINDINGS_SHOWN: i64 = 200;
 const EXPORT_PAGE: i64 = 200;
@@ -78,11 +79,165 @@ pub struct Snapshot {
     pub waivers: Vec<WaiverLine>,
 }
 
+/// What a report is limited to. The default is the whole project, which is all the schedules make. Stored on the
+/// report record as `params`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReportOptions {
+    /// The asset the report is about, with every asset under it; `target` keeps its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Lowest severity listed, 0 (info) to 4 (critical).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_severity: Option<i16>,
+    /// First and last day (`YYYY-MM-DD`, UTC, both included) on which a listed finding was first seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+}
+
+impl ReportOptions {
+    pub fn is_whole_project(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The options in words; empty for the whole project.
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(target) = &self.target {
+            parts.push(format!("target {target}"));
+        }
+        if let Some(severity) = self.min_severity {
+            parts.push(format!("{} and above", severity_name(severity)));
+        }
+        match (&self.from, &self.to) {
+            (Some(from), Some(to)) => parts.push(format!("first seen {from} to {to}")),
+            (Some(from), None) => parts.push(format!("first seen from {from}")),
+            (None, Some(to)) => parts.push(format!("first seen up to {to}")),
+            (None, None) => {}
+        }
+        parts.join(", ")
+    }
+}
+
+/// An asset of `$1` that is `$2` or lies under it.
+const UNDER_TARGET: &str = "WITH RECURSIVE under (id) AS (
+         SELECT a.id FROM assets a
+         JOIN assets t ON t.project_id = $1 AND t.id = $2
+         WHERE a.project_id = $1 AND (a.id = t.id OR right(a.value, length(t.value) + 1) = '.' || t.value)
+         UNION
+         SELECT a.id FROM assets a JOIN under u ON a.parent_id = u.id WHERE a.project_id = $1)";
+
+/// The open findings a limited report lists, most severe first.
+async fn limited_findings(
+    pool: &PgPool,
+    project_id: i64,
+    options: &ReportOptions,
+) -> Result<Vec<LimitedFinding>, DbError> {
+    let sql = format!(
+        "{UNDER_TARGET}
+         SELECT f.severity, f.asset_id, a.value AS asset, f.definition_id, d.title, d.category, f.status,
+                f.first_seen::text AS first_seen
+         FROM findings f
+         JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
+         JOIN finding_definitions d ON d.id = f.definition_id
+         {lateral}
+         WHERE f.project_id = $1 AND f.status IN ('open', 'regressed') AND active_waiver.kind IS NULL
+           AND ($2::bigint IS NULL OR f.asset_id IN (SELECT id FROM under))
+           AND ($3::smallint IS NULL OR f.severity >= $3)
+           AND ($4::date IS NULL OR f.first_seen >= $4::date::timestamp AT TIME ZONE 'UTC')
+           AND ($5::date IS NULL OR f.first_seen < ($5::date + 1)::timestamp AT TIME ZONE 'UTC')
+         ORDER BY f.severity DESC, f.id LIMIT $6",
+        lateral = findings::waiver_lateral("now()")
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(options.asset_id)
+        .bind(options.min_severity)
+        .bind(options.from.as_deref())
+        .bind(options.to.as_deref())
+        .bind(MAX_EXPORT_ROWS as i64)
+        .fetch_all(pool)
+        .await?)
+}
+
+#[derive(sqlx::FromRow)]
+struct LimitedFinding {
+    severity: i16,
+    asset_id: i64,
+    asset: String,
+    definition_id: String,
+    title: String,
+    category: String,
+    status: String,
+    first_seen: String,
+}
+
+/// Replaces the finding parts of a whole-project snapshot with those the options select. The score, the categories
+/// and the waivers stay those of the whole project.
+fn limit_snapshot(snapshot: &mut Snapshot, rows: Vec<LimitedFinding>) {
+    let mut counts = [0i64; 5];
+    // Per definition: title, category, worst severity, findings and their assets.
+    let mut groups: BTreeMap<&str, (&str, &str, i16, i64, BTreeSet<i64>)> = BTreeMap::new();
+    for row in &rows {
+        if let Some(slot) = usize::try_from(row.severity)
+            .ok()
+            .and_then(|index| counts.get_mut(index))
+        {
+            *slot += 1;
+        }
+        let group = groups
+            .entry(&row.definition_id)
+            .or_insert_with(|| (&row.title, &row.category, row.severity, 0, BTreeSet::new()));
+        group.2 = group.2.max(row.severity);
+        group.3 += 1;
+        group.4.insert(row.asset_id);
+    }
+    let mut groups: Vec<_> = groups.into_values().collect();
+    groups.sort_by(|a, b| (b.2, b.3).cmp(&(a.2, a.3)).then(a.0.cmp(b.0)));
+    snapshot.top_issues = groups
+        .into_iter()
+        .take(10)
+        .map(|(title, category, severity, findings, assets)| IssueLine {
+            title: title.to_owned(),
+            category: category.to_owned(),
+            worst_severity: severity_name(severity).to_owned(),
+            finding_count: findings,
+            asset_count: assets.len() as i64,
+        })
+        .collect();
+    snapshot.severity_counts = counts;
+    snapshot.findings_total = counts.iter().sum();
+    snapshot.findings = rows
+        .into_iter()
+        .take(REPORT_FINDINGS_SHOWN as usize)
+        .map(|row| FindingLine {
+            severity: severity_name(row.severity).to_owned(),
+            title: row.title,
+            asset: row.asset,
+            status: row.status,
+            first_seen: row.first_seen,
+        })
+        .collect();
+}
+
 /// Reads the current state of the project into a snapshot.
 pub async fn build_snapshot(
     pool: &PgPool,
     project_id: i64,
     period_key: &str,
+) -> Result<Snapshot, DbError> {
+    build_limited_snapshot(pool, project_id, period_key, &ReportOptions::default()).await
+}
+
+/// [`build_snapshot`] limited by `options`.
+pub async fn build_limited_snapshot(
+    pool: &PgPool,
+    project_id: i64,
+    period_key: &str,
+    options: &ReportOptions,
 ) -> Result<Snapshot, DbError> {
     let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id = $1")
         .bind(project_id)
@@ -91,12 +246,17 @@ pub async fn build_snapshot(
     let score = overview::current_score(pool, project_id).await?;
     let severity_counts = findings::severity_counts(pool, project_id).await?;
     let issues = findings::list_issue_groups(pool, project_id).await?;
-    let asset_rows: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT kind, state, count(*) FROM assets WHERE project_id = $1 GROUP BY kind, state ORDER BY kind, state",
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await?;
+    let asset_sql = format!(
+        "{UNDER_TARGET}
+         SELECT kind, state, count(*) FROM assets
+         WHERE project_id = $1 AND ($2::bigint IS NULL OR id IN (SELECT id FROM under))
+         GROUP BY kind, state ORDER BY kind, state"
+    );
+    let asset_rows: Vec<(String, String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(asset_sql))
+        .bind(project_id)
+        .bind(options.asset_id)
+        .fetch_all(pool)
+        .await?;
     let filter = FindingFilter {
         unresolved_only: true,
         ..FindingFilter::default()
@@ -113,7 +273,7 @@ pub async fn build_snapshot(
     .bind(project_id)
     .fetch_all(pool)
     .await?;
-    Ok(Snapshot {
+    let mut snapshot = Snapshot {
         project_name: name,
         period_key: period_key.to_owned(),
         score: score.score,
@@ -165,7 +325,12 @@ pub async fn build_snapshot(
                 expires_at,
             })
             .collect(),
-    })
+    };
+    if !options.is_whole_project() {
+        let rows = limited_findings(pool, project_id, options).await?;
+        limit_snapshot(&mut snapshot, rows);
+    }
+    Ok(snapshot)
 }
 
 pub fn severity_name(severity: i16) -> &'static str {
@@ -185,26 +350,61 @@ pub async fn store_report(
     snapshot: &Snapshot,
     requested_by: Option<i64>,
 ) -> Result<(i64, bool), DbError> {
+    let options = ReportOptions::default();
+    store(
+        pool,
+        project_id,
+        period_key,
+        &options,
+        snapshot,
+        requested_by,
+    )
+    .await
+}
+
+async fn find_id(
+    pool: &PgPool,
+    project_id: i64,
+    period_key: &str,
+    options: &ReportOptions,
+) -> Result<Option<i64>, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM report_runs WHERE project_id = $1 AND period_key = $2 AND params = $3",
+    )
+    .bind(project_id)
+    .bind(period_key)
+    .bind(Json(options))
+    .fetch_optional(pool)
+    .await?)
+}
+
+async fn store(
+    pool: &PgPool,
+    project_id: i64,
+    period_key: &str,
+    options: &ReportOptions,
+    snapshot: &Snapshot,
+    requested_by: Option<i64>,
+) -> Result<(i64, bool), DbError> {
     let json = serde_json::to_value(snapshot).map_err(|_| DbError::Invalid)?;
     let inserted: Option<i64> = sqlx::query_scalar(
-        "INSERT INTO report_runs (project_id, period_key, snapshot, requested_by) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (project_id, period_key) DO NOTHING RETURNING id",
+        "INSERT INTO report_runs (project_id, period_key, snapshot, requested_by, params)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (project_id, period_key, params) DO NOTHING RETURNING id",
     )
     .bind(project_id)
     .bind(period_key)
     .bind(&json)
     .bind(requested_by)
+    .bind(Json(options))
     .fetch_optional(pool)
     .await?;
     if let Some(id) = inserted {
         return Ok((id, true));
     }
-    let id =
-        sqlx::query_scalar("SELECT id FROM report_runs WHERE project_id = $1 AND period_key = $2")
-            .bind(project_id)
-            .bind(period_key)
-            .fetch_one(pool)
-            .await?;
+    let id = find_id(pool, project_id, period_key, options)
+        .await?
+        .ok_or(DbError::Invalid)?;
     Ok((id, false))
 }
 
@@ -215,17 +415,31 @@ pub async fn generate(
     period_key: &str,
     requested_by: Option<i64>,
 ) -> Result<(i64, bool), DbError> {
-    let existing: Option<i64> =
-        sqlx::query_scalar("SELECT id FROM report_runs WHERE project_id = $1 AND period_key = $2")
-            .bind(project_id)
-            .bind(period_key)
-            .fetch_optional(pool)
-            .await?;
-    if let Some(id) = existing {
+    let options = ReportOptions::default();
+    generate_limited(pool, project_id, period_key, &options, requested_by).await
+}
+
+/// [`generate`] for a report limited by `options`.
+pub async fn generate_limited(
+    pool: &PgPool,
+    project_id: i64,
+    period_key: &str,
+    options: &ReportOptions,
+    requested_by: Option<i64>,
+) -> Result<(i64, bool), DbError> {
+    if let Some(id) = find_id(pool, project_id, period_key, options).await? {
         return Ok((id, false));
     }
-    let snapshot = build_snapshot(pool, project_id, period_key).await?;
-    store_report(pool, project_id, period_key, &snapshot, requested_by).await
+    let snapshot = build_limited_snapshot(pool, project_id, period_key, options).await?;
+    store(
+        pool,
+        project_id,
+        period_key,
+        options,
+        &snapshot,
+        requested_by,
+    )
+    .await
 }
 
 /// Queues `report.generate` for the period; one active job per (project, period).
@@ -235,11 +449,24 @@ pub async fn enqueue_generate(
     period_key: &str,
     requested_by: Option<i64>,
 ) -> Result<(), DbError> {
+    let options = ReportOptions::default();
+    enqueue_limited(connection, project_id, period_key, &options, requested_by).await
+}
+
+/// [`enqueue_generate`] for a report limited by `options`; one active job per (project, period, options).
+pub async fn enqueue_limited(
+    connection: &mut PgConnection,
+    project_id: i64,
+    period_key: &str,
+    options: &ReportOptions,
+    requested_by: Option<i64>,
+) -> Result<(), DbError> {
     sqlx::query(
         "WITH queued AS (
              INSERT INTO jobs (queue, kind, payload, project_id, max_attempts, dedupe_key)
-             VALUES ('io', $2, jsonb_build_object('period_key', $3::text, 'requested_by', $4::bigint), $1, 3,
-                     'report:' || $1 || ':' || $3)
+             VALUES ('io', $2,
+                     jsonb_build_object('period_key', $3::text, 'requested_by', $4::bigint, 'params', $5::jsonb),
+                     $1, 3, 'report:' || $1 || ':' || $3 || ':' || md5($5::jsonb::text))
              ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL AND status IN ('queued', 'running') DO NOTHING)
          SELECT pg_notify('limes_jobs', 'io')",
     )
@@ -247,6 +474,7 @@ pub async fn enqueue_generate(
     .bind(REPORT_JOB_KIND)
     .bind(period_key)
     .bind(requested_by)
+    .bind(Json(options))
     .execute(connection)
     .await?;
     Ok(())
@@ -261,16 +489,38 @@ pub async fn today_key(pool: &PgPool) -> Result<String, DbError> {
     )
 }
 
+/// An asset a report can be limited to.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ReportTarget {
+    pub id: i64,
+    pub value: String,
+}
+
+/// The root domains and hosts of the project, roots first.
+pub async fn targets(pool: &PgPool, project_id: i64) -> Result<Vec<ReportTarget>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT id, value FROM assets
+         WHERE project_id = $1 AND kind IN ('root_domain', 'hostname')
+           AND scope_tier NOT IN ('candidate', 'rejected')
+         ORDER BY kind <> 'root_domain', value LIMIT 500",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?)
+}
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ReportRunRow {
     pub id: i64,
     pub period_key: String,
     pub generated_at: String,
+    #[sqlx(rename = "params", json)]
+    pub options: ReportOptions,
 }
 
 pub async fn list_runs(pool: &PgPool, project_id: i64) -> Result<Vec<ReportRunRow>, DbError> {
     Ok(sqlx::query_as(
-        "SELECT id, period_key, generated_at::text AS generated_at FROM report_runs
+        "SELECT id, period_key, generated_at::text AS generated_at, params FROM report_runs
          WHERE project_id = $1 ORDER BY id DESC LIMIT 100",
     )
     .bind(project_id)
@@ -283,14 +533,14 @@ pub async fn find_run(
     project_id: i64,
     run_id: i64,
 ) -> Result<Option<(ReportRunRow, Snapshot)>, DbError> {
-    let row: Option<(i64, String, String, serde_json::Value)> = sqlx::query_as(
-        "SELECT id, period_key, generated_at::text, snapshot FROM report_runs WHERE project_id = $1 AND id = $2",
+    let row: Option<(i64, String, String, serde_json::Value, Json<ReportOptions>)> = sqlx::query_as(
+        "SELECT id, period_key, generated_at::text, snapshot, params FROM report_runs WHERE project_id = $1 AND id = $2",
     )
     .bind(project_id)
     .bind(run_id)
     .fetch_optional(pool)
     .await?;
-    let Some((id, period_key, generated_at, json)) = row else {
+    let Some((id, period_key, generated_at, json, Json(options))) = row else {
         return Ok(None);
     };
     let snapshot = serde_json::from_value(json).map_err(|_| DbError::Invalid)?;
@@ -299,9 +549,42 @@ pub async fn find_run(
             id,
             period_key,
             generated_at,
+            options,
         },
         snapshot,
     )))
+}
+
+/// Deletes a report (and the emails of its link), returning its period. A deleted weekly or monthly report is
+/// remembered, so the schedule does not make it again.
+pub async fn delete_run(
+    pool: &PgPool,
+    project_id: i64,
+    run_id: i64,
+) -> Result<Option<String>, DbError> {
+    let mut transaction = pool.begin().await?;
+    let row: Option<(String, Json<ReportOptions>)> = sqlx::query_as(
+        "DELETE FROM report_runs WHERE project_id = $1 AND id = $2 RETURNING period_key, params",
+    )
+    .bind(project_id)
+    .bind(run_id)
+    .fetch_optional(&mut *transaction)
+    .await?;
+    let Some((period_key, Json(options))) = row else {
+        return Ok(None);
+    };
+    let is_scheduled = period_key.starts_with("week:") || period_key.starts_with("month:");
+    if is_scheduled && options.is_whole_project() {
+        sqlx::query(
+            "INSERT INTO report_dismissals (project_id, period_key) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(project_id)
+        .bind(&period_key)
+        .execute(&mut *transaction)
+        .await?;
+    }
+    transaction.commit().await?;
+    Ok(Some(period_key))
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -378,8 +661,13 @@ pub async fn enqueue_due_schedules(pool: &PgPool) -> Result<u64, DbError> {
                                ELSE to_char(now() AT TIME ZONE 'UTC', '\"month:\"YYYY-MM') END AS period_key,
                 s.integration_id
          FROM report_schedules s
-         WHERE s.enabled AND NOT EXISTS (
-             SELECT 1 FROM report_runs r WHERE r.project_id = s.project_id AND r.period_key =
+         WHERE s.enabled
+           AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = s.project_id AND p.archived_at IS NOT NULL)
+           AND NOT EXISTS (
+             SELECT 1 FROM (
+                 SELECT project_id, period_key FROM report_runs WHERE params = '{}'
+                 UNION ALL SELECT project_id, period_key FROM report_dismissals) r
+             WHERE r.project_id = s.project_id AND r.period_key =
                 CASE s.cadence WHEN 'weekly' THEN to_char(now() AT TIME ZONE 'UTC', '\"week:\"IYYY-\"W\"IW')
                                ELSE to_char(now() AT TIME ZONE 'UTC', '\"month:\"YYYY-MM') END)
          FOR UPDATE OF s SKIP LOCKED",

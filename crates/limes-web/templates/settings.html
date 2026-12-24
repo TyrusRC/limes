@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Project settings - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Project settings</h1>
+    <p class="lede">Rename, archive or delete this project.</p>
+  </div>
+</header>
+{% include "_errors.html" %}
+<section class="panel">
+  <h2>Name</h2>
+  <form method="post" action="{{ base }}/settings/name">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <div class="field"><label for="p-name">Project name</label><input id="p-name" name="name" type="text" maxlength="200" required value="{{ name }}">
+      <p class="hint">The address of the project does not change.</p></div>
+    <button type="submit">Rename</button>
+  </form>
+</section>
+<section class="panel">
+  <h2>Archive</h2>
+  {% if is_archived %}
+  <p>This project is archived: it is not listed and starts no scan. Its data is kept.</p>
+  <form method="post" action="{{ base }}/settings/restore">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <button type="submit">Restore project</button>
+  </form>
+  {% else %}
+  <p>An archived project is not listed and starts no scan, monitoring check or scheduled report. Its data is kept and it can be restored.</p>
+  {% call ui::confirm("archive-project", "Archive", "secondary", "this project", "Archive this project?", "Scans that are running are stopped. You can restore the project later.", format!("{}/settings/archive", self.base), page.csrf_token) %}{% endcall %}
+  {% endif %}
+</section>
+<section class="panel">
+  <h2>Delete</h2>
+  <p>Deletes the project with its assets, findings, scans, reports, settings and members. This cannot be undone. The deletion is recorded in the instance audit log.</p>
+  {% call ui::confirm("delete-project", "Delete", "danger-outline", "this project", "Delete this project and all its data?", "This cannot be undone.", format!("{}/settings/delete", self.base), page.csrf_token) %}
+  <div class="field"><label for="p-confirm">Type the project name, {{ name }}, to confirm</label><input id="p-confirm" name="confirm" type="text" maxlength="200" required autocomplete="off"></div>
+  {% endcall %}
+</section>
+{% endblock %}

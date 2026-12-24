@@ -64,6 +64,7 @@ pub async fn claim_due(
          FROM schedules s JOIN assets a ON a.project_id = s.project_id AND a.id = s.asset_id
          WHERE s.enabled AND s.next_run_at <= to_timestamp($1)
            AND a.kind = 'root_domain' AND a.scope_tier = 'owned_root' AND a.state = 'active'
+           AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = s.project_id AND p.archived_at IS NOT NULL)
          ORDER BY s.next_run_at, s.id
          LIMIT $2
          FOR UPDATE OF s SKIP LOCKED",

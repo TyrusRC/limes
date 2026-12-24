@@ -9,7 +9,7 @@ use axum::{
 };
 use limes_db::{
     DbError, alerts, record_audit_event,
-    reports::{self, ReportRunRow, Snapshot},
+    reports::{self, ReportOptions, ReportRunRow, ReportTarget, Snapshot},
 };
 use serde::Deserialize;
 
@@ -70,6 +70,8 @@ struct ReportsPage {
     runs: Vec<ReportRunRow>,
     schedules: Vec<ScheduleRow>,
     emails: Vec<EmailChoice>,
+    /// What a custom report can be about.
+    targets: Vec<ReportTarget>,
     can_manage: bool,
     can_generate: bool,
     sort: Sorter,
@@ -137,6 +139,12 @@ async fn render_list(
         }),
         _ => {}
     }
+    let can_generate = scope.role().allows(limes_core::role::Role::Standard);
+    let targets = if can_generate {
+        reports::targets(&state.pool, project_id).await?
+    } else {
+        Vec::new()
+    };
     let mut runs = reports::list_runs(&state.pool, project_id).await?;
     match sort.current {
         "period" => runs.sort_by(|a, b| a.period_key.cmp(&b.period_key)),
@@ -161,7 +169,8 @@ async fn render_list(
                 })
                 .collect(),
             can_manage,
-            can_generate: scope.role().allows(limes_core::role::Role::Standard),
+            can_generate,
+            targets,
             errors,
         },
     ))
@@ -183,17 +192,113 @@ pub async fn list(
     .await
 }
 
+/// The options of a report as typed; every field may be left empty.
+#[derive(Deserialize)]
+pub struct GenerateForm {
+    #[serde(default)]
+    target: String,
+    #[serde(default)]
+    min_severity: String,
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    to: String,
+}
+
+/// A real calendar day written `YYYY-MM-DD`; empty is no limit.
+fn day(text: &str) -> Result<Option<String>, ()> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let parts: Vec<&str> = text.split('-').collect();
+    let [year, month, day] = parts.as_slice() else {
+        return Err(());
+    };
+    let digits = |part: &str, length: usize| {
+        (part.len() == length && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse::<u32>().ok())
+            .flatten()
+            .ok_or(())
+    };
+    let (year, month, day) = (digits(year, 4)?, digits(month, 2)?, digits(day, 2)?);
+    let is_leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let last = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => 28 + u32::from(is_leap),
+        _ => return Err(()),
+    };
+    if year == 0 || !(1..=last).contains(&day) {
+        return Err(());
+    }
+    Ok(Some(text.to_owned()))
+}
+
+async fn options_from(
+    state: &AppState,
+    project_id: i64,
+    form: &GenerateForm,
+) -> Result<Result<ReportOptions, &'static str>, AppError> {
+    let mut options = ReportOptions::default();
+    if !form.target.is_empty() {
+        let target = reports::targets(&state.pool, project_id)
+            .await?
+            .into_iter()
+            .find(|target| target.id.to_string() == form.target);
+        let Some(target) = target else {
+            return Ok(Err("Choose a target from the list."));
+        };
+        options.asset_id = Some(target.id);
+        options.target = Some(target.value);
+    }
+    if !form.min_severity.is_empty() {
+        let severity = SEVERITY_ORDER
+            .iter()
+            .find(|(_, label)| *label == form.min_severity);
+        let Some((severity, _)) = severity else {
+            return Ok(Err("Choose a severity from the list."));
+        };
+        // Everything from info up is no limit.
+        options.min_severity = i16::try_from(*severity).ok().filter(|level| *level > 0);
+    }
+    let (Ok(from), Ok(to)) = (day(&form.from), day(&form.to)) else {
+        return Ok(Err("Enter dates as YYYY-MM-DD."));
+    };
+    if from.as_ref().zip(to.as_ref()).is_some_and(|(a, b)| a > b) {
+        return Ok(Err("The first day must not be after the last."));
+    }
+    options.from = from;
+    options.to = to;
+    Ok(Ok(options))
+}
+
 pub async fn generate(
     State(state): State<AppState>,
     principal: Principal,
     scope: ProjectScope,
+    AppForm(form): AppForm<GenerateForm>,
 ) -> Result<Response, AppError> {
+    let options = match options_from(&state, scope.project().id, &form).await? {
+        Ok(options) => options,
+        Err(message) => {
+            return render_list(
+                &state,
+                &principal,
+                &scope,
+                (StatusCode::UNPROCESSABLE_ENTITY, &ListQuery::default()),
+                vec![message.to_owned()],
+            )
+            .await;
+        }
+    };
     let period = reports::today_key(&state.pool).await?;
     let mut transaction = state.pool.begin().await.map_err(DbError::from)?;
-    reports::enqueue_generate(
+    reports::enqueue_limited(
         &mut transaction,
         scope.project().id,
         &period,
+        &options,
         Some(principal.user_id()),
     )
     .await?;
@@ -209,6 +314,33 @@ pub async fn generate(
     Ok(flash::redirect(
         &format!("{}/reports", base_url(&scope)),
         Flash::ReportQueued,
+        state.config.cookie_secure,
+    ))
+}
+
+pub async fn delete(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, report_id)): AppPath<(String, i64)>,
+) -> Result<Response, AppError> {
+    let project_id = scope.project().id;
+    let target = format!("{}/reports", base_url(&scope));
+    // Like a schedule: a report that is gone already is not an error.
+    let Some(period) = reports::delete_run(&state.pool, project_id, report_id).await? else {
+        return Ok(Redirect::to(&target).into_response());
+    };
+    record_audit_event(
+        &state.pool,
+        Some(principal.user_id()),
+        Some(project_id),
+        "report_deleted",
+        &period,
+    )
+    .await?;
+    Ok(flash::redirect(
+        &target,
+        Flash::ReportDeleted,
         state.config.cookie_secure,
     ))
 }

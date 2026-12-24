@@ -93,13 +93,15 @@ impl Principal {
     /// The layout of a page inside `scope`'s project, with `section` marked as current.
     pub fn page_in(&self, scope: &ProjectScope, section: Section) -> Page {
         let project = scope.project();
+        let mut nav = section.nav(
+            &project.name,
+            &project.slug,
+            scope.role().allows(Role::Admin),
+            scope.unread_notifications,
+        );
+        nav.is_archived = project.is_archived;
         Page {
-            project: Some(section.nav(
-                &project.name,
-                &project.slug,
-                scope.role().allows(Role::Admin),
-                scope.unread_notifications,
-            )),
+            project: Some(nav),
             no_worker: scope.no_worker,
             ..self.page()
         }

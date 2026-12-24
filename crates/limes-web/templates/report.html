@@ -7,6 +7,7 @@
 <h1>Security report: {{ snapshot.project_name }}</h1>
 <p class="muted no-print">Use your browser's Print command to save this page as a PDF.</p>
 <p class="muted">Period {{ run.period_key }}, generated {{ run.generated_at|when }}</p>
+{% if !run.options.is_whole_project() %}<p>Limited to {{ run.options.describe() }}. The score, the categories and the waivers are those of the whole project.</p>{% endif %}
 <section>
   <h2>Summary</h2>
   {% if let Some(score) = snapshot.score %}

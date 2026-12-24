@@ -10,7 +10,7 @@ use crate::{
     AppState,
     error::AppError,
     policy::Principal,
-    views::{self, HomePage, ProjectCard},
+    views::{self, HomePage, ProjectCard, ProjectLink},
 };
 
 fn card(project: Project, summary: Option<ProjectSummary>) -> ProjectCard {
@@ -55,6 +55,12 @@ pub async fn render_home(
             .into_iter()
             .map(|summary| (summary.project_id, summary))
             .collect();
+    let archived = projects::list_archived(
+        &state.pool,
+        principal.user_id(),
+        principal.is_global_admin(),
+    )
+    .await?;
     Ok(views::render(
         status,
         &HomePage {
@@ -66,6 +72,7 @@ pub async fn render_home(
                     card(project, summary)
                 })
                 .collect(),
+            archived: archived.into_iter().map(ProjectLink::from).collect(),
             is_global_admin: principal.is_global_admin(),
             errors,
             name_value: name_value.to_owned(),

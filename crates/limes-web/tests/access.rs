@@ -767,6 +767,25 @@ impl Fixture {
                 vec![],
             ),
             alpha("POST", "/projects/{slug}/members/{user_id}/remove", vec![]),
+            alpha("GET", "/projects/{slug}/settings", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/settings/name",
+                vec![("name", "Alpha".into())],
+            ),
+            alpha("POST", "/projects/{slug}/settings/archive", vec![]),
+            alpha("POST", "/projects/{slug}/settings/restore", vec![]),
+            // A wrong name, so the project survives the rest of the matrix.
+            alpha(
+                "POST",
+                "/projects/{slug}/settings/delete",
+                vec![("confirm", "wrong".into())],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/reports/{report_id}/delete",
+                vec![],
+            ),
         ]
     }
 }

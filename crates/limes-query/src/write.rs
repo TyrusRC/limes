@@ -96,6 +96,11 @@ pub async fn start_scan(
             ));
         }
         Err(ScanError::RunInFlight) => return Err(RUN_IN_FLIGHT),
+        Err(ScanError::ProjectArchived) => {
+            return Err(ToolFailure::Invalid(
+                "the project is archived, so it starts no scan",
+            ));
+        }
         Err(other) => return Err(other.into()),
     }
     let run_id = start_run(

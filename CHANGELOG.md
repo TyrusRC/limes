@@ -15,6 +15,13 @@ First release: attack-surface management for the root domains you own.
   pattern, minimum severity, category or asset tag. Rules never resolve or verify anything.
 - Remediation requests have a priority, and findings can be added to or removed from a request by hand.
 
+#### Project settings
+- A project admin can rename a project (its address stays), archive it and delete it. An archived project is not listed
+  and starts no scan, monitoring check or scheduled report; its data is kept and it can be restored.
+- Deleting needs the project name typed, removes all the project's data and is recorded in the instance audit log.
+- A report can be limited to one target, a lowest severity and a first-seen period, and can be deleted. A deleted weekly
+  or monthly report is not generated again.
+
 #### Scan levels
 - Light, standard, maximum and custom levels for a scan and for each root's scheduled scans; a level only closes what it
   looked for itself.

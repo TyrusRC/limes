@@ -10,13 +10,26 @@
   </div>
   <div class="page-actions">
     {% if can_manage %}{% call ui::opener("add-schedule", "Schedule", "calendar-clock", "secondary", is_open) %}{% endcall %}{% endif %}
-    {% if can_generate %}<form method="post" action="{{ base }}/reports">
+    {% if can_generate %}{% call ui::opener("custom-report", "Custom report", "file-text", "secondary", is_open) %}{% endcall %}<form method="post" action="{{ base }}/reports">
       <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
       <button type="submit">{% call ui::icon("file-text") %}{% endcall %}Generate today's report</button>
     </form>{% endif %}
   </div>
 </header>
 {% include "_errors.html" %}
+{% if can_generate %}
+{% call ui::drawer("custom-report", "Generate a custom report", is_open) %}
+<form method="post" action="{{ base }}/reports">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field"><label for="r-target">Target</label><select id="r-target" name="target"><option value="">Whole project</option>{% for item in targets %}<option value="{{ item.id }}">{{ item.value }}</option>{% endfor %}</select></div>
+  <div class="field"><label for="r-severity">Lowest severity</label><select id="r-severity" name="min_severity"><option value="">All</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></select></div>
+  <div class="field"><label for="r-from">First seen from</label><input id="r-from" name="from" type="date"></div>
+  <div class="field"><label for="r-to">First seen up to</label><input id="r-to" name="to" type="date">
+    <p class="hint">The score and waivers in a report are always those of the whole project.</p></div>
+  <button type="submit">Generate report</button>
+</form>
+{% endcall %}
+{% endif %}
 {% if can_manage %}
 {% call ui::drawer("add-schedule", "Generate reports regularly", is_open) %}
 <form method="post" action="{{ base }}/reports/schedules">
@@ -47,8 +60,8 @@
 {% else %}
 <table>
   <caption class="visually-hidden">Generated reports</caption>
-  <thead><tr>{% call ui::sort_head("Period", sort.head("period")) %}{% endcall %}{% call ui::sort_head("Generated", sort.head("generated")) %}{% endcall %}</tr></thead>
-  <tbody>{% for run in runs %}<tr><th scope="row"><a href="{{ base }}/reports/{{ run.id }}">{{ run.period_key }}</a></th><td>{{ run.generated_at|when }}</td></tr>{% endfor %}</tbody>
+  <thead><tr>{% call ui::sort_head("Period", sort.head("period")) %}{% endcall %}{% call ui::sort_head("Generated", sort.head("generated")) %}{% endcall %}<th scope="col">Options</th>{% if can_manage %}<th scope="col">Actions</th>{% endif %}</tr></thead>
+  <tbody>{% for run in runs %}<tr><th scope="row"><a href="{{ base }}/reports/{{ run.id }}">{{ run.period_key }}</a></th><td>{{ run.generated_at|when }}</td><td>{% if run.options.is_whole_project() %}Whole project{% else %}{{ run.options.describe() }}{% endif %}</td>{% if can_manage %}<td>{% call ui::confirm(format!("delete-report-{}", run.id), "Delete", "danger-outline", format!("the report of {}", run.period_key), format!("Delete the report of {}?", run.period_key), "The report cannot be recovered, and links to it stop working.", format!("{}/reports/{}/delete", self.base, run.id), page.csrf_token) %}{% endcall %}</td>{% endif %}</tr>{% endfor %}</tbody>
 </table>
 {% endif %}
 {% if !schedules.is_empty() %}

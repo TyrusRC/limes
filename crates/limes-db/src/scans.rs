@@ -35,6 +35,8 @@ pub enum ScanError {
     /// A run of this root is already queued, running or stopping.
     #[error("a run of this root is already in flight")]
     RunInFlight,
+    #[error("the project is archived, so it starts no scan")]
+    ProjectArchived,
     #[error(transparent)]
     Db(#[from] DbError),
     #[error(transparent)]
@@ -272,21 +274,34 @@ pub async fn create_run(
     trigger: RunTrigger,
     initiated_by: Option<i64>,
 ) -> Result<i64, ScanError> {
+    // The lock makes archiving wait for this run to be committed, so it sees the run and stops it.
     sqlx::query_scalar(
         "INSERT INTO scan_runs (project_id, root_asset_id, mode, trigger, initiated_by)
-         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+         SELECT id, $2, $3, $4, $5 FROM projects WHERE id = $1 AND archived_at IS NULL FOR SHARE
+         RETURNING id",
     )
     .bind(project_id)
     .bind(root_asset_id)
     .bind(mode.as_str())
     .bind(trigger.as_str())
     .bind(initiated_by)
-    .fetch_one(connection)
+    .fetch_optional(connection)
     .await
     .map_err(|error| match DbError::from(error) {
         DbError::Conflict => ScanError::RunInFlight,
         other => ScanError::Db(other),
-    })
+    })?
+    .ok_or(ScanError::ProjectArchived)
+}
+
+/// The runs of the project that have not ended.
+pub async fn unfinished_runs(pool: &PgPool, project_id: i64) -> Result<Vec<i64>, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM scan_runs WHERE project_id = $1 AND status IN ('queued', 'running')",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?)
 }
 
 /// The columns of a stored [`ScanProfile`].
@@ -991,6 +1006,14 @@ pub async fn ensure_can_start_run(
     project_id: i64,
     root_asset_id: i64,
 ) -> Result<ScanAsset, ScanError> {
+    let is_archived: bool =
+        sqlx::query_scalar("SELECT archived_at IS NOT NULL FROM projects WHERE id = $1")
+            .bind(project_id)
+            .fetch_one(&mut *connection)
+            .await?;
+    if is_archived {
+        return Err(ScanError::ProjectArchived);
+    }
     let root = find_scan_asset(connection, project_id, root_asset_id)
         .await?
         .ok_or(ScanError::NotFound)?;
