@@ -8,8 +8,11 @@ use crate::error::PipelineError;
 use crate::scope::VettedTargets;
 use crate::sink::{BoxFuture, IdentityHeader, IdentityProvider};
 use limes_checks::takeover;
-use limes_db::assets;
-use limes_net::{FetchLimits, RecordAnswer, RecordKind, Resolve, pinned_get};
+use limes_core::scope_exclusion::{ExclusionRule, is_excluded_address};
+use limes_db::{assets, scope_rules};
+use limes_net::{
+    FetchLimits, RecordAnswer, RecordKind, Resolve, pinned_get_unless, resolve_vetted,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -19,10 +22,12 @@ const MAX_INCLUDES: usize = 10;
 
 /// Reads the front page of a host. `None` means "could not tell".
 pub trait PageProbe: Send + Sync {
+    /// Must not connect to a host that has an address covered by `exclusions`.
     fn get<'a>(
         &'a self,
         url: &'a str,
         headers: &'a [(&'a str, &'a str)],
+        exclusions: &'a [ExclusionRule],
     ) -> BoxFuture<'a, Option<(u16, String)>>;
 }
 
@@ -34,9 +39,11 @@ impl PageProbe for SystemPageProbe {
         &'a self,
         url: &'a str,
         headers: &'a [(&'a str, &'a str)],
+        exclusions: &'a [ExclusionRule],
     ) -> BoxFuture<'a, Option<(u16, String)>> {
         Box::pin(async move {
-            let page = pinned_get(url, &FetchLimits::default(), headers)
+            let is_excluded = |address| is_excluded_address(exclusions, address);
+            let page = pinned_get_unless(url, &FetchLimits::default(), headers, &is_excluded)
                 .await
                 .ok()?;
             Some((
@@ -53,18 +60,32 @@ async fn front_page(
     probe: &dyn PageProbe,
     host: &str,
     headers: &[IdentityHeader],
+    exclusions: &[ExclusionRule],
 ) -> Option<(u16, String)> {
     let pairs: Vec<(&str, &str)> = headers
         .iter()
         .map(|header| (header.name.as_str(), header.value.as_str()))
         .collect();
-    if let Some(page) = probe.get(&format!("https://{host}/"), &pairs).await {
+    if let Some(page) = probe
+        .get(&format!("https://{host}/"), &pairs, exclusions)
+        .await
+    {
         return Some(page);
     }
     if pairs.is_empty() {
-        return probe.get(&format!("http://{host}/"), &[]).await;
+        return probe.get(&format!("http://{host}/"), &[], exclusions).await;
     }
     None
+}
+
+/// The dns stage is not an active one, so the gate has looked no address up: the one request made here checks the
+/// address rules itself. A failed lookup counts as excluded.
+async fn may_connect<R: Resolve>(resolver: &R, host: &str, exclusions: &[ExclusionRule]) -> bool {
+    resolve_vetted(resolver, host).await.is_ok_and(|addresses| {
+        !addresses
+            .iter()
+            .any(|address| is_excluded_address(exclusions, *address))
+    })
 }
 
 /// `Some(true)` when the name does not exist; `None` when the lookup failed.
@@ -131,6 +152,7 @@ pub(crate) async fn run<R>(
 where
     R: Resolve + Send + Sync + 'static,
 {
+    let exclusions = scope_rules::active_rules(pool, project_id).await?;
     for host in &targets.hosts {
         let facts: Vec<(String, Value)> = sqlx::query_as(
             "SELECT key, value FROM asset_facts WHERE project_id = $1 AND asset_id = $2 AND kind = 'dns'",
@@ -145,10 +167,11 @@ where
         if let Some(target) = cname.and_then(|cname| cname["target"].as_str())
             && let Some(provider) = takeover::provider_for(target)
             && takeover::can_fingerprint(provider)
+            && may_connect(resolver.as_ref(), host.name.as_str(), &exclusions).await
         {
             // Without the identity the request cannot be made as agreed, so it is not made.
             let page = match identity.headers(project_id, host.asset_id).await {
-                Ok(headers) => front_page(probe, host.name.as_str(), &headers).await,
+                Ok(headers) => front_page(probe, host.name.as_str(), &headers, &exclusions).await,
                 Err(error) => {
                     tracing::warn!(%error, "no scan identity, so the provider page was not read");
                     None

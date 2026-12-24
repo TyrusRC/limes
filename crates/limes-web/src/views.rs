@@ -82,6 +82,7 @@ pub enum Section {
     AlertRules,
     ScanIdentity,
     Sla,
+    Exclusions,
     Members,
     Audit,
     /// Reached from the search box in the header, so it has no link of its own.
@@ -97,11 +98,12 @@ impl Section {
                 | Self::AlertRules
                 | Self::ScanIdentity
                 | Self::Sla
+                | Self::Exclusions
                 | Self::Audit
         )
     }
 
-    const ALL: [(Self, &'static str, &'static str); 17] = [
+    const ALL: [(Self, &'static str, &'static str); 18] = [
         (Self::Overview, "Overview", ""),
         (Self::Findings, "Findings", "/findings"),
         (Self::AttackPaths, "Attack paths", "/attack-paths"),
@@ -116,6 +118,7 @@ impl Section {
         (Self::Integrations, "Integrations", "/integrations"),
         (Self::AlertRules, "Alert rules", "/alert-rules"),
         (Self::ScanIdentity, "Scan identity", "/scan-identity"),
+        (Self::Exclusions, "Exclusions", "/exclusions"),
         (Self::Sla, "SLA policy", "/sla"),
         (Self::Members, "Members", "/members"),
         (Self::Audit, "Audit log", "/audit"),
@@ -149,6 +152,7 @@ impl Section {
             Self::AlertRules => "siren",
             Self::ScanIdentity => "fingerprint",
             Self::Sla => "calendar-clock",
+            Self::Exclusions => "shield-check",
             Self::Members => "users",
             Self::Audit => "scroll-text",
             Self::Search => "search",

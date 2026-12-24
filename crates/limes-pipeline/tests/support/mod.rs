@@ -74,6 +74,7 @@ impl PageProbe for FakePages {
         &'a self,
         url: &'a str,
         _headers: &'a [(&'a str, &'a str)],
+        _exclusions: &'a [limes_core::scope_exclusion::ExclusionRule],
     ) -> limes_pipeline::BoxFuture<'a, Option<(u16, String)>> {
         Box::pin(async move { self.0.get(url).cloned() })
     }

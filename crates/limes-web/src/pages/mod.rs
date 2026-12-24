@@ -10,6 +10,7 @@ mod attack_paths;
 mod audit;
 mod changes;
 mod cves;
+mod exclusions;
 mod finding_list;
 mod findings;
 mod graph;
@@ -416,6 +417,21 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/projects/{slug}/sla",
             Policy::ProjectRole(Role::Admin),
             sla::save,
+        )
+        .get(
+            "/projects/{slug}/exclusions",
+            Policy::ProjectRole(Role::Admin),
+            exclusions::page,
+        )
+        .post(
+            "/projects/{slug}/exclusions",
+            Policy::ProjectRole(Role::Admin),
+            exclusions::add,
+        )
+        .post(
+            "/projects/{slug}/exclusions/{exclusion_id}/delete",
+            Policy::ProjectRole(Role::Admin),
+            exclusions::remove,
         )
         .get(
             "/projects/{slug}/alert-rules",

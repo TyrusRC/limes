@@ -26,6 +26,7 @@ First release: attack-surface management for the root domains you own.
   facts with history, notes and tags.
 - A review queue for discovered candidates, bulk add, a Changes page, and names taken from served certificates.
 - Optional automatic approval of names under your own root domains (off by default).
+- Exclusion rules per project: hostnames, subdomains and address ranges that are never tested.
 - Web-only testing of hosts outside your roots, after a statement that you are authorised. Shared hosting platform
   domains are refused as root domains.
 

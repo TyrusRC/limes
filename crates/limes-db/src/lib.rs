@@ -25,6 +25,7 @@ pub mod reports;
 pub mod retention;
 pub mod scan_identity;
 pub mod scans;
+pub mod scope_rules;
 pub mod sessions;
 pub mod sla;
 pub mod system;

@@ -16,6 +16,11 @@ What is built, and how it is protected.
   (block private, loopback, link-local and cloud-metadata ranges). The Compose file keeps the worker on a separate
   network from the web service; it only reaches postgres. Scanners run as subprocesses with argument arrays, an explicit environment
   and absolute binary paths.
+- **Exclusion rules.** Per-project hostname, `*.` subdomain, address and range rules are read by the same gate and
+  outrank tier and authorisation; a rule that cannot be read or parsed refuses the job. Name-based scanners resolve for
+  themselves, so a host with any excluded address is dropped from their stages, and a partly excluded host never counts
+  as covered. As with the public-address check, a DNS answer that changes between vetting and the tool's own lookup is
+  not caught for those scanners.
 - **Who approves active testing.** Nothing is actively tested before a person said so. Hosts under a root domain that a
   person added are owned. Anything else, and everything added through the API or MCP, is a candidate until a person
   decides. A project admin can turn **automatic approval** on (off by default, audited, as is every asset it approves):

@@ -81,9 +81,11 @@ pub enum Flash {
     TotpDisabled,
     TotpReset,
     SlaSaved,
+    ExclusionAdded,
+    ExclusionRemoved,
 }
 
-const ALL: [Flash; 52] = [
+const ALL: [Flash; 54] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -136,6 +138,8 @@ const ALL: [Flash; 52] = [
     Flash::TotpDisabled,
     Flash::TotpReset,
     Flash::SlaSaved,
+    Flash::ExclusionAdded,
+    Flash::ExclusionRemoved,
 ];
 
 impl Flash {
@@ -193,6 +197,8 @@ impl Flash {
             Self::TotpDisabled => "totp_disabled",
             Self::TotpReset => "totp_reset",
             Self::SlaSaved => "sla_saved",
+            Self::ExclusionAdded => "exclusion_added",
+            Self::ExclusionRemoved => "exclusion_removed",
         }
     }
 
@@ -287,6 +293,10 @@ impl Flash {
                 "Nothing was reopened: no decision names this finding on its own. A waiver that covers a whole issue is not changed here."
             }
             Self::SlaSaved => "The SLA policy was saved.",
+            Self::ExclusionAdded => {
+                "The rule was added. Scan steps that start from now on leave it out."
+            }
+            Self::ExclusionRemoved => "The rule was removed.",
         }
     }
 
