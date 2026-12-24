@@ -1,5 +1,7 @@
 //! Assets: the filtered list, adding an asset, the asset page and the decision on candidate assets.
 
+use std::collections::HashMap;
+
 use askama::Template;
 use axum::{
     extract::State,
@@ -12,8 +14,10 @@ use limes_core::{
 };
 use limes_db::{
     DbError,
-    assets::{self, Asset, AssetFilter, CandidateDecision, FactVersion},
+    assets::{self, Asset, AssetFilter, CandidateDecision, Fact, FactVersion},
+    dashboard::{self, AssetRisk},
     findings::{self, FindingFilter, FindingRow},
+    overview::{self, IssueGain},
     record_audit_event,
     remediation::{self, MessageRow, NoteTarget},
     tags::{self, Assigned, Tag, TagCount},
@@ -59,6 +63,8 @@ const MAX_NAME_CHARS: usize = 253;
 const MAX_REASON_CHARS: usize = 500;
 const MAX_FACT_VALUE_CHARS: usize = 500;
 const MAX_FINDINGS_SHOWN: i64 = 50;
+/// Addresses or technologies named in the short summary of an asset.
+const MAX_GLANCE_ITEMS: usize = 6;
 
 #[derive(Deserialize, Default)]
 pub struct AssetQuery {
@@ -150,6 +156,9 @@ struct AssetRow {
     asset: Asset,
     is_candidate: bool,
     tags: Vec<String>,
+    score: Option<i16>,
+    open_findings: i64,
+    worst: Option<&'static str>,
 }
 
 #[derive(Template)]
@@ -158,6 +167,12 @@ struct AssetsPage {
     page: Page,
     base: String,
     rows: Vec<AssetRow>,
+    /// Columns that would be empty on every row are left out.
+    has_tags: bool,
+    has_candidates: bool,
+    /// One of the filters behind "More filters" is set.
+    has_more_filters: bool,
+    is_filtered: bool,
     filters: Filters,
     scopes: &'static [&'static str],
     states: &'static [&'static str],
@@ -178,7 +193,8 @@ struct AssetsPage {
 struct FactRow {
     kind: String,
     key: String,
-    value: String,
+    /// The fields of the value in words; a value without fields is one entry without a name.
+    values: Vec<(String, String)>,
     source: String,
 }
 
@@ -186,7 +202,19 @@ struct AssetFinding {
     id: i64,
     severity: &'static str,
     title: String,
+    category: String,
     location: String,
+    first_seen: String,
+    kev: bool,
+    /// Points this asset and the rating gain when the finding's issue is fixed here.
+    asset_gain: u32,
+    project_gain: u16,
+}
+
+struct BestFix {
+    title: String,
+    asset_gain: u32,
+    project_gain: u16,
 }
 
 #[derive(Template)]
@@ -197,7 +225,25 @@ struct AssetPage {
     asset: Asset,
     facts: Vec<FactRow>,
     history: Vec<FactRow>,
+    /// The worst open findings, at most [`MAX_FINDINGS_SHOWN`].
     findings: Vec<AssetFinding>,
+    shown_findings: i64,
+    open_total: i64,
+    /// Open findings by severity, worst first.
+    severities: Vec<(&'static str, i64)>,
+    /// The filter that lists all findings of the asset.
+    findings_query: String,
+    /// The asset is part of the rating; its score can still be missing.
+    is_rated: bool,
+    score: Option<u16>,
+    grade: Option<String>,
+    coverage_percent: i32,
+    /// The score with everything fixed, and how much more that is.
+    after_fixes: Option<(u16, u16)>,
+    /// The finding whose fix alone gives this asset the most.
+    best_fix: Option<BestFix>,
+    glance: Vec<(&'static str, String)>,
+    can_scan: bool,
     can_decide: bool,
     can_manage: bool,
     is_co_brand: bool,
@@ -209,6 +255,16 @@ struct AssetPage {
     tags: Vec<Tag>,
     addable_tags: Vec<Tag>,
     errors: Vec<String>,
+}
+
+/// The icon of an asset kind.
+fn kind_icon(kind: &str) -> &'static str {
+    match kind {
+        "root_domain" => "globe",
+        "cidr" => "network",
+        "ip" => "map-pin",
+        _ => "server",
+    }
 }
 
 pub(super) fn tag_error_message(error: &TagError) -> String {
@@ -314,20 +370,38 @@ async fn render_list(
         .filter(|_| has_more)
         .map(|last| query_after(&last.id.to_string()));
     let ids: Vec<i64> = found.iter().map(|asset| asset.id).collect();
+    let risks: HashMap<i64, AssetRisk> =
+        dashboard::asset_risks(&state.pool, scope.project().id, &ids)
+            .await?
+            .into_iter()
+            .map(|risk| (risk.asset_id, risk))
+            .collect();
     let mut tag_names = tags::names_for_assets(&state.pool, scope.project().id, &ids).await?;
     let rows = found
         .into_iter()
-        .map(|asset| AssetRow {
-            is_candidate: asset.scope_tier == "candidate",
-            tags: tag_names.remove(&asset.id).unwrap_or_default(),
-            asset,
+        .map(|asset| {
+            let risk = risks.get(&asset.id);
+            AssetRow {
+                score: risk.and_then(|risk| risk.score),
+                open_findings: risk.map_or(0, |risk| risk.open_findings),
+                worst: risk
+                    .and_then(|risk| risk.worst_severity)
+                    .map(severity_label),
+                is_candidate: asset.scope_tier == "candidate",
+                tags: tag_names.remove(&asset.id).unwrap_or_default(),
+                asset,
+            }
         })
-        .collect();
+        .collect::<Vec<_>>();
     Ok(views::render(
         status,
         &AssetsPage {
             page: principal.page_in(scope, Section::Assets),
             base: base_url(scope),
+            has_tags: rows.iter().any(|row| !row.tags.is_empty()),
+            has_candidates: rows.iter().any(|row| row.is_candidate),
+            has_more_filters: !filters.state.is_empty() || !filters.tag.is_empty(),
+            is_filtered: !filter_query.is_empty(),
             rows,
             filters,
             scopes: &SCOPES,
@@ -417,7 +491,7 @@ pub async fn add(
 }
 
 /// A fact in words: a list as `a, b` and an object as `name: value; name: value`, without quotes and braces.
-fn readable(value: &Value) -> String {
+pub(super) fn readable(value: &Value) -> String {
     match value {
         Value::Null => "none".to_owned(),
         Value::Bool(true) => "yes".to_owned(),
@@ -443,8 +517,66 @@ fn nested(value: &Value) -> String {
     }
 }
 
-fn fact_text(value: &Value) -> String {
-    shorten(&readable(value), MAX_FACT_VALUE_CHARS)
+fn fact_values(value: &Value) -> Vec<(String, String)> {
+    let text = |value: &Value| shorten(&readable(value), MAX_FACT_VALUE_CHARS);
+    match value {
+        Value::Object(fields) if !fields.is_empty() => fields
+            .iter()
+            .map(|(name, value)| (name.replace('_', " "), text(value)))
+            .collect(),
+        other => vec![(String::new(), text(other))],
+    }
+}
+
+/// What people ask first about a host: where it is, what it runs and how long its certificate lasts.
+fn glance(facts: &[Fact]) -> Vec<(&'static str, String)> {
+    let texts = |value: Option<&Value>| -> Vec<String> {
+        match value {
+            Some(Value::String(text)) => vec![text.clone()],
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let collect = |kind: &str, fields: &[&str]| {
+        let mut found: Vec<String> = Vec::new();
+        for text in facts
+            .iter()
+            .filter(|fact| fact.kind == kind)
+            .flat_map(|fact| fields.iter().flat_map(|field| texts(fact.value.get(field))))
+        {
+            if !text.is_empty() && !found.contains(&text) {
+                found.push(text);
+            }
+        }
+        found
+    };
+    let listed = |items: Vec<String>| match items.len() {
+        0..=MAX_GLANCE_ITEMS => items.join(", "),
+        count => format!(
+            "{} and {} more",
+            items[..MAX_GLANCE_ITEMS].join(", "),
+            count - MAX_GLANCE_ITEMS
+        ),
+    };
+    let first_end = collect("tls", &["not_after"]).into_iter().min();
+    [
+        (
+            "Addresses",
+            listed(collect("dns", &["addresses", "a", "aaaa"])),
+        ),
+        ("Web server", listed(collect("http", &["webserver"]))),
+        ("Technologies", listed(collect("http", &["technologies"]))),
+        (
+            "Certificate until",
+            first_end.map_or_else(String::new, |end| end.chars().take(10).collect()),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, text)| !text.is_empty())
+    .collect()
 }
 
 pub async fn show(
@@ -492,6 +624,19 @@ async fn render_detail(
     };
     let open =
         findings::list_findings(&state.pool, project_id, &filter, None, MAX_FINDINGS_SHOWN).await?;
+    let counts = findings::asset_severity_counts(&state.pool, project_id, asset_id).await?;
+    let rating = overview::asset_rating(&state.pool, project_id, asset_id).await?;
+    let gains = rating.as_ref().map(|known| &known.fixes);
+    let findings: Vec<AssetFinding> = open
+        .into_iter()
+        .map(|row| {
+            let gain = gains.and_then(|gains| gains.get(&row.definition_id).copied());
+            asset_finding(row, gain)
+        })
+        .collect();
+    let can_scan = scope.role().allows(limes_core::role::Role::Standard)
+        && ((asset.scope_tier == "owned_root" && asset.kind == "root_domain")
+            || (is_web_only && (is_active_authorized || asset.scope_tier == "owned_host")));
     let notes =
         remediation::list_notes(&state.pool, project_id, NoteTarget::Asset(asset_id)).await?;
     let asset_tags = tags::for_asset(&state.pool, project_id, asset_id).await?;
@@ -505,7 +650,7 @@ async fn render_detail(
         })
         .collect();
     let version_row = |version: FactVersion| FactRow {
-        value: fact_text(&version.value),
+        values: fact_values(&version.value),
         kind: version.kind,
         key: version.key,
         source: version.source,
@@ -522,10 +667,11 @@ async fn render_detail(
             cadence_tiers: &assets::CADENCE_TIERS,
             can_decide: asset.scope_tier == "candidate"
                 && scope.role().allows(limes_core::role::Role::Standard),
+            glance: glance(&facts),
             facts: facts
                 .into_iter()
                 .map(|fact| FactRow {
-                    value: fact_text(&fact.value),
+                    values: fact_values(&fact.value),
                     kind: fact.kind,
                     key: fact.key,
                     source: fact.source,
@@ -535,15 +681,48 @@ async fn render_detail(
             notes,
             tags: asset_tags,
             addable_tags,
-            findings: open.into_iter().map(asset_finding).collect(),
+            can_scan,
+            shown_findings: MAX_FINDINGS_SHOWN,
+            open_total: counts.iter().sum(),
+            severities: (0..5)
+                .rev()
+                .map(|severity| (severity_label(severity), counts[severity as usize]))
+                .collect(),
+            findings_query: query_string(&[("asset", &asset.value)]),
+            after_fixes: rating.as_ref().and_then(|known| {
+                let after = known.score_if_all_fixed?;
+                Some((after, after.saturating_sub(known.score?)))
+            }),
+            best_fix: findings
+                .iter()
+                .rev()
+                .max_by_key(|finding| (finding.asset_gain, finding.project_gain))
+                .filter(|finding| finding.asset_gain > 0)
+                .map(|finding| BestFix {
+                    title: finding.title.clone(),
+                    asset_gain: finding.asset_gain,
+                    project_gain: finding.project_gain,
+                }),
+            findings,
+            is_rated: rating.is_some(),
+            score: rating.as_ref().and_then(|known| known.score),
+            coverage_percent: rating
+                .as_ref()
+                .map_or(0, |known| i32::from(known.coverage_permille) / 10),
+            grade: rating.and_then(|known| known.grade),
             asset,
             errors,
         },
     ))
 }
 
-fn asset_finding(row: FindingRow) -> AssetFinding {
+fn asset_finding(row: FindingRow, gain: Option<IssueGain>) -> AssetFinding {
     AssetFinding {
+        asset_gain: gain.map_or(0, |gain| gain.assets),
+        project_gain: gain.map_or(0, |gain| gain.project),
+        category: row.category,
+        first_seen: row.first_seen,
+        kev: row.kev,
         id: row.id,
         severity: severity_label(row.severity),
         title: row.definition_title,
@@ -913,10 +1092,67 @@ mod tests {
             "status": 200, "self_signed": false, "a": ["192.0.2.1", "192.0.2.2"], "aaaa": [],
             "tls": {"not_after": null},
         });
+        let shown: Vec<String> = fact_values(&fact)
+            .into_iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
         assert_eq!(
-            fact_text(&fact),
-            "a: 192.0.2.1, 192.0.2.2; aaaa: none; self signed: no; status: 200; tls: (not after: none)"
+            shown,
+            [
+                "a=192.0.2.1, 192.0.2.2",
+                "aaaa=none",
+                "self signed=no",
+                "status=200",
+                "tls=not after: none",
+            ]
         );
-        assert_eq!(fact_text(&Value::from("nginx")), "nginx");
+        assert_eq!(
+            fact_values(&Value::from("nginx")),
+            [(String::new(), "nginx".to_owned())]
+        );
+    }
+
+    #[test]
+    fn the_glance_names_what_an_asset_is_and_runs() {
+        let fact = |kind: &str, value: Value| Fact {
+            kind: kind.to_owned(),
+            key: String::new(),
+            value,
+            source: String::new(),
+        };
+        let addresses: Vec<String> = (1..=8).map(|n| format!("192.0.2.{n}")).collect();
+        let shown = glance(&[
+            fact("dns", serde_json::json!({"a": addresses, "aaaa": []})),
+            fact(
+                "http",
+                serde_json::json!({"webserver": "nginx", "technologies": ["PHP"]}),
+            ),
+            fact(
+                "http",
+                serde_json::json!({"webserver": "nginx", "technologies": ["PHP", "jQuery"]}),
+            ),
+            fact(
+                "tls",
+                serde_json::json!({"not_after": "2027-03-01T00:00:00Z"}),
+            ),
+            fact(
+                "tls",
+                serde_json::json!({"not_after": "2027-01-01T00:00:00Z"}),
+            ),
+        ]);
+        assert_eq!(
+            shown,
+            [
+                (
+                    "Addresses",
+                    "192.0.2.1, 192.0.2.2, 192.0.2.3, 192.0.2.4, 192.0.2.5, 192.0.2.6 and 2 more"
+                        .to_owned()
+                ),
+                ("Web server", "nginx".to_owned()),
+                ("Technologies", "PHP, jQuery".to_owned()),
+                ("Certificate until", "2027-01-01".to_owned()),
+            ]
+        );
+        assert!(glance(&[]).is_empty());
     }
 }

@@ -1,0 +1,54 @@
+{# Pieces the pages share. Import them with `import "_ui.html" as ui`. #}
+
+{# An icon of static/icons.svg. It is decoration: the text beside it, or an aria-label, says what it means. #}
+{% macro icon(name) %}<svg class="icon" aria-hidden="true"><use href="/static/icons.svg#{{ name }}"/></svg>{% endmacro %}
+
+{# A time as people say it, with the exact one on hover. #}
+{% macro when(at) %}<time title="{{ at|when }}">{{ at|ago }}</time>{% endmacro %}
+
+{% macro severity(level) %}<span class="badge sev-{{ level }}">{{ level }}</span>{% endmacro %}
+
+{# Nothing to list: why, and in the body the one thing to do about it. #}
+{% macro empty(symbol, title, why) %}
+<div class="empty">
+  <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#{{ symbol }}"/></svg>
+  <h2>{{ title }}</h2>
+  <p>{{ why }}</p>
+  {{ caller() }}
+</div>
+{% endmacro %}
+
+{# The button that opens a `drawer`. When the drawer is already part of the page, it leads there. #}
+{% macro opener(id, text, symbol, class, is_open) %}
+{% if is_open %}<a class="button {{ class }}" href="#{{ id }}">{% else %}<button type="button" class="{{ class }}" popovertarget="{{ id }}">{% endif %}<svg class="icon" aria-hidden="true"><use href="/static/icons.svg#{{ symbol }}"/></svg>{{ text }}{% if is_open %}</a>{% else %}</button>{% endif %}
+{% endmacro %}
+
+{# A form beside the page, opened by an `opener` or by its id in the address. After a refused form it is `is_open`:
+   part of the page, below the errors. #}
+{% macro drawer(id, title, is_open) %}
+<section class="{% if is_open %}panel form-panel{% else %}drawer{% endif %}" id="{{ id }}" aria-labelledby="{{ id }}-title"{% if !is_open %} popover{% endif %}>
+  <div class="drawer-head">
+    <h2 id="{{ id }}-title">{{ title }}</h2>
+    {% if !is_open %}<button type="button" class="quiet icon-only" popovertarget="{{ id }}" popovertargetaction="hide" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>{% endif %}
+  </div>
+  {{ caller() }}
+</section>
+{% endmacro %}
+
+{# A destructive form behind a question. It needs no script: the browser opens the popover, and one that cannot shows
+   the question in place. `about` names the thing for screen readers; the body holds extra fields. #}
+{% macro confirm(id, text, class, about, question, consequence, action, token) %}
+<button type="button" class="{{ class }}" popovertarget="{{ id }}">{{ text }}<span class="visually-hidden"> {{ about }}</span></button>
+<div class="dialog" id="{{ id }}" popover role="dialog" aria-labelledby="{{ id }}-question">
+  <h2 id="{{ id }}-question">{{ question }}</h2>
+  <p>{{ consequence }}</p>
+  <form method="post" action="{{ action }}">
+    <input type="hidden" name="csrf_token" value="{{ token }}">
+    {{ caller() }}
+    <div class="dialog-actions">
+      <button type="button" class="secondary" popovertarget="{{ id }}" popovertargetaction="hide" autofocus>Cancel</button>
+      <button type="submit" class="danger">{{ text }}</button>
+    </div>
+  </form>
+</div>
+{% endmacro %}

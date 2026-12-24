@@ -1,54 +1,65 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Review queue - Limes{% endblock %}
 {% block content %}
-<h1>Review queue</h1>
-<p>Assets found outside your owned domains. Accepting keeps an asset in the inventory and monitors it without testing it actively. Rejected assets are ignored.</p>
+<header class="page-head">
+  <div>
+    <h1>Review queue</h1>
+    <p class="lede">Assets found outside your owned domains. Accepting keeps an asset in the inventory and monitors it without testing it actively. Rejected assets are ignored.</p>
+  </div>
+</header>
 {% include "_errors.html" %}
-<h2>Automatic approval</h2>
-{% if auto_approval %}
-<p>On: a host name under one of your owned root domains is approved at once, also when it is added through the API or MCP, and scans may test it actively. Everything else still waits here.</p>
-{% else %}
-<p>Off: assets added through the API or MCP wait here, also when they are under one of your owned root domains. Turning it on also approves the ones of those that wait now.</p>
-{% endif %}
-{% if can_manage %}
-<form method="post" action="{{ base }}/review/auto-approval">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  {% if auto_approval %}<button type="submit" name="enabled" value="off">Turn automatic approval off</button>{% else %}<button type="submit" name="enabled" value="on">Turn automatic approval on</button>{% endif %}
-</form>
-{% endif %}
-<h2>Waiting for review</h2>
 {% if rows.is_empty() %}
-<p>Nothing is waiting for review.</p>
+{% call ui::empty("inbox", "Nothing is waiting for review", "New names that scans and monitoring find outside your root domains show up here.") %}{% endcall %}
 {% else %}
 <form method="post" action="{{ base }}/review">
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
   <table>
     <caption class="visually-hidden">Candidate assets</caption>
-    <thead><tr>{% if can_act %}<th scope="col">Select</th>{% endif %}<th scope="col">Value</th><th scope="col">Kind</th><th scope="col">First seen</th></tr></thead>
+    <thead><tr>{% if can_act %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}<th scope="col">Value</th><th scope="col">Kind</th><th scope="col">First seen</th></tr></thead>
     <tbody>
       {% for row in rows %}
       <tr>
-        {% if can_act %}<td><input type="checkbox" name="asset_id" value="{{ row.id }}" id="pick-{{ row.id }}"><label class="visually-hidden" for="pick-{{ row.id }}">Select {{ row.value }}</label></td>{% endif %}
+        {% if can_act %}<td><input type="checkbox" name="asset_id" value="{{ row.id }}" id="pick-{{ row.id }}" aria-label="Select {{ row.value }}"></td>{% endif %}
         <th scope="row"><a href="{{ base }}/assets/{{ row.id }}">{{ row.value }}</a></th>
         <td>{{ row.kind|label }}</td>
-        <td>{{ row.first_seen|when }}</td>
+        <td>{% call ui::when(row.first_seen) %}{% endcall %}</td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
   {% if can_act %}
-  <div class="field">
-    <label for="review-reason">Reason (optional)</label>
-    <input id="review-reason" name="reason" type="text" maxlength="500">
-  </div>
-  <div class="field">
-    <input id="confirm-ownership" name="confirm_ownership" type="checkbox" value="yes">
-    <label for="confirm-ownership">I confirm that we own the selected assets. Accepting then adds them as owned hosts that scans may test actively (outside your root domains only as web sites).</label>
-  </div>
-  <button type="submit" name="decision" value="accept">Accept selected</button>
-  <button type="submit" name="decision" value="reject">Reject selected</button>
+  <section class="panel form-panel" aria-labelledby="decide-heading">
+    <h2 id="decide-heading">Decide on the selected assets</h2>
+    <div class="field">
+      <label class="check"><input id="confirm-ownership" name="confirm_ownership" type="checkbox" value="yes" aria-describedby="ownership-hint"> I confirm that we own the selected assets.</label>
+      <p class="hint" id="ownership-hint">Accepting then adds them as owned hosts that scans may test actively (outside your root domains only as web sites).</p>
+    </div>
+    <div class="field">
+      <label for="review-reason">Reason (optional)</label>
+      <input id="review-reason" name="reason" type="text" maxlength="500">
+    </div>
+    <div class="row-actions">
+      <button type="submit" name="decision" value="accept">Accept selected</button>
+      <button type="submit" class="danger-outline" name="decision" value="reject">Reject selected</button>
+    </div>
+  </section>
   {% endif %}
 </form>
 {% endif %}
-{% if let Some(next) = next_query %}<p class="pager"><a href="{{ base }}/review?{{ next }}">Next page</a></p>{% endif %}
+{% if let Some(next) = next_query %}<nav class="pager" aria-label="Pages"><a class="button secondary" href="{{ base }}/review?{{ next }}">Next page</a></nav>{% endif %}
+<section class="panel" aria-labelledby="auto-heading">
+  <h2 id="auto-heading">Automatic approval</h2>
+  {% if auto_approval %}
+  <p>On: a host name under one of your owned root domains is approved at once, also when it is added through the API or MCP, and scans may test it actively. Everything else still waits here.</p>
+  {% else %}
+  <p>Off: assets added through the API or MCP wait here, also when they are under one of your owned root domains. Turning it on also approves the ones of those that wait now.</p>
+  {% endif %}
+  {% if can_manage %}
+  <form method="post" action="{{ base }}/review/auto-approval">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    {% if auto_approval %}<button type="submit" class="secondary" name="enabled" value="off">Turn automatic approval off</button>{% else %}<button type="submit" class="secondary" name="enabled" value="on">Turn automatic approval on</button>{% endif %}
+  </form>
+  {% endif %}
+</section>
 {% endblock %}

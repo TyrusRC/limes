@@ -1,5 +1,6 @@
 {% if has_password %}
-<h2 id="two-step">Two-step sign-in</h2>
+<section class="panel form-panel" id="two-step">
+<h2>Two-step sign-in</h2>
 {% if let Some(codes) = new_codes %}
 <div class="notice" role="status">
   <h3>Your recovery codes</h3>
@@ -23,8 +24,10 @@
     <label for="codes-code">Code from your app or a recovery code</label>
     <input id="codes-code" name="code" type="text" autocomplete="one-time-code" maxlength="40" required>
   </div>
-  <button type="submit">Make new recovery codes</button>
-  <button type="submit" formaction="/settings/account/totp/disable">Turn off two-step sign-in</button>
+  <div class="row-actions">
+  <button type="submit" class="secondary">Make new recovery codes</button>
+  <button type="submit" class="danger-outline" formaction="/settings/account/totp/disable">Turn off two-step sign-in</button>
+  </div>
 </form>
 {% when TotpState::Unconfirmed %}
 <p>Not on yet. Enter the code your app shows to turn it on.</p>
@@ -49,4 +52,5 @@
   <button type="submit">{% if totp == TotpState::Unconfirmed %}Make a new key{% else %}Set up two-step sign-in{% endif %}</button>
 </form>
 {% endif %}
+</section>
 {% endif %}

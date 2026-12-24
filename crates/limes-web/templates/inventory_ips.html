@@ -1,8 +1,14 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}IPs - Limes{% endblock %}
 {% block content %}
-<h1>IPs</h1>
-<p>Addresses the hosts of this project resolve to or were scanned on. Many hosts behind one address often means shared hosting or a CDN.</p>
+<header class="page-head">
+  <div>
+    <h1>IPs</h1>
+    <p class="lede">Addresses the hosts of this project resolve to or were scanned on. Many hosts behind one address often means shared hosting or a CDN.</p>
+  </div>
+  {% if !rows.is_empty() %}<div class="page-actions"><a class="button secondary" href="{{ links.export }}">{% call ui::icon("download") %}{% endcall %}Export CSV</a></div>{% endif %}
+</header>
 {% let tab = "ips" %}
 {% include "_inventory_tabs.html" %}
 <form class="filter-bar" method="get" action="{{ base }}/assets/ips">
@@ -18,22 +24,23 @@
     <label for="filter-port">Port</label>
     <input id="filter-port" name="port" type="text" inputmode="numeric" maxlength="5" value="{{ filters.port }}">
   </div>
-  <button type="submit">Apply filters</button>
+  <button type="submit" class="secondary">Apply filters</button>
+  {% if links.is_filtered %}<a href="{{ base }}/assets/ips">Clear</a>{% endif %}
 </form>
 {% if rows.is_empty() %}
-<div class="empty"><p>No addresses match.</p><p class="muted">Addresses appear once a scan has resolved the host names.</p></div>
+{% call ui::empty("network", "No addresses match", "Addresses appear once a scan has resolved the host names.") %}{% if links.is_filtered %}<a class="button secondary" href="{{ base }}/assets/ips">Clear the filters</a>{% else %}<a class="button secondary" href="{{ base }}/scans">Go to Scans</a>{% endif %}{% endcall %}
 {% else %}
+<p class="result-count">{{ links.range }}</p>
 <table>
   <caption class="visually-hidden">Addresses</caption>
-  <thead><tr><th scope="col">Address</th><th scope="col">Host count</th><th scope="col">Hosts</th><th scope="col">Open ports</th><th scope="col">Last seen</th></tr></thead>
+  <thead><tr><th scope="col">Address</th><th scope="col">Hosts</th><th scope="col">Open ports</th><th scope="col">Last seen</th></tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>
       <th scope="row" class="scan-text">{{ row.address.address }}</th>
-      <td>{{ row.address.host_count }}</td>
-      <td class="scan-text">{% for host in row.address.hosts %}<a href="{{ base }}/assets/{{ host.id }}">{{ host.value }}</a>{% if !loop.last %}, {% endif %}{% endfor %}{% if row.unnamed_hosts > 0 %} <span class="muted">and {{ row.unnamed_hosts }} more</span>{% endif %}</td>
+      <td class="scan-text">{% if row.address.host_count > 1 %}<details class="hosts"><summary>{{ row.address.host_count }} hosts</summary><ul>{% for host in row.address.hosts %}<li><a href="{{ base }}/assets/{{ host.id }}">{{ host.value }}</a></li>{% endfor %}</ul>{% if row.unnamed_hosts > 0 %}<span class="muted">and {{ row.unnamed_hosts }} more</span>{% endif %}</details>{% else %}{% for host in row.address.hosts %}<a href="{{ base }}/assets/{{ host.id }}">{{ host.value }}</a>{% endfor %}{% endif %}</td>
       <td class="scan-text">{% for port in row.address.ports %}<span class="pill">{{ port }}</span> {% endfor %}</td>
-      <td>{{ row.address.last_seen }}</td>
+      <td>{% call ui::when(row.address.last_seen) %}{% endcall %}</td>
     </tr>
     {% endfor %}
   </tbody>

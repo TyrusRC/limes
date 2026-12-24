@@ -988,24 +988,14 @@ pub async fn list_findings(
     .await
 }
 
-/// Like [`list_findings`], in the order of `sort`.
-pub async fn list_findings_sorted(
-    pool: &PgPool,
-    project_id: i64,
-    filter: &FindingFilter,
-    sort: FindingSort,
-    after: Option<SortCursor>,
-    limit: i64,
-) -> Result<Vec<FindingRow>, DbError> {
-    let sql = format!(
-        "SELECT * FROM (
-             SELECT f.id, f.asset_id, a.value AS asset_value, f.definition_id, d.title AS definition_title,
-                    d.category, f.location, f.severity, f.confidence, f.status,
+/// The findings `filter` selects, as a subquery with the parameters $1 to $18 of [`filter_arguments`].
+fn selected_findings(columns: &str, page_columns: &str) -> String {
+    format!(
+        "SELECT {columns} FROM (
+             SELECT f.id, {page_columns}
                     CASE WHEN f.status IN ('open', 'regressed') AND active_waiver.kind IS NOT NULL
                          THEN CASE active_waiver.kind WHEN 'false_positive' THEN 'false_positive' ELSE 'waived' END
-                         ELSE f.status END AS effective_status,
-                    f.first_seen::text AS first_seen, f.last_seen::text AS last_seen, f.reopened_count, f.evidence,
-                    intel.cvss, intel.epss, intel.kev, {sort_key} AS sort_key
+                         ELSE f.status END AS effective_status
              FROM findings f
              JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
              JOIN finding_definitions d ON d.id = f.definition_id
@@ -1017,54 +1007,105 @@ pub async fn list_findings_sorted(
                  WHERE fc.project_id = f.project_id AND fc.finding_id = f.id
              ) intel
              WHERE f.project_id = $1 AND ($2::bigint IS NULL OR f.asset_id = $2)
-               AND ($8::text IS NULL OR d.category = $8) AND ($9::bigint IS NULL OR f.id = $9)
-               AND ($10::smallint IS NULL OR f.severity = $10)
-               AND ($11::text IS NULL OR f.definition_id = $11)
                AND ($3::smallint IS NULL OR f.severity >= $3)
-               AND ($13::text IS NULL OR d.source = $13)
-               AND ($14::text IS NULL OR a.value ILIKE '%' || $14 || '%' ESCAPE '\\')
-               AND ($15::text IS NULL OR d.title ILIKE '%' || $15 || '%' ESCAPE '\\'
-                    OR f.location ILIKE '%' || $15 || '%' ESCAPE '\\'
-                    OR a.value ILIKE '%' || $15 || '%' ESCAPE '\\'
-                    OR array_to_string(intel.cves, ' ') ILIKE '%' || $15 || '%' ESCAPE '\\')
-               AND ($16::text IS NULL OR $16 = ANY(intel.cves))
-               AND (NOT $17 OR intel.cves IS NOT NULL)
-               AND (NOT $18 OR intel.kev)
-               AND ($19::real IS NULL OR intel.epss >= $19)
-               AND ($20::int IS NULL OR f.first_seen >= now() - make_interval(days => $20))
-               AND ($21::int IS NULL OR f.first_seen < now() - make_interval(days => $21))
+               AND ($5::text IS NULL OR d.category = $5) AND ($6::bigint IS NULL OR f.id = $6)
+               AND ($7::smallint IS NULL OR f.severity = $7)
+               AND ($8::text IS NULL OR f.definition_id = $8)
+               AND ($10::text IS NULL OR d.source = $10)
+               AND ($11::text IS NULL OR a.value ILIKE '%' || $11 || '%' ESCAPE '\\')
+               AND ($12::text IS NULL OR d.title ILIKE '%' || $12 || '%' ESCAPE '\\'
+                    OR f.location ILIKE '%' || $12 || '%' ESCAPE '\\'
+                    OR a.value ILIKE '%' || $12 || '%' ESCAPE '\\'
+                    OR array_to_string(intel.cves, ' ') ILIKE '%' || $12 || '%' ESCAPE '\\')
+               AND ($13::text IS NULL OR $13 = ANY(intel.cves))
+               AND (NOT $14 OR intel.cves IS NOT NULL)
+               AND (NOT $15 OR intel.kev)
+               AND ($16::real IS NULL OR intel.epss >= $16)
+               AND ($17::int IS NULL OR f.first_seen >= now() - make_interval(days => $17))
+               AND ($18::int IS NULL OR f.first_seen < now() - make_interval(days => $18))
          ) page
-         WHERE ($6::text IS NULL OR effective_status = $6)
-           AND (NOT $12 OR effective_status IN ('open', 'regressed'))
-           AND ($4::float8 IS NULL OR sort_key < $4 OR (sort_key = $4 AND id > $5))
-         ORDER BY sort_key DESC, id ASC LIMIT $7",
-        sort_key = sort.key(),
+         WHERE ($4::text IS NULL OR effective_status = $4)
+           AND (NOT $9 OR effective_status IN ('open', 'regressed'))",
         lateral = waiver_lateral("now()")
+    )
+}
+
+/// The parameters $1 to $18 of [`selected_findings`].
+fn filter_arguments(
+    project_id: i64,
+    filter: &FindingFilter,
+) -> Result<sqlx::postgres::PgArguments, DbError> {
+    use sqlx::Arguments;
+    let mut arguments = sqlx::postgres::PgArguments::default();
+    let mut add = || -> Result<(), sqlx::error::BoxDynError> {
+        arguments.add(project_id)?;
+        arguments.add(filter.asset_id)?;
+        arguments.add(filter.min_severity.map(Severity::as_i16))?;
+        arguments.add(filter.status.map(Status::as_str))?;
+        arguments.add(filter.category.map(Category::as_str))?;
+        arguments.add(filter.finding_id)?;
+        arguments.add(filter.severity.map(Severity::as_i16))?;
+        arguments.add(filter.definition_id.as_deref())?;
+        arguments.add(filter.unresolved_only)?;
+        arguments.add(filter.source.map(Source::as_str))?;
+        arguments.add(filter.asset_contains.as_deref().map(escape_like))?;
+        arguments.add(filter.text.as_deref().map(escape_like))?;
+        arguments.add(filter.cve.as_deref())?;
+        arguments.add(filter.has_cve)?;
+        arguments.add(filter.kev_only)?;
+        arguments.add(filter.min_epss)?;
+        arguments.add(filter.first_seen_within_days)?;
+        arguments.add(filter.older_than_days)?;
+        Ok(())
+    };
+    add().map_err(|error| DbError::from(sqlx::Error::Encode(error)))?;
+    Ok(arguments)
+}
+
+/// Like [`list_findings`], in the order of `sort`.
+pub async fn list_findings_sorted(
+    pool: &PgPool,
+    project_id: i64,
+    filter: &FindingFilter,
+    sort: FindingSort,
+    after: Option<SortCursor>,
+    limit: i64,
+) -> Result<Vec<FindingRow>, DbError> {
+    let columns = format!(
+        "f.asset_id, a.value AS asset_value, f.definition_id, d.title AS definition_title, d.category, f.location,
+         f.severity, f.confidence, f.status, f.first_seen::text AS first_seen, f.last_seen::text AS last_seen,
+         f.reopened_count, f.evidence, intel.cvss, intel.epss, intel.kev, {sort_key} AS sort_key,",
+        sort_key = sort.key()
     );
-    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(project_id)
-        .bind(filter.asset_id)
-        .bind(filter.min_severity.map(Severity::as_i16))
-        .bind(after.map(|cursor| cursor.key))
-        .bind(after.map_or(0, |cursor| cursor.id))
-        .bind(filter.status.map(Status::as_str))
-        .bind(limit.clamp(1, MAX_PAGE_SIZE))
-        .bind(filter.category.map(Category::as_str))
-        .bind(filter.finding_id)
-        .bind(filter.severity.map(Severity::as_i16))
-        .bind(filter.definition_id.as_deref())
-        .bind(filter.unresolved_only)
-        .bind(filter.source.map(Source::as_str))
-        .bind(filter.asset_contains.as_deref().map(escape_like))
-        .bind(filter.text.as_deref().map(escape_like))
-        .bind(filter.cve.as_deref())
-        .bind(filter.has_cve)
-        .bind(filter.kev_only)
-        .bind(filter.min_epss)
-        .bind(filter.first_seen_within_days)
-        .bind(filter.older_than_days)
-        .fetch_all(pool)
-        .await?)
+    let sql = format!(
+        "{selected} AND ($19::float8 IS NULL OR sort_key < $19 OR (sort_key = $19 AND id > $20))
+         ORDER BY sort_key DESC, id ASC LIMIT $21",
+        selected = selected_findings("*", &columns)
+    );
+    Ok(sqlx::query_as_with(
+        sqlx::AssertSqlSafe(sql),
+        filter_arguments(project_id, filter)?,
+    )
+    .bind(after.map(|cursor| cursor.key))
+    .bind(after.map_or(0, |cursor| cursor.id))
+    .bind(limit.clamp(1, MAX_PAGE_SIZE))
+    .fetch_all(pool)
+    .await?)
+}
+
+/// How many findings `filter` selects, on all pages.
+pub async fn count_findings(
+    pool: &PgPool,
+    project_id: i64,
+    filter: &FindingFilter,
+) -> Result<i64, DbError> {
+    let sql = selected_findings("count(*)", "");
+    Ok(sqlx::query_scalar_with(
+        sqlx::AssertSqlSafe(sql),
+        filter_arguments(project_id, filter)?,
+    )
+    .fetch_one(pool)
+    .await?)
 }
 
 /// What a definition says about an issue, for the detail page.
@@ -1309,14 +1350,33 @@ pub async fn list_issue_groups_page(
 
 /// Open findings by severity (waived ones excluded), index 0 = info up to 4 = critical.
 pub async fn severity_counts(pool: &PgPool, project_id: i64) -> Result<[i64; 5], DbError> {
+    severity_counts_of(pool, project_id, None).await
+}
+
+/// [`severity_counts`] of one asset.
+pub async fn asset_severity_counts(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+) -> Result<[i64; 5], DbError> {
+    severity_counts_of(pool, project_id, Some(asset_id)).await
+}
+
+async fn severity_counts_of(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: Option<i64>,
+) -> Result<[i64; 5], DbError> {
     let sql = format!(
         "SELECT f.severity, count(*) FROM findings f {lateral}
          WHERE f.project_id = $1 AND f.status IN ('open', 'regressed') AND active_waiver.kind IS NULL
+           AND ($2::bigint IS NULL OR f.asset_id = $2)
          GROUP BY f.severity",
         lateral = waiver_lateral("now()")
     );
     let rows: Vec<(i16, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(project_id)
+        .bind(asset_id)
         .fetch_all(pool)
         .await?;
     let mut counts = [0; 5];

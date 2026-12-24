@@ -122,7 +122,7 @@ pub fn parse_decision<'a>(
     })
 }
 
-fn unix_now() -> i64 {
+pub fn unix_now() -> i64 {
     i64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -163,6 +163,27 @@ pub fn clean_term(value: Option<&str>, max_chars: usize) -> Result<Option<&str>,
         return Err(AppError::BadRequest(StatusCode::BAD_REQUEST));
     }
     Ok(Some(text))
+}
+
+/// The class that colours a score like its grade.
+pub fn band(score: &i16) -> &'static str {
+    match score {
+        800.. => "band-a",
+        600.. => "band-b",
+        400.. => "band-c",
+        200.. => "band-d",
+        _ => "band-f",
+    }
+}
+
+/// The class that colours the status of a scan, a scan step or a job.
+pub fn run_state_class(status: &str) -> &'static str {
+    match status {
+        "succeeded" | "done" => "state-good",
+        "failed" | "dead" => "state-bad",
+        "running" | "cancelling" => "state-busy",
+        _ => "",
+    }
 }
 
 pub fn severity_label(severity: i16) -> &'static str {

@@ -1,8 +1,11 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Attack paths - Limes{% endblock %}
 {% block content %}
+<header class="page-head"><div>
 <h1>Attack paths</h1>
-<p class="muted">{% if selected_asset == 0 %}How an attacker gets from the internet to what is wrong. Paths rank the work; they do not change the score.{% else %}One asset and everything it is connected to. <a href="{{ base }}/attack-paths">Show all paths</a>{% endif %}</p>
+<p class="lede">{% if selected_asset == 0 %}How an attacker gets from the internet to what is wrong. Paths rank the work; they do not change the score.{% else %}One asset and everything it is connected to. <a href="{{ base }}/attack-paths">Show all paths</a>{% endif %}</p>
+</div></header>
 <form class="filter-bar" method="get" action="{{ base }}/attack-paths">
   <div class="field">
     <label for="graph-asset">Focus on an asset</label>
@@ -12,25 +15,25 @@
     <label for="radius-depth">Blast radius depth</label>
     <select id="radius-depth" name="depth">{% for depth in depths %}<option value="{{ depth }}"{% if **depth == selected_depth %} selected{% endif %}>{{ depth }}</option>{% endfor %}</select>
   </div>
-  <button type="submit">Show</button>
+  <button type="submit" class="secondary">Show</button>
 </form>
 {% if let Some(map) = map %}
 <div id="map" class="map" data-map="{{ map }}" hidden>
   <div class="filter-bar">
     <form id="map-find" class="field"><label for="map-host">Find a host</label><input id="map-host" type="text" name="host" autocomplete="off"></form>
-    <button type="button" data-map-action="risk">Open high and critical</button>
-    <button type="button" data-map-action="fold">Fold all</button>
-    <label><input id="map-only-risk" type="checkbox"> Only hosts with findings</label>
+    <button type="button" class="secondary" data-map-action="risk">Open high and critical</button>
+    <button type="button" class="secondary" data-map-action="fold">Fold all</button>
+    <label class="check"><input id="map-only-risk" type="checkbox"> Only hosts with findings</label>
   </div>
   <p class="muted">Internet, what stands in front, server address, host, then what it exposes. Click a node to open it and to follow its path; dashed lines are shared links.</p>
   <div class="map-body">
     <nav class="map-paths" aria-label="Paths from the internet"><h2>Paths</h2><ol></ol></nav>
     <div class="map-stage">
       <div class="map-controls">
-        <button type="button" data-map-zoom="in" aria-label="Zoom in">+</button>
-        <button type="button" data-map-zoom="out" aria-label="Zoom out">&minus;</button>
-        <button type="button" data-map-zoom="fit">Fit</button>
-        <button type="button" data-map-zoom="full">Full screen</button>
+        <button type="button" class="secondary" data-map-zoom="in" aria-label="Zoom in">+</button>
+        <button type="button" class="secondary" data-map-zoom="out" aria-label="Zoom out">&minus;</button>
+        <button type="button" class="secondary" data-map-zoom="fit">Fit</button>
+        <button type="button" class="secondary" data-map-zoom="full">Full screen</button>
       </div>
       <div class="graph-canvas map-canvas" tabindex="0" aria-label="Map: drag or use the arrow keys to move, the wheel or + and - to zoom"><svg class="graph" role="group" aria-label="Security map"></svg></div>
     </div>
@@ -38,19 +41,19 @@
   </div>
 </div>
 <script src="/static/map.js" defer></script>
-<noscript><p class="empty">The map needs JavaScript. The lists below do not.</p></noscript>
+<noscript><p class="note">The map needs JavaScript. The lists below do not.</p></noscript>
 {% else %}
-<p class="empty">Nothing to draw yet. Run a scan, or pick an asset above.</p>
+{% call ui::empty("route", "Nothing to draw yet", "Run a scan, or pick an asset above.") %}<a class="button secondary" href="{{ base }}/scans">Go to Scans</a>{% endcall %}
 {% endif %}
 
 <h2>Combined weaknesses</h2>
 <p class="muted">Findings that together make one bigger problem.</p>
 {% if rows.is_empty() %}
-<p class="empty">No combination of findings matches an attack path rule right now.</p>
+<p class="muted">No combination of findings matches an attack path rule right now.</p>
 {% else %}
 {% for item in rows %}
-<section id="finding-{{ item.row.finding_id }}">
-  <h2><span class="badge sev-{{ item.severity }}">{{ item.severity }}</span> <a href="{{ base }}/findings/{{ item.row.finding_id }}">{{ item.row.title }}</a></h2>
+<section class="panel" id="finding-{{ item.row.finding_id }}">
+  <h3>{% call ui::severity(item.severity) %}{% endcall %} <a href="{{ base }}/findings/{{ item.row.finding_id }}">{{ item.row.title }}</a></h3>
   <p>Rule <code>{{ item.row.rule_id }}</code> on <a href="{{ base }}/assets/{{ item.row.asset_id }}">{{ item.row.asset_value }}</a>, status {{ item.row.status|label }}, evaluated {{ item.row.evaluated_at|when }}.</p>
   {% if !item.row.why_it_matters.is_empty() %}<p>{{ item.row.why_it_matters }}</p>{% endif %}
   {% if let Some(view) = item.view %}
@@ -71,7 +74,7 @@
   {% if !item.row.remediation.is_empty() %}<p><strong>How to fix it:</strong> {{ item.row.remediation }}</p>{% endif %}
 </section>
 {% endfor %}
-{% if let Some(next) = next_query %}<p><a href="{{ base }}/attack-paths?{{ next }}">Next page</a></p>{% endif %}
+{% if let Some(next) = next_query %}<nav class="pager" aria-label="Pages"><a class="button secondary" href="{{ base }}/attack-paths?{{ next }}">Next page</a></nav>{% endif %}
 {% endif %}
 
 
@@ -94,7 +97,7 @@
       <td>{{ row.kind|label }}</td>
       <td>{{ row.via }}</td>
       <td>{{ row.open_findings }}</td>
-      <td>{% if !row.severity.is_empty() %}<span class="badge sev-{{ row.severity }}">{{ row.severity }}</span>{% endif %}</td>
+      <td>{% if !row.severity.is_empty() %}{% call ui::severity(row.severity) %}{% endcall %}{% endif %}</td>
     </tr>
     {% endfor %}
   </tbody>

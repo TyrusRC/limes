@@ -1,27 +1,32 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Findings by CVE - Limes{% endblock %}
 {% block content %}
-<h1>Findings</h1>
+<header class="page-head">
+  <div>
+    <h1>Findings</h1>
+    <p class="lede">CVEs with open findings. Those known to be exploited come first, then by the chance of exploitation (EPSS). Waived findings are not counted.</p>
+  </div>
+</header>
 {% let tab = "cves" %}{% include "_findings_tabs.html" %}
-<p>CVEs with open findings. Those known to be exploited come first, then by the chance of exploitation (EPSS). Waived findings are not counted.</p>
 {% if rows.is_empty() %}
-<div class="empty"><p>No open finding names a CVE.</p><p class="muted">CVEs appear when a scan identifies a service version or a check matches a known flaw.</p></div>
+{% call ui::empty("shield-check", "No open finding names a CVE", "CVEs appear when a scan identifies a service version or a check matches a known flaw.") %}{% endcall %}
 {% else %}
 <div class="cards">
-  <div class="card"><h3>{{ rows.len() }}</h3><span class="muted">CVEs open</span></div>
-  <div class="card"><h3>{{ exploited }}</h3><span class="muted">known exploited (CISA KEV)</span></div>
-  <div class="card"><h3>{{ likely }}</h3><span class="muted">others with EPSS of 10% or more</span></div>
+  <div class="kpi"><span class="kpi-label">CVEs open</span><span class="kpi-value">{{ rows.len() }}</span></div>
+  <a class="kpi" href="{{ base }}/findings?exploitation=kev"><span class="kpi-label">Known exploited (CISA KEV)</span><span class="kpi-value{% if exploited > 0 %} sev-critical{% endif %}">{{ exploited }}</span></a>
+  <a class="kpi" href="{{ base }}/findings?exploitation=likely"><span class="kpi-label">Others with EPSS of 10% or more</span><span class="kpi-value">{{ likely }}</span></a>
 </div>
-<table>
+<table data-sortable>
   <caption class="visually-hidden">Open CVEs</caption>
   <thead><tr><th scope="col">CVE</th><th scope="col">Exploited</th><th scope="col">EPSS</th><th scope="col">CVSS</th><th scope="col">Assets</th><th scope="col">Evidence</th></tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>
       <th scope="row"><a href="{{ row.href }}">{{ row.cve.cve }}</a></th>
-      <td>{% if row.cve.kev %}<span class="badge sev-critical">KEV</span>{% if let Some(added) = row.cve.kev_added %} <span class="muted">since {{ added }}</span>{% endif %}{% else %}<span class="muted">Not listed</span>{% endif %}</td>
-      <td>{% if let Some(epss) = row.epss %}{{ epss }}{% else %}<span class="muted">No score</span>{% endif %}</td>
-      <td>{% if let Some(cvss) = row.cvss %}{{ cvss }}{% else %}<span class="muted">No score</span>{% endif %}</td>
+      <td>{% if row.cve.kev %}<span class="tag-exploited">KEV</span>{% if let Some(added) = row.cve.kev_added %} <span class="muted">since {{ added }}</span>{% endif %}{% else %}<span class="muted">Not listed</span>{% endif %}</td>
+      <td data-sort="{% if let Some(epss) = row.epss %}{{ epss.trim_end_matches('%') }}{% endif %}">{% if let Some(epss) = row.epss %}{{ epss }}{% else %}<span class="muted">No score</span>{% endif %}</td>
+      <td data-sort="{% if let Some(cvss) = row.cvss %}{{ cvss }}{% endif %}">{% if let Some(cvss) = row.cvss %}{{ cvss }}{% else %}<span class="muted">No score</span>{% endif %}</td>
       <td>{{ row.cve.asset_count }}</td>
       <td>{% if row.cve.confirmed %}Confirmed{% else %}<span class="muted">Version number only</span>{% endif %}</td>
     </tr>

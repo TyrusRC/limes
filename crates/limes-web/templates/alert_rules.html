@@ -1,9 +1,41 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Alert rules - Limes{% endblock %}
 {% block content %}
-<h1>Alert rules</h1>
-<p class="muted">A rule sends the events it matches to an integration, or to the in-app notifications.</p>
+{% let is_open = !errors.is_empty() %}
+<header class="page-head">
+  <div>
+    <h1>Alert rules</h1>
+    <p class="lede">A rule sends the events it matches to an integration, or to the in-app notifications.</p>
+  </div>
+  <div class="page-actions">
+    <a class="button secondary" href="{{ base }}/integrations">{% call ui::icon("plug") %}{% endcall %}Integrations</a>
+    {% call ui::opener("add-rule", "Add rule", "plus", "", is_open) %}{% endcall %}
+  </div>
+</header>
 {% include "_errors.html" %}
+{% call ui::drawer("add-rule", "Add a rule", is_open) %}
+<form method="post" action="{{ base }}/alert-rules">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field"><label for="r-name">Name</label><input id="r-name" name="name" type="text" maxlength="100" required></div>
+  <div class="field"><label for="r-dest">Destination</label>
+    <select id="r-dest" name="integration_id"><option value="">In-app notifications</option>{% for item in integrations %}<option value="{{ item.id }}"{% if loop.last %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select>
+    {% if integrations.is_empty() %}<p class="hint">To send alerts elsewhere, <a href="{{ base }}/integrations">add an integration</a> first.</p>{% endif %}</div>
+  <div class="field"><label for="r-sev">Minimum severity</label>
+    <select id="r-sev" name="min_severity"><option value="0">Info</option><option value="1">Low</option><option value="2">Medium</option><option value="3" selected>High</option><option value="4">Critical</option></select></div>
+  <div class="field"><label for="r-mode">Delivery</label>
+    <select id="r-mode" name="digest_mode"><option value="immediate">Immediately</option><option value="daily">Daily digest</option></select></div>
+  <fieldset class="field choices">
+    <legend>Events (none ticked means all)</legend>
+    {% for kind in event_kinds %}<label><input type="checkbox" name="event_kinds" value="{{ kind }}"> {{ kind|label }}</label>
+    {% endfor %}
+  </fieldset>
+  <button type="submit">Add rule</button>
+</form>
+{% endcall %}
+{% if rules.is_empty() %}
+{% call ui::empty("siren", "No alert rule yet", "Without a rule nobody is told about new findings, changed DNS records or new certificates.") %}{% if !is_open %}<button type="button" popovertarget="add-rule">Add the first rule</button>{% endif %}{% endcall %}
+{% else %}
 <table>
   <caption class="visually-hidden">Alert rules</caption>
   <thead><tr><th scope="col">Name</th><th scope="col">Minimum severity</th><th scope="col">Events</th><th scope="col">Destination</th><th scope="col">Delivery</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
@@ -11,40 +43,23 @@
     {% for rule in rules %}
     <tr>
       <th scope="row">{{ rule.name }}</th>
-      <td>{{ rule.min_severity|label }}</td>
+      <td>{% call ui::severity(rule.min_severity) %}{% endcall %}</td>
       <td>{{ rule.kinds }}</td>
       <td>{{ rule.destination }}</td>
       <td>{{ rule.digest|label }}</td>
-      <td>{% if rule.is_enabled %}Enabled{% else %}Disabled{% endif %}</td>
+      <td><span class="state{% if rule.is_enabled %} state-good{% endif %}">{% if rule.is_enabled %}Enabled{% else %}Disabled{% endif %}</span></td>
       <td>
+        <div class="row-actions">
         <form class="inline-form" method="post" action="{{ base }}/alert-rules/{{ rule.id }}/toggle">
           <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-          <button type="submit">{% if rule.is_enabled %}Disable{% else %}Enable{% endif %}<span class="visually-hidden"> {{ rule.name }}</span></button>
+          <button type="submit" class="secondary">{% if rule.is_enabled %}Disable{% else %}Enable{% endif %}<span class="visually-hidden"> {{ rule.name }}</span></button>
         </form>
-        <form class="inline-form" method="post" action="{{ base }}/alert-rules/{{ rule.id }}/delete">
-          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-          <button type="submit">Delete<span class="visually-hidden"> {{ rule.name }}</span></button>
-        </form>
+        {% call ui::confirm(format!("delete-{}", rule.id), "Delete", "danger-outline", rule.name, format!("Delete the rule {}?", rule.name), "It stops sending alerts at once. To pause it instead, disable it.", format!("{}/alert-rules/{}/delete", self.base, rule.id), page.csrf_token) %}{% endcall %}
+        </div>
       </td>
     </tr>
     {% endfor %}
   </tbody>
 </table>
-<h2>Add a rule</h2>
-<form method="post" action="{{ base }}/alert-rules">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <div class="field"><label for="r-name">Name</label><input id="r-name" name="name" type="text" maxlength="100" required></div>
-  <div class="field"><label for="r-sev">Minimum severity</label>
-    <select id="r-sev" name="min_severity"><option value="0">Info</option><option value="1">Low</option><option value="2">Medium</option><option value="3" selected>High</option><option value="4">Critical</option></select></div>
-  <fieldset class="field choices">
-    <legend>Events (none ticked means all)</legend>
-    {% for kind in event_kinds %}<label><input type="checkbox" name="event_kinds" value="{{ kind }}"> {{ kind|label }}</label>
-    {% endfor %}
-  </fieldset>
-  <div class="field"><label for="r-dest">Destination</label>
-    <select id="r-dest" name="integration_id"><option value="">In-app notifications</option>{% for item in integrations %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}</select></div>
-  <div class="field"><label for="r-mode">Delivery</label>
-    <select id="r-mode" name="digest_mode"><option value="immediate">Immediately</option><option value="daily">Daily digest</option></select></div>
-  <button type="submit">Add rule</button>
-</form>
+{% endif %}
 {% endblock %}

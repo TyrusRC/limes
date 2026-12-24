@@ -1,8 +1,14 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Ports - Limes{% endblock %}
 {% block content %}
-<h1>Ports</h1>
-<p>Open ports and the number of hosts each one is open on. A port that answered as a web server counts too.</p>
+<header class="page-head">
+  <div>
+    <h1>Ports</h1>
+    <p class="lede">Open ports and the number of hosts each one is open on. A port that answered as a web server counts too.</p>
+  </div>
+  {% if !rows.is_empty() %}<div class="page-actions"><a class="button secondary" href="{{ links.export }}">{% call ui::icon("download") %}{% endcall %}Export CSV</a></div>{% endif %}
+</header>
 {% let tab = "ports" %}
 {% include "_inventory_tabs.html" %}
 <form class="filter-bar" method="get" action="{{ base }}/assets/ports">
@@ -18,11 +24,13 @@
     <label for="filter-protocol">Protocol</label>
     <select id="filter-protocol" name="protocol"><option value="">Any</option>{% for option in protocols %}<option value="{{ option.0 }}"{% if option.0 == filters.protocol %} selected{% endif %}>{{ option.1 }}</option>{% endfor %}</select>
   </div>
-  <button type="submit">Apply filters</button>
+  <button type="submit" class="secondary">Apply filters</button>
+  {% if links.is_filtered %}<a href="{{ base }}/assets/ports">Clear</a>{% endif %}
 </form>
 {% if rows.is_empty() %}
-<div class="empty"><p>No open ports match.</p><p class="muted">Ports appear after a scan with a network stage, or once a web server has answered.</p></div>
+{% call ui::empty("plug", "No open ports match", "Ports appear after a scan with a network stage, or once a web server has answered.") %}{% if links.is_filtered %}<a class="button secondary" href="{{ base }}/assets/ports">Clear the filters</a>{% else %}<a class="button secondary" href="{{ base }}/scans">Go to Scans</a>{% endif %}{% endcall %}
 {% else %}
+<p class="result-count">{{ links.range }}</p>
 <table>
   <caption class="visually-hidden">Open ports, on the most hosts first</caption>
   <thead><tr><th scope="col">Port</th><th scope="col">Protocol</th><th scope="col">Hosts</th><th scope="col">Identified as</th><th scope="col">Last seen</th></tr></thead>
@@ -33,7 +41,7 @@
       <td>{{ row.port.protocol }}</td>
       <td>{{ row.port.host_count }}</td>
       <td class="scan-text">{% for name in row.port.services %}<span class="pill">{{ name }}</span> {% endfor %}</td>
-      <td>{{ row.port.last_seen }}</td>
+      <td>{% call ui::when(row.port.last_seen) %}{% endcall %}</td>
     </tr>
     {% endfor %}
   </tbody>

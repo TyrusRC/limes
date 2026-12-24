@@ -1,5 +1,6 @@
-<p class="pager">
-  {% if let Some(previous) = links.previous %}<a href="{{ previous }}">Previous page</a>{% endif %}
-  {% if let Some(next) = links.next %}<a href="{{ next }}">Next page</a>{% endif %}
-  {% if !rows.is_empty() %}<a href="{{ links.export }}">Export CSV</a>{% endif %}
-</p>
+{% if links.previous.is_some() || links.next.is_some() %}
+<nav class="pager" aria-label="Pages">
+  {% if let Some(previous) = links.previous %}<a class="button secondary" href="{{ previous }}">Previous page</a>{% endif %}
+  {% if let Some(next) = links.next %}<a class="button secondary" href="{{ next }}">Next page</a>{% endif %}
+</nav>
+{% endif %}

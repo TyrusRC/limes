@@ -188,6 +188,105 @@ pub async fn issue_gains(
         .collect())
 }
 
+/// The rating of one asset and what fixing its findings would change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetRating {
+    /// `None` means "Not assessed".
+    pub score: Option<u16>,
+    pub grade: Option<String>,
+    pub coverage_permille: u16,
+    /// The asset's score with every open finding fixed.
+    pub score_if_all_fixed: Option<u16>,
+    /// Per definition: `assets` is what this asset gains when it is fixed here, `project` what the rating gains.
+    pub fixes: HashMap<String, IssueGain>,
+}
+
+/// Scores one asset as of now, by the same model as the project. `None` when the asset is not rated at all, such as
+/// a candidate.
+pub async fn asset_rating(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+) -> Result<Option<AssetRating>, DbError> {
+    let mut connection = pool.acquire().await?;
+    let loaded = load_scoring_input(&mut connection, project_id, unix_now()).await?;
+    drop(connection);
+    let Ok(id) = scoring::AssetId::try_from(asset_id) else {
+        return Ok(None);
+    };
+    Ok(
+        rate_asset(&loaded.input, id).map(|(rating, fixes)| AssetRating {
+            fixes: fixes
+                .into_iter()
+                .filter_map(|(definition, gain)| {
+                    let definition = usize::try_from(definition).ok()?;
+                    Some((loaded.definitions.get(definition)?.clone(), gain))
+                })
+                .collect(),
+            ..rating
+        }),
+    )
+}
+
+/// The rating without its `fixes`, and those by definition.
+fn rate_asset(
+    input: &scoring::ProjectInput,
+    id: scoring::AssetId,
+) -> Option<(AssetRating, Vec<(scoring::DefinitionId, IssueGain)>)> {
+    let position = input.assets.iter().position(|asset| asset.id == id)?;
+    let rate = |input: &scoring::ProjectInput| {
+        let output = scoring::score(input);
+        let asset = output.assets.into_iter().find(|asset| asset.asset_id == id);
+        (output.score, asset)
+    };
+    let without = |is_fixed: &dyn Fn(scoring::DefinitionId) -> bool| {
+        let mut fixed = input.clone();
+        fixed.assets[position]
+            .findings
+            .retain(|finding| !is_fixed(finding.definition_id));
+        rate(&fixed)
+    };
+    let gain = |new: Option<u16>, old: Option<u16>| {
+        new.zip(old).map_or(0, |(new, old)| new.saturating_sub(old))
+    };
+    let (project_score, asset) = rate(input);
+    let asset = asset?;
+    let definitions: BTreeSet<scoring::DefinitionId> = input.assets[position]
+        .findings
+        .iter()
+        .map(|finding| finding.definition_id)
+        .collect();
+    let fixes = if asset.score.is_some() {
+        definitions
+            .into_iter()
+            .map(|definition| {
+                let (project, fixed) = without(&|other| other == definition);
+                let assets = gain(fixed.and_then(|asset| asset.score), asset.score);
+                let project = gain(project, project_score);
+                (
+                    definition,
+                    IssueGain {
+                        project,
+                        assets: u32::from(assets),
+                    },
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let rating = AssetRating {
+        score: asset.score,
+        grade: asset
+            .score
+            .map(|score| format!("{:?}", scoring::Grade::from_score(score))),
+        coverage_permille: asset.coverage_permille,
+        score_if_all_fixed: without(&|_| true).1.and_then(|asset| asset.score),
+        fixes: HashMap::new(),
+    };
+    Some((rating, fixes))
+}
+
 fn gains(input: &scoring::ProjectInput) -> Vec<(scoring::DefinitionId, IssueGain)> {
     let before = scoring::score(input);
     let Some(score) = before.score else {
@@ -286,6 +385,39 @@ mod tests {
         let gains: HashMap<_, _> = gains(&project(assets)).into_iter().collect();
         assert_eq!(gains[&1].project, 0);
         assert!(gains[&1].assets > 0);
+    }
+
+    #[test]
+    fn an_asset_rating_says_what_each_fix_on_that_asset_gives_back() {
+        let findings = vec![
+            finding(0, scoring::Severity::Low),
+            finding(1, scoring::Severity::Critical),
+        ];
+        let input = project(vec![
+            asset(1, findings.clone(), true),
+            asset(2, findings, true),
+        ]);
+        let (rating, fixes) = rate_asset(&input, 1).expect("the asset is rated");
+        let fixes: HashMap<_, _> = fixes.into_iter().collect();
+        let score = rating.score.expect("the asset is assessed");
+        assert!(fixes[&1].assets > fixes[&0].assets, "{fixes:?}");
+        let best = rating.score_if_all_fixed.expect("still assessed");
+        assert!(u32::from(best) >= u32::from(score) + fixes[&1].assets);
+        // The other asset keeps its findings, and the rating follows the weakest.
+        assert_eq!(fixes[&1].project, 0);
+        assert!(rate_asset(&input, 3).is_none());
+    }
+
+    #[test]
+    fn an_unassessed_asset_has_no_score_and_no_gains() {
+        let input = project(vec![asset(
+            1,
+            vec![finding(0, scoring::Severity::High)],
+            false,
+        )]);
+        let (rating, fixes) = rate_asset(&input, 1).expect("the asset is known");
+        assert_eq!((rating.score, rating.score_if_all_fixed), (None, None));
+        assert!(fixes.is_empty());
     }
 
     #[test]

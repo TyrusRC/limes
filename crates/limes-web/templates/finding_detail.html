@@ -1,110 +1,122 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}{{ finding.definition_title }} - Limes{% endblock %}
 {% block content %}
-<nav aria-label="Breadcrumb"><a href="{{ base }}/findings">Findings</a></nav>
-<h1>{{ finding.definition_title }}</h1>
+{% let is_open = !errors.is_empty() %}
+<header class="page-head">
+  <div>
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="{{ base }}/findings">Findings</a></nav>
+    <h1>{{ finding.definition_title }}</h1>
+    <p class="lede">{% call ui::severity(severity) %}{% endcall %} on <a href="{{ base }}/assets/{{ finding.asset_id }}">{{ finding.asset_value }}</a>{% if finding.kev %} <span class="tag-exploited">Actively exploited</span>{% endif %}</p>
+  </div>
+</header>
 {% include "_errors.html" %}
-<dl>
-  <dt>Severity</dt><dd><span class="badge sev-{{ severity }}">{{ severity }}</span></dd>
-  <dt>Status</dt><dd>{{ finding.effective_status|label }}{% if finding.reopened_count > 0 %} (reopened {{ finding.reopened_count }} times){% endif %}</dd>
-  <dt>Category</dt><dd>{{ finding.category|label }}</dd>
-  <dt>Confidence</dt><dd>{{ finding.confidence|label }}</dd>
-  <dt>Asset</dt><dd><a href="{{ base }}/assets/{{ finding.asset_id }}">{{ finding.asset_value }}</a></dd>
-  {% if has_attack_path %}<dt>Attack path</dt><dd><a href="{{ base }}/attack-paths#finding-{{ finding.id }}">See the path behind this finding</a></dd>{% endif %}
-  <dt>Location</dt><dd><code>{{ finding.location }}</code></dd>
-  <dt>First seen</dt><dd>{{ finding.first_seen|when }}</dd>
-  <dt>Last seen</dt><dd>{{ finding.last_seen|when }}</dd>
-</dl>
+{% if can_waive %}
+{% call ui::drawer("waive-form", "Waive this finding", is_open) %}
+<p class="muted">A waiver takes the finding out of the counts and the score until it expires. The finding itself stays on record.</p>
+<form method="post" action="{{ base }}/findings/{{ finding.id }}/waive">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  {% let waive_id = "waiver" %}{% let justification_text = "" %}{% let is_bulk = false %}{% include "_waive_fields.html" %}
+  <button type="submit">Save decision</button>
+</form>
+{% endcall %}
+{% call ui::drawer("request-fix", "Request a fix", false) %}
+<p class="muted">Creates a remediation request that follows this finding until it is fixed.</p>
+<form method="post" action="{{ base }}/remediation">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <input type="hidden" name="finding_id" value="{{ finding.id }}">
+  {% let request_title = request_title.as_str() %}{% include "_request_fields.html" %}
+  <button type="submit">Create request</button>
+</form>
+{% endcall %}
+{% endif %}
+<div class="record">
+<div class="record-main">
 {% if let Some(text) = text %}
-{% if text.informational %}<p class="muted">Informational: this issue never changes the score.</p>{% endif %}
-{% if text.provisional %}<p class="muted">Provisional: this issue never changes the score.</p>{% endif %}
+{% if text.informational || text.provisional || !text.description.is_empty() || !text.why_it_matters.is_empty() || !text.remediation.is_empty() %}
+<section class="panel prose">
+{% if text.informational %}<p class="note">Informational: this issue never changes the score.</p>{% endif %}
+{% if text.provisional %}<p class="note">Provisional: this issue never changes the score.</p>{% endif %}
 {% if !text.description.is_empty() %}<h2>What was detected</h2><p>{{ text.description }}</p>{% endif %}
 {% if !text.why_it_matters.is_empty() %}<h2>Why it matters</h2><p>{{ text.why_it_matters }}</p>{% endif %}
 {% if !text.remediation.is_empty() %}<h2>How to fix it</h2><p>{{ text.remediation }}</p>{% endif %}
+</section>
+{% endif %}
 {% endif %}
 {% if !cves.is_empty() %}
 <h2>Known vulnerabilities</h2>
-<table>
+<table{% if cves.len() > 1 %} data-sortable{% endif %}>
   <caption class="visually-hidden">CVEs of this finding</caption>
   <thead><tr><th scope="col">CVE</th><th scope="col">Exploited</th><th scope="col">EPSS</th><th scope="col">CVSS</th></tr></thead>
   <tbody>
     {% for row in cves %}
     <tr>
       <th scope="row"><a href="{{ base }}/findings?cve={{ row.cve }}">{{ row.cve }}</a></th>
-      <td>{% if row.kev %}<span class="badge sev-critical">KEV</span>{% if let Some(added) = row.kev_added %} <span class="muted">since {{ added }}</span>{% endif %}{% else %}<span class="muted">Not listed</span>{% endif %}</td>
-      <td>{% if let Some(epss) = row.epss %}{{ epss }}{% else %}<span class="muted">No score</span>{% endif %}</td>
-      <td>{% if let Some(cvss) = row.cvss %}{{ cvss }}{% else %}<span class="muted">No score</span>{% endif %}</td>
+      <td>{% if row.kev %}<span class="tag-exploited">KEV</span>{% if let Some(added) = row.kev_added %} <span class="muted">since {{ added }}</span>{% endif %}{% else %}<span class="muted">Not listed</span>{% endif %}</td>
+      <td data-sort="{% if let Some(epss) = row.epss %}{{ epss.trim_end_matches('%') }}{% endif %}">{% if let Some(epss) = row.epss %}{{ epss }}{% else %}<span class="muted">No score</span>{% endif %}</td>
+      <td data-sort="{% if let Some(cvss) = row.cvss %}{{ cvss }}{% endif %}">{% if let Some(cvss) = row.cvss %}{{ cvss }}{% else %}<span class="muted">No score</span>{% endif %}</td>
     </tr>
     {% endfor %}
   </tbody>
 </table>
 {% endif %}
-
+{% if !evidence.is_empty() %}
 <h2>Evidence</h2>
-{% if evidence.is_empty() %}
-<p>No evidence was stored.</p>
-{% else %}
+<section class="panel">
 <dl>
-  {% for row in evidence %}<dt>{{ row.key }}</dt><dd><pre>{{ row.value }}</pre></dd>{% endfor %}
+  {% for row in evidence %}<dt>{{ row.key|label }}</dt><dd><pre>{{ row.value }}</pre></dd>{% endfor %}
 </dl>
+</section>
 {% endif %}
-
+{% if !waivers.is_empty() %}
 <h2>Decisions</h2>
-{% if waivers.is_empty() %}
-<p>No decision covers this finding.</p>
-{% else %}
 <table>
   <caption class="visually-hidden">Decisions that cover this finding</caption>
   <thead><tr><th scope="col">Decision</th><th scope="col">Applies to</th><th scope="col">Justification</th><th scope="col">Expires</th></tr></thead>
   <tbody>
     {% for waiver in waivers %}
-    <tr><th scope="row"><a href="{{ base }}/findings/waivers/{{ waiver.id }}">{{ waiver.kind|label }}</a></th><td>{{ waiver.scope|label }}</td><td>{{ waiver.justification }}</td><td>{{ waiver.expires_at|when }}</td></tr>
+    <tr><th scope="row"><a href="{{ base }}/findings/waivers/{{ waiver.id }}">{{ waiver.kind|label }}</a></th><td>{{ waiver.scope|label }}</td><td>{{ waiver.justification }}</td><td>{% call ui::when(waiver.expires_at) %}{% endcall %}</td></tr>
     {% endfor %}
   </tbody>
 </table>
 {% endif %}
-{% if can_reopen %}
-<form method="post" action="{{ base }}/findings/{{ finding.id }}/reopen">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <button type="submit">Reopen this finding</button>
-</form>
-{% endif %}
-{% if can_waive %}
-<h2>Waive this finding</h2>
-<form method="post" action="{{ base }}/findings/{{ finding.id }}/waive">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <div class="field">
-    <label for="waiver-kind">Decision</label>
-    <select id="waiver-kind" name="kind"><option value="accepted_risk">Accepted risk</option><option value="false_positive">False positive</option></select>
-  </div>
-  <div class="field">
-    <label for="waiver-justification">Justification</label>
-    <textarea id="waiver-justification" name="justification" rows="4" maxlength="2000" required></textarea>
-  </div>
-  <div class="field">
-    <label for="waiver-expiry">Expires after</label>
-    <select id="waiver-expiry" name="expires_days">{% for days in expiry_choices %}<option value="{{ days }}">{{ days }} days</option>{% endfor %}</select>
-  </div>
-  <button type="submit">Save decision</button>
-</form>
-{% endif %}
+{% let notes_action = format!("{}/findings/{}/notes", self.base, self.finding.id) %}
+{% let can_add_note = can_note %}
+{% include "_notes.html" %}
+</div>
 
-<h2>Notes</h2>
-{% if notes.is_empty() %}
-<p>No notes yet.</p>
-{% else %}
-<ul class="notes">
-  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at|when }}</span><br>{{ note.body }}</li>{% endfor %}
-</ul>
-{% endif %}
-{% if can_note %}
-<form method="post" action="{{ base }}/findings/{{ finding.id }}/notes">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <div class="field">
-    <label for="note-body">Add a note</label>
-    <textarea id="note-body" name="body" rows="3" maxlength="4000" required></textarea>
-  </div>
-  <button type="submit">Save note</button>
-</form>
-{% endif %}
+<aside class="record-side" aria-label="About this finding">
+  {% if can_waive || can_reopen %}
+  <section class="panel">
+    <h2>Actions</h2>
+    <div class="actions">
+      {% if can_waive %}
+      {% call ui::opener("request-fix", "Request a fix", "wrench", "", false) %}{% endcall %}
+      {% call ui::opener("waive-form", "Accept risk or false positive", "shield-check", "secondary", is_open) %}{% endcall %}
+      {% endif %}
+      {% if can_reopen %}
+      <form method="post" action="{{ base }}/findings/{{ finding.id }}/reopen">
+        <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+        <button type="submit" class="secondary">Reopen this finding</button>
+      </form>
+      {% endif %}
+    </div>
+  </section>
+  {% endif %}
+  <section class="panel">
+    <h2>Details</h2>
+    <dl>
+      <dt>Status</dt><dd>{{ finding.effective_status|label }}{% if finding.reopened_count > 0 %} (reopened {{ finding.reopened_count }} time{% if finding.reopened_count != 1 %}s{% endif %}){% endif %}</dd>
+      <dt>Category</dt><dd>{{ finding.category|label }}</dd>
+      <dt>Confidence</dt><dd>{{ finding.confidence|label }}</dd>
+      <dt>Asset</dt><dd><a href="{{ base }}/assets/{{ finding.asset_id }}">{{ finding.asset_value }}</a></dd>
+      <dt>Location</dt><dd><code>{{ finding.location }}</code></dd>
+      <dt>First seen</dt><dd>{% call ui::when(finding.first_seen) %}{% endcall %}</dd>
+      <dt>Last seen</dt><dd>{% call ui::when(finding.last_seen) %}{% endcall %}</dd>
+    </dl>
+    <p class="hint"><a href="{{ base }}/findings?definition={{ finding.definition_id|urlencode }}">Other assets with this issue</a></p>
+    {% if has_attack_path %}<p class="hint"><a href="{{ base }}/attack-paths#finding-{{ finding.id }}">See the path behind this finding</a></p>{% endif %}
+  </section>
+</aside>
+</div>
 {% endblock %}

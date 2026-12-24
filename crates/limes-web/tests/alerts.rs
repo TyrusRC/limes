@@ -374,7 +374,7 @@ async fn a_teams_url_is_sealed_never_shown_and_can_be_tested(pool: PgPool) {
     let s = setup(pool.clone()).await;
     let page = "/projects/alpha/integrations";
     let html = text(s.app.get(&s.admin, page).await).await;
-    assert!(html.contains(r#"<option value="teams">"#));
+    assert!(html.contains("?kind=teams\""));
     let fields = |url: &'static str| [("kind", "teams"), ("name", "soc"), ("secret", url)];
     let retired = fields("https://acme.webhook.office.com/webhookb2/a/IncomingWebhook/b/c");
     let refused = s.app.post(&s.admin, page, &retired).await;
@@ -513,4 +513,42 @@ async fn rule_changes_are_audited_and_unknown_events_are_refused(pool: PgPool) {
     let expected = ["created", "disabled", "enabled", "deleted"]
         .map(|what| (format!("alert_rule_{what}"), target.clone()));
     assert_eq!(actions().await, expected);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_integration_form_shows_the_fields_of_one_kind_and_keeps_what_was_typed(pool: PgPool) {
+    let s = setup(pool).await;
+    let page = "/projects/alpha/integrations";
+    let list = text(s.app.get(&s.admin, page).await).await;
+    assert!(list.contains("No integration yet") && list.contains("?kind=teams"));
+    assert!(!list.contains("name=\"secret\""), "{list}");
+    for (kind, shown, hidden) in [
+        ("teams", "name=\"secret\"", "name=\"recipients\""),
+        ("email", "name=\"recipients\"", "name=\"secret\""),
+        ("jira", "name=\"project_key\"", "name=\"recipients\""),
+        ("webhook", "name=\"url\"", "name=\"project_key\""),
+    ] {
+        let form = text(s.app.get(&s.admin, &format!("{page}?kind={kind}")).await).await;
+        assert!(
+            form.contains(shown) && !form.contains(hidden),
+            "{kind}: {form}"
+        );
+    }
+    let unknown = s.app.get(&s.admin, &format!("{page}?kind=pager")).await;
+    assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+
+    let fields = [
+        ("name", "Security <channel>"),
+        ("kind", "webhook"),
+        ("url", "http://192.168.1.1/hook"),
+        ("secret", "do-not-show-this-again-0123456789"),
+    ];
+    let refused = s.app.post(&s.admin, page, &fields).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let form = text(refused).await;
+    assert!(
+        form.contains("value=\"Security &#60;channel&#62;\""),
+        "{form}"
+    );
+    assert!(!form.contains("do-not-show-this-again"));
 }

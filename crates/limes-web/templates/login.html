@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Sign in - Limes{% endblock %}
 {% block content %}
+<section class="panel sign-in">
 <h1>Sign in</h1>
 {% include "_errors.html" %}
 {% if sso_enabled %}
@@ -21,4 +22,5 @@
   <button type="submit">Sign in</button>
 </form>
 {% endif %}
+</section>
 {% endblock %}

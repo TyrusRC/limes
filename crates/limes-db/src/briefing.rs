@@ -86,6 +86,50 @@ pub async fn change_events_page(
     .await?)
 }
 
+/// The value of a fact before and after a change event about it.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct FactValues {
+    pub event_id: i64,
+    /// `None` for a new fact.
+    pub before: Option<Value>,
+    /// `None` for a fact that is gone, and when the value was replaced without a record.
+    pub after: Option<Value>,
+}
+
+/// The values behind the fact events among `event_ids`. A change writes the old value to the history just
+/// before its event, so the newest history entry up to the event is the value it replaced.
+pub async fn fact_values(
+    pool: &PgPool,
+    project_id: i64,
+    event_ids: &[i64],
+) -> Result<Vec<FactValues>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT e.id AS event_id, old.value AS before,
+                CASE WHEN e.kind = 'fact_removed' THEN NULL ELSE COALESCE(next.value, now_known.value) END AS after
+         FROM change_events e
+         LEFT JOIN LATERAL (
+             SELECT h.value FROM asset_fact_history h
+             WHERE h.project_id = e.project_id AND h.asset_id = e.asset_id AND h.kind = e.detail->>'fact_kind'
+               AND h.key = e.detail->>'key' AND h.valid_to <= e.created_at
+             ORDER BY h.valid_to DESC, h.id DESC LIMIT 1
+         ) old ON e.kind <> 'fact_new'
+         LEFT JOIN LATERAL (
+             SELECT h.value FROM asset_fact_history h
+             WHERE h.project_id = e.project_id AND h.asset_id = e.asset_id AND h.kind = e.detail->>'fact_kind'
+               AND h.key = e.detail->>'key' AND h.valid_to > e.created_at
+             ORDER BY h.valid_to, h.id LIMIT 1
+         ) next ON true
+         LEFT JOIN asset_facts now_known
+             ON now_known.project_id = e.project_id AND now_known.asset_id = e.asset_id
+            AND now_known.kind = e.detail->>'fact_kind' AND now_known.key = e.detail->>'key'
+         WHERE e.project_id = $1 AND e.id = ANY($2) AND e.kind IN ('fact_new', 'fact_changed', 'fact_removed')",
+    )
+    .bind(project_id)
+    .bind(event_ids)
+    .fetch_all(pool)
+    .await?)
+}
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct AttackPathRow {
     pub finding_id: i64,

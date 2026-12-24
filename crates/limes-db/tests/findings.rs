@@ -10,7 +10,7 @@ use limes_db::findings::{
     NewWaiver, Observation, WaiverScope,
 };
 use limes_db::users::{self, NewUser};
-use limes_db::{DbError, assets, projects};
+use limes_db::{DbError, assets, dashboard, overview, projects};
 use serde_json::json;
 use sqlx::PgPool;
 
@@ -1587,4 +1587,83 @@ async fn the_certificate_cleanup_removes_only_copies_on_plain_http_ports(pool: P
             (discussed.id, "fixed".to_owned())
         ]
     );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_asset_knows_its_score_its_findings_and_what_a_fix_gives(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let (other_project, _) = project(&pool, "bob").await;
+    let host = |value: &'static str| asset(&pool, project_id, user, AssetKind::Hostname, value);
+    let (bad, good, unchecked) = (
+        host("a.example.com").await,
+        host("b.example.com").await,
+        host("c.example.com").await,
+    );
+    let network = Category::Network;
+    definition(
+        &pool,
+        "check:port",
+        Source::Check,
+        network,
+        Severity::Medium,
+    )
+    .await;
+    for port in ["port:1", "port:2"] {
+        observe(&pool, project_id, bad, "check:port", port, 1).await;
+    }
+    for id in [bad, good] {
+        assess_everything(&pool, project_id, id).await;
+    }
+    let mut connection = pool.acquire().await.unwrap();
+    let at = now(&pool).await;
+    findings::recompute_asset_scores(&mut connection, project_id, at)
+        .await
+        .unwrap();
+
+    let rating = overview::asset_rating(&pool, project_id, bad)
+        .await
+        .unwrap()
+        .expect("a rated asset");
+    let (score, fixed) = (rating.score.unwrap(), rating.score_if_all_fixed.unwrap());
+    assert!(score < fixed && fixed == 950, "{score} {fixed}");
+    assert_eq!(rating.fixes["check:port"].assets, u32::from(fixed - score));
+    let clean = overview::asset_rating(&pool, project_id, good)
+        .await
+        .unwrap();
+    assert!(clean.unwrap().fixes.is_empty());
+    let unknown = overview::asset_rating(&pool, project_id, unchecked).await;
+    assert_eq!(unknown.unwrap().unwrap().score, None);
+    let foreign = overview::asset_rating(&pool, other_project, bad).await;
+    assert!(foreign.unwrap().is_none());
+
+    let risks = dashboard::asset_risks(&pool, project_id, &[bad, good, unchecked])
+        .await
+        .unwrap();
+    let of = |id: i64| risks.iter().find(|risk| risk.asset_id == id).unwrap();
+    assert_eq!(of(bad).open_findings, 2);
+    assert_eq!(of(bad).score, i16::try_from(score).ok());
+    assert!(of(bad).worst_severity.is_some());
+    assert_eq!((of(good).open_findings, of(good).worst_severity), (0, None));
+    assert_eq!(of(unchecked).score, None);
+    let foreign = dashboard::asset_risks(&pool, other_project, &[bad]).await;
+    assert!(foreign.unwrap().is_empty());
+
+    let counts = findings::asset_severity_counts(&pool, project_id, bad)
+        .await
+        .unwrap();
+    assert_eq!(counts.iter().sum::<i64>(), 2);
+    let filter = FindingFilter::default();
+    for (project, count) in [(project_id, 2), (other_project, 0)] {
+        let counted = findings::count_findings(&pool, project, &filter).await;
+        assert_eq!(counted.unwrap(), count);
+    }
+
+    let cards = dashboard::project_summaries(&pool, &[project_id, other_project])
+        .await
+        .unwrap();
+    let card = cards
+        .iter()
+        .find(|card| card.project_id == project_id)
+        .unwrap();
+    assert_eq!((card.assets, card.urgent_findings), (3, 2));
 }

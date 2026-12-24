@@ -1,153 +1,212 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}{{ asset.value }} - Limes{% endblock %}
 {% block content %}
-<nav aria-label="Breadcrumb"><a href="{{ base }}/assets">Assets</a></nav>
-<h1>{{ asset.value }}</h1>
+<header class="page-head">
+  <div>
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="{{ base }}/assets">Assets</a></nav>
+    <h1>{{ asset.value }}</h1>
+    <p class="lede">{{ asset.kind|label }}, {{ asset.scope_tier|label|lower }}. Last seen {% call ui::when(asset.last_seen) %}{% endcall %}.</p>
+  </div>
+  <div class="page-actions">
+    <a class="button secondary" href="{{ base }}/attack-paths?asset={{ asset.id }}">{% call ui::icon("route") %}{% endcall %}Blast radius and attack paths</a>
+    {% if can_scan %}<a class="button" href="{{ base }}/scans?asset={{ asset.id }}#start-scan">{% call ui::icon("play") %}{% endcall %}Scan now</a>{% endif %}
+  </div>
+</header>
 {% include "_errors.html" %}
-<dl>
-  <dt>Kind</dt><dd>{{ asset.kind|label }}</dd>
-  <dt>Scope</dt><dd>{{ asset.scope_tier|label }}</dd>
-  <dt>State</dt><dd>{{ asset.state|label }}</dd>
-  <dt>Scan cadence</dt><dd>{{ asset.cadence_tier|label }}</dd>
-  <dt>First seen</dt><dd>{{ asset.first_seen|when }}</dd>
-  <dt>Last seen</dt><dd>{{ asset.last_seen|when }}</dd>
-</dl>
-<p><a href="{{ base }}/attack-paths?asset={{ asset.id }}">Blast radius and attack paths</a></p>
-<h2>Tags</h2>
-{% if tags.is_empty() %}
-<p>No tags.</p>
-{% else %}
-<ul class="tags">
-  {% for tag in tags %}<li><span class="badge">{{ tag.name }}</span>
-    {% if can_manage %}<form class="inline-form" method="post" action="{{ base }}/assets/{{ asset.id }}/tags/{{ tag.id }}/remove">
-      <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-      <button type="submit">Remove<span class="visually-hidden"> tag {{ tag.name }}</span></button>
-    </form>{% endif %}</li>{% endfor %}
-</ul>
-{% endif %}
-{% if can_manage && !addable_tags.is_empty() %}
-<form method="post" action="{{ base }}/assets/{{ asset.id }}/tags">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <div class="field">
-    <label for="add-tag">Add a tag</label>
-    <select id="add-tag" name="tag_id">{% for tag in addable_tags %}<option value="{{ tag.id }}">{{ tag.name }}</option>{% endfor %}</select>
-  </div>
-  <button type="submit">Add tag</button>
-</form>
-{% endif %}
 {% if can_decide %}
-<h2>Decision</h2>
-<p>This asset was discovered outside your owned domains. Accepting keeps it in the inventory and monitors it, but it is not actively tested until someone authorises that.</p>
-<form method="post" action="{{ base }}/assets/{{ asset.id }}/accept">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <div class="field">
-    <label for="decision-reason">Reason (optional)</label>
-    <input id="decision-reason" name="reason" type="text" maxlength="500">
-  </div>
-  <button type="submit">Accept</button>
-  <button type="submit" formaction="{{ base }}/assets/{{ asset.id }}/reject">Reject</button>
-</form>
+<section class="panel form-panel" aria-labelledby="decision-heading">
+  <h2 id="decision-heading">Decision</h2>
+  <p>This asset was discovered outside your owned domains. Accepting keeps it in the inventory and monitors it, but it is not actively tested until someone authorises that.</p>
+  <form method="post" action="{{ base }}/assets/{{ asset.id }}/accept">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <div class="field">
+      <label for="decision-reason">Reason (optional)</label>
+      <input id="decision-reason" name="reason" type="text" maxlength="500">
+    </div>
+    <div class="row-actions">
+      <button type="submit">Accept</button>
+      <button type="submit" class="danger-outline" formaction="{{ base }}/assets/{{ asset.id }}/reject">Reject</button>
+    </div>
+  </form>
+</section>
 {% endif %}
+<section class="cards" aria-label="Risk summary">
+  <div class="kpi kpi-rating">
+    {% if let Some(grade) = grade %}<span class="grade grade-{{ grade|lower }}" aria-hidden="true">{{ grade }}</span>{% else %}<span class="grade grade-none" aria-hidden="true">&ndash;</span>{% endif %}
+    <span>
+      <span class="kpi-label">Asset score</span>
+      {% if let Some(score) = score %}
+      <span class="kpi-value">{{ score }} <span class="muted">of 950</span></span>
+      <span class="kpi-note">Grade {% if let Some(grade) = grade %}{{ grade }}{% endif %}, {{ coverage_percent }}% checked</span>
+      {% else %}
+      <span class="kpi-value">Not assessed</span>
+      <span class="kpi-note">{% if is_rated %}Too few categories are checked for a score{% else %}Only assets you own are scored{% endif %}</span>
+      {% endif %}
+    </span>
+  </div>
+  <div class="kpi">
+    <span class="kpi-label">Open findings</span>
+    <span class="kpi-value">{{ open_total }}</span>
+    {% if open_total > 0 %}<ul class="severity-row">{% for item in severities %}{% if item.1 > 0 %}<li><span class="swatch swatch-{{ item.0 }}"></span><strong>{{ item.1 }}</strong> {{ item.0 }}</li>{% endif %}{% endfor %}</ul>{% else %}<span class="kpi-note">Nothing to fix right now</span>{% endif %}
+  </div>
+  <div class="kpi">
+    <span class="kpi-label">Worst finding</span>
+    {% if let Some(worst) = findings.first() %}
+    {% call ui::severity(worst.severity) %}{% endcall %}
+    <span><a href="{{ base }}/findings/{{ worst.id }}">{{ worst.title }}</a></span>
+    {% else %}
+    <span class="kpi-value">None</span>
+    {% endif %}
+  </div>
+  <div class="kpi">
+    <span class="kpi-label">Score if everything is fixed</span>
+    {% if let Some((after, gain)) = after_fixes %}
+    <span class="kpi-value">{{ after }} {% if *gain > 0 %}<span class="muted up">+{{ gain }}</span>{% endif %}</span>
+    <span class="kpi-note">{% if let Some(best) = best_fix %}Start with &ldquo;{{ best.title }}&rdquo;: +{{ best.asset_gain }}{% if best.project_gain > 0 %}, and +{{ best.project_gain }} on the rating{% endif %}{% else if *gain > 0 %}No single fix moves it: several findings hold it down together{% else %}Open findings cost this asset no points{% endif %}</span>
+    {% else %}
+    <span class="kpi-value muted">&ndash;</span>
+    <span class="kpi-note">Known once the asset has a score</span>
+    {% endif %}
+  </div>
+</section>
 
-{% if can_manage %}
-<h2>Scanning</h2>
-{% if is_web_only %}<p>This host is outside your owned root domains. When it may be tested, scans test it as a web site only: no port scan and no search for subdomains.</p>
-{% endif %}<form method="post" action="{{ base }}/assets/{{ asset.id }}/cadence">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <div class="field">
-    <label for="cadence-tier">Scan cadence</label>
-    <select id="cadence-tier" name="tier">{% for tier in cadence_tiers %}<option value="{{ tier }}"{% if **tier == asset.cadence_tier %} selected{% endif %}>{{ tier|label }}</option>{% endfor %}</select>
-  </div>
-  <button type="submit">Save cadence</button>
-</form>
-{% if is_co_brand %}
-{% if is_active_authorized %}
-<p>Active testing is authorised for this asset.</p>
-<form method="post" action="{{ base }}/assets/{{ asset.id }}/active-testing">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <input type="hidden" name="action" value="revoke">
-  <button type="submit">Revoke active testing</button>
-</form>
-{% else %}
-<p>This asset is monitored but not actively tested. Authorising lets scans send traffic to it.</p>
-<form method="post" action="{{ base }}/assets/{{ asset.id }}/active-testing">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <input type="hidden" name="action" value="authorise">
-  <div class="field">
-    <input id="confirm-testing" name="confirm" type="checkbox" value="yes">
-    <label for="confirm-testing">I confirm we are allowed to run active tests against this asset.</label>
-  </div>
-  <button type="submit">Authorise active testing</button>
-</form>
-{% endif %}
-{% endif %}
-{% endif %}
-
-<h2>Open findings</h2>
+<div class="record">
+<div class="record-main">
+<div class="section-head"><h2>Open findings</h2>{% if open_total > shown_findings %}<a href="{{ base }}/findings?{{ findings_query }}">All {{ open_total }} findings</a>{% endif %}</div>
 {% if findings.is_empty() %}
-<p>No open findings.</p>
+{% call ui::empty("circle-check", "No open findings", "The checks that ran found nothing wrong here. A category that is not checked yet can still hold problems.") %}{% endcall %}
 {% else %}
 <table>
-  <caption class="visually-hidden">Open findings of this asset</caption>
-  <thead><tr><th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Location</th></tr></thead>
+  <caption class="visually-hidden">Open findings of this asset, worst first</caption>
+  <thead><tr><th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Location</th><th scope="col">If fixed</th><th scope="col">First seen</th></tr></thead>
   <tbody>
     {% for finding in findings %}
     <tr>
-      <td><span class="badge sev-{{ finding.severity }}">{{ finding.severity }}</span></td>
-      <th scope="row"><a href="{{ base }}/findings/{{ finding.id }}">{{ finding.title }}</a></th>
+      <td>{% call ui::severity(finding.severity) %}{% endcall %}</td>
+      <th scope="row"><a href="{{ base }}/findings/{{ finding.id }}">{{ finding.title }}</a>{% if finding.kev %} <span class="tag-exploited">Exploited</span>{% endif %} <span class="pill">{{ finding.category|label }}</span></th>
       <td><code>{{ finding.location }}</code></td>
+      <td class="nowrap">{% if finding.asset_gain > 0 %}<strong class="up">+{{ finding.asset_gain }}</strong>{% else %}<span class="muted">No points alone</span>{% endif %}</td>
+      <td>{% call ui::when(finding.first_seen) %}{% endcall %}</td>
     </tr>
     {% endfor %}
   </tbody>
 </table>
 {% endif %}
 
-<h2>Facts</h2>
-{% if facts.is_empty() %}
-<p>Nothing has been observed about this asset yet.</p>
-{% else %}
-<table>
-  <caption class="visually-hidden">Current facts</caption>
-  <thead><tr><th scope="col">Kind</th><th scope="col">Key</th><th scope="col">Value</th><th scope="col">Source</th></tr></thead>
-  <tbody>
-    {% for fact in facts %}
-    <tr><td>{{ fact.kind|label }}</td><th scope="row">{{ fact.key }}</th><td><code>{{ fact.value }}</code></td><td>{{ fact.source }}</td></tr>
-    {% endfor %}
-  </tbody>
-</table>
-{% endif %}
-
-<h2>History</h2>
-{% if history.is_empty() %}
-<p>No fact has changed yet.</p>
-{% else %}
-<table>
-  <caption class="visually-hidden">Earlier values of facts, newest first</caption>
-  <thead><tr><th scope="col">Kind</th><th scope="col">Key</th><th scope="col">Earlier value</th><th scope="col">Source</th></tr></thead>
-  <tbody>
-    {% for fact in history %}
-    <tr><td>{{ fact.kind|label }}</td><th scope="row">{{ fact.key }}</th><td><code>{{ fact.value }}</code></td><td>{{ fact.source }}</td></tr>
-    {% endfor %}
-  </tbody>
-</table>
-{% endif %}
-
-<h2>Notes</h2>
-{% if notes.is_empty() %}
-<p>No notes yet.</p>
-{% else %}
-<ul class="notes">
-  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at|when }}</span><br>{{ note.body }}</li>{% endfor %}
-</ul>
-{% endif %}
-{% if can_manage %}
-<form method="post" action="{{ base }}/assets/{{ asset.id }}/notes">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <div class="field">
-    <label for="note-body">Add a note</label>
-    <textarea id="note-body" name="body" rows="3" maxlength="4000" required></textarea>
+<details class="fold" id="facts">
+  <summary><h2>Facts</h2><span class="muted">{{ facts.len() }} observed</span>{% call ui::icon("chevron-down") %}{% endcall %}</summary>
+  <div>
+  {% if facts.is_empty() %}
+  <p class="muted">Nothing has been observed about this asset yet.</p>
+  {% else %}
+  <table>
+    <caption class="visually-hidden">Current facts</caption>
+    <thead><tr><th scope="col">Fact</th><th scope="col">Value</th><th scope="col">Source</th></tr></thead>
+    <tbody>
+      {% for fact in facts %}
+      <tr><th scope="row">{{ fact.key|label }}<span class="sub">{{ fact.kind|label }}</span></th><td>{% call fact_value(fact.values) %}{% endcall %}</td><td>{{ fact.source }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
   </div>
-  <button type="submit">Save note</button>
-</form>
-{% endif %}
+</details>
+
+<details class="fold">
+  <summary><h2>History</h2><span class="muted">{{ history.len() }} earlier value{% if history.len() != 1 %}s{% endif %}</span>{% call ui::icon("chevron-down") %}{% endcall %}</summary>
+  <div>
+  {% if history.is_empty() %}
+  <p class="muted">No fact has changed yet.</p>
+  {% else %}
+  <table>
+    <caption class="visually-hidden">Earlier values of facts, newest first</caption>
+    <thead><tr><th scope="col">Fact</th><th scope="col">Earlier value</th><th scope="col">Source</th></tr></thead>
+    <tbody>
+      {% for fact in history %}
+      <tr><th scope="row">{{ fact.key|label }}<span class="sub">{{ fact.kind|label }}</span></th><td>{% call fact_value(fact.values) %}{% endcall %}</td><td>{{ fact.source }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  </div>
+</details>
+{% let notes_action = format!("{}/assets/{}/notes", self.base, self.asset.id) %}
+{% let can_add_note = can_manage %}
+{% include "_notes.html" %}
+</div>
+
+<aside class="record-side" aria-label="About this asset">
+  <section class="panel">
+    <h2>At a glance</h2>
+    <dl>
+      {% for item in glance %}<dt>{{ item.0 }}</dt><dd>{{ item.1 }}</dd>
+      {% endfor %}<dt>State</dt><dd>{{ asset.state|label }}</dd>
+      <dt>First seen</dt><dd>{% call ui::when(asset.first_seen) %}{% endcall %}</dd>
+      <dt>Last seen</dt><dd>{% call ui::when(asset.last_seen) %}{% endcall %}</dd>
+    </dl>
+  </section>
+  {% if !tags.is_empty() || can_manage %}
+  <section class="panel">
+    <h2>Tags</h2>
+    {% if tags.is_empty() %}
+    <p class="muted">No tags.{% if can_manage && addable_tags.is_empty() %} Create one from <a href="{{ base }}/assets#new-tag-form">Assets</a>.{% endif %}</p>
+    {% else %}
+    <ul class="tags">
+      {% for tag in tags %}<li><span class="badge">{{ tag.name }}</span>
+        {% if can_manage %}<form class="inline-form" method="post" action="{{ base }}/assets/{{ asset.id }}/tags/{{ tag.id }}/remove">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit" class="quiet icon-only" aria-label="Remove tag {{ tag.name }}">{% call ui::icon("x") %}{% endcall %}</button>
+        </form>{% endif %}</li>{% endfor %}
+    </ul>
+    {% endif %}
+    {% if can_manage && !addable_tags.is_empty() %}
+    <form method="post" action="{{ base }}/assets/{{ asset.id }}/tags">
+      <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+      <div class="field">
+        <label for="add-tag">Add a tag</label>
+        <select id="add-tag" name="tag_id">{% for tag in addable_tags %}<option value="{{ tag.id }}">{{ tag.name }}</option>{% endfor %}</select>
+      </div>
+      <button type="submit" class="secondary">Add tag</button>
+    </form>
+    {% endif %}
+  </section>
+  {% endif %}
+  <section class="panel">
+    <h2>Scanning</h2>
+    {% if is_web_only %}<p>This host is outside your owned root domains. When it may be tested, scans test it as a web site only: no port scan and no search for subdomains.</p>
+    {% endif %}
+    {% if can_manage %}
+    <form method="post" action="{{ base }}/assets/{{ asset.id }}/cadence">
+      <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+      <div class="field">
+        <label for="cadence-tier">Scan cadence</label>
+        <select id="cadence-tier" name="tier">{% for tier in cadence_tiers %}<option value="{{ tier }}"{% if **tier == asset.cadence_tier %} selected{% endif %}>{{ tier|label }}</option>{% endfor %}</select>
+      </div>
+      <button type="submit" class="secondary">Save cadence</button>
+    </form>
+    {% if is_co_brand %}
+    <h3>Active testing</h3>
+    {% if is_active_authorized %}
+    <p>Active testing is authorised for this asset.</p>
+    {% call ui::confirm("revoke-testing", "Revoke active testing", "danger-outline", "", "Revoke active testing?", "Scans stop sending traffic to this asset. It stays in the inventory and is still monitored.", format!("{}/assets/{}/active-testing", self.base, self.asset.id), page.csrf_token) %}<input type="hidden" name="action" value="revoke">{% endcall %}
+    {% else %}
+    <p>This asset is monitored but not actively tested. Authorising lets scans send traffic to it.</p>
+    <form method="post" action="{{ base }}/assets/{{ asset.id }}/active-testing">
+      <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+      <input type="hidden" name="action" value="authorise">
+      <div class="field">
+        <label class="check"><input id="confirm-testing" name="confirm" type="checkbox" value="yes"> I confirm we are allowed to run active tests against this asset.</label>
+      </div>
+      <button type="submit" class="secondary">Authorise active testing</button>
+    </form>
+    {% endif %}
+    {% endif %}
+    {% else %}
+    <dl><dt>Scan cadence</dt><dd>{{ asset.cadence_tier|label }}</dd></dl>
+    {% endif %}
+  </section>
+</aside>
+</div>
 {% endblock %}
+{% macro fact_value(values) %}{% if values.len() == 1 && values[0].0.is_empty() %}{{ values[0].1 }}{% else %}<dl class="values">{% for pair in values.iter() %}<dt>{{ pair.0 }}</dt><dd>{{ pair.1 }}</dd>{% endfor %}</dl>{% endif %}{% endmacro %}

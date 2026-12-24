@@ -19,7 +19,7 @@ use super::support::{base_url, choice, severity_label};
 use crate::{
     AppState,
     error::AppError,
-    extract::{AppForm, AppPath},
+    extract::{AppForm, AppPath, AppQuery},
     filters,
     flash::{self, Flash},
     policy::{Principal, ProjectScope},
@@ -47,8 +47,31 @@ struct IntegrationsPage {
     page: Page,
     base: String,
     integrations: Vec<IntegrationRow>,
-    kinds: Vec<&'static str>,
+    /// Every kind with a line about it.
+    kinds: Vec<(&'static str, &'static str)>,
+    /// The kind the form is for; empty shows no form.
+    kind: &'static str,
+    name_value: String,
+    url_value: String,
     errors: Vec<String>,
+}
+
+fn kind_hint(kind: IntegrationKind) -> &'static str {
+    match kind {
+        IntegrationKind::Teams => "A message in a channel, through a workflow webhook",
+        IntegrationKind::Slack => "A message in a channel, through an incoming webhook",
+        IntegrationKind::Email => "A mail to one or more addresses",
+        IntegrationKind::Jira => "An issue in a project",
+        IntegrationKind::Webhook => "A signed JSON request to your own endpoint",
+    }
+}
+
+/// The form of the page: its kind and the text to show again after a refusal. The secret is never shown again.
+#[derive(Default)]
+struct Draft {
+    kind: Option<IntegrationKind>,
+    name: String,
+    url: String,
 }
 
 /// A short, non-secret description of where an integration sends: a host, a Jira site or the recipients.
@@ -85,6 +108,7 @@ async fn render_integrations(
     principal: &Principal,
     scope: &ProjectScope,
     status: StatusCode,
+    draft: Draft,
     errors: Vec<String>,
 ) -> Result<Response, AppError> {
     let rows = alerts::list_integrations(&state.pool, scope.project().id)
@@ -107,7 +131,13 @@ async fn render_integrations(
             page: principal.page_in(scope, Section::Integrations),
             base: base_url(scope),
             integrations: rows,
-            kinds: IntegrationKind::ALL.iter().map(|k| k.as_str()).collect(),
+            kinds: IntegrationKind::ALL
+                .iter()
+                .map(|kind| (kind.as_str(), kind_hint(*kind)))
+                .collect(),
+            kind: draft.kind.map_or("", IntegrationKind::as_str),
+            name_value: draft.name,
+            url_value: draft.url,
             errors,
         },
     ))
@@ -117,8 +147,33 @@ pub async fn integrations(
     State(state): State<AppState>,
     principal: Principal,
     scope: ProjectScope,
+    AppQuery(query): AppQuery<IntegrationQuery>,
 ) -> Result<Response, AppError> {
-    render_integrations(&state, &principal, &scope, StatusCode::OK, Vec::new()).await
+    let kind = match query.kind.as_deref() {
+        None | Some("") => None,
+        Some(text) => Some(
+            IntegrationKind::parse(text).ok_or(AppError::BadRequest(StatusCode::BAD_REQUEST))?,
+        ),
+    };
+    let draft = Draft {
+        kind,
+        ..Draft::default()
+    };
+    render_integrations(
+        &state,
+        &principal,
+        &scope,
+        StatusCode::OK,
+        draft,
+        Vec::new(),
+    )
+    .await
+}
+
+#[derive(Deserialize, Default)]
+pub struct IntegrationQuery {
+    /// Shows the form for this kind.
+    kind: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -157,6 +212,11 @@ pub async fn create_integration(
             &principal,
             &scope,
             StatusCode::UNPROCESSABLE_ENTITY,
+            Draft {
+                kind: IntegrationKind::parse(&form.kind),
+                name: form.name.clone(),
+                url: form.url.clone(),
+            },
             errors,
         )
     };

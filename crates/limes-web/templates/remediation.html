@@ -1,18 +1,31 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Remediation - Limes{% endblock %}
 {% block content %}
-<h1>Remediation</h1>
+<header class="page-head">
+  <div>
+    <h1>Remediation</h1>
+    <p class="lede">Requests ask someone to fix a set of findings, and follow them until they are fixed.</p>
+  </div>
+  <div class="page-actions"><a class="button secondary" href="{{ base }}/findings">{% call ui::icon("plus") %}{% endcall %}New request from Findings</a></div>
+</header>
 {% include "_errors.html" %}
-<p>Requests ask someone to fix a set of findings. Create one from the <a href="{{ base }}/findings">Findings</a> page by selecting findings.</p>
+{% if !rows.is_empty() || !status_filter.is_empty() %}
 <form class="filter-bar" method="get" action="{{ base }}/remediation">
   <div class="field">
     <label for="filter-status">Status</label>
     <select id="filter-status" name="status"><option value="">Any</option>{% for option in statuses %}<option value="{{ option }}"{% if **option == status_filter %} selected{% endif %}>{{ option|label }}</option>{% endfor %}</select>
   </div>
-  <button type="submit">Apply filters</button>
+  <button type="submit" class="secondary">Apply filters</button>
+  {% if !status_filter.is_empty() %}<a href="{{ base }}/remediation">Clear</a>{% endif %}
 </form>
+{% endif %}
 {% if rows.is_empty() %}
-<p>No remediation requests.</p>
+{% if status_filter.is_empty() %}
+{% call ui::empty("wrench", "No remediation requests", "Open a finding and choose Request a fix, or select several on the Findings page.") %}<a class="button" href="{{ base }}/findings">Go to Findings</a>{% endcall %}
+{% else %}
+{% call ui::empty("search", "No request has this status", "No remediation requests match the filter.") %}<a class="button secondary" href="{{ base }}/remediation">Show all requests</a>{% endcall %}
+{% endif %}
 {% else %}
 <table>
   <caption class="visually-hidden">Remediation requests, newest first</caption>
@@ -22,13 +35,13 @@
     <tr{% if row.is_overdue %} class="overdue"{% endif %}>
       <th scope="row"><a href="{{ base }}/remediation/{{ row.id }}">{{ row.title }}</a></th>
       <td>{{ row.status|label }}{% if row.is_ready_to_verify() %} <span class="badge">ready to verify</span>{% endif %}</td>
-      <td>{{ row.owner }}</td>
-      <td>{{ row.due_date }}{% if row.is_overdue %} <span class="badge sev-high">overdue</span>{% endif %}</td>
+      <td>{% if row.owner.is_empty() %}<span class="muted">Nobody yet</span>{% else %}{{ row.owner }}{% endif %}</td>
+      <td class="nowrap">{% if row.due_date.is_empty() %}<span class="muted">No date</span>{% else %}{{ row.due_date }}{% endif %}{% if row.is_overdue %} <span class="badge sev-high">overdue</span>{% endif %}</td>
       <td>{{ row.fixed_count }} of {{ row.item_count }}</td>
     </tr>
     {% endfor %}
   </tbody>
 </table>
 {% endif %}
-{% if let Some(next) = next_query %}<p class="pager"><a href="{{ base }}/remediation?{{ next }}">Next page</a></p>{% endif %}
+{% if let Some(next) = next_query %}<nav class="pager" aria-label="Pages"><a class="button secondary" href="{{ base }}/remediation?{{ next }}">Next page</a></nav>{% endif %}
 {% endblock %}

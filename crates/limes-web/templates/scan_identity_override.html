@@ -1,43 +1,18 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Scan identity override - Limes{% endblock %}
 {% block content %}
-<nav aria-label="Breadcrumb"><a href="{{ base }}/scan-identity">Scan identity</a> / {{ asset_value }}</nav>
-<h1>Override for {{ asset_value }}</h1>
-<p class="muted">These headers replace the project's headers of the same name for this asset only. Secret values are stored encrypted and never shown again.</p>
+{% let is_open = !errors.is_empty() %}
+<header class="page-head">
+  <div>
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="{{ base }}/scan-identity">Scan identity</a></nav>
+    <h1>Override for {{ asset_value }}</h1>
+    <p class="lede">These headers replace the project's headers of the same name for this asset only. Secret values are stored encrypted and never shown again.</p>
+  </div>
+  <div class="page-actions">{% call ui::opener("add-header", "Add header", "plus", "", is_open) %}{% endcall %}</div>
+</header>
 {% include "_errors.html" %}
-<table>
-  <caption class="visually-hidden">Override headers of {{ asset_value }}</caption>
-  <thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">Value</th><th scope="col">Actions</th></tr></thead>
-  <tbody>
-    {% for item in plain %}
-    <tr>
-      <th scope="row">{{ item.name }}</th><td>plain</td><td>{{ item.value }}</td>
-      <td>
-        <form class="inline-form" method="post" action="{{ base }}/scan-identity/override/headers/{{ item.id }}/delete">
-          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-          <input type="hidden" name="asset_id" value="{{ asset_id }}">
-          <button type="submit">Remove<span class="visually-hidden"> {{ item.name }}</span></button>
-        </form>
-      </td>
-    </tr>
-    {% endfor %}
-    {% for item in secret %}
-    <tr>
-      <th scope="row">{{ item.name }}</th><td>secret</td>
-      <td>currently set{% if !item.last4.is_empty() %} (ends in {{ item.last4 }}){% endif %}</td>
-      <td>
-        <form class="inline-form" method="post" action="{{ base }}/scan-identity/override/headers/{{ item.id }}/delete">
-          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-          <input type="hidden" name="asset_id" value="{{ asset_id }}">
-          <button type="submit">Remove<span class="visually-hidden"> {{ item.name }}</span></button>
-        </form>
-      </td>
-    </tr>
-    {% endfor %}
-    {% if plain.is_empty() && secret.is_empty() %}<tr><td colspan="4">No overrides.</td></tr>{% endif %}
-  </tbody>
-</table>
-<h2>Add or replace an override header</h2>
+{% call ui::drawer("add-header", "Add or replace an override header", is_open) %}
 <form method="post" action="{{ base }}/scan-identity/override/headers" autocomplete="off">
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
   <input type="hidden" name="asset_id" value="{{ asset_id }}">
@@ -45,8 +20,15 @@
   <div class="field"><label for="ov-kind">Kind</label>
     <select id="ov-kind" name="kind"><option value="plain">plain (shown on this page)</option><option value="secret"{% if !can_seal %} disabled{% endif %}>secret (stored encrypted)</option></select></div>
   <div class="field"><label for="ov-value">Value</label>
-    <input id="ov-value" name="value" type="password" maxlength="4096" autocomplete="new-password" required>
-    <span class="hint">A secret value needs at least 8 characters.</span></div>
+    <input id="ov-value" name="value" type="password" maxlength="4096" autocomplete="new-password" required aria-describedby="ov-value-hint">
+    <p class="hint" id="ov-value-hint">A secret value needs at least 8 characters.</p></div>
   <button type="submit">Save header</button>
 </form>
+{% endcall %}
+{% if plain.is_empty() && secret.is_empty() %}
+{% call ui::empty("fingerprint", "No override yet", "This asset gets the headers of the project.") %}{% if !is_open %}<button type="button" class="secondary" popovertarget="add-header">Add a header</button>{% endif %}{% endcall %}
+{% else %}
+{% let delete_path = format!("{}/scan-identity/override/headers", self.base) %}{% let asset_field = asset_id.to_string() %}
+{% include "_header_table.html" %}
+{% endif %}
 {% endblock %}

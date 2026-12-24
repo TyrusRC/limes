@@ -1,31 +1,35 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Notifications - Limes{% endblock %}
 {% block content %}
-<h1>Notifications</h1>
-<p>{{ unread }} unread.</p>
-{% if unread > 0 %}
-<form method="post" action="{{ base }}/notifications/read-all">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <button type="submit">Mark all as read</button>
-</form>
-{% endif %}
+<header class="page-head">
+  <div>
+    <h1>Notifications</h1>
+    <p class="lede">{{ unread }} unread.</p>
+  </div>
+  {% if unread > 0 %}
+  <form class="page-actions" method="post" action="{{ base }}/notifications/read-all">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <button type="submit" class="secondary">{% call ui::icon("check") %}{% endcall %}Mark all as read</button>
+  </form>
+  {% endif %}
+</header>
 {% if rows.is_empty() %}
-<p class="muted">Nothing yet. Add an alert rule with the in-app destination to get notifications here.</p>
+{% call ui::empty("bell", "Nothing yet", "Notifications appear here when an alert rule sends events to the in-app destination.") %}<a class="button secondary" href="{{ base }}/alert-rules">Alert rules</a>{% endcall %}
 {% else %}
 <table>
   <caption class="visually-hidden">Notifications</caption>
-  <thead><tr><th scope="col">Event</th><th scope="col">Severity</th><th scope="col">Kind</th><th scope="col">When</th><th scope="col">State</th></tr></thead>
+  <thead><tr><th scope="col">Severity</th><th scope="col">Event</th><th scope="col">When</th><th scope="col">State</th></tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>
-      <th scope="row">{% if let Some(link) = row.link %}<a href="{{ link }}">{{ row.title }}</a>{% else %}{{ row.title }}{% endif %}</th>
-      <td><span class="badge sev-{{ row.severity }}">{{ row.severity }}</span></td>
-      <td>{{ row.kind|label }}</td>
-      <td>{{ row.created_at|when }}</td>
-      <td>{% if row.is_read %}read{% else %}
+      <td>{% call ui::severity(row.severity) %}{% endcall %}</td>
+      <th scope="row">{% if let Some(link) = row.link %}<a href="{{ link }}">{{ row.title }}</a>{% else %}{{ row.title }}{% endif %}<span class="sub">{{ row.kind|label }}</span></th>
+      <td>{% call ui::when(row.created_at) %}{% endcall %}</td>
+      <td>{% if row.is_read %}<span class="muted">read</span>{% else %}
         <form class="inline-form" method="post" action="{{ base }}/notifications/{{ row.id }}/read">
           <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-          <button type="submit">Mark read<span class="visually-hidden">: {{ row.title }}</span></button>
+          <button type="submit" class="secondary">Mark read<span class="visually-hidden">: {{ row.title }}</span></button>
         </form>{% endif %}</td>
     </tr>
     {% endfor %}

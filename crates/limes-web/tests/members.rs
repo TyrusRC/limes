@@ -55,7 +55,7 @@ async fn a_global_admin_creates_a_project_and_becomes_its_admin(pool: PgPool) {
     let home = text(app.get(&client, "/").await).await;
     assert!(home.contains("Acme Corp"));
     let dashboard = text(app.get(&client, "/projects/acme").await).await;
-    assert!(dashboard.contains("Acme Corp") && dashboard.contains("Your role: Admin"));
+    assert!(dashboard.contains("Acme Corp") && dashboard.contains("/projects/acme/members"));
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]

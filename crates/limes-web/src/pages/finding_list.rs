@@ -41,6 +41,7 @@ const MAX_DEFINITION_ID_CHARS: usize = 200;
 pub const MAX_TEXT_CHARS: usize = 100;
 /// The list opens on what still needs work; `all` shows the rest too.
 const DEFAULT_STATUS: &str = "unresolved";
+const DEFAULT_SORT: &str = "severity";
 
 /// A filter value and what the page calls it.
 type Labelled = (&'static str, &'static str);
@@ -199,7 +200,7 @@ fn parse_filters(query: &FindingQuery) -> Result<Filters, AppError> {
         definition: term(&query.definition, MAX_DEFINITION_ID_CHARS)?,
         cve,
         q: term(&query.q, MAX_TEXT_CHARS)?,
-        sort: one_of(&query.sort, &values(&SORTS), "severity")?,
+        sort: one_of(&query.sort, &values(&SORTS), DEFAULT_SORT)?,
     })
 }
 
@@ -274,7 +275,6 @@ struct ListRow {
 }
 
 fn list_row(row: FindingRow, selected: &[i64]) -> ListRow {
-    let date = |timestamp: &str| timestamp.chars().take(10).collect();
     ListRow {
         id: row.id,
         is_selected: selected.contains(&row.id),
@@ -288,10 +288,68 @@ fn list_row(row: FindingRow, selected: &[i64]) -> ListRow {
         epss: row.epss.map(epss_text),
         cvss: row.cvss.map(cvss_text),
         status: row.effective_status,
-        first_seen: date(&row.first_seen),
-        last_seen: date(&row.last_seen),
+        first_seen: row.first_seen,
+        last_seen: row.last_seen,
     }
 }
+
+/// A column heading; one that the list can be sorted by carries the query that does it.
+struct Head {
+    label: &'static str,
+    query: Option<String>,
+    /// The `aria-sort` of the column the list is sorted by now.
+    order: Option<&'static str>,
+    is_shown: bool,
+}
+
+fn heads(filters: &Filters, has_exploitation: bool) -> Vec<Head> {
+    let sorted_by = |sort: &str| {
+        let mut pairs = filters.pairs();
+        pairs.retain(|(name, _)| *name != "sort");
+        pairs.push(("sort", sort));
+        Some(query_string(&pairs))
+    };
+    let current = filters.sort.as_str();
+    let column = |label, sort: Option<&str>| Head {
+        label,
+        query: sort.and_then(sorted_by),
+        order: sort
+            .is_some_and(|sort| sort == current)
+            .then_some("descending"),
+        is_shown: true,
+    };
+    let first_seen = Head {
+        order: match current {
+            "newest" => Some("descending"),
+            "oldest" => Some("ascending"),
+            _ => None,
+        },
+        // A second click turns the order round.
+        ..column(
+            "First seen",
+            Some(if current == "newest" {
+                "oldest"
+            } else {
+                "newest"
+            }),
+        )
+    };
+    vec![
+        column("Severity", Some("severity")),
+        column("Finding", None),
+        column("Asset", None),
+        Head {
+            is_shown: has_exploitation,
+            ..column("Exploitation", Some("exploitation"))
+        },
+        column("Status", None),
+        first_seen,
+        column("Last seen", Some("last_seen")),
+    ]
+}
+
+/// The drop-downs that are always in view; the others wait behind "More filters".
+const PRIMARY_FILTERS: usize = 3;
 
 #[derive(Template)]
 #[template(path = "findings.html")]
@@ -299,6 +357,15 @@ struct FindingsPage {
     page: Page,
     base: String,
     rows: Vec<ListRow>,
+    heads: Vec<Head>,
+    has_exploitation: bool,
+    /// How many findings the filters select, on all pages.
+    total: i64,
+    is_first_page: bool,
+    is_filtered: bool,
+    has_more_filters: bool,
+    /// These filters without the position.
+    filter_query: String,
     filters: Filters,
     selects: Vec<SelectField>,
     /// This page's own query, so a decision comes back to the same rows.
@@ -365,6 +432,22 @@ async fn render(
         .filter(|_| has_more)
         .map(|last| query_after(last.sort_cursor()));
     let current_query = after.map_or_else(|| query_string(&filters.pairs()), query_after);
+    let total =
+        findings::count_findings(&state.pool, scope.project().id, &filters.finding_filter())
+            .await?;
+    let has_exploitation = found
+        .iter()
+        .any(|row| row.kev || row.epss.is_some() || row.cvss.is_some());
+    let filter_query = query_string(&filters.pairs());
+    let has_more_filters = filters.sort != DEFAULT_SORT
+        || [&filters.source, &filters.age, &filters.exploitation]
+            .iter()
+            .any(|value| !value.is_empty());
+    let is_filtered = filters.pairs().iter().any(|(name, value)| match *name {
+        "status" => *value != DEFAULT_STATUS,
+        "sort" => false,
+        _ => !value.is_empty(),
+    });
     let can_act = scope.role().allows(Role::Standard);
     let members = if can_act {
         projects::members(&state.pool, scope.project().id).await?
@@ -381,6 +464,13 @@ async fn render(
                 .map(|row| list_row(row, &draft.finding_ids))
                 .collect(),
             selects: selects(&filters),
+            heads: heads(&filters, has_exploitation),
+            has_exploitation,
+            total,
+            is_first_page: after.is_none(),
+            is_filtered,
+            has_more_filters,
+            filter_query,
             filters,
             current_query,
             next_query,

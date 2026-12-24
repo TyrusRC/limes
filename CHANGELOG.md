@@ -34,7 +34,18 @@ First release: attack-surface management for the root domains you own.
   scores, and waivers. The old addresses of these pages redirect.
 - Findings filters by asset, source, age and exploitation, sorting, and one decision for several selected findings.
 - An attack paths page with a map of the project that you can move and zoom.
-- A dashboard that says what to do next.
+- A dashboard that says what to do next: the rating, urgent and actively exploited findings, certificates that end
+  soon, what to fix first and how the rating is made.
+- An asset page that opens with the score, the open findings and what fixing them gives, before the raw facts.
+
+#### Interface
+- One look for every page, with icons and the Inter typeface served by Limes itself, a menu and card rows on phones,
+  and a dark theme. No page loads anything from another host.
+- Actions sit at the top of a page and their forms open beside it; anything that deletes, revokes or stops asks first,
+  also without JavaScript.
+- Lists say how many rows there are, leave out columns without content, and can be sorted; times are relative, with
+  the exact time on hover. Empty pages say what to do next.
+- The Changes page shows old and new values, and the audit log names and links the assets, scans and findings.
 
 #### Workflow and output
 - Remediation requests and notes.

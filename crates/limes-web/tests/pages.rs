@@ -49,6 +49,25 @@ async fn lab(pool: PgPool) -> Lab {
     }
 }
 
+/// Whether the navigation marks this section as the current one.
+fn is_current_section(html: &str, section: &str) -> bool {
+    html.contains(&format!(" aria-current=\"page\" title=\"{section}\">"))
+}
+
+/// The address behind the link of a page button such as `Next page`.
+fn page_link(html: &str, text: &str) -> String {
+    let before = html
+        .split(&format!("\">{text}</a>"))
+        .next()
+        .filter(|before| before.len() < html.len())
+        .unwrap_or_else(|| panic!("no {text}: {html}"));
+    before
+        .rsplit("href=\"")
+        .next()
+        .unwrap()
+        .replace("&#38;", "&")
+}
+
 async fn count(pool: &PgPool, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
@@ -1143,7 +1162,7 @@ async fn the_shell_has_a_switcher_a_user_menu_and_role_aware_navigation(pool: Pg
         !html.contains("href=\"/projects/beta\""),
         "the switcher lists only the user's projects"
     );
-    assert!(html.contains("aria-current=\"page\">Findings</a>"));
+    assert!(is_current_section(&html, "Findings"));
     assert!(
         !html.contains("/projects/alpha/members"),
         "members is for admins"
@@ -1154,7 +1173,7 @@ async fn the_shell_has_a_switcher_a_user_menu_and_role_aware_navigation(pool: Pg
     );
     let admin_html = text(lab.app.get(&lab.admin, "/projects/alpha").await).await;
     assert!(admin_html.contains("href=\"/projects/alpha/members\""));
-    assert!(admin_html.contains("aria-current=\"page\">Overview</a>"));
+    assert!(is_current_section(&admin_html, "Overview"));
     assert!(admin_html.contains("hx-headers"));
 }
 
@@ -2425,7 +2444,7 @@ async fn the_changes_page_is_newest_first_filtered_paged_and_scoped(pool: PgPool
         .await
     };
     let first = get("").await;
-    assert!(first.contains("aria-current=\"page\">Changes</a>"));
+    assert!(is_current_section(&first, "Changes"));
     assert!(!first.contains("<img src=x>") && !first.contains("foreign-event"));
     assert!(first.find("event-54").unwrap() < first.find("event-53").unwrap());
     assert!(first.contains(&format!("/projects/alpha/assets/{}", lab.ids.root)));
@@ -2641,7 +2660,7 @@ async fn the_old_findings_addresses_lead_to_the_tabs(pool: PgPool) {
             html.contains(&format!("aria-current=\"page\">{label}</a>")),
             "{tab}: {html}"
         );
-        assert!(html.contains("aria-current=\"page\">Findings</a>"), "{tab}");
+        assert!(is_current_section(&html, "Findings"), "{tab}");
         for gone in ["/issues\"", "/vulnerabilities\"", "/waivers\""] {
             assert!(
                 !html.contains(&format!("href=\"/projects/alpha{gone}")),
@@ -2758,14 +2777,7 @@ async fn the_findings_list_pages_in_the_chosen_order_and_keeps_the_filters(pool:
     )
     .await;
     assert!(first.contains("/p60<") && !first.contains("/p5<"));
-    let next = first
-        .split("class=\"pager\"><a href=\"")
-        .nth(1)
-        .expect("a next page")
-        .split('"')
-        .next()
-        .unwrap()
-        .replace("&#38;", "&");
+    let next = page_link(&first, "Next page");
     assert!(
         next.contains("sort=oldest") && next.contains("source=vigil"),
         "{next}"
@@ -3058,14 +3070,7 @@ async fn the_audit_log_pages_to_older_entries_and_keeps_the_filters(pool: PgPool
     )
     .await;
     assert!(html.contains("run-60.") && !html.contains("run-10."));
-    let next = html
-        .split("class=\"pager\"><a href=\"")
-        .nth(1)
-        .expect("an older page")
-        .split('"')
-        .next()
-        .unwrap()
-        .replace("&#38;", "&");
+    let next = page_link(&html, "Older entries");
     assert!(next.contains("action=scan_started"), "{next}");
     let older = text(lab.app.get(&lab.admin, &next).await).await;
     assert!(older.contains("run-10.") && older.contains("run-1.") && !older.contains("run-11."));
@@ -3145,7 +3150,7 @@ async fn a_failed_monitor_job_and_a_missing_worker_are_shown(pool: PgPool) {
     }
     let page = text(lab.app.get(&lab.reader, "/projects/alpha/monitoring").await).await;
     assert!(
-        page.contains("Certificates: failed (unknown_job)"),
+        page.contains("Certificates: failed (the worker does not know this kind of job"),
         "{page}"
     );
     assert!(page.contains("the last check failed"));
@@ -3297,7 +3302,10 @@ async fn stored_names_and_timestamps_are_shown_in_words(pool: PgPool) {
         format!("/projects/alpha/remediation/{}", lab.ids.request),
     ] {
         let html = text(lab.app.get(&lab.admin, &path).await).await;
-        assert!(html.contains(" UTC<"), "{path} shows no time: {html}");
+        assert!(
+            html.contains(" UTC<") || html.contains(" UTC\">"),
+            "{path} shows no time: {html}"
+        );
         assert!(!html.contains("+00<"), "{path} shows a raw timestamp");
         for raw in [
             ">owned_root<",
@@ -3329,4 +3337,190 @@ async fn adding_an_address_from_the_browser_or_a_known_asset_says_so(pool: PgPoo
     assert!(header_value(&first, "set-cookie").contains("asset_saved"));
     let again = add("www.example.com").await;
     assert!(header_value(&again, "set-cookie").contains("asset_known"));
+}
+
+async fn assess(pool: &PgPool, project: i64, asset: i64) {
+    sqlx::query(
+        "INSERT INTO asset_category_coverage (project_id, asset_id, category, status)
+         SELECT $1, $2, c, 'assessed' FROM unnest(ARRAY['website','encryption','email','dns','network','vulnerabilities','reputation','brand','leakage']) AS c",
+    )
+    .bind(project)
+    .bind(asset)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_asset_page_opens_with_its_risk_and_what_fixing_gives(pool: PgPool) {
+    let lab = lab(pool).await;
+    let url = format!("/projects/alpha/assets/{}", lab.ids.root);
+    let before = text(lab.app.get(&lab.standard, &url).await).await;
+    assert!(before.contains("Not assessed") && before.contains("Cross-site scripting"));
+    assert!(before.contains(&format!("/scans?asset={}#start-scan", lab.ids.root)));
+
+    assess(&lab.pool, lab.project, lab.ids.root).await;
+    let page = text(lab.app.get(&lab.standard, &url).await).await;
+    assert!(
+        page.contains("of 950") && page.contains("Score if everything is fixed"),
+        "{page}"
+    );
+    assert!(page.contains("<strong class=\"up\">+"), "{page}");
+    // The findings come before the raw facts.
+    assert!(page.find("Open findings</h2>").unwrap() < page.find("Facts</h2>").unwrap());
+
+    let reader = text(lab.app.get(&lab.reader, &url).await).await;
+    assert!(!reader.contains("#start-scan") && !reader.contains("<textarea"));
+    // Not part of the rating, so it cannot have a score.
+    let candidate = format!("/projects/alpha/assets/{}", lab.ids.candidate);
+    let page = text(lab.app.get(&lab.standard, &candidate).await).await;
+    assert!(page.contains("Only assets you own are scored"), "{page}");
+    assert!(!page.contains("#start-scan") && page.contains("No open findings"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn lists_say_how_much_there_is_and_leave_empty_columns_out(pool: PgPool) {
+    let lab = lab(pool).await;
+    let findings = text(lab.app.get(&lab.standard, "/projects/alpha/findings").await).await;
+    assert!(findings.contains(">1 finding<"), "{findings}");
+    assert!(!findings.contains(">Exploitation</th>") && !findings.contains("sort=exploitation"));
+    // The heading of the first column says that the list is sorted by it.
+    assert!(findings.contains("aria-sort=\"descending\"") && findings.contains("sort=newest"));
+    let newest = text(
+        lab.app
+            .get(&lab.standard, "/projects/alpha/findings?sort=newest")
+            .await,
+    )
+    .await;
+    assert!(
+        newest.contains("sort=oldest"),
+        "a second click turns the order round"
+    );
+
+    let owned = "/projects/alpha/assets?scope=owned_root";
+    let page = text(lab.app.get(&lab.standard, owned).await).await;
+    assert!(page.contains("1 asset in total."));
+    assert!(!page.contains(">Tags</th>") && !page.contains(">Decision</th>"));
+    let all = text(lab.app.get(&lab.standard, "/projects/alpha/assets").await).await;
+    assert!(
+        all.contains(">Decision</th>") && all.contains("1, worst"),
+        "{all}"
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn destructive_actions_ask_first_without_script(pool: PgPool) {
+    let lab = lab(pool).await;
+    let page = text(lab.app.get(&lab.standard, "/projects/alpha/assets").await).await;
+    let id = format!("reject-{}", lab.ids.candidate);
+    assert!(page.contains(&format!("popovertarget=\"{id}\"")), "{page}");
+    let dialog = page
+        .split(&format!("id=\"{id}\" popover"))
+        .nth(1)
+        .expect("the dialog");
+    let dialog = dialog.split("</form>").next().unwrap();
+    assert!(dialog.contains("Reject cand.other.org?") && dialog.contains("Cancel"));
+    assert!(dialog.contains(&format!("/assets/{}/reject\"", lab.ids.candidate)));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_changes_page_shows_what_a_fact_was_and_became(pool: PgPool) {
+    let lab = lab(pool).await;
+    for title in ["Welcome", HOSTILE] {
+        store_fact(
+            &lab.pool,
+            lab.project,
+            lab.ids.root,
+            "http",
+            "https:443",
+            serde_json::json!({ "status": 200, "title": title }),
+        )
+        .await;
+    }
+    let page = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/changes?kind=fact_changed")
+            .await,
+    )
+    .await;
+    assert!(
+        page.contains("<del>Welcome</del>") && page.contains("<ins>&#60;script"),
+        "{page}"
+    );
+    assert!(
+        !page.contains("<del>200</del>"),
+        "only what differs is shown"
+    );
+    assert!(!page.contains(HOSTILE));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_audit_log_names_and_links_its_targets(pool: PgPool) {
+    let lab = lab(pool).await;
+    let reject = format!("/projects/alpha/assets/{}/reject", lab.ids.candidate);
+    let done = lab
+        .app
+        .post(&lab.standard, &reject, &[("reason", "")])
+        .await;
+    assert_eq!(done.status(), StatusCode::SEE_OTHER);
+    // The same action on something of another project must not reveal its name.
+    limes_db::record_audit_event(
+        &lab.pool,
+        None,
+        Some(lab.project),
+        "asset_accepted",
+        &lab.other.root.to_string(),
+    )
+    .await
+    .unwrap();
+    let page = text(lab.app.get(&lab.admin, "/projects/alpha/audit").await).await;
+    let link = format!("href=\"/projects/alpha/assets/{}\"", lab.ids.candidate);
+    assert!(
+        page.contains(&link) && page.contains(">cand.other.org</a>"),
+        "{page}"
+    );
+    assert!(
+        page.contains(&format!("<code>{}</code>", lab.other.root)),
+        "{page}"
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn adding_an_asset_offers_the_scan_as_the_next_step(pool: PgPool) {
+    let lab = lab(pool).await;
+    let page = text(
+        lab.app
+            .get(&lab.standard, "/projects/alpha/scans?asset=1")
+            .await,
+    )
+    .await;
+    assert!(page.contains("id=\"start-scan\""));
+    let fields = [("kind", "root_domain"), ("value", "example.net")];
+    let added = lab
+        .app
+        .post(&lab.standard, "/projects/alpha/assets", &fields)
+        .await;
+    assert_eq!(added.status(), StatusCode::SEE_OTHER);
+    let notice = header_value(&added, "set-cookie");
+    let session = lab.standard.cookie.as_deref().unwrap();
+    let after = Client {
+        cookie: Some(format!("{session}; {}", notice.split(';').next().unwrap())),
+        csrf: None,
+    };
+    let page = text(lab.app.get(&after, "/projects/alpha/assets").await).await;
+    assert!(
+        page.contains("/projects/alpha/scans#start-scan\">Scan now"),
+        "{page}"
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_project_card_shows_its_rating_and_urgent_findings(pool: PgPool) {
+    let lab = lab(pool).await;
+    let home = text(lab.app.get(&lab.reader, "/").await).await;
+    assert!(
+        home.contains("Alpha") && home.contains("Not assessed"),
+        "{home}"
+    );
+    assert!(!home.contains("Beta"));
 }

@@ -103,7 +103,7 @@ async fn render(
     Ok(views::render(
         status,
         &AccountPage {
-            page: principal.page(),
+            page: principal.page().at("account"),
             username: account.username,
             email: account.email,
             has_password: account.has_password && state.has_local_login(),

@@ -1,19 +1,16 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}System - Limes{% endblock %}
-{% block content %}
-<nav aria-label="Breadcrumb"><a href="/">Projects</a></nav>
-<h1>System</h1>
-<h2>Workers</h2>
-{% if workers.is_empty() %}<p>No worker has registered. Scans stay queued until one runs.</p>{% else %}
+{% macro worker_table(list) %}
 <table>
   <caption class="visually-hidden">Registered workers</caption>
   <thead><tr><th scope="col">Name</th><th scope="col">State</th><th scope="col">Last heartbeat</th><th scope="col">Queues</th><th scope="col">Slots</th><th scope="col">Version</th></tr></thead>
   <tbody>
-    {% for worker in workers %}
+    {% for worker in list %}
     <tr>
       <th scope="row">{{ worker.name }}</th>
-      <td>{% if worker.online %}online{% else %}offline{% endif %}</td>
-      <td>{{ worker.last_heartbeat }}</td>
+      <td><span class="state{% if worker.online %} state-good{% endif %}">{% if worker.online %}online{% else %}offline{% endif %}</span></td>
+      <td>{% call ui::when(worker.last_heartbeat) %}{% endcall %}</td>
       <td>{{ worker.queues }}</td>
       <td>{{ worker.slots }}</td>
       <td>{{ worker.version }}</td>
@@ -21,27 +18,46 @@
     {% endfor %}
   </tbody>
 </table>
+{% endmacro %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>System</h1>
+    <p class="lede">Workers run the scans and the monitoring; the job queue is what waits for them.</p>
+  </div>
+</header>
+<h2>Workers</h2>
+{% if online.is_empty() %}
+{% call ui::empty("server", "No worker is running", "Scans stay queued until one runs. Start the worker service on the host that should scan.") %}{% endcall %}
+{% else %}
+{% call worker_table(online) %}{% endcall %}
 {% endif %}
-<h2>Jobs</h2>
-{% if counts.is_empty() %}<p>The job queue is empty.</p>{% else %}
-<table>
-  <caption class="visually-hidden">Jobs by queue and state</caption>
-  <thead><tr><th scope="col">Queue</th><th scope="col">State</th><th scope="col">Jobs</th></tr></thead>
-  <tbody>
-    {% for row in counts %}
-    <tr><th scope="row">{{ row.queue }}</th><td>{{ row.status }}</td><td>{{ row.count }}</td></tr>
-    {% endfor %}
-  </tbody>
-</table>
+{% if !offline.is_empty() %}
+<details class="fold">
+  <summary><h2>Offline workers</h2><span class="muted">{{ offline.len() }}, kept for the record</span>{% call ui::icon("chevron-down") %}{% endcall %}</summary>
+  <div>{% call worker_table(offline) %}{% endcall %}</div>
+</details>
 {% endif %}
 {% if !failed.is_empty() %}
 <h2>Failed jobs</h2>
 <table>
   <caption class="visually-hidden">Most recent jobs that ended in an error</caption>
-  <thead><tr><th scope="col">Job</th><th scope="col">Kind</th><th scope="col">State</th><th scope="col">Project</th><th scope="col">Attempts</th><th scope="col">Ended</th><th scope="col">Last error</th></tr></thead>
+  <thead><tr><th scope="col">Job</th><th scope="col">State</th><th scope="col">Project</th><th scope="col">Attempts</th><th scope="col">Ended</th><th scope="col">Problem</th></tr></thead>
   <tbody>
     {% for job in failed %}
-    <tr><th scope="row">{{ job.id }}</th><td>{{ job.kind }}</td><td>{{ job.status }}</td><td>{{ job.project }}</td><td>{{ job.attempts }}</td><td>{{ job.finished_at }}</td><td>{{ job.error }}</td></tr>
+    <tr><th scope="row">{{ job.kind|label }}<span class="sub">#{{ job.id }}, <code>{{ job.kind }}</code></span></th><td><span class="state state-bad">{{ job.status|label }}</span></td><td>{{ job.project }}</td><td>{{ job.attempts }}</td><td>{% call ui::when(job.finished_at) %}{% endcall %}</td><td class="scan-text" title="{{ job.error }}">{{ job.error|problem }}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+<h2>Jobs</h2>
+{% if counts.is_empty() %}<p class="muted">The job queue is empty.</p>{% else %}
+<table>
+  <caption class="visually-hidden">Jobs by queue and state</caption>
+  <thead><tr><th scope="col">Queue</th><th scope="col">State</th><th scope="col">Jobs</th></tr></thead>
+  <tbody>
+    {% for row in counts %}
+    <tr><th scope="row">{{ row.queue|label }}</th><td><span class="state {{ crate::pages::run_state_class(row.status) }}">{{ row.status|label }}</span></td><td>{{ row.count }}</td></tr>
     {% endfor %}
   </tbody>
 </table>

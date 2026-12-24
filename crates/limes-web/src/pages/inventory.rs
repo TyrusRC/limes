@@ -17,6 +17,7 @@ use crate::{
     AppState,
     error::AppError,
     extract::AppQuery,
+    filters,
     policy::{Principal, ProjectScope},
     views::{self, Page, Section},
 };
@@ -215,6 +216,9 @@ struct Links {
     previous: Option<String>,
     next: Option<String>,
     export: String,
+    /// Which rows are shown, such as `Rows 51 to 100`.
+    range: String,
+    is_filtered: bool,
 }
 
 impl Links {
@@ -223,7 +227,23 @@ impl Links {
         let path = format!("{base}/assets/{view}");
         let has_more = rows.len() > PAGE_SIZE as usize && filters.page < MAX_PAGE;
         rows.truncate(PAGE_SIZE as usize);
+        let count = rows.len() as i64;
+        let first = (filters.page - 1) * PAGE_SIZE + 1;
         Self {
+            range: if filters.page == 1 && !has_more {
+                format!("{count} in total")
+            } else {
+                format!(
+                    "Rows {first} to {}{}",
+                    first + count - 1,
+                    if has_more {
+                        ", more on the next page"
+                    } else {
+                        ""
+                    }
+                )
+            },
+            is_filtered: !filters.href("", 1).is_empty(),
             previous: (filters.page > 1).then(|| filters.href(&path, filters.page - 1)),
             next: has_more.then(|| filters.href(&path, filters.page + 1)),
             export: filters.href(&format!("{path}.csv"), 1),
@@ -280,6 +300,8 @@ struct ServicesPage {
     rows: Vec<ServiceRow>,
     filters: Filters,
     links: Links,
+    /// One of the filters behind "More filters" is set.
+    has_more_filters: bool,
     kinds: &'static [Choice],
     protocols: &'static [Choice],
     expiries: &'static [Choice],
@@ -316,6 +338,9 @@ pub async fn services(
                 })
                 .collect(),
             base,
+            has_more_filters: !filters.kind.is_empty()
+                || !filters.technology.is_empty()
+                || !filters.expiry.is_empty(),
             filters,
             kinds: &SERVICE_KINDS,
             protocols: &PROTOCOLS,

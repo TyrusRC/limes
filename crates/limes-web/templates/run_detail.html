@@ -1,7 +1,15 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Scan #{{ run_id }} - Limes{% endblock %}
 {% block content %}
-<nav aria-label="Breadcrumb"><a href="{{ base }}/scans">Scans</a></nav>
-<h1>Scan #{{ run_id }}</h1>
+<header class="page-head">
+  <div>
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="{{ base }}/scans">Scans</a></nav>
+    <h1>Scan #{{ run_id }}</h1>
+    <p class="lede">{{ mode|label }} of {{ root }}</p>
+  </div>
+  {# Outside the part that refreshes itself, so that a refresh does not close the question. #}
+  {% if can_stop %}<div class="page-actions">{% call ui::confirm("stop-scan", "Stop this scan", "danger-outline", "", "Stop this scan?", "Steps that have finished are kept. The steps that are left do not run.", format!("{}/scans/{}/stop", self.base, self.run_id), page.csrf_token) %}{% endcall %}</div>{% endif %}
+</header>
 {% include "_run_status.html" %}
 {% endblock %}

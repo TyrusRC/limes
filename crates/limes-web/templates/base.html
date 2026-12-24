@@ -1,3 +1,4 @@
+{% import "_ui.html" as ui %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -6,55 +7,82 @@
   <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"selfRequestsOnly":true,"includeIndicatorStyles":false}'>
   <title>{% block title %}Limes{% endblock %}</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="preload" href="/static/inter/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/htmx.min.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body{% if !page.csrf_token.is_empty() %} hx-headers='{"X-CSRF-Token":"{{ page.csrf_token }}"}'{% endif %}>
   <a class="skip-link" href="#main">Skip to content</a>
-  <header class="site-header">
+  {% if let Some(username) = page.username %}
+  <div class="app">
+  <header class="topbar">
+    <button type="button" class="quiet icon-only menu-button" popovertarget="rail" aria-label="Menu">{% call ui::icon("menu") %}{% endcall %}</button>
     <a class="brand" href="/">Limes</a>
-    {% if let Some(username) = page.username %}
     {% if let Some(project) = page.project %}
     <form class="header-search" role="search" method="get" action="/projects/{{ project.slug }}/search">
       <label class="visually-hidden" for="header-search">Search {{ project.name }}</label>
-      <input id="header-search" name="q" type="search" minlength="2" maxlength="100" required placeholder="Search this project">
+      {% call ui::icon("search") %}{% endcall %}
+      <input id="header-search" name="q" type="search" minlength="2" maxlength="100" required placeholder="Search assets, findings, CVEs">
     </form>
     {% endif %}
-    <div class="header-menus">
-      <details class="menu">
-        <summary>{% if let Some(project) = page.project %}{{ project.name }}{% else %}Projects{% endif %}</summary>
-        <ul class="menu-list">
-          {% for project in page.projects.iter() %}<li><a href="/projects/{{ project.slug }}">{{ project.name }}</a></li>{% endfor %}
-          <li><a href="/">All projects</a></li>
-        </ul>
-      </details>
-      <details class="menu">
-        <summary>Account</summary>
-        <div class="menu-list">
-          <p><a href="/settings/account">Your account</a></p>
-          <p><a href="/settings/tokens">API tokens</a></p>
-          <p class="signed-in">Signed in as <strong>{{ username }}</strong></p>
-          <form class="inline-form" method="post" action="/logout">
-            <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-            <button type="submit">Sign out</button>
-          </form>
-        </div>
-      </details>
-    </div>
-    {% endif %}
   </header>
-  <div class="shell{% if page.project.is_some() %} shell-project{% endif %}">
-  {% if let Some(project) = page.project %}
-  <nav class="section-nav" aria-label="{{ project.name }}">
-    <ul>
-      {% for item in project.items %}{% if let Some(heading) = item.heading %}<li class="nav-heading">{{ heading }}</li>{% endif %}<li><a href="{{ item.href }}"{% if item.is_current %} aria-current="page"{% endif %}>{{ item.label }}{% if let Some(badge) = item.badge %} <span class="badge nav-badge" title="Unread notifications">{{ badge }}<span class="visually-hidden"> unread</span></span>{% endif %}</a></li>{% endfor %}
-    </ul>
-  </nav>
+  <div class="rail" id="rail" popover>
+    <a class="brand" href="/">Limes</a>
+    <details class="menu">
+      <summary title="Switch project">{% call ui::icon("folder") %}{% endcall %}<span class="nav-label">{% if let Some(project) = page.project %}{{ project.name }}{% else %}Projects{% endif %}</span>{% call ui::icon("chevrons-up-down") %}{% endcall %}</summary>
+      <ul class="menu-list">
+        {% for project in page.projects.iter() %}<li><a href="/projects/{{ project.slug }}">{{ project.name }}</a></li>{% endfor %}
+        <li><a href="/">All projects</a></li>
+      </ul>
+    </details>
+    {% if let Some(project) = page.project %}
+    <nav class="section-nav" aria-label="{{ project.name }}">
+      <ul>
+        {% for item in project.items %}{% if let Some(heading) = item.heading %}<li class="nav-heading">{{ heading }}</li>{% endif %}<li><a href="{{ item.href }}"{% if item.is_current %} aria-current="page"{% endif %} title="{{ item.label }}">{% call ui::icon(item.icon) %}{% endcall %}<span class="nav-label">{{ item.label }}</span>{% if let Some(badge) = item.badge %} <span class="badge nav-badge" title="Unread notifications">{{ badge }}<span class="visually-hidden"> unread</span></span>{% endif %}</a></li>{% endfor %}
+      </ul>
+    </nav>
+    {% else %}
+    <nav class="section-nav" aria-label="Limes">
+      <ul>
+        <li><a href="/"{% if page.here == "projects" %} aria-current="page"{% endif %} title="Projects">{% call ui::icon("layout-dashboard") %}{% endcall %}<span class="nav-label">Projects</span></a></li>
+        {% if page.is_global_admin %}
+        <li class="nav-heading">Administration</li>
+        <li><a href="/admin/users"{% if page.here == "users" %} aria-current="page"{% endif %} title="Users">{% call ui::icon("users") %}{% endcall %}<span class="nav-label">Users</span></a></li>
+        <li><a href="/admin/system"{% if page.here == "system" %} aria-current="page"{% endif %} title="System">{% call ui::icon("server") %}{% endcall %}<span class="nav-label">System</span></a></li>
+        <li><a href="/admin/audit"{% if page.here == "audit" %} aria-current="page"{% endif %} title="Audit log">{% call ui::icon("scroll-text") %}{% endcall %}<span class="nav-label">Audit log</span></a></li>
+        {% endif %}
+        <li class="nav-heading">You</li>
+        <li><a href="/settings/account"{% if page.here == "account" %} aria-current="page"{% endif %} title="Your account">{% call ui::icon("user") %}{% endcall %}<span class="nav-label">Your account</span></a></li>
+        <li><a href="/settings/tokens"{% if page.here == "tokens" %} aria-current="page"{% endif %} title="API tokens">{% call ui::icon("key-round") %}{% endcall %}<span class="nav-label">API tokens</span></a></li>
+      </ul>
+    </nav>
+    {% endif %}
+    <details class="menu menu-account">
+      <summary title="Account">{% call ui::icon("user") %}{% endcall %}<span class="nav-label">Account</span>{% call ui::icon("chevrons-up-down") %}{% endcall %}</summary>
+      <div class="menu-list">
+        <p class="signed-in">Signed in as <strong>{{ username }}</strong></p>
+        <ul>
+          <li><a href="/settings/account">Your account</a></li>
+          <li><a href="/settings/tokens">API tokens</a></li>
+          {% if page.is_global_admin %}<li><a href="/admin/users">Users</a></li>
+          <li><a href="/admin/system">System</a></li>
+          <li><a href="/admin/audit">Audit log</a></li>{% endif %}
+        </ul>
+        <form method="post" action="/logout">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit" class="quiet">Sign out</button>
+        </form>
+      </div>
+    </details>
+  </div>
+  {% else %}
+  <div class="app app-plain">
+  <header class="topbar"><a class="brand" href="/">Limes</a></header>
   {% endif %}
   <main id="main" tabindex="-1">
-    {% if let Some(flash) = page.flash %}<div class="flash {{ flash.kind().css_class() }}" role="status">{{ flash.text() }}</div>{% endif %}
-    {% if page.no_worker %}<div class="system-warning" role="status">No worker is running. Scans, monitoring and reports wait until one starts, and what you see may be out of date.</div>{% endif %}
+    {% if page.no_worker %}<div class="system-warning" role="status">{% call ui::icon("triangle-alert") %}{% endcall %}<span><strong>No worker is running.</strong> Scans, monitoring and reports wait until one starts.{% if page.is_global_admin %} <a href="/admin/system">System status</a>{% endif %}</span></div>{% endif %}
+    {% if let Some(flash) = page.flash %}<div class="flash {{ flash.kind().css_class() }}" role="status">{{ flash.text() }}{% if let Some(project) = page.project %}{% if let Some((text, path)) = flash.next_step() %} <a href="/projects/{{ project.slug }}{{ path }}">{{ text }}</a>{% endif %}{% endif %}</div>{% endif %}
     {% block content %}{% endblock %}
   </main>
   </div>

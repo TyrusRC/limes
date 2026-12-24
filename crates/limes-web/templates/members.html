@@ -1,9 +1,36 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Members of {{ name }} - Limes{% endblock %}
 {% block content %}
-<nav aria-label="Breadcrumb"><a href="/">Projects</a> / <a href="/projects/{{ slug }}">{{ name }}</a></nav>
-<h1>Members</h1>
+{% let is_open = !errors.is_empty() %}
+<header class="page-head">
+  <div>
+    <h1>Members</h1>
+    <p class="lede">Who can open {{ name }}. Read only looks, Standard also scans and decides, Admin also manages members and settings.</p>
+  </div>
+  <div class="page-actions">{% call ui::opener("add-member", "Add member", "plus", "", is_open) %}{% endcall %}</div>
+</header>
 {% include "_errors.html" %}
+{% call ui::drawer("add-member", "Add a member", is_open) %}
+<form method="post" action="/projects/{{ slug }}/members">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="new-username">Username</label>
+    <input id="new-username" name="username" type="text" maxlength="100" required aria-describedby="new-username-hint">
+    <p class="hint" id="new-username-hint">The person needs an account first; a global administrator creates it.</p>
+  </div>
+  <div class="field">
+    <label for="new-role">Role</label>
+    <select id="new-role" name="role">
+      {% for role in roles %}<option value="{{ role }}">{{ role|label }}</option>{% endfor %}
+    </select>
+  </div>
+  <button type="submit">Add member</button>
+</form>
+{% endcall %}
+{% if members.is_empty() %}
+{% call ui::empty("users", "No members yet", "Global administrators can always open this project. Add the people who work on it.") %}{% endcall %}
+{% else %}
 <table>
   <caption class="visually-hidden">Members of {{ name }}</caption>
   <thead><tr><th scope="col">User</th><th scope="col">Role</th><th scope="col">Actions</th></tr></thead>
@@ -18,33 +45,16 @@
           <select id="role-{{ member.user_id }}" name="role">
             {% for role in roles %}<option value="{{ role }}"{% if *role == member.role %} selected{% endif %}>{{ role|label }}</option>{% endfor %}
           </select>
-          <button type="submit">Change role</button>
+          <button type="submit" class="secondary">Change role</button>
         </form>
       </td>
       <td>
-        <form class="inline-form" method="post" action="/projects/{{ slug }}/members/{{ member.user_id }}/remove">
-          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-          <button type="submit">Remove<span class="visually-hidden"> {{ member.username }}</span></button>
-        </form>
+        {% call ui::confirm(format!("remove-{}", member.user_id), "Remove", "danger-outline", member.username, format!("Remove {}?", member.username), "They can no longer open this project. Their account stays.", format!("/projects/{}/members/{}/remove", self.slug, member.user_id), page.csrf_token) %}{% endcall %}
       </td>
     </tr>
     {% endfor %}
   </tbody>
 </table>
 <p class="hint">A role you change here, and a member you remove, stay that way: single sign-on groups no longer change them.</p>
-<h2>Add a member</h2>
-<form method="post" action="/projects/{{ slug }}/members">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <div class="field">
-    <label for="new-username">Username</label>
-    <input id="new-username" name="username" type="text" maxlength="100" required>
-  </div>
-  <div class="field">
-    <label for="new-role">Role</label>
-    <select id="new-role" name="role">
-      {% for role in roles %}<option value="{{ role }}">{{ role|label }}</option>{% endfor %}
-    </select>
-  </div>
-  <button type="submit">Add member</button>
-</form>
+{% endif %}
 {% endblock %}

@@ -1,21 +1,17 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Projects - Limes{% endblock %}
 {% block content %}
-<h1>Projects</h1>
+<header class="page-head">
+  <div>
+    <h1>Projects</h1>
+    <p class="lede">{% if is_global_admin %}As a global administrator you see every project.{% else %}The attack surfaces you can open.{% endif %}</p>
+  </div>
+  {% if is_global_admin %}<div class="page-actions">{% call ui::opener("new-project", "New project", "plus", "", !errors.is_empty()) %}{% endcall %}</div>{% endif %}
+</header>
 {% include "_errors.html" %}
-{% if projects.is_empty() %}
-<p>You are not a member of any project yet. A global administrator can add you to one.</p>
-{% else %}
-{% if is_global_admin %}<p>As a global administrator you see every project.</p>{% endif %}
-<ul class="project-list">
-  {% for project in projects %}
-  <li><a href="/projects/{{ project.slug }}">{{ project.name }}</a> <span class="muted">({{ project.slug }})</span></li>
-  {% endfor %}
-</ul>
-{% endif %}
-{% if is_global_admin %}<p><a href="/admin/users">Manage users</a> · <a href="/admin/system">System</a> · <a href="/admin/audit">Audit log</a></p>{% endif %}
 {% if is_global_admin %}
-<h2>Create a project</h2>
+{% call ui::drawer("new-project", "Create a project", !errors.is_empty()) %}
 <form method="post" action="/projects">
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
   <div class="field">
@@ -29,5 +25,29 @@
   </div>
   <button type="submit">Create project</button>
 </form>
+{% endcall %}
+{% endif %}
+{% if projects.is_empty() %}
+{% if is_global_admin %}
+{% call ui::empty("folder", "No project yet", "A project holds the domains of one organisation, with its scans, findings and members.") %}{% if errors.is_empty() %}<button type="button" popovertarget="new-project">Create your first project</button>{% endif %}{% endcall %}
+{% else %}
+{% call ui::empty("folder", "No project yet", "You are not a member of any project yet. A global administrator can add you to one.") %}{% endcall %}
+{% endif %}
+{% else %}
+<ul class="project-list">
+  {% for project in projects %}
+  <li>
+    <a class="project-card" href="/projects/{{ project.link.slug }}">
+      {% if let Some(grade) = project.grade %}<span class="grade grade-{{ grade|lower }}">{{ grade }}</span>{% else %}<span class="grade grade-none" aria-hidden="true">&ndash;</span>{% endif %}
+      <span class="project-name"><strong>{{ project.link.name }}</strong><span class="muted">{% if let Some(score) = project.score %}{{ score }} of 950{% else %}Not assessed yet{% endif %}</span></span>
+      <span class="project-facts">
+        <span><strong{% if project.urgent_findings > 0 %} class="sev-high"{% endif %}>{{ project.urgent_findings }}</strong> high or critical</span>
+        <span><strong>{{ project.assets }}</strong> asset{% if project.assets != 1 %}s{% endif %}</span>
+        <span>{% if let Some(last_scan) = project.last_scan %}Scanned {% call ui::when(last_scan) %}{% endcall %}{% else %}Never scanned{% endif %}</span>
+      </span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
 {% endif %}
 {% endblock %}

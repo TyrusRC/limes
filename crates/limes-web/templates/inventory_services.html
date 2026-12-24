@@ -1,8 +1,14 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Services - Limes{% endblock %}
 {% block content %}
-<h1>Services</h1>
-<p>Web services and open ports found on the assets of this project.</p>
+<header class="page-head">
+  <div>
+    <h1>Services</h1>
+    <p class="lede">Web services and open ports found on the assets of this project.</p>
+  </div>
+  {% if !rows.is_empty() %}<div class="page-actions"><a class="button secondary" href="{{ links.export }}">{% call ui::icon("download") %}{% endcall %}Export CSV</a></div>{% endif %}
+</header>
 {% let tab = "services" %}
 {% include "_inventory_tabs.html" %}
 <form class="filter-bar" method="get" action="{{ base }}/assets/services">
@@ -18,6 +24,9 @@
     <label for="filter-protocol">Protocol</label>
     <select id="filter-protocol" name="protocol"><option value="">Any</option>{% for option in protocols %}<option value="{{ option.0 }}"{% if option.0 == filters.protocol %} selected{% endif %}>{{ option.1 }}</option>{% endfor %}</select>
   </div>
+  <details class="more-filters"{% if has_more_filters %} open{% endif %}>
+    <summary>More filters{% call ui::icon("chevron-down") %}{% endcall %}</summary>
+    <div>
   <div class="field">
     <label for="filter-kind">Type</label>
     <select id="filter-kind" name="kind"><option value="">Any</option>{% for option in kinds %}<option value="{{ option.0 }}"{% if option.0 == filters.kind %} selected{% endif %}>{{ option.1 }}</option>{% endfor %}</select>
@@ -30,11 +39,15 @@
     <label for="filter-expiry">Certificate expires</label>
     <select id="filter-expiry" name="expiry"><option value="">Any</option>{% for option in expiries %}<option value="{{ option.0 }}"{% if option.0 == filters.expiry %} selected{% endif %}>{{ option.1 }}</option>{% endfor %}</select>
   </div>
-  <button type="submit">Apply filters</button>
+    </div>
+  </details>
+  <button type="submit" class="secondary">Apply filters</button>
+  {% if links.is_filtered %}<a href="{{ base }}/assets/services">Clear</a>{% endif %}
 </form>
 {% if rows.is_empty() %}
-<div class="empty"><p>No services match.</p><p class="muted">Services appear after a scan has probed the assets for open ports and web servers.</p></div>
+{% call ui::empty("server", "No services match", "Services appear after a scan has probed the assets for open ports and web servers.") %}{% if links.is_filtered %}<a class="button secondary" href="{{ base }}/assets/services">Clear the filters</a>{% else %}<a class="button secondary" href="{{ base }}/scans">Go to Scans</a>{% endif %}{% endcall %}
 {% else %}
+<p class="result-count">{{ links.range }}</p>
 <table>
   <caption class="visually-hidden">Services by host</caption>
   <thead><tr><th scope="col">Host</th><th scope="col">Port</th><th scope="col">Service</th><th scope="col">Status</th><th scope="col">Title</th><th scope="col">Technologies</th><th scope="col">Certificate</th><th scope="col">Last seen</th></tr></thead>
@@ -42,13 +55,13 @@
     {% for row in rows %}
     <tr>
       <th scope="row" class="scan-text"><a href="{{ base }}/assets/{{ row.service.asset_id }}">{{ row.service.host }}</a></th>
-      <td>{{ row.service.port }}/{{ row.service.protocol }}</td>
+      <td class="nowrap">{{ row.service.port }}/{{ row.service.protocol }}</td>
       <td class="scan-text">{% if let Some(name) = row.service.service %}{{ name }}{% else %}<span class="muted">Not identified</span>{% endif %}</td>
       <td>{% if let Some(status) = row.service.status %}{{ status }}{% endif %}</td>
       <td class="scan-text">{% if let Some(title) = row.service.title %}{{ title }}{% endif %}</td>
       <td class="scan-text">{% for name in row.service.technologies %}<span class="pill">{{ name }}</span> {% endfor %}</td>
       <td>{% if let Some(expiry) = row.expiry %}{% if !expiry.class.is_empty() %}<span class="{{ expiry.class }}">{{ expiry.text }}</span>{% else %}{{ expiry.text }}{% endif %}{% if let Some(ends) = &row.service.certificate_ends %} <span class="muted nowrap">{{ ends }}</span>{% endif %}{% endif %}</td>
-      <td>{{ row.service.last_seen }}</td>
+      <td>{% call ui::when(row.service.last_seen) %}{% endcall %}</td>
     </tr>
     {% endfor %}
   </tbody>
