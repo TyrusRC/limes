@@ -9,8 +9,20 @@
   </div>
   {% if can_act %}<div class="page-actions"><a class="button" href="{{ base }}/assets#add-asset">{% call ui::icon("plus") %}{% endcall %}Add target</a></div>{% endif %}
 </header>
+{% if !subsidiaries.is_empty() %}
+<form class="filter-bar" method="get" action="{{ base }}/targets">
+  <div class="field">
+    <label for="filter-subsidiary">Subsidiary</label>
+    <select id="filter-subsidiary" name="subsidiary"><option value="">Any</option>{% for unit in subsidiaries %}<option value="{{ unit.id }}"{% if subsidiary.unwrap_or_default() == unit.id %} selected{% endif %}>{{ unit.name }}</option>{% endfor %}</select>
+  </div>
+  <button type="submit" class="secondary">Apply filters</button>
+  {% if subsidiary.is_some() %}<a href="{{ base }}/targets">Clear</a>{% endif %}
+</form>
+{% endif %}
 {% if rows.is_empty() %}
-{% if is_first_page %}
+{% if is_first_page && subsidiary.is_some() %}
+{% call ui::empty("search", "No targets in this subsidiary", "Assign a subsidiary on the page of a target.") %}<a class="button secondary" href="{{ base }}/targets">All targets</a>{% endcall %}
+{% else if is_first_page %}
 {% call ui::empty("globe", "No targets yet", "A target is a root domain or a network you own. Scans start from your root domains.") %}{% if can_act %}<a class="button" href="{{ base }}/assets#add-asset">Add your first domain</a>{% endif %}{% endcall %}
 {% else %}
 {% call ui::empty("search", "No more targets", "This page is past the last target.") %}<a class="button secondary" href="{{ base }}/targets">First page</a>{% endcall %}

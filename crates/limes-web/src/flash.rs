@@ -106,9 +106,13 @@ pub enum Flash {
     JobNotRetried,
     ManualFindingAdded,
     ManualFindingResolved,
+    SubsidiarySaved,
+    SubsidiaryDeleted,
+    PortfolioSaved,
+    PortfolioDeleted,
 }
 
-const ALL: [Flash; 77] = [
+const ALL: [Flash; 81] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -186,6 +190,10 @@ const ALL: [Flash; 77] = [
     Flash::JobNotRetried,
     Flash::ManualFindingAdded,
     Flash::ManualFindingResolved,
+    Flash::SubsidiarySaved,
+    Flash::SubsidiaryDeleted,
+    Flash::PortfolioSaved,
+    Flash::PortfolioDeleted,
 ];
 
 impl Flash {
@@ -268,6 +276,10 @@ impl Flash {
             Self::JobNotRetried => "job_not_retried",
             Self::ManualFindingAdded => "manual_finding_added",
             Self::ManualFindingResolved => "manual_finding_resolved",
+            Self::SubsidiarySaved => "subsidiary_saved",
+            Self::SubsidiaryDeleted => "subsidiary_deleted",
+            Self::PortfolioSaved => "portfolio_saved",
+            Self::PortfolioDeleted => "portfolio_deleted",
         }
     }
 
@@ -368,6 +380,12 @@ impl Flash {
             Self::SlaSaved => "The SLA policy was saved.",
             Self::ManualFindingAdded => "The finding was added.",
             Self::ManualFindingResolved => "The finding was resolved.",
+            Self::SubsidiarySaved => "The subsidiary was saved.",
+            Self::SubsidiaryDeleted => {
+                "The subsidiary was deleted. Its targets are now unassigned."
+            }
+            Self::PortfolioSaved => "The portfolio was saved.",
+            Self::PortfolioDeleted => "The portfolio was deleted. Its projects are unchanged.",
             Self::ExclusionAdded => {
                 "The rule was added. Scan steps that start from now on leave it out."
             }

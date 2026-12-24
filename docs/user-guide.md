@@ -86,6 +86,24 @@ Open a target to see its latest runs, what needs attention, the issues to fix fi
 link to the asset, service and finding lists limited to that target, and "All changes here" to its changes. The schedule shown there is changed on the target's asset
 page. Networks are not scanned on a schedule. A target cannot be deleted here.
 
+## Subsidiaries
+
+A subsidiary is a named organisation unit inside a project. A project admin adds it under **Subsidiaries** and assigns
+it on the page of a target (a root domain or network). Everything under that target belongs to the unit; when targets
+are nested, the closest assigned one counts. Nothing is copied to the assets, so a new host is included at once and a
+changed assignment applies to everything below. As on the target pages, candidate, rejected and retired assets below a
+target are not counted, and an address belongs to a unit only when it lies in an assigned network.
+
+The Targets, Assets and Findings lists can be filtered by subsidiary. The Subsidiaries page shows each unit's targets,
+assets and open findings by severity (waived findings left out). Deleting a unit only removes the assignment.
+
+## Portfolios
+
+A portfolio is a named group of projects, created and changed by a global admin under **Portfolios**. Its page shows
+each project's score (the latest daily one), open findings by severity and last scan. You see a portfolio only if you
+can see at least one of its projects, and its rows and totals cover those projects only. Archived projects are not
+shown. Deleting a portfolio does not touch its projects.
+
 ## Changes
 The **Changes** page lists what scans and monitoring saw change, newest first: new assets, new, changed and removed facts,
 DNS and certificate events, and findings. Filter it by kind.

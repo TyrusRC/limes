@@ -7,6 +7,7 @@ use limes_db::{
     briefing, dashboard,
     findings::{self, FindingFilter},
     inventory, scans,
+    subsidiaries::{self, Subsidiary},
     targets::{self, Target, Totals},
 };
 use serde::Deserialize;
@@ -28,6 +29,8 @@ const CHANGE_ROWS: i64 = 8;
 #[derive(Deserialize, Default)]
 pub struct TargetQuery {
     after: Option<i64>,
+    /// Only the targets of this subsidiary.
+    subsidiary: Option<i64>,
 }
 
 struct SeverityLink {
@@ -65,6 +68,9 @@ struct TargetsPage {
     is_first_page: bool,
     next_query: Option<String>,
     can_act: bool,
+    subsidiaries: Vec<Subsidiary>,
+    /// The subsidiary the list is limited to.
+    subsidiary: Option<i64>,
 }
 
 pub async fn list(
@@ -75,13 +81,22 @@ pub async fn list(
 ) -> Result<Response, AppError> {
     let project_id = scope.project().id;
     let after = query.after.unwrap_or(0).max(0);
-    let mut found = targets::list(&state.pool, project_id, after, PAGE_SIZE + 1).await?;
+    let mut found = targets::list(
+        &state.pool,
+        project_id,
+        query.subsidiary,
+        after,
+        PAGE_SIZE + 1,
+    )
+    .await?;
     let has_more = found.len() > PAGE_SIZE as usize;
     found.truncate(PAGE_SIZE as usize);
-    let next_query = found
-        .last()
-        .filter(|_| has_more)
-        .map(|last| query_string(&[("after", &last.id.to_string())]));
+    let next_query = found.last().filter(|_| has_more).map(|last| {
+        let subsidiary = query
+            .subsidiary
+            .map_or_else(String::new, |id| id.to_string());
+        query_string(&[("subsidiary", &subsidiary), ("after", &last.id.to_string())])
+    });
     let ids: Vec<i64> = found.iter().map(|target| target.id).collect();
     let totals = targets::totals(&state.pool, project_id, &ids).await?;
     let services = inventory::services_per_target(&state.pool, project_id, &ids).await?;
@@ -106,6 +121,8 @@ pub async fn list(
             rows,
             is_first_page: after == 0,
             next_query,
+            subsidiaries: subsidiaries::list(&state.pool, project_id).await?,
+            subsidiary: query.subsidiary,
             can_act: scope.role().allows(Role::Standard),
         },
     ))
@@ -156,6 +173,12 @@ struct TargetPage {
     fixes: Vec<FixRow>,
     changes: Vec<Change>,
     can_act: bool,
+    subsidiaries: Vec<Subsidiary>,
+    /// Assigned to this target itself.
+    assigned: Option<i64>,
+    /// The name of the unit it belongs to, its own or inherited.
+    unit: Option<String>,
+    can_manage: bool,
 }
 
 async fn attention(
@@ -290,6 +313,9 @@ pub async fn show(
         })
         .collect();
     let attention = attention(&state, project_id, &target, &base).await?;
+    let subsidiaries = subsidiaries::list(pool, project_id).await?;
+    let assigned = subsidiaries::assigned(pool, project_id, target.id).await?;
+    let unit = subsidiaries::of_asset(pool, project_id, target.id).await?;
     Ok(views::render(
         StatusCode::OK,
         &TargetPage {
@@ -310,6 +336,10 @@ pub async fn show(
                 })
                 .collect(),
             attention,
+            subsidiaries,
+            assigned,
+            unit: unit.map(|unit| unit.name),
+            can_manage: scope.role().allows(Role::Admin),
             fixes,
             changes,
             can_act: scope.role().allows(Role::Standard),

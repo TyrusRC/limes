@@ -38,6 +38,7 @@
       <ul class="menu-list">
         {% for project in page.projects.iter() %}<li><a href="/projects/{{ project.slug }}">{{ project.name }}</a></li>{% endfor %}
         <li><a href="/">All projects</a></li>
+        <li><a href="/portfolios">Portfolios</a></li>
       </ul>
     </details>
     {% if let Some(project) = page.project %}
@@ -50,6 +51,7 @@
     <nav class="section-nav" aria-label="Limes">
       <ul>
         <li><a href="/"{% if page.here == "projects" %} aria-current="page"{% endif %} title="Projects">{% call ui::icon("layout-dashboard") %}{% endcall %}<span class="nav-label">Projects</span></a></li>
+        <li><a href="/portfolios"{% if page.here == "portfolios" %} aria-current="page"{% endif %} title="Portfolios">{% call ui::icon("folder") %}{% endcall %}<span class="nav-label">Portfolios</span></a></li>
         {% if page.reads_instance %}
         <li class="nav-heading">Administration</li>
         <li><a href="/admin/workers"{% if page.here == "workers" %} aria-current="page"{% endif %} title="Workers">{% call ui::icon("activity") %}{% endcall %}<span class="nav-label">Workers</span></a></li>

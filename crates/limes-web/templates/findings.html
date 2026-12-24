@@ -36,6 +36,12 @@
   {% if !filters.cve.is_empty() %}<input type="hidden" name="cve" value="{{ filters.cve }}">{% endif %}
   {% if !filters.q.is_empty() %}<input type="hidden" name="q" value="{{ filters.q }}">{% endif %}
   {% if !filters.target.is_empty() %}<input type="hidden" name="target" value="{{ filters.target }}">{% endif %}
+  {% if !subsidiaries.is_empty() %}
+  <div class="field">
+    <label for="filter-subsidiary">Subsidiary</label>
+    <select id="filter-subsidiary" name="subsidiary"><option value="">Any</option>{% for unit in subsidiaries %}<option value="{{ unit.id }}"{% if unit.id.to_string() == filters.subsidiary %} selected{% endif %}>{{ unit.name }}</option>{% endfor %}</select>
+  </div>
+  {% endif %}
   <button type="submit" class="secondary">Apply filters</button>
   {% if is_filtered %}<a href="{{ base }}/findings">Clear</a>{% endif %}
 </form>

@@ -26,6 +26,7 @@ mod members;
 mod monitoring;
 mod notifications;
 mod overview;
+mod portfolios;
 mod projects;
 mod remediation;
 mod remediation_rules;
@@ -41,6 +42,7 @@ mod siem;
 mod sla;
 mod sso;
 mod sso_settings;
+mod subsidiaries;
 pub(crate) mod support;
 mod targets;
 mod tokens;
@@ -86,6 +88,48 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/projects/{slug}/targets/{target_id}",
             read_only,
             roots::show,
+        )
+        .get(
+            "/projects/{slug}/subsidiaries",
+            read_only,
+            subsidiaries::list,
+        )
+        .post(
+            "/projects/{slug}/subsidiaries",
+            Policy::ProjectRole(Role::Admin),
+            subsidiaries::create,
+        )
+        .post(
+            "/projects/{slug}/subsidiaries/{subsidiary_id}/delete",
+            Policy::ProjectRole(Role::Admin),
+            subsidiaries::delete,
+        )
+        .post(
+            "/projects/{slug}/targets/{target_id}/subsidiary",
+            Policy::ProjectRole(Role::Admin),
+            subsidiaries::assign,
+        )
+        .get("/portfolios", Policy::Authenticated, portfolios::list)
+        .post("/portfolios", Policy::GlobalAdmin, portfolios::create)
+        .get(
+            "/portfolios/{portfolio_id}",
+            Policy::Authenticated,
+            portfolios::show,
+        )
+        .post(
+            "/portfolios/{portfolio_id}/delete",
+            Policy::GlobalAdmin,
+            portfolios::delete,
+        )
+        .post(
+            "/portfolios/{portfolio_id}/projects",
+            Policy::GlobalAdmin,
+            portfolios::add_project,
+        )
+        .post(
+            "/portfolios/{portfolio_id}/projects/{project_id}/remove",
+            Policy::GlobalAdmin,
+            portfolios::remove_project,
         )
         .get(
             "/projects/{slug}/assets/services",
