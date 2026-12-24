@@ -6,6 +6,17 @@ pub const MAX_TAG_LEN: usize = 32;
 /// Tags in one project, and tags on one asset.
 pub const MAX_TAGS_PER_PROJECT: i64 = 100;
 pub const MAX_TAGS_PER_ASSET: i64 = 20;
+/// Tags a scan puts on assets. They do not count against [`MAX_TAGS_PER_PROJECT`].
+pub const AUTO_TAGS: [&str; 8] = [
+    "admin-panel",
+    "cdn",
+    "cloud",
+    "database-exposed",
+    "login",
+    "mail",
+    "proxy",
+    "waf",
+];
 /// Tags that mark a host as business-critical for the graph rules (plan 4.8, rule `combo.expired_cert_login`).
 pub const CRITICAL_TAGS: [&str; 2] = ["production", "crown-jewel"];
 

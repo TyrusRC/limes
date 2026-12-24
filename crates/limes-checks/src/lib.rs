@@ -5,6 +5,7 @@
 //! a gap in what we know must not look like a problem (or like a pass: coverage is decided separately, see
 //! [`coverage`]).
 
+mod autotag;
 mod catalogue;
 mod coverage;
 mod dns;
@@ -18,6 +19,7 @@ mod time;
 mod tls;
 pub mod waf;
 
+pub use autotag::auto_tags;
 pub use catalogue::{DEFINITIONS, Definition, definition};
 pub use coverage::coverage;
 pub use facts::{AssetFacts, Fact};

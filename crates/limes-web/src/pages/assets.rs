@@ -643,10 +643,12 @@ async fn render_detail(
     let addable_tags = tags::list(&state.pool, project_id)
         .await?
         .into_iter()
-        .filter(|tag| asset_tags.iter().all(|held| held.id != tag.id))
+        // A scan's tag stays on offer: adding it makes it the person's.
+        .filter(|tag| asset_tags.iter().all(|held| held.auto || held.id != tag.id))
         .map(|tag| Tag {
             id: tag.id,
             name: tag.name,
+            auto: false,
         })
         .collect();
     let version_row = |version: FactVersion| FactRow {

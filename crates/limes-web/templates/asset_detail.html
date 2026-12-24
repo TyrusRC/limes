@@ -153,7 +153,7 @@
     <p class="muted">No tags.{% if can_manage && addable_tags.is_empty() %} Create one from <a href="{{ base }}/assets#new-tag-form">Assets</a>.{% endif %}</p>
     {% else %}
     <ul class="tags">
-      {% for tag in tags %}<li><span class="badge">{{ tag.name }}</span>
+      {% for tag in tags %}<li><span class="badge">{{ tag.name }}</span>{% if tag.auto %} <span class="muted" title="Set from what the last scan saw; it returns while that still applies">auto</span>{% endif %}
         {% if can_manage %}<form class="inline-form" method="post" action="{{ base }}/assets/{{ asset.id }}/tags/{{ tag.id }}/remove">
           <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
           <button type="submit" class="quiet icon-only" aria-label="Remove tag {{ tag.name }}">{% call ui::icon("x") %}{% endcall %}</button>
