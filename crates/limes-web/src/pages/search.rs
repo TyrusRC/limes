@@ -2,6 +2,7 @@
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
+use limes_core::finding::Severity;
 use limes_db::{
     briefing::{self, AssetHit},
     findings::{self, FindingFilter},
@@ -11,7 +12,7 @@ use serde::Deserialize;
 
 use super::{
     finding_list::MAX_TEXT_CHARS,
-    support::{base_url, clean_term, query_string, severity_label, shorten},
+    support::{base_url, choice, clean_term, query_string, severity_label, shorten},
 };
 use crate::{
     AppState,
@@ -31,6 +32,27 @@ const MAX_LOCATION_CHARS: usize = 120;
 #[derive(Deserialize, Default)]
 pub struct SearchQuery {
     q: Option<String>,
+    severity: Option<String>,
+}
+
+/// A severity the findings results can be narrowed to, and whether it is the one in effect.
+struct SeverityOption {
+    value: &'static str,
+    is_selected: bool,
+}
+
+fn severities() -> Vec<&'static str> {
+    Severity::ALL.iter().rev().map(|s| s.as_str()).collect()
+}
+
+fn severity_options(selected: &str) -> Vec<SeverityOption> {
+    severities()
+        .into_iter()
+        .map(|value| SeverityOption {
+            value,
+            is_selected: value == selected,
+        })
+        .collect()
 }
 
 struct FindingHit {
@@ -58,6 +80,8 @@ struct SearchPage {
     page: Page,
     base: String,
     term: String,
+    severity: String,
+    severity_options: Vec<SeverityOption>,
     /// `None` until there is a text long enough to look for.
     hits: Option<Hits>,
     limit: usize,
@@ -70,10 +94,13 @@ pub async fn show(
     AppQuery(query): AppQuery<SearchQuery>,
 ) -> Result<Response, AppError> {
     let term = clean_term(query.q.as_deref(), MAX_TEXT_CHARS)?.unwrap_or_default();
+    let severity = choice(query.severity.as_deref(), &severities())?
+        .unwrap_or_default()
+        .to_owned();
     let hits = if term.chars().count() < MIN_TERM_CHARS {
         None
     } else {
-        Some(find(&state, scope.project().id, term).await?)
+        Some(find(&state, scope.project().id, term, &severity).await?)
     };
     Ok(views::render(
         StatusCode::OK,
@@ -81,15 +108,23 @@ pub async fn show(
             page: principal.page_in(&scope, Section::Search),
             base: base_url(&scope),
             term: term.to_owned(),
+            severity_options: severity_options(&severity),
+            severity,
             hits,
             limit: HITS_SHOWN as usize,
         },
     ))
 }
 
-async fn find(state: &AppState, project_id: i64, term: &str) -> Result<Hits, AppError> {
+async fn find(
+    state: &AppState,
+    project_id: i64,
+    term: &str,
+    severity: &str,
+) -> Result<Hits, AppError> {
     let filter = FindingFilter {
         text: Some(term.to_owned()),
+        severity: severity.parse().ok(),
         ..FindingFilter::default()
     };
     let findings = findings::list_findings(&state.pool, project_id, &filter, None, HITS_SHOWN)
@@ -108,7 +143,7 @@ async fn find(state: &AppState, project_id: i64, term: &str) -> Result<Hits, App
         assets: briefing::search_assets(&state.pool, project_id, term, HITS_SHOWN).await?,
         findings,
         requests: remediation::search_requests(&state.pool, project_id, term, HITS_SHOWN).await?,
-        findings_query: query_string(&[("status", "all"), ("q", term)]),
+        findings_query: query_string(&[("status", "all"), ("q", term), ("severity", severity)]),
         inventory_query: query_string(&[("q", term)]),
     })
 }
