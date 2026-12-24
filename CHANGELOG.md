@@ -11,6 +11,7 @@ First release: attack-surface management for the root domains you own.
 ### Added
 
 #### Inventory and targets
+- A button collapses the sidebar to its icons on wide screens; the browser remembers the choice.
 - Projects with `read_only`, `standard` and `admin` roles; root domains, hostnames, IP addresses and networks; per-asset
   facts with history, notes and tags.
 - A review queue for discovered candidates, bulk add, a Changes page, and names taken from served certificates.
