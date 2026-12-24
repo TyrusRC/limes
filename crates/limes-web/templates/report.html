@@ -1,9 +1,11 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Report {{ run.period_key }} - Limes{% endblock %}
 {% block content %}
 <article class="report">
-<p class="no-print"><a href="{{ base }}/reports">All reports</a> - use your browser's Print command to save this page as a PDF.</p>
+<nav class="crumbs no-print" aria-label="Breadcrumb"><a href="{{ base }}/reports">Reports</a></nav>
 <h1>Security report: {{ snapshot.project_name }}</h1>
+<p class="muted no-print">Use your browser's Print command to save this page as a PDF.</p>
 <p class="muted">Period {{ run.period_key }}, generated {{ run.generated_at|when }}</p>
 <section>
   <h2>Summary</h2>

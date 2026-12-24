@@ -1,9 +1,12 @@
 //! The audit log: who did what and when. A project admin reads the events of the project; a global administrator
 //! also reads the instance log, with sign-ins, tokens and every project.
 
+use std::collections::HashMap;
+
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
 use limes_db::{
+    assets,
     audit::{self, AuditFilter, AuditRow, AuditScope},
     reports,
 };
@@ -35,6 +38,79 @@ pub struct AuditQuery {
     before: Option<i64>,
 }
 
+/// An event with its target in words, when the target is something with a page.
+struct AuditEntry {
+    event: AuditRow,
+    target: Option<Target>,
+}
+
+struct Target {
+    href: String,
+    text: String,
+    /// What the action chose, such as a scan type or a kind of decision.
+    detail: String,
+}
+
+/// The number a target starts with and what follows the colon.
+fn target_parts(target: &str) -> Option<(i64, &str)> {
+    let (id, detail) = target.split_once(':').unwrap_or((target, ""));
+    Some((id.parse().ok()?, detail))
+}
+
+/// The asset an event is about, by the actions that write an asset id as their target.
+fn target_asset(event: &AuditRow) -> Option<i64> {
+    let is_about_asset = matches!(
+        event.action.as_str(),
+        "asset_added"
+            | "asset_auto_approved"
+            | "asset_accepted"
+            | "asset_accepted_owned"
+            | "asset_rejected"
+            | "asset_tagged"
+            | "asset_untagged"
+            | "active_testing_authorised"
+            | "active_testing_revoked"
+            | "cadence_changed"
+            | "monitoring_enabled"
+            | "monitoring_disabled"
+    );
+    is_about_asset
+        .then(|| target_parts(&event.target))?
+        .map(|(id, _)| id)
+}
+
+/// The page of what an event is about. In the instance log an asset keeps its number: names are of one project.
+fn target(event: &AuditRow, base: &str, assets: &HashMap<i64, String>) -> Option<Target> {
+    let (id, detail) = target_parts(&event.target)?;
+    // A number, such as the id of a tag, says nothing here.
+    let detail = if detail.parse::<i64>().is_ok() {
+        ""
+    } else {
+        detail
+    };
+    if let Some(asset_id) = target_asset(event) {
+        return Some(Target {
+            href: format!("{base}/assets/{asset_id}"),
+            text: assets.get(&asset_id)?.clone(),
+            detail: detail.to_owned(),
+        });
+    }
+    let (path, name) = match event.action.as_str() {
+        "scan_started" | "scan_stop_requested" => ("scans", "Scan"),
+        "finding_waived" | "finding_reopened" => ("findings", "Finding"),
+        "remediation_created"
+        | "remediation_updated"
+        | "remediation_status"
+        | "remediation_message" => ("remediation", "Request"),
+        _ => return None,
+    };
+    Some(Target {
+        href: format!("{base}/{path}/{id}"),
+        text: format!("{name} {id}"),
+        detail: detail.to_owned(),
+    })
+}
+
 #[derive(Template)]
 #[template(path = "audit.html")]
 struct AuditPage {
@@ -42,7 +118,7 @@ struct AuditPage {
     /// The page's own address; the export is the same with `.csv`.
     path: String,
     is_instance: bool,
-    rows: Vec<AuditRow>,
+    rows: Vec<AuditEntry>,
     actions: Vec<String>,
     actor: String,
     action: String,
@@ -97,6 +173,13 @@ async fn render(
             ("before", before),
         ])
     };
+    let assets = match scope {
+        AuditScope::Project(project_id) => {
+            let ids: Vec<i64> = rows.iter().filter_map(target_asset).collect();
+            assets::values_by_id(&state.pool, project_id, &ids).await?
+        }
+        AuditScope::Instance => HashMap::new(),
+    };
     let export_query = query_before("");
     let next_query = rows
         .last()
@@ -112,7 +195,18 @@ async fn render(
             page,
             path,
             is_instance: scope == AuditScope::Instance,
-            rows,
+            rows: rows
+                .into_iter()
+                .map(|event| {
+                    let base = format!("/projects/{}", event.project);
+                    AuditEntry {
+                        target: (!event.project.is_empty())
+                            .then(|| target(&event, &base, &assets))
+                            .flatten(),
+                        event,
+                    }
+                })
+                .collect(),
             actions,
             actor,
             action,
@@ -167,7 +261,7 @@ pub async fn instance(
 ) -> Result<Response, AppError> {
     render(
         &state,
-        principal.page(),
+        principal.page().at("audit"),
         "/admin/audit".to_owned(),
         AuditScope::Instance,
         &query,

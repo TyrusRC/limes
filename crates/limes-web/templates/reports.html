@@ -1,47 +1,67 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Reports - Limes{% endblock %}
 {% block content %}
-<h1>Reports</h1>
+{% let is_open = !errors.is_empty() %}
+<header class="page-head">
+  <div>
+    <h1>Reports</h1>
+    <p class="lede">A summary to share, and the raw data for your own analysis. Open a report and print it to save it as a PDF.</p>
+  </div>
+  <div class="page-actions">
+    {% if can_manage %}{% call ui::opener("add-schedule", "Schedule", "calendar-clock", "secondary", is_open) %}{% endcall %}{% endif %}
+    {% if can_generate %}<form method="post" action="{{ base }}/reports">
+      <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+      <button type="submit">{% call ui::icon("file-text") %}{% endcall %}Generate today's report</button>
+    </form>{% endif %}
+  </div>
+</header>
 {% include "_errors.html" %}
-<p>
-  <a class="button" href="{{ base }}/reports/findings.csv">Export findings (CSV)</a>
-  <a class="button" href="{{ base }}/reports/assets.csv">Export assets (CSV)</a>
-  <a class="button" href="{{ base }}/reports/findings.xlsx">Export findings (Excel)</a>
-  <a class="button" href="{{ base }}/reports/assets.xlsx">Export assets (Excel)</a>
-</p>
-{% if can_generate %}
-<form method="post" action="{{ base }}/reports">
+{% if can_manage %}
+{% call ui::drawer("add-schedule", "Generate reports regularly", is_open) %}
+<form method="post" action="{{ base }}/reports/schedules">
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <button type="submit">Generate today's report</button>
+  <div class="field"><label for="s-cadence">Cadence</label><select id="s-cadence" name="cadence"><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></div>
+  <div class="field"><label for="s-int">Email a link to</label>
+    <select id="s-int" name="integration_id"><option value="">Nobody</option>{% for item in emails %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}</select>
+    {% if emails.is_empty() %}<p class="hint">Add an <a href="{{ base }}/integrations?kind=email">email integration</a> to choose recipients.</p>{% endif %}</div>
+  <button type="submit">Save schedule</button>
 </form>
+{% endcall %}
 {% endif %}
-<h2>Generated</h2>
-{% if runs.is_empty() %}<p class="muted">No report has been generated yet.</p>{% else %}
+<div class="split">
+  <section class="panel">
+    <h2>Findings</h2>
+    <p class="muted">Every finding with its asset, severity, status and dates.</p>
+    <p class="row-actions"><a class="button secondary" href="{{ base }}/reports/findings.xlsx">{% call ui::icon("download") %}{% endcall %}Excel</a><a class="button secondary" href="{{ base }}/reports/findings.csv">{% call ui::icon("download") %}{% endcall %}CSV</a></p>
+  </section>
+  <section class="panel">
+    <h2>Assets</h2>
+    <p class="muted">The inventory: domains, hosts, addresses and networks.</p>
+    <p class="row-actions"><a class="button secondary" href="{{ base }}/reports/assets.xlsx">{% call ui::icon("download") %}{% endcall %}Excel</a><a class="button secondary" href="{{ base }}/reports/assets.csv">{% call ui::icon("download") %}{% endcall %}CSV</a></p>
+  </section>
+</div>
+<h2>Summary reports</h2>
+{% if runs.is_empty() %}
+{% call ui::empty("file-text", "No report has been generated yet", "A report shows the rating, the top issues and the open findings of one day, ready to print or save as a PDF.") %}{% endcall %}
+{% else %}
 <table>
   <caption class="visually-hidden">Generated reports</caption>
   <thead><tr><th scope="col">Period</th><th scope="col">Generated</th></tr></thead>
   <tbody>{% for run in runs %}<tr><th scope="row"><a href="{{ base }}/reports/{{ run.id }}">{{ run.period_key }}</a></th><td>{{ run.generated_at|when }}</td></tr>{% endfor %}</tbody>
 </table>
 {% endif %}
-<h2>Recurring</h2>
+{% if !schedules.is_empty() %}
+<h2>Schedules</h2>
 <table>
   <caption class="visually-hidden">Report schedules</caption>
   <thead><tr><th scope="col">Cadence</th><th scope="col">Link emailed to</th><th scope="col">Last run</th>{% if can_manage %}<th scope="col">Actions</th>{% endif %}</tr></thead>
   <tbody>
     {% for item in schedules %}
-    <tr><th scope="row">{{ item.cadence|label }}</th><td>{{ item.target }}</td><td>{{ item.last_run|when }}</td>
-    {% if can_manage %}<td><form class="inline-form" method="post" action="{{ base }}/reports/schedules/{{ item.id }}/delete">
-      <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}"><button type="submit">Delete<span class="visually-hidden"> {{ item.cadence|label }} schedule</span></button></form></td>{% endif %}</tr>
+    <tr><th scope="row">{{ item.cadence|label }}</th><td>{{ item.target }}</td><td>{% call ui::when(item.last_run) %}{% endcall %}</td>
+    {% if can_manage %}<td>{% call ui::confirm(format!("delete-{}", item.id), "Delete", "danger-outline", format!("the {} schedule", item.cadence), format!("Delete the {} schedule?", item.cadence), "No more reports are generated on this schedule. Reports that exist stay.", format!("{}/reports/schedules/{}/delete", self.base, item.id), page.csrf_token) %}{% endcall %}</td>{% endif %}</tr>
     {% endfor %}
   </tbody>
 </table>
-{% if can_manage %}
-<form method="post" action="{{ base }}/reports/schedules">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <div class="field"><label for="s-cadence">Cadence</label><select id="s-cadence" name="cadence"><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></div>
-  <div class="field"><label for="s-int">Email a link to</label>
-    <select id="s-int" name="integration_id"><option value="">Nobody</option>{% for item in emails %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}</select></div>
-  <button type="submit">Save schedule</button>
-</form>
 {% endif %}
 {% endblock %}

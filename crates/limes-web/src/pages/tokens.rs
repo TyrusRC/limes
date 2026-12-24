@@ -54,7 +54,7 @@ async fn render(
     Ok(views::render(
         status,
         &TokensPage {
-            page: principal.page(),
+            page: principal.page().at("tokens"),
             tokens,
             errors,
             new_token,

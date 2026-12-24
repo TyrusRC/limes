@@ -10,7 +10,9 @@ use limes_db::{
         self, ActiveWaiver, DefinitionText, FINDING_WAIVED_ACTION, FindingFilter, FindingRow,
         NewWaiver, WaiverScope,
     },
-    intel, record_audit_event,
+    intel,
+    projects::{self, Member},
+    record_audit_event,
     remediation::{self, MessageRow, NoteTarget},
 };
 use serde::Deserialize;
@@ -29,6 +31,8 @@ use crate::{
     views::{self, Page, Section},
 };
 
+/// The form allows 200 characters; the ellipsis is one of them.
+const MAX_REQUEST_TITLE_CHARS: usize = 199;
 const FINDING_REOPENED_ACTION: &str = "finding_reopened";
 const MAX_EVIDENCE_VALUE_CHARS: usize = 5000;
 
@@ -76,6 +80,9 @@ struct FindingPage {
     cves: Vec<CveView>,
     evidence: Vec<EvidenceRow>,
     waivers: Vec<WaiverView>,
+    /// For the request form; empty for readers.
+    members: Vec<Member>,
+    request_title: String,
     can_waive: bool,
     can_reopen: bool,
     expiry_choices: &'static [u32],
@@ -196,6 +203,18 @@ async fn render_detail(
             severity: severity_label(finding.severity),
             cves,
             evidence: evidence_rows(&finding.evidence),
+            members: if can_act {
+                projects::members(&state.pool, scope.project().id).await?
+            } else {
+                Vec::new()
+            },
+            request_title: shorten(
+                &format!(
+                    "Fix: {} on {}",
+                    finding.definition_title, finding.asset_value
+                ),
+                MAX_REQUEST_TITLE_CHARS,
+            ),
             can_waive: can_act && is_unresolved,
             can_reopen: can_act && waivers.iter().any(|waiver| waiver.scope == "finding"),
             waivers: waivers.into_iter().map(waiver_view).collect(),

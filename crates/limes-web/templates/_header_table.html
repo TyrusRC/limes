@@ -1,0 +1,23 @@
+{# The headers of a scan identity. Needs `plain`, `secret`, `delete_path` and `asset_field` (empty: the project's own). #}
+<table>
+  <caption class="visually-hidden">Headers scans send</caption>
+  <thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">Value</th><th scope="col">Actions</th></tr></thead>
+  <tbody>
+    {% for item in plain %}
+    <tr>
+      <th scope="row"><code>{{ item.name }}</code></th>
+      <td>plain</td>
+      <td class="scan-text">{{ item.value }}</td>
+      <td>{% call ui::confirm(format!("remove-{}", item.id), "Remove", "danger-outline", item.name, format!("Remove {}?", item.name), "Scans that start from now on no longer send this header.", format!("{}/{}/delete", delete_path, item.id), page.csrf_token) %}{% if !asset_field.is_empty() %}<input type="hidden" name="asset_id" value="{{ asset_field }}">{% endif %}{% endcall %}</td>
+    </tr>
+    {% endfor %}
+    {% for item in secret %}
+    <tr>
+      <th scope="row"><code>{{ item.name }}</code></th>
+      <td>secret</td>
+      <td>currently set{% if !item.last4.is_empty() %} (ends in {{ item.last4 }}){% endif %}</td>
+      <td>{% call ui::confirm(format!("remove-{}", item.id), "Remove", "danger-outline", item.name, format!("Remove {}?", item.name), "Scans that start from now on no longer send this header. The stored secret is deleted.", format!("{}/{}/delete", delete_path, item.id), page.csrf_token) %}{% if !asset_field.is_empty() %}<input type="hidden" name="asset_id" value="{{ asset_field }}">{% endif %}{% endcall %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>

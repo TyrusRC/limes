@@ -1,58 +1,54 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Findings by issue - Limes{% endblock %}
 {% block content %}
-<h1>Findings</h1>
+<header class="page-head">
+  <div>
+    <h1>Findings</h1>
+    <p class="lede">Open findings grouped by what was detected, worst first. Findings under an active waiver are not counted.</p>
+  </div>
+</header>
 {% let tab = "issues" %}{% include "_findings_tabs.html" %}
-<p>Open findings grouped by what was detected, worst first. Findings under an active waiver are not counted.</p>
 {% include "_errors.html" %}
 {% if rows.is_empty() %}
-<div class="empty"><p>There are no open issues.</p><p class="muted">Issues appear after a scan has checked your assets. Start one from Scans.</p></div>
+{% call ui::empty("circle-check", "There are no open issues", "Issues appear after a scan has checked your assets.") %}<a class="button secondary" href="{{ base }}/scans">Go to Scans</a>{% endcall %}
 {% else %}
 {% if !fix_first.is_empty() %}
 <section aria-labelledby="fix-first-heading">
   <h2 id="fix-first-heading">Fix first</h2>
   <div class="cards">
     {% for item in fix_first %}
-    <div class="card"><p>+{% if item.gain.project > 0 %}{{ item.gain.project }}{% else %}{{ item.gain.assets }}{% endif %}</p><h3><a href="{{ item.href }}">{{ item.title }}</a></h3><span class="muted">{% if item.gain.project > 0 %}points on the project score{% else %}asset points{% endif %}, {{ item.asset_count }} asset(s)</span></div>
+    <a class="kpi" href="{{ item.href }}"><span class="kpi-value up">+{% if item.gain.project > 0 %}{{ item.gain.project }}{% else %}{{ item.gain.assets }}{% endif %}</span><strong>{{ item.title }}</strong><span class="kpi-note">{% if item.gain.project > 0 %}points on the rating{% else %}asset points{% endif %}, {{ item.asset_count }} asset{% if item.asset_count != 1 %}s{% endif %}</span></a>
     {% endfor %}
   </div>
 </section>
 {% endif %}
-<table>
+<p class="result-count">{{ rows.len() }} issue{% if rows.len() != 1 %}s{% endif %}. Asset points add up what each asset gains; the rating moves only when its weakest assets improve.</p>
+<table data-sortable>
   <caption class="visually-hidden">Open issues grouped by definition</caption>
-  <thead><tr><th scope="col">Severity</th><th scope="col">Issue</th><th scope="col">Category</th><th scope="col">Findings</th><th scope="col">Assets</th><th scope="col">If fixed</th>{% if can_waive %}<th scope="col">Decision</th>{% endif %}</tr></thead>
+  <thead><tr><th scope="col">Severity</th><th scope="col">Issue</th><th scope="col">Findings</th><th scope="col">Assets</th><th scope="col">If fixed</th>{% if can_waive %}<th scope="col" data-sortable="no">Decision</th>{% endif %}</tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>
-      <td><span class="badge sev-{{ row.severity }}">{{ row.severity }}</span></td>
-      <th scope="row"><a href="{{ row.href }}">{{ row.group.title }}</a>{% if row.group.informational %} <span class="muted">(informational)</span>{% endif %}{% if row.group.provisional %} <span class="muted">(provisional)</span>{% endif %}</th>
-      <td>{{ row.group.category|label }}</td>
+      <td data-sort="{{ row.group.worst_severity }}">{% call ui::severity(row.severity) %}{% endcall %}</td>
+      <th scope="row"><a href="{{ row.href }}">{{ row.group.title }}</a> <span class="pill">{{ row.group.category|label }}</span>{% if row.group.informational %} <span class="muted">(informational)</span>{% endif %}{% if row.group.provisional %} <span class="muted">(provisional)</span>{% endif %}</th>
       <td>{{ row.group.finding_count }}</td>
       <td>{{ row.group.asset_count }}</td>
-      <td>{% if let Some(gain) = row.gain %}{% if gain.project > 0 %}+{{ gain.project }} project<br>{% endif %}<span class="muted">+{{ gain.assets }} asset points</span>{% else %}<span class="muted">Not assessed</span>{% endif %}</td>
+      <td class="nowrap" data-sort="{% if let Some(gain) = row.gain %}{{ gain.assets }}{% endif %}">{% if let Some(gain) = row.gain %}{% if gain.project > 0 %}<strong class="up">+{{ gain.project }}</strong> rating<br>{% endif %}<span class="muted">{% if gain.assets > 0 %}+{{ gain.assets }} asset points{% else %}No points{% endif %}</span>{% else %}<span class="muted">Not assessed</span>{% endif %}</td>
       {% if can_waive %}
       <td>
-        <details>
-          <summary>Waive<span class="visually-hidden"> {{ row.group.title }}</span></summary>
+        <button type="button" class="secondary" popovertarget="waive-{{ row.group.definition_id }}">Waive<span class="visually-hidden"> {{ row.group.title }}</span></button>
+        <div class="drawer" id="waive-{{ row.group.definition_id }}" popover role="dialog" aria-label="Waive {{ row.group.title }}">
+          <div class="drawer-head"><h2>Waive this issue</h2><button type="button" class="quiet icon-only" popovertarget="waive-{{ row.group.definition_id }}" popovertargetaction="hide" aria-label="Close">{% call ui::icon("x") %}{% endcall %}</button></div>
+          <p>{{ row.group.title }}</p>
           <form method="post" action="{{ base }}/findings/issues/waive">
             <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
             <input type="hidden" name="definition_id" value="{{ row.group.definition_id }}">
-            <div class="field">
-              <label for="kind-{{ row.group.definition_id }}">Decision</label>
-              <select id="kind-{{ row.group.definition_id }}" name="kind"><option value="accepted_risk">Accepted risk</option><option value="false_positive">False positive</option></select>
-            </div>
-            <div class="field">
-              <label for="why-{{ row.group.definition_id }}">Justification</label>
-              <textarea id="why-{{ row.group.definition_id }}" name="justification" rows="3" maxlength="2000" required></textarea>
-            </div>
-            <div class="field">
-              <label for="days-{{ row.group.definition_id }}">Expires after</label>
-              <select id="days-{{ row.group.definition_id }}" name="expires_days">{% for days in expiry_choices %}<option value="{{ days }}">{{ days }} days</option>{% endfor %}</select>
-            </div>
+            {% let waive_id = row.group.definition_id.as_str() %}{% let justification_text = "" %}{% let is_bulk = false %}{% include "_waive_fields.html" %}
             <p class="hint">Applies to every asset with this issue, including ones found later.</p>
-            <button type="submit">Waive this issue</button>
+            <p><button type="submit">Waive this issue</button></p>
           </form>
-        </details>
+        </div>
       </td>
       {% endif %}
     </tr>

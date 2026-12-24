@@ -1,20 +1,26 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Scans - Limes{% endblock %}
 {% block content %}
-<h1>Scans</h1>
+{% let has_target = !roots.is_empty() || !hosts.is_empty() %}
+{% let is_open = !errors.is_empty() %}
+<header class="page-head">
+  <div>
+    <h1>Scans</h1>
+    <p class="lede">Each run maps a target from the outside, checks what it finds and updates the findings and the score.</p>
+  </div>
+  {% if can_act && has_target %}<div class="page-actions">{% call ui::opener("start-scan", "Start a scan", "play", "", is_open) %}{% endcall %}</div>{% endif %}
+</header>
 {% include "_errors.html" %}
-{% if can_act %}
-<h2>Start a scan</h2>
-{% if roots.is_empty() && hosts.is_empty() %}
-<p>Add an owned root domain on the <a href="{{ base }}/assets">Assets</a> page first.</p>
-{% else %}
+{% if can_act && has_target %}
+{% call ui::drawer("start-scan", "Start a scan", is_open) %}
 <form method="post" action="{{ base }}/scans">
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
   <div class="field">
     <label for="scan-asset">Target</label>
     <select id="scan-asset" name="asset_id" aria-describedby="target-hint">
-      {% if !roots.is_empty() %}<optgroup label="Root domains">{% for root in roots %}<option value="{{ root.id }}">{{ root.value }}</option>{% endfor %}</optgroup>{% endif %}
-      {% if !hosts.is_empty() %}<optgroup label="Hosts outside your root domains">{% for host in hosts %}<option value="{{ host.id }}">{{ host.value }}</option>{% endfor %}</optgroup>{% endif %}
+      {% if !roots.is_empty() %}<optgroup label="Root domains">{% for root in roots %}<option value="{{ root.id }}"{% if root.id == selected %} selected{% endif %}>{{ root.value }}</option>{% endfor %}</optgroup>{% endif %}
+      {% if !hosts.is_empty() %}<optgroup label="Hosts outside your root domains">{% for host in hosts %}<option value="{{ host.id }}"{% if host.id == selected %} selected{% endif %}>{{ host.value }}</option>{% endfor %}</optgroup>{% endif %}
     </select>
     <p id="target-hint" class="hint">A host outside your root domains is tested as a web site only: no port scan and no search for subdomains.</p>
   </div>
@@ -25,11 +31,14 @@
   </div>
   <button type="submit">Start scan</button>
 </form>
+{% endcall %}
 {% endif %}
-{% endif %}
-<h2>Runs</h2>
 {% if runs.is_empty() %}
-<p>No scan has run yet.</p>
+{% if has_target %}
+{% call ui::empty("radar", "No scan has run yet", "The first scan fills the inventory and gives this project its rating.") %}{% if can_act && !is_open %}<button type="button" popovertarget="start-scan">Start the first scan</button>{% endif %}{% endcall %}
+{% else %}
+{% call ui::empty("radar", "Nothing to scan yet", "Scans start from a root domain you own.") %}{% if can_act %}<a class="button" href="{{ base }}/assets#add-asset">Add a root domain</a>{% endif %}{% endcall %}
+{% endif %}
 {% else %}
 <table>
   <caption class="visually-hidden">Scan runs, newest first</caption>
@@ -38,11 +47,11 @@
     {% for run in runs %}
     <tr>
       <th scope="row"><a href="{{ base }}/scans/{{ run.id }}">#{{ run.id }}</a></th>
-      <td>{{ run.root }}</td><td>{{ run.mode|label }}</td><td>{{ run.status|label }}</td><td>{{ run.created_at|when }}</td><td>{{ run.finished_at|when }}</td>
+      <td>{{ run.root }}</td><td>{{ run.mode|label }}</td><td><span class="state {{ super::support::run_state_class(&run.status) }}">{{ run.status|label }}</span></td><td>{% call ui::when(run.created_at) %}{% endcall %}</td><td>{% call ui::when(run.finished_at) %}{% endcall %}</td>
     </tr>
     {% endfor %}
   </tbody>
 </table>
 {% endif %}
-{% if let Some(next) = next_query %}<p class="pager"><a href="{{ base }}/scans?{{ next }}">Older runs</a></p>{% endif %}
+{% if let Some(next) = next_query %}<nav class="pager" aria-label="Pages"><a class="button secondary" href="{{ base }}/scans?{{ next }}">Older runs</a></nav>{% endif %}
 {% endblock %}

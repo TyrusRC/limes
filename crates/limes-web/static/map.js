@@ -11,7 +11,11 @@
   const onlyRisk = root.querySelector("#map-only-risk");
   const find = root.querySelector("#map-find");
   const SEVERITY = ["info", "low", "medium", "high", "critical"];
+  // Where each column stands; `arrange` moves them so that no label runs into the next column.
   const COLUMN = { internet: 40, front: 140, address: 280, host: 450, detail: 720 };
+  const COLUMNS = ["internet", "front", "address", "host", "detail"];
+  const CHARACTER = 6.8;
+  const GAP = 36;
   const ROW = 46;
   const PAGE = 30;
   const open = new Set(["internet"]);
@@ -218,6 +222,29 @@
     return new Set([...keys, ...down]);
   }
 
+  const labelOf = (node) => {
+    const count = node.count > 1 || (node.kind === "host" && node.count) ? ` (${node.count})` : "";
+    return shorten(node.label, node.column === "detail" ? 40 : 28) + count;
+  };
+
+  // Labels are centred on their node, except in the last column, where they stand right of it.
+  function arrange() {
+    const half = Object.fromEntries(COLUMNS.map((column) => [column, 17]));
+    for (const node of nodes.values()) {
+      if (node.column !== "detail") {
+        half[node.column] = Math.max(half[node.column], (labelOf(node).length * CHARACTER) / 2);
+      }
+    }
+    let x = half.internet + 10;
+    let before = half.internet;
+    COLUMN.internet = x;
+    for (const column of COLUMNS.slice(1)) {
+      x += before + half[column] + GAP;
+      COLUMN[column] = x;
+      before = half[column];
+    }
+  }
+
   function show() {
     const width = canvas.clientWidth || 800;
     const height = canvas.clientHeight || 600;
@@ -255,6 +282,7 @@
       selected = null;
     }
     const path = selected ? pathOf(selected) : null;
+    arrange();
     svg.replaceChildren();
     const drawn = [...nodes.values()].map((node) => COLUMN[node.column] + (node.column === "detail" ? 330 : 140));
     content = { width: Math.max(...drawn), height };
@@ -293,8 +321,7 @@
       }
       const group = element("g", { class: classes.join(" "), tabindex: 0, role: "button", "data-key": node.key }, svg);
       const x = COLUMN[node.column];
-      const count = node.count > 1 || (node.kind === "host" && node.count) ? ` (${node.count})` : "";
-      element("title", {}, group).textContent = node.label + count;
+      element("title", {}, group).textContent = node.label;
       element("circle", { cx: x, cy: node.y, r: 16 }, group);
       element("text", { class: "g-glyph", x, y: node.y }, group).textContent =
         GROUP_GLYPH[node.label] || GLYPH[node.kind];
@@ -305,7 +332,7 @@
         x: detail ? x + 24 : x,
         y: detail ? node.y + 4 : below ? node.y + 30 : node.y - 21,
         "text-anchor": detail ? "start" : "middle",
-      }, group).textContent = shorten(node.label, detail ? 40 : 28) + count;
+      }, group).textContent = labelOf(node);
     }
     if (focus) {
       const again = [...svg.querySelectorAll(".map-node")].find((group) => group.dataset.key === focus);
@@ -639,6 +666,7 @@
       other.setAttribute("aria-pressed", "false");
     }
     draw();
+    fit();
   });
 
   root.hidden = false;

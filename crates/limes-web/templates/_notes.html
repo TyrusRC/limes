@@ -1,0 +1,21 @@
+{# Notes of a record. Needs `notes`, and `can_add_note` with `notes_action`. #}
+{% if !notes.is_empty() || can_add_note %}
+<section class="panel" aria-labelledby="notes-heading">
+  <h2 id="notes-heading">Notes</h2>
+  {% if !notes.is_empty() %}
+  <ul class="notes">
+    {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at|when }}</span><br>{{ note.body }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% if can_add_note %}
+  <form method="post" action="{{ notes_action }}">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <div class="field">
+      <label for="note-body">Add a note</label>
+      <textarea id="note-body" name="body" rows="2" maxlength="4000" required></textarea>
+    </div>
+    <button type="submit" class="secondary">Save note</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}

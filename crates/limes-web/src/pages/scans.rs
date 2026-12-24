@@ -37,6 +37,8 @@ const MAX_STANDALONE_TARGETS: i64 = 500;
 #[derive(Deserialize, Default)]
 pub struct RunQuery {
     before: Option<i64>,
+    /// The target the form starts with, for links such as "Scan now".
+    asset: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +73,8 @@ struct ScansPage {
     modes: &'static [&'static str],
     next_query: Option<String>,
     can_act: bool,
+    /// The id of the target the form starts with; 0 for the first one.
+    selected: i64,
     errors: Vec<String>,
 }
 
@@ -95,7 +99,6 @@ struct JobView {
 #[derive(Template)]
 #[template(path = "_run_status.html")]
 struct RunStatusFragment {
-    page: Page,
     base: String,
     run_id: i64,
     mode: String,
@@ -229,6 +232,7 @@ async fn render_list(
             hosts,
             modes: &MODES,
             next_query,
+            selected: query.asset.unwrap_or(0),
             can_act: scope.role().allows(Role::Standard),
             errors,
         },
@@ -342,7 +346,6 @@ fn command_view(log: CommandLogRow) -> CommandView {
 /// `None` when the run is not in this project.
 async fn load_status(
     state: &AppState,
-    principal: &Principal,
     scope: &ProjectScope,
     run_id: i64,
 ) -> Result<Option<RunStatusFragment>, AppError> {
@@ -369,7 +372,6 @@ async fn load_status(
     let root = root_values(state, project_id, run.root_asset_id.into_iter()).await?;
     let is_active = !run.run_status().is_terminal();
     Ok(Some(RunStatusFragment {
-        page: principal.page(),
         base: base_url(scope),
         run_id,
         mode: run.mode.clone(),
@@ -405,7 +407,7 @@ pub async fn show(
     scope: ProjectScope,
     AppPath((_, run_id)): AppPath<(String, i64)>,
 ) -> Result<Response, AppError> {
-    let Some(status) = load_status(&state, &principal, &scope, run_id).await? else {
+    let Some(status) = load_status(&state, &scope, run_id).await? else {
         return Ok(views::not_found(principal.page()));
     };
     Ok(views::render(
@@ -424,7 +426,7 @@ pub async fn status(
     scope: ProjectScope,
     AppPath((_, run_id)): AppPath<(String, i64)>,
 ) -> Result<Response, AppError> {
-    let Some(fragment) = load_status(&state, &principal, &scope, run_id).await? else {
+    let Some(fragment) = load_status(&state, &scope, run_id).await? else {
         return Ok(views::not_found(principal.page()));
     };
     Ok(views::render(StatusCode::OK, &fragment))

@@ -1,0 +1,13 @@
+{# The fields of a decision. Needs `expiry_choices`, `waive_id` (a prefix for the ids) and `justification_text`. #}
+<div class="field">
+  <label for="{{ waive_id }}-kind">Decision</label>
+  <select id="{{ waive_id }}-kind" name="kind"><option value="accepted_risk">Accepted risk</option><option value="false_positive">False positive</option></select>
+</div>
+<div class="field">
+  <label for="{{ waive_id }}-justification">Justification (required)</label>
+  <textarea id="{{ waive_id }}-justification" name="justification" rows="4" maxlength="2000"{% if !is_bulk %} required{% endif %}>{{ justification_text }}</textarea>
+</div>
+<div class="field">
+  <label for="{{ waive_id }}-expiry">Expires after</label>
+  <select id="{{ waive_id }}-expiry" name="expires_days">{% for days in expiry_choices %}<option value="{{ days }}">{{ days }} days</option>{% endfor %}</select>
+</div>

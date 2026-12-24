@@ -1,38 +1,39 @@
+{% import "_ui.html" as ui %}
 <div id="run-status"{% if is_active %} hx-get="{{ base }}/scans/{{ run_id }}/status" hx-trigger="every {{ poll_seconds }}s" hx-swap="outerHTML"{% endif %}>
-  <p role="status">Status: <strong>{{ status|label }}</strong>{% if is_active %} <span class="muted">(refreshes every {{ poll_seconds }} seconds)</span>{% endif %}</p>
-  <dl>
-    <dt>Domain</dt><dd>{{ root }}</dd>
-    <dt>Type</dt><dd>{{ mode|label }}</dd>
-    <dt>Started</dt><dd>{% if started_at.is_empty() %}not yet{% else %}{{ started_at|when }}{% endif %}</dd>
-    <dt>Finished</dt><dd>{% if finished_at.is_empty() %}not yet{% else %}{{ finished_at|when }}{% endif %}</dd>
-    {% if !error.is_empty() %}<dt>Problem</dt><dd>{{ error }}</dd>{% endif %}
-  </dl>
-  {% if can_stop %}
-  <form method="post" action="{{ base }}/scans/{{ run_id }}/stop">
-    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-    <button type="submit">Stop this scan</button>
-  </form>
-  {% endif %}
+  <section class="panel">
+    <p role="status"><span class="state {{ super::support::run_state_class(status) }}">Status: <strong>{{ status|label }}</strong></span>{% if is_active %} <span class="muted">(refreshes every {{ poll_seconds }} seconds)</span>{% endif %}</p>
+    <dl>
+      <dt>Target</dt><dd>{{ root }}</dd>
+      <dt>Type</dt><dd>{{ mode|label }}</dd>
+      <dt>Started</dt><dd>{% if started_at.is_empty() %}not yet{% else %}{{ started_at|when }}{% endif %}</dd>
+      <dt>Finished</dt><dd>{% if finished_at.is_empty() %}not yet{% else %}{{ finished_at|when }}{% endif %}</dd>
+      {% if !error.is_empty() %}<dt>Problem</dt><dd>{{ error|problem }}</dd>{% endif %}
+    </dl>
+  </section>
   <h2>Steps</h2>
   {% if jobs.is_empty() %}
-  <p>No step has been planned.</p>
+  <p class="muted">No step has been planned.</p>
   {% else %}
   <table>
     <caption class="visually-hidden">Steps of this scan</caption>
     <thead><tr><th scope="col">Step</th><th scope="col">Status</th><th scope="col">Attempt</th><th scope="col">Problem</th></tr></thead>
     <tbody>
       {% for job in jobs %}
-      <tr><th scope="row">{{ job.stage }}</th><td>{{ job.status|label }}</td><td>{{ job.attempt }}</td><td>{{ job.error }}</td></tr>
+      <tr><th scope="row">{{ job.stage|label }}</th><td><span class="state {{ super::support::run_state_class(job.status) }}">{{ job.status|label }}</span></td><td>{{ job.attempt }}</td><td>{% if !job.error.is_empty() %}{{ job.error|problem }}{% endif %}</td></tr>
       {% endfor %}
     </tbody>
   </table>
-  <h2>Commands</h2>
-  <p class="muted">Secrets are removed from the command lines and output before they are stored.</p>
-  {% for job in jobs %}{% for command in job.commands %}
-  <h3>{{ job.stage }}</h3>
-  <p><code>{{ command.argv }}</code></p>
-  <p>Exit code {{ command.exit }}, {{ command.duration_ms }} ms{% if command.timed_out %}, timed out{% endif %}{% if command.cancelled %}, cancelled{% endif %}.</p>
-  {% if !command.tail.is_empty() %}<pre>{{ command.tail }}</pre>{% endif %}
-  {% endfor %}{% endfor %}
+  <details class="fold"{% if is_active %} open{% endif %}>
+    <summary><h2>Commands</h2>{% call ui::icon("chevron-down") %}{% endcall %}</summary>
+    <div>
+      <p class="muted">What the worker ran. Secrets are removed from the command lines and output before they are stored.</p>
+      {% for job in jobs %}{% for command in job.commands %}
+      <h3>{{ job.stage|label }}</h3>
+      <p><code>{{ command.argv }}</code></p>
+      <p class="muted">Exit code {{ command.exit }}, {{ command.duration_ms }} ms{% if command.timed_out %}, timed out{% endif %}{% if command.cancelled %}, cancelled{% endif %}.</p>
+      {% if !command.tail.is_empty() %}<pre>{{ command.tail }}</pre>{% endif %}
+      {% endfor %}{% endfor %}
+    </div>
+  </details>
   {% endif %}
 </div>

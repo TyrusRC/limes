@@ -27,6 +27,10 @@ pub struct Page {
     pub project: Option<ProjectNav>,
     /// Set on pages inside a project when no worker is alive.
     pub no_worker: bool,
+    /// Offers the links to the instance pages (users, system, audit).
+    pub is_global_admin: bool,
+    /// Which of the links outside projects is this page, for example `users`; empty for none.
+    pub here: &'static str,
 }
 
 /// The project a page belongs to and the links between its sections.
@@ -40,6 +44,8 @@ pub struct ProjectNav {
 #[derive(Clone)]
 pub struct NavItem {
     pub label: &'static str,
+    /// The icon's name in `static/icons.svg`.
+    pub icon: &'static str,
     pub href: String,
     pub is_current: bool,
     /// The group heading, set on the first link of each group.
@@ -123,6 +129,28 @@ impl Section {
         }
     }
 
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Overview => "layout-dashboard",
+            Self::Findings => "triangle-alert",
+            Self::AttackPaths => "route",
+            Self::Assets => "boxes",
+            Self::Review => "inbox",
+            Self::Scans => "radar",
+            Self::Monitoring => "activity",
+            Self::Changes => "history",
+            Self::Remediation => "wrench",
+            Self::Notifications => "bell",
+            Self::Reports => "file-text",
+            Self::Integrations => "plug",
+            Self::AlertRules => "siren",
+            Self::ScanIdentity => "fingerprint",
+            Self::Members => "users",
+            Self::Audit => "scroll-text",
+            Self::Search => "search",
+        }
+    }
+
     /// The links for `slug`; the pages under Settings are only offered to admins.
     pub fn nav(
         self,
@@ -136,6 +164,7 @@ impl Section {
             .filter(|(section, _, _)| can_manage || !section.is_admin_only())
             .map(|(section, label, path)| NavItem {
                 label,
+                icon: section.icon(),
                 href: format!("/projects/{slug}{path}"),
                 is_current: *section == self,
                 heading: section.heading(),
@@ -157,6 +186,12 @@ impl Section {
 impl Page {
     pub fn anonymous() -> Self {
         Self::default()
+    }
+
+    /// Marks one of the links outside projects as the current page.
+    pub fn at(mut self, here: &'static str) -> Self {
+        self.here = here;
+        self
     }
 }
 
@@ -236,11 +271,21 @@ impl From<Project> for ProjectLink {
     }
 }
 
+/// A project on the start page, with how it stands.
+pub struct ProjectCard {
+    pub link: ProjectLink,
+    pub score: Option<i16>,
+    pub grade: Option<String>,
+    pub urgent_findings: i64,
+    pub assets: i64,
+    pub last_scan: Option<String>,
+}
+
 #[derive(Template)]
 #[template(path = "home.html")]
 pub struct HomePage {
     pub page: Page,
-    pub projects: Vec<ProjectLink>,
+    pub projects: Vec<ProjectCard>,
     pub is_global_admin: bool,
     pub errors: Vec<String>,
     pub name_value: String,
@@ -278,7 +323,8 @@ pub struct MembersPage {
 #[template(path = "admin_system.html")]
 pub struct AdminSystemPage {
     pub page: Page,
-    pub workers: Vec<limes_db::system::Worker>,
+    pub online: Vec<limes_db::system::Worker>,
+    pub offline: Vec<limes_db::system::Worker>,
     pub counts: Vec<limes_db::system::JobCount>,
     pub failed: Vec<limes_db::system::FailedJob>,
 }

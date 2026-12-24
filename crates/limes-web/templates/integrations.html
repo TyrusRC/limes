@@ -1,47 +1,81 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Integrations - Limes{% endblock %}
 {% block content %}
-<h1>Integrations</h1>
-<p class="muted">Where alerts are sent. Secrets are stored encrypted and are never shown again; only the last four characters are.</p>
+<header class="page-head">
+  <div>
+    <h1>Integrations</h1>
+    <p class="lede">Where alerts are sent. Secrets are stored encrypted and are never shown again; only the last four characters are.</p>
+  </div>
+  <div class="page-actions">
+    <a class="button secondary" href="{{ base }}/alert-rules">{% call ui::icon("siren") %}{% endcall %}Alert rules</a>
+    {% if kind.is_empty() %}{% call ui::opener("add-integration", "Add integration", "plus", "", false) %}{% endcall %}{% endif %}
+  </div>
+</header>
 {% include "_errors.html" %}
+{% if kind.is_empty() %}
+{% call ui::drawer("add-integration", "Add an integration", false) %}
+<p>Where should alerts go?</p>
+<ul class="choice-list">
+  {% for option in kinds %}<li><a href="{{ base }}/integrations?kind={{ option.0 }}"><strong>{{ option.0|label }}</strong><span class="sub">{{ option.1 }}</span></a></li>{% endfor %}
+</ul>
+{% endcall %}
+{% else %}
+<section class="panel form-panel" aria-labelledby="add-heading">
+  <h2 id="add-heading">Add an integration: {{ kind|label }}</h2>
+  <form method="post" action="{{ base }}/integrations" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <input type="hidden" name="kind" value="{{ kind }}">
+    <div class="field"><label for="i-name">Name</label><input id="i-name" name="name" type="text" maxlength="100" required aria-describedby="i-name-hint" value="{{ name_value }}">
+      <p class="hint" id="i-name-hint">How alert rules show it, for example &ldquo;Security channel&rdquo;.</p></div>
+    {% if kind == "webhook" %}
+    <div class="field"><label for="i-url">Endpoint URL</label><input id="i-url" name="url" type="text" maxlength="500" required value="{{ url_value }}"></div>
+    <div class="field"><label for="i-secret">Signing secret</label><input id="i-secret" name="secret" type="password" maxlength="1000" autocomplete="new-password" required aria-describedby="i-secret-hint">
+      <p class="hint" id="i-secret-hint">At least 32 characters. Your endpoint uses it to check that a message comes from Limes.</p></div>
+    {% elif kind == "jira" %}
+    <div class="field"><label for="i-url">Jira site address</label><input id="i-url" name="url" type="text" maxlength="500" required value="{{ url_value }}"></div>
+    <div class="field"><label for="i-key">Project key</label><input id="i-key" name="project_key" type="text" maxlength="20" required></div>
+    <div class="field"><label for="i-type">Issue type</label><input id="i-type" name="issue_type" type="text" maxlength="50"></div>
+    <div class="field"><label for="i-secret">API token</label><input id="i-secret" name="secret" type="password" maxlength="1000" autocomplete="new-password" required aria-describedby="i-secret-hint">
+      <p class="hint" id="i-secret-hint">As account-email:api-token.</p></div>
+    {% elif kind == "email" %}
+    <div class="field"><label for="i-rcpt">Recipients</label><input id="i-rcpt" name="recipients" type="text" maxlength="500" required aria-describedby="i-rcpt-hint">
+      <p class="hint" id="i-rcpt-hint">Separate several addresses with commas.</p></div>
+    {% else %}
+    <div class="field"><label for="i-secret">Webhook URL</label><input id="i-secret" name="secret" type="password" maxlength="1000" autocomplete="new-password" required aria-describedby="i-secret-hint">
+      <p class="hint" id="i-secret-hint">{% if kind == "teams" %}The URL of the workflow &ldquo;Post to a channel when a webhook request is received&rdquo;.{% else %}The incoming webhook URL of the Slack channel.{% endif %} It is stored like a password.</p></div>
+    {% endif %}
+    <div class="row-actions"><button type="submit">Add integration</button><a class="button secondary" href="{{ base }}/integrations">Cancel</a></div>
+  </form>
+</section>
+{% endif %}
+{% if integrations.is_empty() %}
+{% if kind.is_empty() %}
+{% call ui::empty("plug", "No integration yet", "Connect Microsoft Teams, Slack, email, Jira or a webhook, then add an alert rule that uses it.") %}<button type="button" popovertarget="add-integration">Add an integration</button>{% endcall %}
+{% endif %}
+{% else %}
 <table>
   <caption class="visually-hidden">Integrations</caption>
-  <thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">Target</th><th scope="col">Secret</th><th scope="col">Last delivery</th><th scope="col">Actions</th></tr></thead>
+  <thead><tr><th scope="col">Name</th><th scope="col">Target</th><th scope="col">Secret</th><th scope="col">Last delivery</th><th scope="col">Actions</th></tr></thead>
   <tbody>
     {% for item in integrations %}
     <tr>
-      <th scope="row">{{ item.name }}</th>
-      <td>{{ item.kind|label }}</td>
+      <th scope="row">{{ item.name }}<span class="sub">{{ item.kind|label }}</span></th>
       <td>{{ item.target }}</td>
       <td>{% if item.is_set %}set{% if !item.last4.is_empty() %} (ends in {{ item.last4 }}){% endif %}{% else %}not set{% endif %}</td>
-      <td>{% if item.last_status.is_empty() %}none yet{% else %}{{ item.last_status|label }}{% if !item.last_error.is_empty() %} ({{ item.last_error }}){% endif %}{% endif %}</td>
+      <td>{% if item.last_status.is_empty() %}<span class="muted">None yet</span>{% else %}{{ item.last_status|label }}{% if !item.last_error.is_empty() %}<span class="sub">{{ item.last_error|problem }}</span>{% endif %}{% endif %}</td>
       <td>
+        <div class="row-actions">
         <form class="inline-form" method="post" action="{{ base }}/integrations/{{ item.id }}/test">
           <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-          <button type="submit">Send test<span class="visually-hidden"> to {{ item.name }}</span></button>
+          <button type="submit" class="secondary">Send test<span class="visually-hidden"> to {{ item.name }}</span></button>
         </form>
-        <form class="inline-form" method="post" action="{{ base }}/integrations/{{ item.id }}/delete">
-          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-          <button type="submit">Delete<span class="visually-hidden"> {{ item.name }}</span></button>
-        </form>
+        {% call ui::confirm(format!("delete-{}", item.id), "Delete", "danger-outline", item.name, format!("Delete {}?", item.name), "Alert rules that send to it are deleted too. This cannot be undone.", format!("{}/integrations/{}/delete", self.base, item.id), page.csrf_token) %}{% endcall %}
+        </div>
       </td>
     </tr>
     {% endfor %}
   </tbody>
 </table>
-<h2>Add an integration</h2>
-<form method="post" action="{{ base }}/integrations" autocomplete="off">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <div class="field"><label for="i-kind">Kind</label>
-    <select id="i-kind" name="kind">{% for kind in kinds %}<option value="{{ kind }}">{{ kind|label }}</option>{% endfor %}</select></div>
-  <div class="field"><label for="i-name">Name</label><input id="i-name" name="name" type="text" maxlength="100" required></div>
-  <div class="field"><label for="i-url">URL (webhook endpoint, or Jira site address)</label><input id="i-url" name="url" type="text" maxlength="500"></div>
-  <div class="field"><label for="i-key">Jira project key</label><input id="i-key" name="project_key" type="text" maxlength="20"></div>
-  <div class="field"><label for="i-type">Jira issue type</label><input id="i-type" name="issue_type" type="text" maxlength="50"></div>
-  <div class="field"><label for="i-rcpt">Email recipients (comma separated)</label><input id="i-rcpt" name="recipients" type="text" maxlength="500"></div>
-  <div class="field"><label for="i-secret">Secret</label>
-    <input id="i-secret" name="secret" type="password" maxlength="1000" autocomplete="new-password">
-    <span class="hint">Webhook: signing secret of at least 32 characters (required). Slack: the incoming webhook URL. Teams: the webhook URL of the workflow. Jira: account-email:api-token. Email: none.</span></div>
-  <button type="submit">Add integration</button>
-</form>
+{% endif %}
 {% endblock %}

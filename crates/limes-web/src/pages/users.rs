@@ -135,7 +135,7 @@ async fn render(
     Ok(views::render(
         status,
         &UsersPage {
-            page: principal.page(),
+            page: principal.page().at("users"),
             users,
             roles: GlobalRole::OFFERED.map(GlobalRole::as_str),
             errors,

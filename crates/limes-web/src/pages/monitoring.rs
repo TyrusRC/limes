@@ -15,7 +15,7 @@ use crate::{
     AppState,
     error::AppError,
     extract::{AppForm, AppPath},
-    filters,
+    filters::{self, problem_text},
     flash::{self, Flash},
     policy::{Principal, ProjectScope},
     views::{self, Page, Section},
@@ -77,7 +77,7 @@ struct MonitoringPage {
 }
 
 fn root_result(result: &MonitorResult) -> RootResult {
-    let error = result.error.as_deref().unwrap_or("no reason recorded");
+    let error = problem_text(result.error.as_deref().unwrap_or("no reason recorded"));
     let (text, is_failure) = match result.status.as_str() {
         "done" => ("worked".to_owned(), false),
         "failed" | "dead" => (format!("failed ({error})"), true),

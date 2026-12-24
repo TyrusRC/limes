@@ -5,7 +5,7 @@ use std::fmt::Display;
 use askama::{Result, Values, filter_fn};
 
 /// Stored names whose words are not simply the name with spaces.
-const NAMES: [(&str, &str); 32] = [
+const NAMES: [(&str, &str); 45] = [
     // Assets.
     ("ip", "IP address"),
     ("cidr", "Network (CIDR)"),
@@ -36,6 +36,20 @@ const NAMES: [(&str, &str); 32] = [
     ("fact_removed", "Fact gone"),
     ("finding.new", "New finding"),
     ("finding.regressed", "Finding came back"),
+    // Background jobs.
+    ("graph.evaluate_combinations", "Attack paths"),
+    ("monitor.ct", "Certificate watch"),
+    ("monitor.dns", "DNS watch"),
+    ("notify.deliver", "Alert message"),
+    ("report.generate", "Report"),
+    ("retention.sweep", "Clean-up of old data"),
+    ("stage.checks", "Scan: checks"),
+    ("stage.discovery", "Scan: discovery"),
+    ("stage.dns", "Scan: DNS records"),
+    ("stage.network", "Scan: ports"),
+    ("stage.probe", "Scan: web services"),
+    ("stage.resolve", "Scan: name resolution"),
+    ("dead", "Gave up"),
     // Integrations.
     ("jira", "Jira"),
     ("slack", "Slack"),
@@ -66,6 +80,33 @@ pub fn words(name: &str) -> String {
     }
 }
 
+/// Why a job or a delivery failed, for the codes that say little on their own.
+pub fn problem_text(code: &str) -> String {
+    match code {
+        "unknown_job" => {
+            "the worker does not know this kind of job, so it is older than this server: update the worker"
+                .to_owned()
+        }
+        "lease expired" => "the worker stopped before the job was finished".to_owned(),
+        "rate_limited" => "too many messages in a short time".to_owned(),
+        other => {
+            let text = words(other);
+            let mut characters = text.chars();
+            match characters.next() {
+                // Codes become the end of a sentence; other text is quoted as it is.
+                Some(first) if text != other => first.to_lowercase().chain(characters).collect(),
+                _ => text,
+            }
+        }
+    }
+}
+
+/// `{{ code|problem }}`: see [`problem_text`].
+#[filter_fn]
+pub fn problem(code: impl Display, _: &dyn Values) -> Result<String> {
+    Ok(problem_text(&code.to_string()))
+}
+
 /// A Postgres timestamp such as `2026-12-23 14:43:40.686026+00` to the minute: `2026-12-23 14:43 UTC`. Another
 /// offset is kept, and text that is not a timestamp stays as it is.
 pub fn minute(timestamp: &str) -> String {
@@ -87,6 +128,57 @@ pub fn minute(timestamp: &str) -> String {
         other => other.trim(),
     };
     format!("{} {} {zone}", &timestamp[..10], &timestamp[11..16])
+}
+
+const MINUTE: i64 = 60;
+const HOUR: i64 = 60 * MINUTE;
+const DAY: i64 = 24 * HOUR;
+/// Beyond this a date says more than a number of days.
+const MAX_RELATIVE_DAYS: i64 = 60;
+
+/// Days from 1970-01-01 to a date of the Gregorian calendar (Hinnant's `days_from_civil`).
+fn days_since_epoch(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719_468
+}
+
+/// Unix seconds of a UTC timestamp in the forms of [`minute`]; `None` for anything else.
+fn epoch(timestamp: &str) -> Option<i64> {
+    let shown = minute(timestamp);
+    let text = shown.strip_suffix(" UTC")?;
+    let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
+    let days = days_since_epoch(number(0..4)?, number(5..7)?, number(8..10)?);
+    Some(days * DAY + number(11..13)? * HOUR + number(14..16)? * MINUTE)
+}
+
+/// How long ago a timestamp was at `now`, or how far ahead it is: `3 hours ago`, `in 12 days`. A time long ago is
+/// its date, and text that is not a UTC timestamp stays as it is.
+pub fn relative(timestamp: &str, now: i64) -> String {
+    let Some(at) = epoch(timestamp) else {
+        return minute(timestamp);
+    };
+    let distance = (now - at).abs();
+    let (count, unit) = match distance {
+        ..HOUR => (distance / MINUTE, "minute"),
+        HOUR..DAY => (distance / HOUR, "hour"),
+        _ => (distance / DAY, "day"),
+    };
+    let plural = if count == 1 { "" } else { "s" };
+    match (count, at > now) {
+        (0, _) => "just now".to_owned(),
+        (_, true) => format!("in {count} {unit}{plural}"),
+        (_, false) if unit == "day" && count > MAX_RELATIVE_DAYS => timestamp[..10].to_owned(),
+        (_, false) => format!("{count} {unit}{plural} ago"),
+    }
+}
+
+/// `{{ timestamp|ago }}`: see [`relative`]. Pair it with `when` in a `title`, as `ui::when` does.
+#[filter_fn]
+pub fn ago(timestamp: impl Display, _: &dyn Values) -> Result<String> {
+    Ok(relative(&timestamp.to_string(), crate::pages::unix_now()))
 }
 
 /// `{{ name|label }}`: see [`words`].
@@ -119,6 +211,26 @@ mod tests {
             ("<b>x_y</b>", "<b>x_y</b>"),
         ] {
             assert_eq!(words(name), text);
+        }
+    }
+
+    #[test]
+    fn times_are_told_from_now() {
+        // 2026-12-24 12:00:00 UTC.
+        let now = 1_798_113_600;
+        for (stored, shown) in [
+            ("2026-12-24 12:00:10+00", "just now"),
+            ("2026-12-24 11:58:59.5+00", "2 minutes ago"),
+            ("2026-12-24 10:30:00+00", "1 hour ago"),
+            ("2026-12-23 11:59:00+00", "1 day ago"),
+            ("2026-12-01T12:00:00Z", "23 days ago"),
+            ("2026-01-02 03:04:05+00", "2026-01-02"),
+            ("2027-01-23 13:00:00+00", "in 30 days"),
+            ("2026-12-24 10:30:00+05:30", "2026-12-24 10:30 +05:30"),
+            ("never", "never"),
+            ("", ""),
+        ] {
+            assert_eq!(relative(stored, now), shown, "{stored}");
         }
     }
 

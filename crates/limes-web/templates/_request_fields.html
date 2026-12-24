@@ -1,0 +1,17 @@
+{# The fields of a remediation request. Needs `members` and `request_title`. #}
+<div class="field">
+  <label for="request-title">Title</label>
+  <input id="request-title" name="title" type="text" maxlength="200" required value="{{ request_title }}">
+</div>
+<div class="field">
+  <label for="request-assignee">Assign to a member</label>
+  <select id="request-assignee" name="assignee"><option value="">Nobody</option>{% for member in members %}<option value="{{ member.user_id }}">{{ member.username }}</option>{% endfor %}</select>
+</div>
+<div class="field">
+  <label for="request-owner">Or a name (someone without an account)</label>
+  <input id="request-owner" name="owner_name" type="text" maxlength="100">
+</div>
+<div class="field">
+  <label for="request-due">Due date (YYYY-MM-DD, optional)</label>
+  <input id="request-due" name="due_date" type="text" inputmode="numeric" maxlength="10" placeholder="2030-01-31">
+</div>

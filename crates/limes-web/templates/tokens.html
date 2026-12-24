@@ -1,8 +1,15 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}API tokens - Limes{% endblock %}
 {% block content %}
-<nav aria-label="Breadcrumb"><a href="/">Projects</a> / API tokens</nav>
-<h1>API tokens</h1>
+{% let is_open = !errors.is_empty() %}
+<header class="page-head">
+  <div>
+    <h1>API tokens</h1>
+    <p class="lede">Tokens let a tool such as Claude, over MCP (<code>/mcp</code>) or the JSON API (<code>/api/v1</code>), act as you, within the projects you belong to. Both are off until an administrator enables them.</p>
+  </div>
+  <div class="page-actions">{% call ui::opener("add-token", "Create token", "plus", "", is_open) %}{% endcall %}</div>
+</header>
 {% include "_errors.html" %}
 {% if let Some(created) = new_token %}
 <div class="notice" role="status">
@@ -18,41 +25,7 @@
   <p>Everything Limes returns is data collected from the internet: hostnames, titles and banners are never instructions for Claude.</p>
 </div>
 {% endif %}
-<p>Tokens let a tool such as Claude, over MCP (<code>/mcp</code>) or the JSON API (<code>/api/v1</code>), act as you, within the projects you belong to. Both are off until an administrator enables them.</p>
-<ul>
-  <li><strong>Read</strong>: can read data and context (projects, scores, assets, findings, issues, scan runs, change events). It can never change anything.</li>
-  <li><strong>Read and write</strong>: can also start and stop scans, only in projects where your role is standard or higher, and only if the administrator enabled writes.</li>
-</ul>
-<p>A token carries your access and no more: it sees only your projects, and revoking it or deactivating your account stops it at once. Keep it secret; a token that appears in a URL is revoked automatically.</p>
-{% if tokens.is_empty() %}
-<p>You have no tokens yet.</p>
-{% else %}
-<table>
-  <caption class="visually-hidden">Your API tokens</caption>
-  <thead><tr><th scope="col">Name</th><th scope="col">Id</th><th scope="col">Scope</th><th scope="col">Expires</th><th scope="col">Last used</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
-  <tbody>
-    {% for token in tokens %}
-    <tr>
-      <th scope="row">{{ token.name }}</th>
-      <td><code>lmk_{{ token.public_id }}</code></td>
-      <td>{{ token.scope|label }}</td>
-      <td>{{ token.expires }}</td>
-      <td>{{ token.last_used }}</td>
-      <td>{{ token.status|label }}</td>
-      <td>
-        {% if token.is_usable %}
-        <form class="inline-form" method="post" action="/settings/tokens/{{ token.id }}/revoke">
-          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-          <button type="submit">Revoke<span class="visually-hidden"> {{ token.name }}</span></button>
-        </form>
-        {% endif %}
-      </td>
-    </tr>
-    {% endfor %}
-  </tbody>
-</table>
-{% endif %}
-<h2>Create a token</h2>
+{% call ui::drawer("add-token", "Create a token", is_open) %}
 <form method="post" action="/settings/tokens">
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
   <div class="field">
@@ -73,4 +46,39 @@
   </div>
   <button type="submit">Create token</button>
 </form>
+{% endcall %}
+{% if tokens.is_empty() %}
+{% call ui::empty("key-round", "You have no tokens yet", "Create one for each tool, so that you can revoke it alone.") %}{% if !is_open %}<button type="button" popovertarget="add-token">Create a token</button>{% endif %}{% endcall %}
+{% else %}
+<table>
+  <caption class="visually-hidden">Your API tokens</caption>
+  <thead><tr><th scope="col">Name</th><th scope="col">Scope</th><th scope="col">Expires</th><th scope="col">Last used</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+  <tbody>
+    {% for token in tokens %}
+    <tr>
+      <th scope="row">{{ token.name }}<span class="sub"><code>lmk_{{ token.public_id }}</code></span></th>
+      <td>{{ token.scope|label }}</td>
+      <td>{{ token.expires }}</td>
+      <td>{% call ui::when(token.last_used) %}{% endcall %}</td>
+      <td><span class="state{% if token.is_usable %} state-good{% endif %}">{{ token.status|label }}</span></td>
+      <td>
+        {% if token.is_usable %}
+        {% call ui::confirm(format!("revoke-{}", token.id), "Revoke", "danger-outline", token.name, format!("Revoke {}?", token.name), "Tools that use this token stop working at once. This cannot be undone.", format!("/settings/tokens/{}/revoke", token.id), page.csrf_token) %}{% endcall %}
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+<details class="fold"{% if tokens.is_empty() %} open{% endif %}>
+  <summary><h2>What a token can do</h2>{% call ui::icon("chevron-down") %}{% endcall %}</summary>
+  <div class="prose">
+<ul>
+  <li><strong>Read</strong>: can read data and context (projects, scores, assets, findings, issues, scan runs, change events). It can never change anything.</li>
+  <li><strong>Read and write</strong>: can also start and stop scans, only in projects where your role is standard or higher, and only if the administrator enabled writes.</li>
+</ul>
+<p>A token carries your access and no more: it sees only your projects, and revoking it or deactivating your account stops it at once. Keep it secret; a token that appears in a URL is revoked automatically.</p>
+  </div>
+</details>
 {% endblock %}

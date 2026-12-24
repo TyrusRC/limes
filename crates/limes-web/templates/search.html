@@ -1,8 +1,11 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Search - Limes{% endblock %}
 {% block content %}
+<header class="page-head"><div>
 <h1>Search</h1>
-<p>Looks in this project only: asset names and the addresses they resolve to, findings (title, location, asset, CVE) and remediation requests (title, owner).</p>
+<p class="lede">Looks in this project only: asset names and the addresses they resolve to, findings (title, location, asset, CVE) and remediation requests (title, owner).</p>
+</div></header>
 <form class="filter-bar" method="get" action="{{ base }}/search">
   <div class="field">
     <label for="search-term">Text to find</label>
@@ -12,12 +15,12 @@
 </form>
 {% if let Some(hits) = hits %}
 <h2>Assets</h2>
-{% if hits.assets.is_empty() %}<p>No asset matches.</p>{% else %}
+{% if hits.assets.is_empty() %}<p class="muted">No asset matches.</p>{% else %}
 <table>
   <caption class="visually-hidden">Assets that match</caption>
   <thead><tr><th scope="col">Asset</th><th scope="col">Kind</th><th scope="col">Scope</th></tr></thead>
   <tbody>
-    {% for asset in hits.assets %}<tr><th scope="row"><a href="{{ base }}/assets/{{ asset.id }}">{{ asset.value }}</a>{% if let Some(address) = asset.address %} <span class="muted">on {{ address }}</span>{% endif %}</th><td>{{ asset.kind|label }}</td><td>{{ asset.scope_tier|label }}</td></tr>
+    {% for asset in hits.assets %}<tr><th scope="row"><a href="{{ base }}/assets/{{ asset.id }}">{{ asset.value }}</a>{% if let Some(address) = asset.address %} <span class="sub">on {{ address }}</span>{% endif %}</th><td>{{ asset.kind|label }}</td><td>{{ asset.scope_tier|label }}</td></tr>
     {% endfor %}
   </tbody>
 </table>
@@ -25,19 +28,19 @@
 {% endif %}
 <p>Look for the same text in <a href="{{ base }}/assets/services?{{ hits.inventory_query }}">Services</a>, <a href="{{ base }}/assets/technologies?{{ hits.inventory_query }}">Technologies</a> or <a href="{{ base }}/assets/ips?{{ hits.inventory_query }}">IPs</a>.</p>
 <h2>Findings</h2>
-{% if hits.findings.is_empty() %}<p>No finding matches.</p>{% else %}
+{% if hits.findings.is_empty() %}<p class="muted">No finding matches.</p>{% else %}
 <table>
   <caption class="visually-hidden">Findings that match, most severe first</caption>
   <thead><tr><th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Asset</th><th scope="col">Status</th></tr></thead>
   <tbody>
-    {% for row in hits.findings %}<tr><td><span class="badge sev-{{ row.severity }}">{{ row.severity }}</span></td><th scope="row"><a href="{{ base }}/findings/{{ row.id }}">{{ row.title }}</a></th><td>{{ row.asset }}<br><code class="muted">{{ row.location }}</code></td><td>{{ row.status|label }}</td></tr>
+    {% for row in hits.findings %}<tr><td>{% call ui::severity(row.severity) %}{% endcall %}</td><th scope="row"><a href="{{ base }}/findings/{{ row.id }}">{{ row.title }}</a></th><td>{{ row.asset }}<br><code class="muted">{{ row.location }}</code></td><td>{{ row.status|label }}</td></tr>
     {% endfor %}
   </tbody>
 </table>
 <p><a href="{{ base }}/findings?{{ hits.findings_query }}">Filter and sort these in Findings</a></p>
 {% endif %}
 <h2>Remediation requests</h2>
-{% if hits.requests.is_empty() %}<p>No remediation request matches.</p>{% else %}
+{% if hits.requests.is_empty() %}<p class="muted">No remediation request matches.</p>{% else %}
 <table>
   <caption class="visually-hidden">Remediation requests that match, newest first</caption>
   <thead><tr><th scope="col">Request</th><th scope="col">Status</th><th scope="col">Owner</th><th scope="col">Due</th></tr></thead>

@@ -1,6 +1,7 @@
 //! The project overview: how bad things are, what needs attention, what to fix first and what changed.
 
 use axum::{extract::State, http::StatusCode, response::Response};
+use limes_core::role::Role;
 use limes_db::{
     dashboard::{self, WeekChanges},
     findings,
@@ -46,13 +47,17 @@ pub struct Item {
     pub count: i64,
     pub href: String,
     pub width: i64,
+    /// The colour of the bar; empty for a neutral one.
+    pub class: &'static str,
 }
 
 pub struct FixRow {
     pub title: String,
     pub severity: &'static str,
     pub assets: i64,
+    /// Points the rating gains, and points all assets gain together.
     pub gain: u16,
+    pub asset_gain: u32,
     pub href: String,
 }
 
@@ -102,15 +107,23 @@ fn stack(counts: &mut [SeverityCount]) {
 pub struct Trend {
     line: String,
     area: String,
+    first_date: String,
+    last_date: String,
 }
 
 /// `newest_first` is the stored order. A line needs two assessed snapshots.
 fn trend(newest_first: &[SnapshotRow]) -> Option<Trend> {
-    let scores: Vec<i32> = newest_first
+    let assessed: Vec<&SnapshotRow> = newest_first
         .iter()
         .rev()
+        .filter(|snapshot| snapshot.score.is_some())
+        .collect();
+    let scores: Vec<i32> = assessed
+        .iter()
         .filter_map(|snapshot| snapshot.score.map(i32::from))
         .collect();
+    let date =
+        |snapshot: Option<&&SnapshotRow>| snapshot.map_or_else(String::new, |s| s.date.clone());
     let last = i32::try_from(scores.len()).ok()?.checked_sub(1)?;
     if last < 1 {
         return None;
@@ -121,14 +134,19 @@ fn trend(newest_first: &[SnapshotRow]) -> Option<Trend> {
         .collect::<Vec<_>>()
         .join(" ");
     let area = format!("0,950 {line} 1000,950");
-    Some(Trend { line, area })
+    Some(Trend {
+        line,
+        area,
+        first_date: date(assessed.first()),
+        last_date: date(assessed.last()),
+    })
 }
 
 #[derive(askama::Template)]
 #[template(path = "overview.html")]
 pub struct OverviewPage {
     page: Page,
-    role: &'static str,
+    can_act: bool,
     score: Option<u16>,
     grade: Option<String>,
     preview: PreviewView,
@@ -138,6 +156,16 @@ pub struct OverviewPage {
     scored_assets: i64,
     total_assets: i64,
     open_findings: i64,
+    /// Open findings of high or critical severity.
+    urgent: i64,
+    /// Open findings with a CVE that is known to be exploited.
+    exploited: i64,
+    expired_certificates: i64,
+    expiring_certificates: i64,
+    /// A good grade beside serious findings, which looks wrong without an explanation.
+    explain_grade: bool,
+    /// Some issue to fix gives the rating no points.
+    has_asset_only_fix: bool,
     severities: Vec<SeverityCount>,
     attention: Vec<Item>,
     fixes: Vec<FixRow>,
@@ -189,6 +217,7 @@ async fn fix_first(state: &AppState, project_id: i64, base: &str) -> Result<Vec<
             severity: severity_label(group.worst_severity),
             assets: group.asset_count,
             gain: gain(&group.definition_id).map_or(0, |gain| gain.project),
+            asset_gain: gain(&group.definition_id).map_or(0, |gain| gain.assets),
             href: format!(
                 "{base}/findings?{}",
                 query_string(&[("definition", &group.definition_id)])
@@ -281,10 +310,12 @@ pub async fn show(
 
     let certificates = inventory::certificate_expiry(pool, project_id).await?;
     let waiting = dashboard::waiting(pool, project_id).await?;
+    let exploited = dashboard::known_exploited(pool, project_id).await?;
+    let urgent = counts[3] + counts[4];
     let attention = [
         (
             "Findings with an actively exploited CVE",
-            dashboard::known_exploited(pool, project_id).await?,
+            exploited,
             findings_link("exploitation", "kev"),
         ),
         (
@@ -330,6 +361,7 @@ pub async fn show(
         count,
         href,
         width: 0,
+        class: "",
     })
     .collect();
 
@@ -352,22 +384,29 @@ pub async fn show(
                     ])
                 ),
                 width: 0,
+                class: "",
             })
             .collect(),
     );
     let certificate_bars = scale(
         [
-            ("Expired", certificates.expired, "expired"),
-            ("Within 30 days", certificates.within_30_days, "30_days"),
-            ("31 to 90 days", certificates.within_90_days, "90_days"),
-            ("Later", certificates.later, "later"),
+            ("Expired", certificates.expired, "expired", "fill-high"),
+            (
+                "Within 30 days",
+                certificates.within_30_days,
+                "30_days",
+                "fill-medium",
+            ),
+            ("31 to 90 days", certificates.within_90_days, "90_days", ""),
+            ("Later", certificates.later, "later", ""),
         ]
         .into_iter()
-        .map(|(label, count, expiry)| Item {
+        .map(|(label, count, expiry, class)| Item {
             label: label.to_owned(),
             count,
             href: certificates_link(expiry),
             width: 0,
+            class,
         })
         .collect(),
     );
@@ -386,12 +425,15 @@ pub async fn show(
         dashboard::assessed_per_category(pool, project_id).await?;
     let open = findings::category_counts(pool, project_id).await?;
     let categories = category_rows(score.categories, &open, &checked, &base);
+    let fixes = fix_first(&state, project_id, &base).await?;
 
     Ok(views::render(
         StatusCode::OK,
         &OverviewPage {
             page: principal.page_in(&scope, Section::Overview),
-            role: scope.role().as_str(),
+            can_act: scope.role().allows(Role::Standard),
+            explain_grade: matches!(score.grade.as_deref(), Some("A" | "B"))
+                && urgent + exploited > 0,
             score: score.score,
             grade: score.grade,
             preview: score.preview,
@@ -401,9 +443,14 @@ pub async fn show(
             scored_assets,
             total_assets,
             open_findings: counts.iter().sum(),
+            urgent,
+            exploited,
+            expired_certificates: certificates.expired,
+            expiring_certificates: certificates.within_30_days,
+            has_asset_only_fix: fixes.iter().any(|fix| fix.gain == 0),
             severities,
             attention,
-            fixes: fix_first(&state, project_id, &base).await?,
+            fixes,
             week: dashboard::week_changes(pool, project_id).await?,
             unrated: unrated(&categories),
             categories,
@@ -446,6 +493,7 @@ mod tests {
             count,
             href: String::new(),
             width: 0,
+            class: "",
         };
         let widths: Vec<i64> = scale(vec![item(1000), item(1), item(0)])
             .iter()

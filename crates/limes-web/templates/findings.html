@@ -1,93 +1,98 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Findings - Limes{% endblock %}
 {% block content %}
-<h1>Findings</h1>
+<header class="page-head">
+  <div>
+    <h1>Findings</h1>
+    <p class="lede">Every weakness the scans found, the most severe first. Open one to see the evidence and how to fix it.</p>
+  </div>
+  <div class="page-actions"><a class="button secondary" href="{{ base }}/reports/findings.csv">{% call ui::icon("download") %}{% endcall %}Export all (CSV)</a></div>
+</header>
 {% let tab = "all" %}{% include "_findings_tabs.html" %}
 <form class="filter-bar" method="get" action="{{ base }}/findings">
   <div class="field">
     <label for="filter-asset">Asset contains</label>
     <input id="filter-asset" name="asset" type="text" maxlength="253" value="{{ filters.asset }}">
   </div>
-  {% for select in selects %}
+  {% for select in selects.iter().take(PRIMARY_FILTERS) %}
   <div class="field">
     <label for="filter-{{ select.name }}">{{ select.label }}</label>
     <select id="filter-{{ select.name }}" name="{{ select.name }}">{% for option in select.options %}<option value="{{ option.value }}"{% if option.is_selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select>
   </div>
   {% endfor %}
+  <details class="more-filters"{% if has_more_filters %} open{% endif %}>
+    <summary>More filters{% call ui::icon("chevron-down") %}{% endcall %}</summary>
+    <div>
+      {% for select in selects.iter().skip(PRIMARY_FILTERS) %}
+      <div class="field">
+        <label for="filter-{{ select.name }}">{{ select.label }}</label>
+        <select id="filter-{{ select.name }}" name="{{ select.name }}">{% for option in select.options %}<option value="{{ option.value }}"{% if option.is_selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select>
+      </div>
+      {% endfor %}
+    </div>
+  </details>
   {% if !filters.definition.is_empty() %}<input type="hidden" name="definition" value="{{ filters.definition }}">{% endif %}
   {% if !filters.cve.is_empty() %}<input type="hidden" name="cve" value="{{ filters.cve }}">{% endif %}
   {% if !filters.q.is_empty() %}<input type="hidden" name="q" value="{{ filters.q }}">{% endif %}
-  <button type="submit">Apply filters</button>
-  <a href="{{ base }}/findings">Clear</a>
+  <button type="submit" class="secondary">Apply filters</button>
+  {% if is_filtered %}<a href="{{ base }}/findings">Clear</a>{% endif %}
 </form>
 {% if !filters.definition.is_empty() || !filters.cve.is_empty() || !filters.q.is_empty() %}
-<p>Showing only{% if !filters.definition.is_empty() %} the issue <code>{{ filters.definition }}</code>{% endif %}{% if !filters.cve.is_empty() %} {{ filters.cve }}{% endif %}{% if !filters.q.is_empty() %} findings that mention <strong>{{ filters.q }}</strong>{% endif %}. <a href="{{ base }}/findings">Show all findings</a></p>
+<p class="note">Showing only{% if !filters.definition.is_empty() %} the issue <code>{{ filters.definition }}</code>{% endif %}{% if !filters.cve.is_empty() %} {{ filters.cve }}{% endif %}{% if !filters.q.is_empty() %} findings that mention <strong>{{ filters.q }}</strong>{% endif %}. <a href="{{ base }}/findings">Show all findings</a></p>
 {% endif %}
 {% include "_errors.html" %}
 {% if rows.is_empty() %}
-<p>No findings match.</p>
+{% if is_filtered %}
+{% call ui::empty("search", "No findings match", "Nothing fits these filters.") %}<a class="button secondary" href="{{ base }}/findings">Clear the filters</a>{% endcall %}
 {% else %}
-{% if can_act %}<form method="post" action="{{ base }}/remediation" id="selection-form"><input type="hidden" name="csrf_token" value="{{ page.csrf_token }}"><input type="hidden" name="query" value="{{ current_query }}">{% endif %}
+{% call ui::empty("circle-check", "No open findings", "Findings appear after a scan has checked your assets. The Status filter also shows fixed and waived ones.") %}<a class="button secondary" href="{{ base }}/scans">Go to Scans</a>{% endcall %}
+{% endif %}
+{% else %}
+{% let is_open = !errors.is_empty() %}
+{% if can_act %}<form method="post" action="{{ base }}/remediation" id="selection-form"><input type="hidden" name="csrf_token" value="{{ page.csrf_token }}"><input type="hidden" name="query" value="{{ current_query }}">
+{% call ui::drawer("waive-selected", "Waive the selected findings", is_open) %}
+{% let waive_id = "waive" %}{% let justification_text = justification.as_str() %}{% let is_bulk = true %}{% include "_waive_fields.html" %}
+<p class="hint">Every selected finding gets this decision. Each can be reopened on its own.</p>
+<p><button type="submit" formaction="{{ base }}/findings/waive" formnovalidate>Waive selected</button></p>
+{% endcall %}
+{% call ui::drawer("request-fix", "Request remediation for the selected findings", false) %}
+{% let request_title = "" %}{% include "_request_fields.html" %}
+<button type="submit">Create request</button>
+{% endcall %}
+{% endif %}
+<div class="section-head">
+  <p class="result-count">{{ total }} finding{% if total != 1 %}s{% endif %}{% if next_query.is_some() || !is_first_page %}, {{ rows.len() }} on this page{% endif %}</p>
+  {% if can_act %}<div class="row-actions" data-selection="finding_id">
+    <span class="muted" data-selection-text>Select findings to act on them</span>
+    {% call ui::opener("request-fix", "Request a fix", "wrench", "secondary", false) %}{% endcall %}
+    {% call ui::opener("waive-selected", "Waive", "shield-check", "secondary", is_open) %}{% endcall %}
+  </div>{% endif %}
+</div>
 <table>
   <caption class="visually-hidden">Findings</caption>
-  <thead><tr>{% if can_act %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}<th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Asset</th><th scope="col">Exploitation</th><th scope="col">Status</th><th scope="col">First seen</th><th scope="col">Last seen</th></tr></thead>
+  <thead><tr>{% if can_act %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}{% for head in heads %}{% if head.is_shown %}<th scope="col"{% if let Some(order) = head.order %} aria-sort="{{ order }}"{% endif %}>{% if let Some(query) = head.query.as_ref() %}<a href="{{ base }}/findings?{{ query }}">{{ head.label }}<span class="sort-mark"></span></a>{% else %}{{ head.label }}{% endif %}</th>{% endif %}{% endfor %}</tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>
-      {% if can_act %}<td><input type="checkbox" name="finding_id" value="{{ row.id }}" aria-label="Select finding {{ row.id }}"{% if row.is_selected %} checked{% endif %}></td>{% endif %}
-      <td><span class="badge sev-{{ row.severity }}">{{ row.severity }}</span></td>
-      <th scope="row"><a href="{{ base }}/findings/{{ row.id }}">{{ row.title }}</a><br><span class="pill">{{ row.category|label }}</span></th>
+      {% if can_act %}<td><input type="checkbox" name="finding_id" value="{{ row.id }}" aria-label="Select finding {{ row.id }}: {{ row.title }}"{% if row.is_selected %} checked{% endif %}></td>{% endif %}
+      <td>{% call ui::severity(row.severity) %}{% endcall %}</td>
+      <th scope="row"><a href="{{ base }}/findings/{{ row.id }}">{{ row.title }}</a> <span class="pill">{{ row.category|label }}</span></th>
       <td><a href="{{ base }}/assets/{{ row.asset_id }}">{{ row.asset }}</a><br><code class="muted">{{ row.location }}</code></td>
-      <td class="nowrap">{% if row.kev %}<span class="badge sev-critical">KEV</span><br>{% endif %}{% if let Some(epss) = row.epss %}EPSS {{ epss }}<br>{% endif %}{% if let Some(cvss) = row.cvss %}CVSS {{ cvss }}{% endif %}</td>
+      {% if has_exploitation %}<td class="nowrap">{% if row.kev %}<span class="tag-exploited" title="In CISA's list of known exploited vulnerabilities">KEV</span><br>{% endif %}{% if let Some(epss) = row.epss %}EPSS {{ epss }}<br>{% endif %}{% if let Some(cvss) = row.cvss %}CVSS {{ cvss }}{% endif %}</td>{% endif %}
       <td>{{ row.status|label }}</td>
-      <td class="nowrap">{{ row.first_seen }}</td>
-      <td class="nowrap">{{ row.last_seen }}</td>
+      <td>{% call ui::when(row.first_seen) %}{% endcall %}</td>
+      <td>{% call ui::when(row.last_seen) %}{% endcall %}</td>
     </tr>
     {% endfor %}
   </tbody>
 </table>
-{% if can_act %}
-<div class="split">
-<section class="panel" aria-labelledby="request-heading">
-<h2 id="request-heading">Request remediation for the selected findings</h2>
-<div class="field">
-  <label for="request-title">Title</label>
-  <input id="request-title" name="title" type="text" maxlength="200" required>
-</div>
-<div class="field">
-  <label for="request-assignee">Assign to a member</label>
-  <select id="request-assignee" name="assignee"><option value="">Nobody</option>{% for member in members %}<option value="{{ member.user_id }}">{{ member.username }}</option>{% endfor %}</select>
-</div>
-<div class="field">
-  <label for="request-owner">Or a name (someone without an account)</label>
-  <input id="request-owner" name="owner_name" type="text" maxlength="100">
-</div>
-<div class="field">
-  <label for="request-due">Due date (YYYY-MM-DD, optional)</label>
-  <input id="request-due" name="due_date" type="text" inputmode="numeric" maxlength="10" placeholder="2030-01-31">
-</div>
-<button type="submit">Create request</button>
-</section>
-<section class="panel" aria-labelledby="waive-heading">
-<h2 id="waive-heading">Waive the selected findings</h2>
-<div class="field">
-  <label for="waive-kind">Decision</label>
-  <select id="waive-kind" name="kind"><option value="accepted_risk">Accepted risk</option><option value="false_positive">False positive</option></select>
-</div>
-<div class="field">
-  <label for="waive-justification">Justification (required)</label>
-  <textarea id="waive-justification" name="justification" rows="4" maxlength="2000">{{ justification }}</textarea>
-</div>
-<div class="field">
-  <label for="waive-expiry">Expires after</label>
-  <select id="waive-expiry" name="expires_days">{% for days in expiry_choices %}<option value="{{ days }}">{{ days }} days</option>{% endfor %}</select>
-</div>
-<p class="hint">Every selected finding gets this decision. Each can be reopened on its own.</p>
-<button type="submit" formaction="{{ base }}/findings/waive" formnovalidate>Waive selected</button>
-</section>
-</div>
-</form>
+{% if can_act %}</form>{% endif %}
 {% endif %}
+{% if !is_first_page || next_query.is_some() %}
+<nav class="pager" aria-label="Pages">
+  {% if !is_first_page %}<a class="button secondary" href="{{ base }}/findings?{{ filter_query }}">First page</a>{% endif %}
+  {% if let Some(next) = next_query %}<a class="button secondary" href="{{ base }}/findings?{{ next }}">Next page</a>{% endif %}
+</nav>
 {% endif %}
-{% if let Some(next) = next_query %}<p class="pager"><a href="{{ base }}/findings?{{ next }}">Next page</a></p>{% endif %}
 {% endblock %}

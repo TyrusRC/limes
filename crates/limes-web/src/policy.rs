@@ -85,6 +85,8 @@ impl Principal {
             projects: Arc::clone(&self.projects),
             project: None,
             no_worker: false,
+            is_global_admin: self.is_global_admin,
+            here: "",
         }
     }
 

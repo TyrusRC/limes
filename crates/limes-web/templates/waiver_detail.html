@@ -1,35 +1,33 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Decision: {{ waiver.definition_title }} - Limes{% endblock %}
 {% block content %}
-<nav aria-label="Breadcrumb"><a href="{{ base }}/findings/waivers">Waivers</a></nav>
-<h1>Decision: {{ waiver.definition_title }}</h1>
-{% include "_errors.html" %}
-<dl>
-  <dt>Decision</dt><dd>{{ waiver.kind|label }}</dd>
-  <dt>State</dt><dd>{{ waiver.state|label }}</dd>
-  <dt>Applies to</dt><dd>{{ waiver.scope|label }}{% if let Some(finding_id) = waiver.finding_id %} (<a href="{{ base }}/findings/{{ finding_id }}">finding {{ finding_id }}</a>){% endif %}</dd>
-  <dt>Requested by</dt><dd>{{ waiver.requested_by }}</dd>
-  <dt>Created</dt><dd>{{ waiver.created_at|when }}</dd>
-  <dt>Expires</dt><dd>{% if let Some(expires_at) = waiver.expires_at %}{{ expires_at|when }}{% else %}Never{% endif %}</dd>
-  <dt>Justification</dt><dd>{{ waiver.justification }}</dd>
-</dl>
-
-<h2>Notes</h2>
-{% if notes.is_empty() %}
-<p>No notes yet.</p>
-{% else %}
-<ul class="notes">
-  {% for note in notes %}<li><strong>{{ note.author }}</strong> <span class="muted">{{ note.created_at|when }}</span><br>{{ note.body }}</li>{% endfor %}
-</ul>
-{% endif %}
-{% if can_note %}
-<form method="post" action="{{ base }}/findings/waivers/{{ waiver.id }}/notes">
-  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-  <div class="field">
-    <label for="note-body">Add a note</label>
-    <textarea id="note-body" name="body" rows="3" maxlength="4000" required></textarea>
+<header class="page-head">
+  <div>
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="{{ base }}/findings/waivers">Waivers</a></nav>
+    <h1>Decision: {{ waiver.definition_title }}</h1>
   </div>
-  <button type="submit">Save note</button>
-</form>
-{% endif %}
+</header>
+{% include "_errors.html" %}
+<div class="record">
+<div class="record-main">
+  <section class="panel prose"><h2>Justification</h2><p>{{ waiver.justification }}</p></section>
+  {% let notes_action = format!("{}/findings/waivers/{}/notes", self.base, self.waiver.id) %}
+  {% let can_add_note = can_note %}
+  {% include "_notes.html" %}
+</div>
+<aside class="record-side" aria-label="About this decision">
+  <section class="panel">
+    <h2>Details</h2>
+    <dl>
+      <dt>Decision</dt><dd>{{ waiver.kind|label }}</dd>
+      <dt>State</dt><dd><span class="state{% if waiver.state == "active" %} state-good{% endif %}">{{ waiver.state|label }}</span></dd>
+      <dt>Applies to</dt><dd>{{ waiver.scope|label }}{% if let Some(finding_id) = waiver.finding_id %} (<a href="{{ base }}/findings/{{ finding_id }}">finding {{ finding_id }}</a>){% endif %}</dd>
+      <dt>Requested by</dt><dd>{{ waiver.requested_by }}</dd>
+      <dt>Created</dt><dd>{{ waiver.created_at|when }}</dd>
+      <dt>Expires</dt><dd>{% if let Some(expires_at) = waiver.expires_at %}{{ expires_at|when }}{% else %}Never{% endif %}</dd>
+    </dl>
+  </section>
+</aside>
+</div>
 {% endblock %}

@@ -272,6 +272,15 @@ impl Flash {
         }
     }
 
+    /// What people usually do next: a link text and a path inside the project.
+    pub fn next_step(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::AssetSaved | Self::AssetKnown => Some(("Scan now", "/scans#start-scan")),
+            Self::IntegrationSaved => Some(("Create a rule for this", "/alert-rules#add-rule")),
+            _ => None,
+        }
+    }
+
     fn from_code(code: &str) -> Option<Self> {
         ALL.into_iter().find(|flash| flash.code() == code)
     }
