@@ -2617,6 +2617,64 @@ async fn waf_view_tells_a_waf_from_a_cdn_and_from_nothing(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_ips_view_places_addresses_when_location_data_is_there(pool: PgPool) {
+    let lab = lab(pool).await;
+    // One address of MaxMind's test data that has a country (United Kingdom), one that no database knows.
+    for (port, address) in [(22, "81.2.69.142"), (23, "198.51.100.7")] {
+        store_fact(
+            &lab.pool,
+            lab.project,
+            lab.ids.root,
+            "ports",
+            &format!("tcp:{port}"),
+            serde_json::json!({ "address": address }),
+        )
+        .await;
+    }
+    let path = "/projects/alpha/assets/ips";
+    let plain = text(lab.app.get(&lab.reader, path).await).await;
+    assert!(plain.contains("81.2.69.142") && !plain.contains("class=\"world\""));
+
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        fixtures.join("GeoIP2-Country-Test.mmdb"),
+        directory.path().join("country.mmdb"),
+    )
+    .unwrap();
+    std::fs::copy(
+        fixtures.join("GeoLite2-ASN-Test.mmdb"),
+        directory.path().join("asn.mmdb"),
+    )
+    .unwrap();
+    let (geo, problems) = limes_web::geo::GeoIp::load(directory.path());
+    assert!(problems.is_empty());
+    let state = limes_web::AppState::new(lab.pool.clone(), config(false), signer());
+    let app = app_with_state(state.with_geoip(geo));
+    let placed = text(app.get(&lab.reader, path).await).await;
+    assert!(placed.contains("class=\"world\"") && placed.contains("United Kingdom"));
+    assert!(placed.contains("country=GB") && placed.contains("1 without a country"));
+    assert!(placed.contains("United Kingdom: 1") && placed.contains(">Network</th>"));
+    let filtered = text(app.get(&lab.reader, &format!("{path}?port=22")).await).await;
+    assert!(filtered.contains("port=22&#38;country=GB"), "{filtered}");
+    assert!(placed.contains("IP geolocation by <a href="));
+    assert!(!placed.contains(" style="));
+    let british = text(app.get(&lab.reader, &format!("{path}?country=gb")).await).await;
+    assert!(british.contains("81.2.69.142") && !british.contains(">198.51.100.7<"));
+    let csv = text(
+        app.get(&lab.reader, &format!("{path}.csv?country=GB"))
+            .await,
+    )
+    .await;
+    assert!(
+        csv.contains("United Kingdom") && !csv.contains("198.51.100.7"),
+        "{csv}"
+    );
+    let bad = app.get(&lab.reader, &format!("{path}?country=xyz")).await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn inventory_views_filter_page_and_refuse_bad_values(pool: PgPool) {
     let lab = lab(pool).await;
     for port in 1000..1060 {

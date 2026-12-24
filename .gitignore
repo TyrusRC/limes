@@ -6,3 +6,5 @@ target/
 *.key
 secrets/
 results/
+/geoip/*
+!/geoip/.gitkeep

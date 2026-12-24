@@ -101,6 +101,14 @@ Certificate-transparency and DNS watches run on a schedule for every root domain
 | `LIMES_CERTSPOTTER_KEY_FILE` | no | none | Absolute path of a file with an optional Cert Spotter API key. |
 | `LIMES_CERTSPOTTER_REQUESTS_PER_HOUR` | no | `7` | Cert Spotter request budget per hour across all workers, 1 to 10000. |
 
+## Locations of addresses (web)
+
+`LIMES_GEOIP_DIR` names a directory with `country.mmdb` and `asn.mmdb`; with them the IPs view shows the country and
+network of each address and a world map. Lookups are local. `scripts/fetch-geoip.sh` downloads the free DB-IP Lite
+files (CC BY 4.0; the page names DB-IP); run it monthly and restart `web`. MaxMind GeoLite2 files of the same kind
+work too, under their own licence. With `compose.yaml`, run the script in the project directory (it writes `./geoip`,
+mounted at `/geoip`), or point `LIMES_GEOIP_PATH` elsewhere. Map outlines: Natural Earth (public domain).
+
 ## Alerts and email (worker)
 
 The worker also delivers alerts (webhook, Slack, Microsoft Teams, Jira, email) when it can read the instance secret key.

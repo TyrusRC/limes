@@ -58,6 +58,8 @@ services:
       <<: *limes-env
       # 0.0.0.0 inside the container; the host port below is bound to loopback only.
       LIMES_BIND: 0.0.0.0:8080
+      # Location databases for the IPs view; put them in ./geoip with scripts/fetch-geoip.sh. Empty is fine.
+      LIMES_GEOIP_DIR: /geoip
       # The container sees the host-side port mapping as plain HTTP from the docker network, so the secure
       # cookie profile is off unless the tls profile fronts it (set LIMES_COOKIE_SECURE=true in .env then).
       LIMES_COOKIE_SECURE: ${LIMES_COOKIE_SECURE:-false}
@@ -77,6 +79,8 @@ services:
       LIMES_OIDC_PROJECT_GROUPS: ${LIMES_OIDC_PROJECT_GROUPS:-}
     ports:
       - "127.0.0.1:${LIMES_HTTP_PORT:-8080}:8080"
+    volumes:
+      - ${LIMES_GEOIP_PATH:-./geoip}:/geoip:ro
     depends_on:
       migrate: {condition: service_completed_successfully}
     mem_limit: ${WEB_MEM:-512m}

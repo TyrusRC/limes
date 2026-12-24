@@ -635,6 +635,8 @@ pub struct AddressFilter {
     /// 4 or 6.
     pub family: Option<i32>,
     pub port: Option<i32>,
+    /// Only these addresses, as [`address_list`] writes them.
+    pub among: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -666,14 +668,9 @@ pub async fn addresses(
     addresses_with(pool, project_id, filter, slice, HOSTS_SHOWN).await
 }
 
-async fn addresses_with(
-    pool: &PgPool,
-    project_id: i64,
-    filter: &AddressFilter,
-    slice: Slice,
-    hosts_shown: i32,
-) -> Result<Vec<Address>, DbError> {
-    let sql = format!(
+/// The addresses `parsed` from every place a project names one. Ends with `parsed AS (...)`.
+fn named_addresses() -> String {
+    format!(
         "WITH {FACTS}, {OBSERVED}, named AS (
              SELECT asset_id, host, address, port, protocol, last_seen FROM open
              UNION ALL
@@ -690,18 +687,55 @@ async fn addresses_with(
          ), parsed AS (
              SELECT *, CASE WHEN pg_input_is_valid(address, 'inet') THEN host(address::inet)::inet END AS ip
              FROM named
-         )
+         )"
+    )
+}
+
+/// Filters and groups `parsed`: `$2` search, `$3` family, `$4` port.
+const ADDRESS_GROUPS: &str = "FROM parsed
+         WHERE ip IS NOT NULL AND ($3::integer IS NULL OR family(ip) = $3)
+         GROUP BY ip
+         HAVING ($2::text IS NULL OR strpos(host(ip), lower($2)) > 0 OR bool_or(strpos(host, lower($2)) > 0))
+            AND ($4::integer IS NULL OR bool_or(port = $4))";
+
+/// Every address the filter selects, without the hosts and ports, and without a limit: for placing them.
+/// `among` is not applied.
+pub async fn address_list(
+    pool: &PgPool,
+    project_id: i64,
+    filter: &AddressFilter,
+) -> Result<Vec<String>, DbError> {
+    let sql = format!(
+        "{named} SELECT host(ip) {ADDRESS_GROUPS} ORDER BY ip",
+        named = named_addresses()
+    );
+    Ok(sqlx::query_scalar(AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(filter.search.as_deref())
+        .bind(filter.family)
+        .bind(filter.port)
+        .fetch_all(pool)
+        .await?)
+}
+
+async fn addresses_with(
+    pool: &PgPool,
+    project_id: i64,
+    filter: &AddressFilter,
+    slice: Slice,
+    hosts_shown: i32,
+) -> Result<Vec<Address>, DbError> {
+    let sql = format!(
+        "{named}
          SELECT host(ip) AS address, count(DISTINCT asset_id) AS host_count,
                 (array_agg(DISTINCT asset_id))[1:$5] AS host_ids,
                 COALESCE(array_agg(DISTINCT port || '/' || protocol) FILTER (WHERE port IS NOT NULL), '{{}}') AS ports,
                 to_char(max(last_seen) AT TIME ZONE 'UTC', {SEEN_FORMAT}) AS last_seen
-         FROM parsed
-         WHERE ip IS NOT NULL AND ($3::integer IS NULL OR family(ip) = $3)
-         GROUP BY ip
-         HAVING ($2::text IS NULL OR strpos(host(ip), lower($2)) > 0 OR bool_or(strpos(host, lower($2)) > 0))
-            AND ($4::integer IS NULL OR bool_or(port = $4))
+         {ADDRESS_GROUPS}
+            AND ($8::text[] IS NULL OR host(ip) = ANY($8))
          ORDER BY ip
-         LIMIT $6 OFFSET $7"
+         LIMIT $6 OFFSET $7",
+        named = named_addresses()
     );
     let rows: Vec<AddressRow> = sqlx::query_as(AssertSqlSafe(sql))
         .bind(project_id)
@@ -711,6 +745,8 @@ async fn addresses_with(
         .bind(hosts_shown)
         .bind(slice.limit)
         .bind(slice.offset)
+        .bind(filter.among.as_deref())
+        .bind(filter.among.as_deref())
         .fetch_all(pool)
         .await?;
     let ids = rows.iter().flat_map(|row| row.host_ids.iter().copied());
@@ -734,27 +770,11 @@ fn port_number(port: &str) -> Option<u32> {
     port.split('/').next()?.parse().ok()
 }
 
-pub async fn addresses_csv(
+/// The rows an export holds: up to [`MAX_EXPORT_ROWS`], with more hosts named per address than a page shows.
+pub async fn addresses_export(
     pool: &PgPool,
     project_id: i64,
     filter: &AddressFilter,
-) -> Result<String, DbError> {
-    let rows = addresses_with(pool, project_id, filter, Slice::EXPORT, HOSTS_EXPORTED).await?;
-    Ok(Table {
-        name: "Addresses",
-        header: &["address", "host_count", "hosts", "ports", "last_seen"],
-        rows: rows
-            .into_iter()
-            .map(|row| {
-                vec![
-                    row.address,
-                    row.host_count.to_string(),
-                    host_names(&row.hosts),
-                    joined(row.ports),
-                    row.last_seen,
-                ]
-            })
-            .collect(),
-    }
-    .csv())
+) -> Result<Vec<Address>, DbError> {
+    addresses_with(pool, project_id, filter, Slice::EXPORT, HOSTS_EXPORTED).await
 }
