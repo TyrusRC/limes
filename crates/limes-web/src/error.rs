@@ -1,7 +1,7 @@
 //! The one error type of the handlers. Clients only ever see a generic page; the cause goes to the log.
 
 use axum::{
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use limes_auth::session::SessionError;
@@ -19,12 +19,18 @@ pub enum AppError {
     BadRequest(StatusCode),
     /// Too many requests from this address.
     RateLimited,
+    /// A lock was not granted in time; the client can retry.
+    Busy,
     /// A handler ran for a route whose policy did not provide what it needs. A programming error; fails closed.
     MissingPolicy,
 }
 
 impl From<DbError> for AppError {
     fn from(error: DbError) -> Self {
+        if matches!(error, DbError::Busy) {
+            tracing::warn!(%error, "database busy while handling a request");
+            return Self::Busy;
+        }
         tracing::error!(%error, "database error while handling a request");
         Self::Internal
     }
@@ -76,6 +82,16 @@ impl IntoResponse for AppError {
                 "Too many requests",
                 "Wait a few minutes and try again.",
             ),
+            Self::Busy => (
+                [(header::RETRY_AFTER, "5")],
+                views::message_page(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Page::anonymous(),
+                    "Busy",
+                    "Try again in a few seconds.",
+                ),
+            )
+                .into_response(),
             Self::Internal => views::message_page(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Page::anonymous(),

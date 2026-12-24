@@ -23,6 +23,12 @@ First release: attack-surface management for the root domains you own.
   next scan and latest run. A page per target shows its runs, what needs attention, what to fix first and recent
   changes. The asset and finding lists can be limited to one target.
 
+#### SIEM export
+- A global admin can send audit events and finding lifecycle events to Microsoft Sentinel (Logs Ingestion API) or an
+  HTTPS collector in Splunk HEC format. Off by default. Events the collector refuses, or over the queue limit, are
+  counted on the settings page.
+- The audit log can be pulled as NDJSON from a cursor: `/admin/audit.ndjson` or `limes admin export-audit`.
+
 #### Web hygiene checks
 - Findings for a short or invalid Strict-Transport-Security lifetime, a Content-Security-Policy that does not limit
   scripts, `Referrer-Policy: unsafe-url`, cookies from HTTPS without `Secure`, and session cookies without `HttpOnly`.

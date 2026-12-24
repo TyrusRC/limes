@@ -37,6 +37,7 @@ mod scan_level;
 mod scans;
 mod search;
 mod settings;
+mod siem;
 mod sla;
 mod sso;
 mod sso_settings;
@@ -672,6 +673,14 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             audit::project_csv,
         )
         .get("/admin/audit", Policy::GlobalAdmin, audit::instance)
-        .get("/admin/audit.csv", Policy::GlobalAdmin, audit::instance_csv);
+        .get("/admin/audit.csv", Policy::GlobalAdmin, audit::instance_csv)
+        .get(
+            "/admin/audit.ndjson",
+            Policy::GlobalAdmin,
+            audit::instance_ndjson,
+        )
+        .get("/admin/siem", Policy::GlobalAdmin, siem::show)
+        .post("/admin/siem", Policy::GlobalAdmin, siem::save)
+        .post("/admin/siem/remove", Policy::GlobalAdmin, siem::remove);
     router.public_static_files(STATIC_URL_PREFIX, STATIC_DIRECTORY)
 }

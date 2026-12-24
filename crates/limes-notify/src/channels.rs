@@ -37,7 +37,7 @@ const DELIVERY_HEADER: &str = "x-limes-delivery";
 const DEFAULT_ISSUE_TYPE: &str = "Task";
 
 /// An https URL of bounded length that the guarded client would accept (no credentials, no internal host).
-fn vetted_https_url(text: &str) -> Result<url_parts::Parts, &'static str> {
+pub(crate) fn vetted_https_url(text: &str) -> Result<url_parts::Parts, &'static str> {
     if text.chars().count() > MAX_URL_CHARS {
         return Err("The URL is too long.");
     }
@@ -51,7 +51,7 @@ fn vetted_https_url(text: &str) -> Result<url_parts::Parts, &'static str> {
     })
 }
 
-mod url_parts {
+pub(crate) mod url_parts {
     pub struct Parts {
         pub host: String,
         pub has_port: bool,
@@ -209,7 +209,7 @@ pub fn validate_secret(kind: IntegrationKind, secret: Option<&str>) -> Result<()
     }
 }
 
-fn status_result(status: u16) -> Result<(), SendError> {
+pub(crate) fn status_result(status: u16) -> Result<(), SendError> {
     match status {
         200..=299 => Ok(()),
         300..=399 => Err(SendError::permanent("redirect_refused")),

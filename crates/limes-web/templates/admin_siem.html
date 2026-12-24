@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}SIEM export - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>SIEM export</h1>
+    <p class="lede">Sends audit events and finding lifecycle events of every project to one collector. No evidence, finding locations or secrets are sent.</p>
+  </div>
+</header>
+{% include "_errors.html" %}
+{% if is_saved %}
+<p class="notice">On. Waiting: {{ pending }}. Refused by the collector: {{ rejected }}. Dropped over the queue limit: {{ dropped }}.{% if !last_sent_at.is_empty() %} Last sent {{ last_sent_at }} UTC.{% endif %}{% if !last_error.is_empty() %} Last error: <code>{{ last_error }}</code>.{% endif %}</p>
+{% else %}
+<p class="notice">Off. Only events from the moment it is turned on are sent.</p>
+{% endif %}
+<section class="panel form-panel">
+<form method="post" action="/admin/siem">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="kind">Destination type</label>
+    <select id="kind" name="kind">
+      <option value="hec"{% if fields.kind == "hec" %} selected{% endif %}>HTTPS collector (Splunk HEC format)</option>
+      <option value="sentinel"{% if fields.kind == "sentinel" %} selected{% endif %}>Microsoft Sentinel (Logs Ingestion API)</option>
+    </select>
+  </div>
+  <h2>HTTPS collector</h2>
+  <div class="field">
+    <label for="url">Collector URL</label>
+    <input id="url" name="url" type="text" value="{{ fields.url }}" maxlength="1000" autocomplete="off" placeholder="https://splunk.example.com:8088/services/collector/event">
+    <p class="hint">A public https address. The token is sent as <code>Authorization: Splunk &lt;token&gt;</code>.</p>
+  </div>
+  <h2>Microsoft Sentinel</h2>
+  <div class="field">
+    <label for="endpoint">Logs ingestion endpoint</label>
+    <input id="endpoint" name="endpoint" type="text" value="{{ fields.endpoint }}" maxlength="500" autocomplete="off" placeholder="https://name.region.ingest.monitor.azure.com">
+  </div>
+  <div class="field">
+    <label for="dcr">DCR immutable ID</label>
+    <input id="dcr" name="dcr_id" type="text" value="{{ fields.dcr_id }}" maxlength="100" autocomplete="off">
+  </div>
+  <div class="field">
+    <label for="stream">Stream name</label>
+    <input id="stream" name="stream" type="text" value="{{ fields.stream }}" maxlength="100" autocomplete="off" placeholder="Custom-Limes">
+  </div>
+  <div class="field">
+    <label for="tenant">Tenant ID</label>
+    <input id="tenant" name="tenant_id" type="text" value="{{ fields.tenant_id }}" maxlength="36" autocomplete="off">
+  </div>
+  <div class="field">
+    <label for="client">Client ID</label>
+    <input id="client" name="client_id" type="text" value="{{ fields.client_id }}" maxlength="36" autocomplete="off">
+  </div>
+  <h2>Secret</h2>
+  <div class="field">
+    <label for="secret">Collector token or client secret</label>
+    <input id="secret" name="secret" type="password" maxlength="1000" autocomplete="new-password" required>
+    <p class="hint">Enter it on every save. It is stored encrypted and never shown again.</p>
+  </div>
+  <p><button type="submit">Save</button></p>
+</form>
+</section>
+{% if is_saved %}
+<section class="panel">
+  <h2>Turn off</h2>
+  <p>Deletes the destination, its secret and the events still waiting.</p>
+  <form method="post" action="/admin/siem/remove">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <button type="submit" class="danger-outline">Turn off</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}
