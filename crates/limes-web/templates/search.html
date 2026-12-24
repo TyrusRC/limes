@@ -4,12 +4,20 @@
 {% block content %}
 <header class="page-head"><div>
 <h1>Search</h1>
-<p class="lede">Looks in this project only: asset names and the addresses they resolve to, findings (title, location, asset, CVE) and remediation requests (title, owner).</p>
+<p class="lede">Looks in this project only: asset names and the addresses they resolve to, findings (title, location, asset, CVE) and remediation requests (title, owner). For example: <code>example.com</code>, <code>203.0.113.7</code> or <code>CVE-2024-1234</code>.</p>
 </div></header>
 <form class="filter-bar" method="get" action="{{ base }}/search">
   <div class="field">
     <label for="search-term">Text to find</label>
-    <input id="search-term" name="q" type="search" minlength="2" maxlength="100" required value="{{ term }}">
+    <input id="search-term" name="q" type="search" minlength="2" maxlength="100" required value="{{ term }}" placeholder="example.com, 203.0.113.7, CVE-2024-1234...">
+  </div>
+  <div class="field">
+    <label for="search-severity">Finding severity</label>
+    <select id="search-severity" name="severity">
+      <option value=""{% if severity.is_empty() %} selected{% endif %}>Any</option>
+      {% for option in severity_options %}<option value="{{ option.value }}"{% if option.is_selected %} selected{% endif %}>{{ option.value|label }}</option>
+      {% endfor %}
+    </select>
   </div>
   <button type="submit">Search</button>
 </form>
