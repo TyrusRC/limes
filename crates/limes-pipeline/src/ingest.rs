@@ -14,6 +14,8 @@ use std::net::IpAddr;
 pub const BATCH_SIZE: usize = 500;
 const HTTPS_PORT: u16 = 443;
 const HTTP_PORT: u16 = 80;
+/// The source the probe stage stores its facts under: the tool's name.
+const PROBE_SOURCE: &str = "httpx";
 const URL_KEY_HEX_CHARS: usize = 32;
 const OS_KEY_MAX_CHARS: usize = 60;
 
@@ -212,6 +214,8 @@ pub(crate) async fn remove_unreported(
         project_id,
         &removal.asset_ids,
         kinds,
+        // The dns stage also records `cdn` facts (from the CNAME), and owns them: see `dns_stage::store`.
+        (stage == Stage::Probe).then_some(PROBE_SOURCE),
         removal.started_epoch,
     )
     .await?;
@@ -423,12 +427,35 @@ fn http_value(service: &HttpService) -> Value {
     if let (Some(headers), Some(object)) = (&service.headers, value.as_object_mut()) {
         object.insert("headers".to_owned(), json!(headers));
     }
+    // What the probe recognised at this service's address. Stored here and not in the `cdn` fact, which the dns
+    // stage writes too.
+    if let Some(object) = value.as_object_mut() {
+        for (field, known) in [
+            ("cdn_name", &service.cdn_name),
+            ("cdn_type", &service.cdn_type),
+        ] {
+            if let Some(known) = known {
+                object.insert(field.to_owned(), json!(known));
+            }
+        }
+        let cookies: std::collections::BTreeSet<&str> = service
+            .cookie_names
+            .iter()
+            .filter_map(|name| limes_checks::waf::edge_cookie(name))
+            .collect();
+        // Written even when empty: it also says that this probe collected what a WAF verdict needs.
+        object.insert("edge_cookies".to_owned(), json!(cookies));
+    }
     value
 }
 
 /// The CDN httpx named, or one that a response header gives away (a short, conservative list).
 fn cdn_of(service: &HttpService) -> Option<String> {
-    if let Some(name) = &service.cdn_name {
+    // A cloud VM is not an edge in front of the host, and treating it as one would keep it from ever being port
+    // scanned.
+    if let Some(name) = &service.cdn_name
+        && service.cdn_type.as_deref() != Some("cloud")
+    {
         return Some(name.clone());
     }
     let headers = service.headers.as_ref()?;

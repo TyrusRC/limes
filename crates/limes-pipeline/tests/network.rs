@@ -595,6 +595,33 @@ async fn the_network_stage_skips_addresses_of_cdn_fronted_hosts(pool: PgPool) {
     );
 }
 
+/// The `cdn` fact can be gone by the time of the port scan, when the host left the CNAME that showed it: what the last
+/// probe recognised still keeps a shared edge from being scanned.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_network_stage_skips_hosts_the_probe_saw_behind_a_cdn(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.groma_tool("groma_report.json");
+    let mut connection = lab.pool.acquire().await.unwrap();
+    assets::record_fact(
+        &mut connection,
+        lab.project,
+        lab.root,
+        "http",
+        "https:443",
+        &serde_json::json!({ "status": 200, "cdn_name": "Incapsula", "cdn_type": "waf" }),
+        "httpx",
+    )
+    .await
+    .unwrap();
+    drop(connection);
+    let worker = lab.worker(FakeResolver::public());
+    let run = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+    assert!(!lab.tools_dir().join("groma.argv").exists());
+}
+
 /// A cloud provider recorded as a CDN by an earlier version does not keep its machines from being port scanned.
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn the_network_stage_scans_addresses_of_cloud_hosts(pool: PgPool) {

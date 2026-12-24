@@ -21,7 +21,7 @@ async fn fact(lab: &Lab, asset: i64, kind: &str, key: &str, value: serde_json::V
         kind,
         key,
         &value,
-        "test",
+        "httpx",
     )
     .await
     .unwrap();

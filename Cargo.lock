@@ -2285,6 +2285,7 @@ dependencies = [
  "form_urlencoded",
  "http-body-util",
  "limes-auth",
+ "limes-checks",
  "limes-core",
  "limes-crypto",
  "limes-db",

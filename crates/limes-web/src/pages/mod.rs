@@ -81,6 +81,16 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             read_only,
             inventory::services_csv,
         )
+        .get(
+            "/projects/{slug}/assets/waf",
+            read_only,
+            inventory::waf_page,
+        )
+        .get(
+            "/projects/{slug}/assets/waf.csv",
+            read_only,
+            inventory::waf_csv,
+        )
         .get("/projects/{slug}/assets/ports", read_only, inventory::ports)
         .get(
             "/projects/{slug}/assets/ports.csv",

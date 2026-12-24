@@ -2468,7 +2468,14 @@ async fn the_changes_page_is_newest_first_filtered_paged_and_scoped(pool: PgPool
     );
 }
 
-const INVENTORY_VIEWS: [&str; 5] = ["services", "ports", "technologies", "certificates", "ips"];
+const INVENTORY_VIEWS: [&str; 6] = [
+    "services",
+    "ports",
+    "technologies",
+    "certificates",
+    "waf",
+    "ips",
+];
 
 async fn store_fact(
     pool: &PgPool,
@@ -2556,6 +2563,57 @@ async fn inventory_views_escape_scan_data_and_export_without_formulas(pool: PgPo
     )
     .await;
     assert!(services.contains("Expired") && services.contains("&#60;script&#62;"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn waf_view_tells_a_waf_from_a_cdn_and_from_nothing(pool: PgPool) {
+    let lab = lab(pool).await;
+    for (port, headers) in [
+        (
+            443,
+            serde_json::json!({ "cf-ray": "1", "cf-mitigated": "challenge" }),
+        ),
+        (8443, serde_json::json!({ "x-amz-cf-id": "1" })),
+        (9443, serde_json::json!({ "server": "nginx" })),
+    ] {
+        store_fact(
+            &lab.pool,
+            lab.project,
+            lab.ids.root,
+            "http",
+            &format!("https:{port}"),
+            serde_json::json!({ "status": 200, "headers": headers, "edge_cookies": [] }),
+        )
+        .await;
+    }
+    let get = async |path: &str| {
+        text(
+            lab.app
+                .get(&lab.reader, &format!("/projects/alpha/assets/{path}"))
+                .await,
+        )
+        .await
+    };
+    let all = get("waf").await;
+    let row = |port: &str| {
+        all.find(&format!("<td class=\"nowrap\">{port}</td>"))
+            .unwrap()
+    };
+    assert!(
+        row("9443") < row("8443") && row("8443") < row("443"),
+        "nothing in front first"
+    );
+    let confirmed = get("waf?verdict=waf_confirmed").await;
+    assert!(confirmed.contains("header cf-mitigated") && !confirmed.contains("cloudfront"));
+    let csv = get("waf.csv?q=cloudfront").await;
+    assert!(csv.contains("8443,\"CDN or proxy, no WAF seen\",cloudfront") && !csv.contains("9443"));
+    assert_eq!(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/assets/waf?verdict=x")
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]

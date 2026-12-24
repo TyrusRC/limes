@@ -12,6 +12,7 @@ workspace = true
 askama = "0.16.1"
 axum = "0.8.9"
 form_urlencoded = "1.2.3"
+limes-checks = { version = "0.1.0", path = "../limes-checks" }
 limes-auth = { version = "0.1.0", path = "../limes-auth" }
 limes-crypto = { version = "0.1.0", path = "../limes-crypto" }
 limes-core = { version = "0.1.0", path = "../limes-core" }

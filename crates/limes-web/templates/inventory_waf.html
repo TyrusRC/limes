@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}WAF - Limes{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div>
+    <h1>WAF</h1>
+    <p class="lede">What is in front of each web service, judged from DNS names, response headers, cookie names and address ranges. Nothing is sent to provoke a WAF, so this never says whether one blocks anything.</p>
+  </div>
+  {% if !rows.is_empty() %}<div class="page-actions"><a class="button secondary" href="{{ links.export }}">{% call ui::icon("download") %}{% endcall %}Export CSV</a></div>{% endif %}
+</header>
+{% let tab = "waf" %}
+{% include "_inventory_tabs.html" %}
+<ul class="counts">
+  {% for item in counts %}<li><a href="{{ item.href }}"><strong>{{ item.count }}</strong>{{ item.label }}</a></li>{% endfor %}
+</ul>
+<form class="filter-bar" method="get" action="{{ base }}/assets/waf">
+  <div class="field">
+    <label for="filter-q">Host or product</label>
+    <input id="filter-q" name="q" type="text" maxlength="300" value="{{ filters.q }}">
+  </div>
+  <div class="field">
+    <label for="filter-verdict">Verdict</label>
+    <select id="filter-verdict" name="verdict"><option value="">Any</option>{% for option in verdicts %}<option value="{{ option.0 }}"{% if option.0 == filters.verdict %} selected{% endif %}>{{ option.1 }}</option>{% endfor %}</select>
+  </div>
+  <button type="submit" class="secondary">Apply filters</button>
+  {% if links.is_filtered %}<a href="{{ base }}/assets/waf">Clear</a>{% endif %}
+</form>
+{% if rows.is_empty() %}
+{% call ui::empty("server", "No web services match", "Web services appear after a scan has probed the assets.") %}{% if links.is_filtered %}<a class="button secondary" href="{{ base }}/assets/waf">Clear the filters</a>{% else %}<a class="button secondary" href="{{ base }}/scans">Go to Scans</a>{% endif %}{% endcall %}
+{% else %}
+<p class="result-count">{{ links.range }}</p>
+<table>
+  <caption class="visually-hidden">Web services and what is in front of them</caption>
+  <thead><tr><th scope="col">Host</th><th scope="col">Port</th><th scope="col">Verdict</th><th scope="col">Products</th><th scope="col">What was seen</th><th scope="col">Last seen</th></tr></thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <th scope="row" class="scan-text"><a href="{{ base }}/assets/{{ row.front.asset_id }}">{{ row.front.host }}</a></th>
+      <td class="nowrap">{{ row.front.port }}</td>
+      <td>{{ row.label }}</td>
+      <td class="scan-text">{% for name in row.assessment.vendors %}<span class="pill">{{ name }}</span> {% endfor %}</td>
+      <td class="scan-text">{% for signal in row.assessment.signals %}{{ signal }}<br>{% endfor %}</td>
+      <td>{% call ui::when(row.front.last_seen) %}{% endcall %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% include "_inventory_pager.html" %}
+{% endblock %}
