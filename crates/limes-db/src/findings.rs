@@ -1274,7 +1274,7 @@ fn selected_findings(columns: &str, page_columns: &str) -> String {
                AND ($17::int IS NULL OR f.first_seen >= now() - make_interval(days => $17))
                AND ($18::int IS NULL OR f.first_seen < now() - make_interval(days => $18))
                AND ($20::bigint IS NULL OR f.asset_id IN
-                    (SELECT m.asset_id FROM target_members($1) m WHERE m.target_id = $20))
+                    (SELECT m.asset_id FROM target_assets($1, $20) m))
          ) page
          WHERE ($4::text IS NULL OR effective_status = $4)
            AND (NOT $9 OR effective_status IN ('open', 'regressed'))

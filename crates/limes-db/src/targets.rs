@@ -1,5 +1,6 @@
 //! Read models of the Targets pages: the root domains and networks of a project, and what lies under each. "Under"
-//! is the SQL function `target_members`, which the `target` filter of the asset and finding lists uses too.
+//! is the SQL function `target_members`, or `target_assets` for a single target; the `target` filter of the asset and
+//! finding lists uses the latter.
 
 use std::collections::HashMap;
 
@@ -76,6 +77,16 @@ pub async fn find(pool: &PgPool, project_id: i64, id: i64) -> Result<Option<Targ
         .await?)
 }
 
+/// The (target, asset) pairs behind the counts of these targets, as SQL reading `$1` (the project) and `$2` (`ids`).
+/// A single target uses `target_assets`, which does not expand every name of the project.
+pub(crate) fn members_of(ids: &[i64]) -> &'static str {
+    if ids.len() == 1 {
+        "(SELECT ($2::bigint[])[1] AS target_id, asset_id FROM target_assets($1, ($2::bigint[])[1]))"
+    } else {
+        "target_members($1)"
+    }
+}
+
 /// What lies under one target.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Totals {
@@ -90,16 +101,18 @@ pub async fn totals(
     project_id: i64,
     ids: &[i64],
 ) -> Result<HashMap<i64, Totals>, DbError> {
-    let assets: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT target_id, count(*) FROM target_members($1) WHERE target_id = ANY($2) GROUP BY target_id",
-    )
-    .bind(project_id)
-    .bind(ids)
-    .fetch_all(pool)
-    .await?;
+    let members = members_of(ids);
+    let sql = format!(
+        "SELECT target_id, count(*) FROM {members} m WHERE target_id = ANY($2) GROUP BY target_id"
+    );
+    let assets: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(ids)
+        .fetch_all(pool)
+        .await?;
     let sql = format!(
         "SELECT m.target_id, f.severity, count(*)
-         FROM target_members($1) m
+         FROM {members} m
          JOIN findings f ON f.project_id = $1 AND f.asset_id = m.asset_id AND f.status IN ('open', 'regressed')
          {lateral}
          WHERE m.target_id = ANY($2) AND active_waiver.kind IS NULL
@@ -149,11 +162,11 @@ pub async fn fix_first(
                 bool_or(EXISTS (SELECT 1 FROM finding_cves c JOIN cve_intel i ON i.cve = c.cve
                                 WHERE c.project_id = f.project_id AND c.finding_id = f.id AND i.kev)) AS is_exploited,
                 count(DISTINCT f.asset_id) AS asset_count
-         FROM target_members($1) m
+         FROM target_assets($1, $2) m
          JOIN findings f ON f.project_id = $1 AND f.asset_id = m.asset_id AND f.status IN ('open', 'regressed')
          JOIN finding_definitions d ON d.id = f.definition_id
          {lateral}
-         WHERE m.target_id = $2 AND active_waiver.kind IS NULL
+         WHERE active_waiver.kind IS NULL
          GROUP BY f.definition_id, d.title
          ORDER BY worst_severity DESC, is_exploited DESC, asset_count DESC, f.definition_id
          LIMIT $3",

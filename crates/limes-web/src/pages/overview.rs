@@ -463,7 +463,7 @@ pub async fn show(
     let exploited = dashboard::known_exploited(pool, project_id).await?;
     let overdue = dashboard::overdue_findings(pool, project_id).await?;
     let urgent = counts[3] + counts[4];
-    let targets = dashboard::target_problems(pool, project_id).await?;
+    let targets = dashboard::target_problems(pool, project_id, None).await?;
     let mut attention: Vec<Item> = [
         (
             "Findings with an actively exploited CVE",

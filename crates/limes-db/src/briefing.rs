@@ -127,7 +127,7 @@ pub async fn change_events_page(
     .await?)
 }
 
-/// The newest changes of the assets under one target (see the SQL function `target_members`).
+/// The newest changes of the assets under one target (see the SQL function `target_assets`).
 pub async fn target_change_events(
     pool: &PgPool,
     project_id: i64,
@@ -139,7 +139,7 @@ pub async fn target_change_events(
                 e.created_at::text AS created_at
          FROM change_events e JOIN assets a ON a.project_id = e.project_id AND a.id = e.asset_id
          WHERE e.project_id = $1
-           AND e.asset_id IN (SELECT m.asset_id FROM target_members($1) m WHERE m.target_id = $2)
+           AND e.asset_id IN (SELECT m.asset_id FROM target_assets($1, $2) m)
          ORDER BY e.created_at DESC, e.id DESC LIMIT $3",
     )
     .bind(project_id)

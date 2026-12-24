@@ -469,7 +469,7 @@ const FILTERED: &str = r"
            SELECT 1 FROM asset_tags link JOIN tags t ON t.project_id = link.project_id AND t.id = link.tag_id
            WHERE link.project_id = assets.project_id AND link.asset_id = assets.id AND t.name = $5))
       AND ($6::text IS NULL OR value ILIKE '%' || $6 || '%' ESCAPE '\')
-      AND ($7::bigint IS NULL OR id IN (SELECT m.asset_id FROM target_members($1) m WHERE m.target_id = $7))";
+      AND ($7::bigint IS NULL OR id IN (SELECT m.asset_id FROM target_assets($1, $7) m))";
 
 const ASSET_COLUMNS: &str = "id, kind, value, scope_tier, state, cadence_tier, scheduled_mode,
     next_scan_at::text AS next_scan_at, first_seen::text AS first_seen, last_seen::text AS last_seen";

@@ -94,10 +94,11 @@ pub async fn services_per_target(
     project_id: i64,
     targets: &[i64],
 ) -> Result<HashMap<i64, i64>, DbError> {
+    let members = crate::targets::members_of(targets);
     let sql = format!(
         "WITH {FACTS}, {OBSERVED}, {SERVICES}
          SELECT m.target_id, count(*) FROM services s
-         JOIN target_members($1) m ON m.asset_id = s.asset_id
+         JOIN {members} m ON m.asset_id = s.asset_id
          WHERE m.target_id = ANY($2)
          GROUP BY m.target_id"
     );

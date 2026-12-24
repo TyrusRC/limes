@@ -166,10 +166,9 @@ async fn attention(
 ) -> Result<Vec<Attention>, AppError> {
     let mut items = Vec::new();
     let asset_page = format!("{base}/assets/{}#scanning", target.id);
-    let problem = dashboard::target_problems(&state.pool, project_id)
+    let problem = dashboard::target_problems(&state.pool, project_id, Some(target.id))
         .await?
-        .into_iter()
-        .find(|problem| problem.asset_id == target.id);
+        .pop();
     if let Some(problem) = problem {
         if let Some(run) = problem.failed_run_id {
             items.push(Attention {
