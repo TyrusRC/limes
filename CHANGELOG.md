@@ -16,6 +16,9 @@ First release: attack-surface management for the root domains you own.
 - A Scan tools page lists the pinned scanners and template bundle of the build with versions, checksums, stages and
   scan levels. Both pages are read-only, for global administrators and auditors.
 
+#### Failed tracker issues
+- A finding's page says when a GitHub or GitLab issue could not be created for it, with the error code.
+
 #### Dotenv exposure
 - The official Laravel, CodeIgniter and generic dotenv exposure templates now run. The template filter used to drop
   them; they are allowed by name and content.

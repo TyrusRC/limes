@@ -259,7 +259,7 @@ is set) and a `limes-ref` line that stops a retry from opening a second issue. U
 At most 60 issues an hour are opened per integration; the rest wait, and any still waiting after a day are dropped.
 At most 1440 can wait per integration; findings beyond that get no issue. When GitHub or GitLab limits the rate,
 Limes waits as long as it asks. A plain "403 Forbidden" is final: check the token's permissions.
-A finding whose issue could not be opened is not tried again.
+A finding whose issue could not be opened is not tried again; its page names the integration and the error code.
 
 ## Workers and scan tools
 Global administrators and auditors see **Workers** and **Scan tools** in the sidebar outside a project. Both only read.

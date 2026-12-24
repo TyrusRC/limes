@@ -868,7 +868,7 @@ async fn a_rate_limit_is_waited_out_without_using_an_attempt(pool: PgPool) {
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn a_403_without_rate_limit_headers_is_final(pool: PgPool) {
     let s = setup(&pool).await;
-    let (delivery, _) = github_delivery(&pool, &s).await;
+    let (delivery, finding) = github_delivery(&pool, &s).await;
     let recorder = Arc::new(Recorder::default());
     *recorder.limit_headers.lock().unwrap() = (None, Some(42));
     *recorder.replies.lock().unwrap() = vec![(403, "{}".into())];
@@ -878,6 +878,11 @@ async fn a_403_without_rate_limit_headers_is_final(pool: PgPool) {
             .unwrap(),
         Outcome::Failed("http_403")
     );
+    let failed = alerts::failed_finding_issues(&pool, s.project, finding)
+        .await
+        .unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].1.as_deref(), Some("http_403"));
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
