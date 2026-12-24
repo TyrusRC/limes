@@ -20,7 +20,7 @@ use crate::target::{FilePath, url_host};
 
 pub const TOOL_NAME: &str = "nuclei";
 /// The part of the template bundle that runs.
-pub const TEMPLATES_SUBDIRECTORY: &str = "http/cves";
+pub const TEMPLATE_SUBDIRECTORIES: [&str; 2] = ["http/cves", "http/exposures"];
 /// Templates with one of these tags never run.
 pub const EXCLUDED_TAGS: [&str; 4] = ["dos", "fuzz", "intrusive", "bruteforce"];
 const CONCURRENCY: u32 = 10;
@@ -76,12 +76,12 @@ pub struct NucleiInput {
 }
 
 pub fn build_argv(input: &NucleiInput) -> Vec<OsString> {
+    let [cves, exposures] =
+        TEMPLATE_SUBDIRECTORIES.map(|part| format!("{}/{part}", input.templates_dir));
     Argv::new()
         .option("-l", &input.urls_file)
-        .option(
-            "-t",
-            format!("{}/{TEMPLATES_SUBDIRECTORY}", input.templates_dir),
-        )
+        .option("-t", cves)
+        .option("-t", exposures)
         .option("-ud", &input.templates_dir)
         .flag("-duc")
         .flag("-ni")
@@ -189,11 +189,13 @@ fn observation_of(finding: RawFinding, scope: &Scope) -> Option<Observation> {
         title if title.is_empty() => finding.template_id.clone(),
         title => title,
     };
-    let evidence: Vec<String> = finding
-        .matcher_name
-        .into_iter()
-        .chain(finding.extracted.unwrap_or_default())
-        .collect();
+    // What an exposure template extracts can be the secret itself. Only CVE templates, which extract versions and
+    // the like, have it stored.
+    let extracted = finding
+        .extracted
+        .filter(|_| finding.template_id.starts_with("CVE-"))
+        .unwrap_or_default();
+    let evidence: Vec<String> = finding.matcher_name.into_iter().chain(extracted).collect();
     let cve_ids = finding
         .info
         .classification
@@ -334,6 +336,8 @@ mod tests {
             "/work/urls.txt",
             "-t",
             "/opt/templates/http/cves",
+            "-t",
+            "/opt/templates/http/exposures",
             "-ud",
             "/opt/templates",
             "-duc",
@@ -370,7 +374,7 @@ mod tests {
             headers_file: None,
             ..input()
         };
-        assert_eq!(argv_strings(&build_argv(&plain)), expected[..29]);
+        assert_eq!(argv_strings(&build_argv(&plain)), expected[..31]);
     }
 
     #[test]
@@ -538,5 +542,21 @@ mod tests {
         ] {
             assert!(parse_errors(bad).unattributed, "{bad}");
         }
+    }
+
+    #[test]
+    fn what_an_exposure_template_extracts_is_not_kept() {
+        let scope = example_scope();
+        let line = |id: &str| {
+            format!(
+                r#"{{"template-id":"{id}","info":{{"name":"n","severity":"high"}},"matcher-name":"m","extracted-results":["s3cr3t"],"matched-at":"https://a.example.com/config"}}"#
+            )
+        };
+        let evidence = |id: &str| match parse_report(&line(id), &scope).unwrap().pop() {
+            Some(Observation::Finding { evidence, .. }) => evidence,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(evidence("generic-config"), "m");
+        assert_eq!(evidence("CVE-2021-1000"), "m; s3cr3t");
     }
 }

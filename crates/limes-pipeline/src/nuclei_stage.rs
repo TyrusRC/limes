@@ -9,7 +9,7 @@ use crate::sink::NucleiCoverage;
 use limes_db::scans::StageUrl;
 use limes_net::Resolve;
 use limes_scanners::{
-    NUCLEI_TEMPLATES_SUBDIRECTORY, NucleiErrors, Url, runnable_nuclei_template_id,
+    NUCLEI_TEMPLATE_SUBDIRECTORIES, NucleiErrors, Url, runnable_nuclei_template_id,
 };
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
@@ -18,7 +18,9 @@ use std::path::Path;
 /// proves nothing.
 pub(crate) fn runnable_templates(bundle: &Path) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
-    let mut directories = vec![bundle.join(NUCLEI_TEMPLATES_SUBDIRECTORY)];
+    let mut directories = NUCLEI_TEMPLATE_SUBDIRECTORIES
+        .map(|part| bundle.join(part))
+        .to_vec();
     while let Some(directory) = directories.pop() {
         let Ok(entries) = std::fs::read_dir(&directory) else {
             continue;

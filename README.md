@@ -13,7 +13,7 @@ portfolios, a live feed); `docs/MVP-STATUS.md` lists exactly what is done, parti
   says what is in front of each web service (WAF, CDN only, nothing seen) without sending attack traffic.
 - **Scans** (`asm`, `full`, `check`): subfinder discovery, DNS (dnsx), a network stage with groma (port sweep, service
   fingerprints, version-matched CVEs, KEV and EPSS when cached), an optional nmap `-sV` fallback for services groma
-  cannot name, httpx probing, signed nuclei templates for known CVEs, katana and gau crawling, and a vigil web vulnerability scan. Every active stage re-checks
+  cannot name, httpx probing, signed nuclei templates for known CVEs and exposed files, katana and gau crawling, and a vigil web vulnerability scan. Every active stage re-checks
   that the target is in scope and public.
 - **Findings:** configuration checks (TLS, DNS and email, HTTP headers, risky ports), scanner findings and
   security-graph combination rules share one lifecycle, a score (`limes-score-v2`), waivers that always expire, and

@@ -43,7 +43,7 @@ pub use httpx::{
 pub use nmap::{NmapInput, build_argv as build_nmap_argv, parse_xml as parse_nmap_xml};
 pub use nuclei::{
     FORBIDDEN_FLAGS as NUCLEI_FORBIDDEN_FLAGS, NucleiErrors, NucleiInput,
-    TEMPLATES_SUBDIRECTORY as NUCLEI_TEMPLATES_SUBDIRECTORY, build_argv as build_nuclei_argv,
+    TEMPLATE_SUBDIRECTORIES as NUCLEI_TEMPLATE_SUBDIRECTORIES, build_argv as build_nuclei_argv,
     parse_errors as parse_nuclei_errors, parse_report as parse_nuclei_report,
     runnable_template_id as runnable_nuclei_template_id,
 };
