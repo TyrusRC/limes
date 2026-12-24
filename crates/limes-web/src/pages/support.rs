@@ -21,6 +21,87 @@ pub fn choice<'a>(value: Option<&'a str>, allowed: &[&str]) -> Result<Option<&'a
     }
 }
 
+/// A sortable column: its key in the address, and the `aria-sort` it shows while the list is ordered by it (each
+/// key orders one way only).
+pub type SortColumn = (&'static str, &'static str);
+
+/// The query of a page whose only parameter is the column its one table is ordered by.
+#[derive(serde::Deserialize, Default)]
+pub struct SortQuery {
+    pub sort: Option<String>,
+}
+
+/// The column headings of one sortable table. The key in the address is allow-listed, so only these texts ever
+/// reach a query or a comparison.
+pub struct Sorter {
+    path: String,
+    /// The other parameters every heading keeps, such as filters. A cursor is left out: a new order starts at
+    /// the first page.
+    params: Vec<(&'static str, String)>,
+    name: &'static str,
+    columns: &'static [SortColumn],
+    /// Empty for the default order.
+    pub current: &'static str,
+}
+
+pub struct SortHead {
+    pub href: String,
+    pub order: Option<&'static str>,
+}
+
+impl Sorter {
+    pub fn new(
+        path: String,
+        columns: &'static [SortColumn],
+        value: Option<&str>,
+        params: Vec<(&'static str, String)>,
+    ) -> Result<Self, AppError> {
+        Self::named("sort", path, columns, value, params)
+    }
+
+    /// Like [`Sorter::new`], under another parameter name, for a second table on one page.
+    pub fn named(
+        name: &'static str,
+        path: String,
+        columns: &'static [SortColumn],
+        value: Option<&str>,
+        params: Vec<(&'static str, String)>,
+    ) -> Result<Self, AppError> {
+        let current = match value {
+            None | Some("") => "",
+            Some(text) => columns
+                .iter()
+                .find(|(key, _)| *key == text)
+                .map(|(key, _)| *key)
+                .ok_or(AppError::BadRequest(StatusCode::BAD_REQUEST))?,
+        };
+        Ok(Self {
+            path,
+            params,
+            name,
+            columns,
+            current,
+        })
+    }
+
+    pub fn head(&self, key: &str) -> SortHead {
+        let mut pairs: Vec<(&str, &str)> = self
+            .params
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        pairs.push((self.name, key));
+        SortHead {
+            href: format!("{}?{}", self.path, query_string(&pairs)),
+            order: self
+                .columns
+                .iter()
+                .find(|(name, _)| *name == key && *name == self.current)
+                .map(|(_, order)| *order),
+        }
+    }
+}
+
 /// `key=value&...` of the pairs whose value is not empty, percent-encoded.
 pub fn query_string(pairs: &[(&str, &str)]) -> String {
     let mut serializer = form_urlencoded::Serializer::new(String::new());

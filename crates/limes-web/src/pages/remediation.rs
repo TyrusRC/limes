@@ -16,7 +16,8 @@ use limes_db::{
 use serde::Deserialize;
 
 use super::support::{
-    PAGE_SIZE, base_url, choice, clean_body, query_string, severity_label, shorten,
+    PAGE_SIZE, SortColumn, Sorter, base_url, choice, clean_body, query_string, severity_label,
+    shorten,
 };
 use crate::{
     AppState,
@@ -29,11 +30,19 @@ use crate::{
 };
 
 const MAX_LOCATION_CHARS: usize = 120;
+const SORT_COLUMNS: [SortColumn; 5] = [
+    ("title", "ascending"),
+    ("status", "ascending"),
+    ("owner", "ascending"),
+    ("due", "ascending"),
+    ("fixed", "descending"),
+];
 
 #[derive(Deserialize, Default)]
 pub struct RequestQuery {
     status: Option<String>,
     after: Option<i64>,
+    sort: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -97,6 +106,7 @@ struct RequestsPage {
     rows: Vec<RequestRow>,
     status_filter: String,
     statuses: Vec<&'static str>,
+    sort: Sorter,
     next_query: Option<String>,
     errors: Vec<String>,
 }
@@ -145,7 +155,7 @@ pub async fn list(
         &scope,
         StatusCode::OK,
         status,
-        query.after.unwrap_or(0).max(0),
+        (query.after.unwrap_or(0).max(0), query.sort.as_deref()),
         Vec::new(),
     )
     .await
@@ -157,13 +167,21 @@ async fn render_list(
     scope: &ProjectScope,
     http_status: StatusCode,
     status: Option<&str>,
-    after: i64,
+    (after, sort): (i64, Option<&str>),
     errors: Vec<String>,
 ) -> Result<Response, AppError> {
-    let mut rows = remediation::list_requests(
+    let base = base_url(scope);
+    let sort = Sorter::new(
+        format!("{base}/remediation"),
+        &SORT_COLUMNS,
+        sort,
+        vec![("status", status.unwrap_or_default().to_owned())],
+    )?;
+    let mut rows = remediation::list_requests_sorted(
         &state.pool,
         scope.project().id,
         status.and_then(|text| text.parse().ok()),
+        sort.current,
         after,
         PAGE_SIZE + 1,
     )
@@ -173,6 +191,7 @@ async fn render_list(
     let next_query = match (has_more, rows.last()) {
         (true, Some(last)) => Some(query_string(&[
             ("status", status.unwrap_or_default()),
+            ("sort", sort.current),
             ("after", &last.id.to_string()),
         ])),
         _ => None,
@@ -181,8 +200,9 @@ async fn render_list(
         http_status,
         &RequestsPage {
             page: principal.page_in(scope, Section::Remediation),
-            base: base_url(scope),
+            base,
             rows,
+            sort,
             status_filter: status.unwrap_or_default().to_owned(),
             statuses: status_names(),
             next_query,
@@ -295,7 +315,7 @@ pub async fn create(
             &scope,
             StatusCode::UNPROCESSABLE_ENTITY,
             None,
-            0,
+            (0, None),
             vec![message.to_owned()],
         )
     };

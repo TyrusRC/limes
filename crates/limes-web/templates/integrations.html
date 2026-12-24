@@ -56,7 +56,7 @@
 {% else %}
 <table>
   <caption class="visually-hidden">Integrations</caption>
-  <thead><tr><th scope="col">Name</th><th scope="col">Target</th><th scope="col">Secret</th><th scope="col">Last delivery</th><th scope="col">Actions</th></tr></thead>
+  <thead><tr>{% call ui::sort_head("Name", sort.head("name")) %}{% endcall %}{% call ui::sort_head("Target", sort.head("target")) %}{% endcall %}<th scope="col">Secret</th>{% call ui::sort_head("Last delivery", sort.head("delivery")) %}{% endcall %}<th scope="col">Actions</th></tr></thead>
   <tbody>
     {% for item in integrations %}
     <tr>

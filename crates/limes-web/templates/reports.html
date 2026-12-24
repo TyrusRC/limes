@@ -47,7 +47,7 @@
 {% else %}
 <table>
   <caption class="visually-hidden">Generated reports</caption>
-  <thead><tr><th scope="col">Period</th><th scope="col">Generated</th></tr></thead>
+  <thead><tr>{% call ui::sort_head("Period", sort.head("period")) %}{% endcall %}{% call ui::sort_head("Generated", sort.head("generated")) %}{% endcall %}</tr></thead>
   <tbody>{% for run in runs %}<tr><th scope="row"><a href="{{ base }}/reports/{{ run.id }}">{{ run.period_key }}</a></th><td>{{ run.generated_at|when }}</td></tr>{% endfor %}</tbody>
 </table>
 {% endif %}
@@ -55,7 +55,7 @@
 <h2>Schedules</h2>
 <table>
   <caption class="visually-hidden">Report schedules</caption>
-  <thead><tr><th scope="col">Cadence</th><th scope="col">Link emailed to</th><th scope="col">Last run</th>{% if can_manage %}<th scope="col">Actions</th>{% endif %}</tr></thead>
+  <thead><tr>{% call ui::sort_head("Cadence", schedule_sort.head("cadence")) %}{% endcall %}{% call ui::sort_head("Link emailed to", schedule_sort.head("target")) %}{% endcall %}{% call ui::sort_head("Last run", schedule_sort.head("last_run")) %}{% endcall %}{% if can_manage %}<th scope="col">Actions</th>{% endif %}</tr></thead>
   <tbody>
     {% for item in schedules %}
     <tr><th scope="row">{{ item.cadence|label }}</th><td>{{ item.target }}</td><td>{% call ui::when(item.last_run) %}{% endcall %}</td>

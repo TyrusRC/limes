@@ -45,7 +45,7 @@
   </table>
   <table>
     <caption>Findings{% if snapshot.findings_total > snapshot.findings.len() as i64 %} (first {{ snapshot.findings.len() }} of {{ snapshot.findings_total }}; export the CSV for all){% endif %}</caption>
-    <thead><tr><th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Asset</th><th scope="col">Status</th><th scope="col">First seen</th></tr></thead>
+    <thead><tr>{% call ui::sort_head("Severity", sort.head("severity")) %}{% endcall %}{% call ui::sort_head("Finding", sort.head("title")) %}{% endcall %}{% call ui::sort_head("Asset", sort.head("asset")) %}{% endcall %}{% call ui::sort_head("Status", sort.head("status")) %}{% endcall %}{% call ui::sort_head("First seen", sort.head("first_seen")) %}{% endcall %}</tr></thead>
     <tbody>{% for f in snapshot.findings %}<tr><td>{{ f.severity|label }}</td><th scope="row">{{ f.title }}</th><td>{{ f.asset }}</td><td>{{ f.status|label }}</td><td>{{ f.first_seen|when }}</td></tr>{% endfor %}</tbody>
   </table>
 </section>

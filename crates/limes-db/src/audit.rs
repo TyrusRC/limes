@@ -62,10 +62,26 @@ pub struct AuditRow {
     pub target: String,
 }
 
-/// The events of `scope`, newest first, with an id below `before`, at most `limit`.
-///
 /// A failed sign-in stores the name that was typed, and people type passwords into that field, so it is only shown
-/// when it is the name of a user. `detail` is not read at all.
+/// (and only sorted by) when it is the name of a user.
+const SHOWN_TARGET: &str = "CASE WHEN e.action = 'login_failure'
+        AND NOT EXISTS (SELECT 1 FROM users known WHERE known.username = e.target::citext)
+    THEN '(not a known user)' ELSE e.target END";
+
+/// The `ORDER BY` of a sort key; `None` for the default (newest first) and for any unknown key.
+fn audit_order(sort: &str) -> Option<String> {
+    let column = match sort {
+        "at" => return Some("e.at, e.id".to_owned()),
+        "actor" => "lower(u.username::text) NULLS LAST",
+        "project" => "p.slug NULLS LAST",
+        "action" => "e.action",
+        "target" => SHOWN_TARGET,
+        _ => return None,
+    };
+    Some(format!("{column}, e.id DESC"))
+}
+
+/// The events of `scope`, newest first, with an id below `before`, at most `limit`. `detail` is not read at all.
 pub async fn list_events(
     pool: &PgPool,
     scope: AuditScope,
@@ -73,31 +89,62 @@ pub async fn list_events(
     before: i64,
     limit: i64,
 ) -> Result<Vec<AuditRow>, DbError> {
-    Ok(sqlx::query_as(
-        "SELECT e.id, to_char(e.at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS at,
+    list_events_sorted(pool, scope, filter, "", before, limit).await
+}
+
+/// Like [`list_events`], in the order of `sort`. In another order than the default, `cursor` is the last row of the
+/// page before and the next page starts after its place; an id outside `scope` starts at the first row.
+pub async fn list_events_sorted(
+    pool: &PgPool,
+    scope: AuditScope,
+    filter: &AuditFilter,
+    sort: &str,
+    cursor: i64,
+    limit: i64,
+) -> Result<Vec<AuditRow>, DbError> {
+    let (ranked, join, after, order) = match audit_order(sort) {
+        None => (String::new(), "", "e.id < $2", "e.id DESC"),
+        Some(order) => (
+            format!(
+                "WITH ranked AS (
+                     SELECT e.id AS ranked_id, row_number() OVER (ORDER BY {order}) AS place
+                     FROM audit_events e
+                     LEFT JOIN users u ON u.id = e.actor_user_id
+                     LEFT JOIN projects p ON p.id = e.project_id
+                     WHERE ($1::bigint IS NULL OR e.project_id = $1)
+                 )"
+            ),
+            "JOIN ranked r ON r.ranked_id = e.id",
+            "r.place > COALESCE((SELECT place FROM ranked WHERE ranked_id = $2), 0)",
+            "r.place",
+        ),
+    };
+    let sql = format!(
+        "{ranked}
+         SELECT e.id, to_char(e.at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS at,
                 COALESCE(u.username::text, '') AS actor, COALESCE(p.slug, '') AS project, e.action,
-                CASE WHEN e.action = 'login_failure'
-                          AND NOT EXISTS (SELECT 1 FROM users known WHERE known.username = e.target::citext)
-                     THEN '(not a known user)' ELSE e.target END AS target
+                {SHOWN_TARGET} AS target
          FROM audit_events e
+         {join}
          LEFT JOIN users u ON u.id = e.actor_user_id
          LEFT JOIN projects p ON p.id = e.project_id
-         WHERE ($1::bigint IS NULL OR e.project_id = $1) AND e.id < $2
+         WHERE ($1::bigint IS NULL OR e.project_id = $1) AND {after}
            AND ($3::text IS NULL OR e.actor_user_id = (SELECT id FROM users WHERE username = $3::citext))
            AND ($4::text IS NULL OR e.action = $4)
            AND ($5::text IS NULL OR e.at >= $5::date::timestamp AT TIME ZONE 'UTC')
            AND ($6::text IS NULL OR e.at < ($6::date + 1)::timestamp AT TIME ZONE 'UTC')
-         ORDER BY e.id DESC LIMIT $7",
-    )
-    .bind(scope.project_id())
-    .bind(before)
-    .bind(filter.actor.as_deref())
-    .bind(filter.action.as_deref())
-    .bind(filter.from.as_deref())
-    .bind(filter.to.as_deref())
-    .bind(limit)
-    .fetch_all(pool)
-    .await?)
+         ORDER BY {order} LIMIT $7"
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(scope.project_id())
+        .bind(cursor)
+        .bind(filter.actor.as_deref())
+        .bind(filter.action.as_deref())
+        .bind(filter.from.as_deref())
+        .bind(filter.to.as_deref())
+        .bind(limit)
+        .fetch_all(pool)
+        .await?)
 }
 
 /// The actions that occur in `scope`, for the filter.

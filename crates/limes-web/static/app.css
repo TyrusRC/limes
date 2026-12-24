@@ -324,7 +324,13 @@ a.kpi:hover, a.project-card:hover { border-color: var(--line-strong); box-shadow
 .trend polyline { fill: none; stroke: var(--accent); stroke-width: 2.25; stroke-linejoin: round; }
 .trend polygon { fill: var(--accent); opacity: 0.1; }
 .trend-dates { grid-column: 2; display: flex; justify-content: space-between; margin-top: 0.6rem; color: var(--muted); font-size: 0.75rem; }
-.attention, .legend, .counts, .bars { margin: 0; padding: 0; list-style: none; }
+.weekly { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 1.25rem; }
+.weekly figure { margin: 0; } .weekly figcaption { margin-bottom: 0.5rem; }
+.weekly .trend { height: 8rem; }
+.attention, .legend, .counts, .bars, .activity { margin: 0; padding: 0; list-style: none; }
+.activity li { padding: 0.45rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.activity li:last-child { border-bottom: 0; }
+.activity a { color: var(--ink); text-decoration: none; } .activity a:hover { text-decoration: underline; }
 .attention a { display: flex; align-items: baseline; gap: 0.75rem; padding: 0.5rem 0; border-bottom: 1px solid var(--line); color: var(--ink); text-decoration: none; }
 .attention li:last-child a { border-bottom: 0; }
 .attention strong { min-width: 2.5ch; font-size: 1.125rem; text-align: right; font-variant-numeric: tabular-nums; }

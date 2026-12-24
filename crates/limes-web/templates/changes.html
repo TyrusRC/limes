@@ -9,6 +9,7 @@
   </div>
 </header>
 <form class="filter-bar" method="get" action="{{ base }}/changes">
+  {% if !sort.current.is_empty() %}<input type="hidden" name="sort" value="{{ sort.current }}">{% endif %}
   <div class="field">
     <label for="filter-kind">Kind</label>
     <select id="filter-kind" name="kind"><option value="">Any</option>{% for option in kinds %}<option value="{{ option }}"{% if option.as_str() == kind.as_str() %} selected{% endif %}>{{ option|label }}</option>{% endfor %}</select>
@@ -25,7 +26,7 @@
 {% else %}
 <table>
   <caption class="visually-hidden">Changes, newest first</caption>
-  <thead><tr><th scope="col">When</th><th scope="col">Severity</th><th scope="col">What</th><th scope="col">Old and new value</th><th scope="col">Asset</th></tr></thead>
+  <thead><tr>{% call ui::sort_head("When", sort.head("at")) %}{% endcall %}{% call ui::sort_head("Severity", sort.head("severity")) %}{% endcall %}{% call ui::sort_head("What", sort.head("title")) %}{% endcall %}<th scope="col">Old and new value</th>{% call ui::sort_head("Asset", sort.head("asset")) %}{% endcall %}</tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>
@@ -39,5 +40,5 @@
   </tbody>
 </table>
 {% endif %}
-{% if let Some(next) = next_query %}<nav class="pager" aria-label="Pages"><a class="button secondary" href="{{ base }}/changes?{{ next }}">Older changes</a></nav>{% endif %}
+{% if let Some(next) = next_query %}<nav class="pager" aria-label="Pages"><a class="button secondary" href="{{ base }}/changes?{{ next }}">{% if sort.current.is_empty() %}Older changes{% else %}Next page{% endif %}</a></nav>{% endif %}
 {% endblock %}

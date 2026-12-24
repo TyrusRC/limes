@@ -11,7 +11,7 @@ use limes_db::{
 };
 
 use super::{
-    support::{PAGE_SIZE, base_url, choice, query_string},
+    support::{PAGE_SIZE, SortColumn, Sorter, base_url, choice, query_string},
     targets::{ASSET_AUTO_APPROVED_ACTION, Adder},
 };
 use crate::{
@@ -27,6 +27,11 @@ use serde::Deserialize;
 
 const MAX_BULK_ASSETS: usize = 200;
 const MAX_REASON_CHARS: usize = 500;
+const SORT_COLUMNS: [SortColumn; 3] = [
+    ("value", "ascending"),
+    ("kind", "ascending"),
+    ("first_seen", "descending"),
+];
 const ASSET_ACCEPTED_ACTION: &str = "asset_accepted";
 const ASSET_ACCEPTED_OWNED_ACTION: &str = "asset_accepted_owned";
 const ASSET_REJECTED_ACTION: &str = "asset_rejected";
@@ -42,6 +47,7 @@ pub struct AutoApprovalForm {
 #[derive(Deserialize, Default)]
 pub struct ReviewQuery {
     after: Option<i64>,
+    sort: Option<String>,
 }
 
 #[derive(Template)]
@@ -50,6 +56,7 @@ struct ReviewPage {
     page: Page,
     base: String,
     rows: Vec<Asset>,
+    sort: Sorter,
     next_query: Option<String>,
     can_act: bool,
     auto_approval: bool,
@@ -68,7 +75,7 @@ pub async fn list(
         &principal,
         &scope,
         StatusCode::OK,
-        query.after.unwrap_or(0).max(0),
+        (query.after.unwrap_or(0).max(0), query.sort.as_deref()),
         Vec::new(),
     )
     .await
@@ -79,17 +86,20 @@ async fn render(
     principal: &Principal,
     scope: &ProjectScope,
     status: StatusCode,
-    after: i64,
+    (after, sort): (i64, Option<&str>),
     errors: Vec<String>,
 ) -> Result<Response, AppError> {
+    let base = base_url(scope);
+    let sort = Sorter::new(format!("{base}/review"), &SORT_COLUMNS, sort, Vec::new())?;
     let filter = AssetFilter {
         scope_tier: Some("candidate".to_owned()),
         ..AssetFilter::default()
     };
-    let mut rows = assets::list_filtered(
+    let mut rows = assets::list_sorted(
         &state.pool,
         scope.project().id,
         &filter,
+        sort.current,
         after,
         PAGE_SIZE + 1,
     )
@@ -97,15 +107,19 @@ async fn render(
     let has_more = rows.len() > PAGE_SIZE as usize;
     rows.truncate(PAGE_SIZE as usize);
     let next_query = match (has_more, rows.last()) {
-        (true, Some(last)) => Some(query_string(&[("after", &last.id.to_string())])),
+        (true, Some(last)) => Some(query_string(&[
+            ("sort", sort.current),
+            ("after", &last.id.to_string()),
+        ])),
         _ => None,
     };
     Ok(views::render(
         status,
         &ReviewPage {
             page: principal.page_in(scope, Section::Review),
-            base: base_url(scope),
+            base,
             rows,
+            sort,
             next_query,
             can_act: scope.role().allows(Role::Standard),
             auto_approval: assets::auto_approval(&state.pool, scope.project().id).await?,
@@ -161,7 +175,7 @@ pub async fn decide(
             &principal,
             &scope,
             StatusCode::UNPROCESSABLE_ENTITY,
-            0,
+            (0, None),
             vec![message.to_owned()],
         )
     };

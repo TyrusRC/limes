@@ -52,7 +52,7 @@
 {% else %}
 <table>
   <caption class="visually-hidden">Your API tokens</caption>
-  <thead><tr><th scope="col">Name</th><th scope="col">Scope</th><th scope="col">Expires</th><th scope="col">Last used</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+  <thead><tr>{% call ui::sort_head("Name", sort.head("name")) %}{% endcall %}{% call ui::sort_head("Scope", sort.head("scope")) %}{% endcall %}{% call ui::sort_head("Expires", sort.head("expires")) %}{% endcall %}{% call ui::sort_head("Last used", sort.head("last_used")) %}{% endcall %}{% call ui::sort_head("Status", sort.head("status")) %}{% endcall %}<th scope="col">Actions</th></tr></thead>
   <tbody>
     {% for token in tokens %}
     <tr>

@@ -10,16 +10,23 @@ use limes_auth::api_tokens::{self, TOKEN_LIFETIMES_DAYS, TokenError, TokenScope}
 use limes_db::api_tokens as token_rows;
 use serde::Deserialize;
 
-use super::support::own_origin;
+use super::support::{SortColumn, SortQuery, Sorter, own_origin};
 use crate::{
     AppState,
     error::AppError,
-    extract::{AppForm, AppPath},
+    extract::{AppForm, AppPath, AppQuery},
     policy::Principal,
     views::{self, NewTokenView, Snippet, TokenRow, TokensPage},
 };
 
 const TOKENS_URL: &str = "/settings/tokens";
+const SORT_COLUMNS: [SortColumn; 5] = [
+    ("name", "ascending"),
+    ("scope", "ascending"),
+    ("expires", "ascending"),
+    ("last_used", "descending"),
+    ("status", "ascending"),
+];
 const SCOPES: [&str; 2] = ["read", "read_write"];
 const INVALID_NAME_MESSAGE: &str = "Give the token a name of 1 to 100 characters.";
 const INVALID_CHOICE_MESSAGE: &str = "Choose one of the listed scopes and lifetimes.";
@@ -35,27 +42,48 @@ pub struct CreateToken {
 pub async fn list(
     State(state): State<AppState>,
     principal: Principal,
+    AppQuery(query): AppQuery<SortQuery>,
 ) -> Result<Response, AppError> {
-    render(&state, &principal, StatusCode::OK, Vec::new(), None).await
+    render(
+        &state,
+        &principal,
+        (StatusCode::OK, query.sort.as_deref()),
+        Vec::new(),
+        None,
+    )
+    .await
 }
 
 async fn render(
     state: &AppState,
     principal: &Principal,
-    status: StatusCode,
+    (status, sort): (StatusCode, Option<&str>),
     errors: Vec<String>,
     new_token: Option<NewTokenView>,
 ) -> Result<Response, AppError> {
-    let tokens = token_rows::list_for_user(&state.pool, principal.user_id())
+    let sort = Sorter::new(TOKENS_URL.to_owned(), &SORT_COLUMNS, sort, Vec::new())?;
+    let mut tokens: Vec<TokenRow> = token_rows::list_for_user(&state.pool, principal.user_id())
         .await?
         .into_iter()
         .map(TokenRow::from)
         .collect();
+    match sort.current {
+        "name" => tokens.sort_by_cached_key(|token| token.name.to_lowercase()),
+        "scope" => tokens.sort_by(|a, b| a.scope.cmp(&b.scope)),
+        "expires" => tokens.sort_by(|a, b| a.expires.cmp(&b.expires)),
+        // A token that was never used has no date and comes last.
+        "last_used" => tokens.sort_by_cached_key(|token| {
+            std::cmp::Reverse((token.last_used != "never").then(|| token.last_used.clone()))
+        }),
+        "status" => tokens.sort_by_key(|token| token.status),
+        _ => {}
+    }
     Ok(views::render(
         status,
         &TokensPage {
             page: principal.page().at("tokens"),
             tokens,
+            sort,
             errors,
             new_token,
             scopes: SCOPES,
@@ -111,7 +139,14 @@ pub async fn create(
                 snippets: connection_snippets(&state, &headers, &created.secret),
                 secret: created.secret,
             };
-            render(&state, &principal, StatusCode::OK, Vec::new(), Some(shown)).await
+            render(
+                &state,
+                &principal,
+                (StatusCode::OK, None),
+                Vec::new(),
+                Some(shown),
+            )
+            .await
         }
         Err(TokenError::InvalidName) => refuse(&state, &principal, INVALID_NAME_MESSAGE).await,
         Err(TokenError::InvalidLifetime) => {
@@ -130,7 +165,7 @@ async fn refuse(
     render(
         state,
         principal,
-        StatusCode::UNPROCESSABLE_ENTITY,
+        (StatusCode::UNPROCESSABLE_ENTITY, None),
         vec![message.to_owned()],
         None,
     )

@@ -229,6 +229,48 @@ pub async fn list_requests(
         .await?)
 }
 
+/// Like [`list_requests`], in the order of `sort`; anything unknown is the default, newest first. `after` is the
+/// last row of the page before (0 for the first page), and the next page starts after that row's place.
+pub async fn list_requests_sorted(
+    pool: &PgPool,
+    project_id: i64,
+    status: Option<RequestStatus>,
+    sort: &str,
+    after: i64,
+    limit: i64,
+) -> Result<Vec<RequestRow>, DbError> {
+    let order = match sort {
+        "title" => "lower(r.title), r.id DESC",
+        "status" => "r.status, r.id DESC",
+        "owner" => "lower(COALESCE(u.username::text, r.owner_name)) NULLS LAST, r.id DESC",
+        "due" => "r.due_date ASC NULLS LAST, r.id DESC",
+        "fixed" => {
+            "(SELECT count(*) FROM remediation_items i JOIN findings f
+                  ON f.project_id = i.project_id AND f.id = i.finding_id
+              WHERE i.request_id = r.id AND f.status = 'fixed') DESC, r.id DESC"
+        }
+        _ => return list_requests(pool, project_id, status, after, limit).await,
+    };
+    let sql = format!(
+        "WITH ranked AS (
+             SELECT r.id AS ranked_id, row_number() OVER (ORDER BY {order}) AS place
+             FROM remediation_requests r LEFT JOIN users u ON u.id = r.assignee_user_id
+             WHERE r.project_id = $1
+         )
+         {REQUEST_SELECT} JOIN ranked k ON k.ranked_id = r.id
+         WHERE r.project_id = $1 AND ($2::text IS NULL OR r.status = $2)
+           AND k.place > COALESCE((SELECT place FROM ranked WHERE ranked_id = $3), 0)
+         ORDER BY k.place LIMIT $4"
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(status.map(RequestStatus::as_str))
+        .bind(after)
+        .bind(limit.clamp(1, MAX_PAGE_SIZE))
+        .fetch_all(pool)
+        .await?)
+}
+
 /// Requests whose title or owner contains `term` (matched literally, without regard to case), newest first.
 pub async fn search_requests(
     pool: &PgPool,

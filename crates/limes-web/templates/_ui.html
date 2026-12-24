@@ -8,6 +8,9 @@
 
 {% macro severity(level) %}<span class="badge sev-{{ level }}">{{ level }}</span>{% endmacro %}
 
+{# A column heading that orders the list by its column; `head` comes from `Sorter::head`. #}
+{% macro sort_head(label, head) %}<th scope="col"{% if let Some(order) = head.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ head.href }}">{{ label }}<span class="sort-mark"></span></a></th>{% endmacro %}
+
 {# Nothing to list: why, and in the body the one thing to do about it. #}
 {% macro empty(symbol, title, why) %}
 <div class="empty">

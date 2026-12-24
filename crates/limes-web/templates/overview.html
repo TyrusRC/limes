@@ -172,6 +172,43 @@
   {% if week.is_first_week %}<p class="hint">This is the first week of scanning: most of these are the first inventory being filled and corrected, not a trend.</p>{% endif %}
 </section>
 
+<section class="tile span-8" aria-labelledby="weekly-heading">
+  <h2 id="weekly-heading">Assets and findings by week</h2>
+  {% if let Some(weekly) = weekly %}
+  <div class="weekly">
+    {% for series in weekly.lines %}
+    <figure>
+      <figcaption><strong>{{ series.latest }}</strong> {{ series.title }} <span class="muted">peak {{ series.peak }}</span></figcaption>
+      <svg class="trend" viewBox="0 0 1000 950" preserveAspectRatio="none" role="img" aria-label="{{ series.title }} at the end of each week; the table below has the numbers">
+        <line x1="0" y1="50" x2="1000" y2="50" vector-effect="non-scaling-stroke"/><line x1="0" y1="950" x2="1000" y2="950" vector-effect="non-scaling-stroke"/>
+        <polygon points="{{ series.area }}"/><polyline points="{{ series.line }}" vector-effect="non-scaling-stroke"/>
+      </svg>
+      <p class="trend-dates"><span>{{ weekly.first_week }}</span><span>{{ weekly.last_week }}</span></p>
+    </figure>
+    {% endfor %}
+  </div>
+  <table class="visually-hidden">
+    <caption>Assets and open findings at the end of each week</caption>
+    <thead><tr><th scope="col">Week of</th><th scope="col">Assets</th><th scope="col">Open findings</th></tr></thead>
+    <tbody>{% for week in weekly.weeks %}<tr><th scope="row">{{ week.week }}</th><td>{{ week.assets }}</td><td>{{ week.findings }}</td></tr>{% endfor %}</tbody>
+  </table>
+  <p class="hint">Worked out from when each item was first seen and fixed. Waived findings and retired assets are left out.</p>
+  {% else %}
+  <p class="muted">The lines start in the second week of scanning.</p>
+  {% endif %}
+</section>
+
+<section class="tile span-4" aria-labelledby="activity-heading">
+  <div class="tile-head"><h2 id="activity-heading">Recent activity</h2><a href="{{ base }}/changes">All changes</a></div>
+  {% if activity.is_empty() %}
+  <p class="muted">Nothing has changed yet.</p>
+  {% else %}
+  <ul class="activity">
+    {% for event in activity %}<li>{% call ui::severity(event.severity) %}{% endcall %} <a href="{{ event.href }}">{{ event.title }}</a><span class="sub">{% if let Some(asset) = event.asset.as_ref() %}{{ asset }} &middot; {% endif %}{% call ui::when(event.created_at) %}{% endcall %}</span></li>{% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
 <details class="fold span-12" id="rating-method">
   <summary><h2>How this is scored</h2>{% call ui::icon("chevron-down") %}{% endcall %}</summary>
   <div class="prose">

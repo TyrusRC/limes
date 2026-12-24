@@ -15,7 +15,7 @@ use limes_db::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::support::{base_url, choice, severity_label};
+use super::support::{SortColumn, SortQuery, Sorter, base_url, choice, severity_label};
 use crate::{
     AppState,
     error::AppError,
@@ -29,6 +29,20 @@ use crate::{
 const MAX_NAME_CHARS: usize = 100;
 const SEVERITIES: [&str; 5] = ["0", "1", "2", "3", "4"];
 const DIGEST_MODES: [&str; 2] = ["immediate", "daily"];
+/// "Secret" only says whether one is set, so it is not sortable.
+const INTEGRATION_SORT_COLUMNS: [SortColumn; 3] = [
+    ("name", "ascending"),
+    ("target", "ascending"),
+    ("delivery", "ascending"),
+];
+const RULE_SORT_COLUMNS: [SortColumn; 6] = [
+    ("name", "ascending"),
+    ("severity", "descending"),
+    ("events", "ascending"),
+    ("destination", "ascending"),
+    ("delivery", "ascending"),
+    ("status", "descending"),
+];
 
 pub struct IntegrationRow {
     id: i64,
@@ -53,6 +67,7 @@ struct IntegrationsPage {
     kind: &'static str,
     name_value: String,
     url_value: String,
+    sort: Sorter,
     errors: Vec<String>,
 }
 
@@ -107,11 +122,21 @@ async fn render_integrations(
     state: &AppState,
     principal: &Principal,
     scope: &ProjectScope,
-    status: StatusCode,
+    (status, sort): (StatusCode, Option<&str>),
     draft: Draft,
     errors: Vec<String>,
 ) -> Result<Response, AppError> {
-    let rows = alerts::list_integrations(&state.pool, scope.project().id)
+    let base = base_url(scope);
+    let sort = Sorter::new(
+        format!("{base}/integrations"),
+        &INTEGRATION_SORT_COLUMNS,
+        sort,
+        vec![(
+            "kind",
+            draft.kind.map_or("", IntegrationKind::as_str).to_owned(),
+        )],
+    )?;
+    let mut rows: Vec<IntegrationRow> = alerts::list_integrations(&state.pool, scope.project().id)
         .await?
         .into_iter()
         .map(|i| IntegrationRow {
@@ -125,11 +150,18 @@ async fn render_integrations(
             last_error: i.last_error_code.unwrap_or_default(),
         })
         .collect();
+    match sort.current {
+        "name" => rows.sort_by_cached_key(|row| row.name.to_lowercase()),
+        "target" => rows.sort_by_cached_key(|row| row.target.to_lowercase()),
+        "delivery" => rows.sort_by(|a, b| a.last_status.cmp(&b.last_status)),
+        _ => {}
+    }
     Ok(views::render(
         status,
         &IntegrationsPage {
             page: principal.page_in(scope, Section::Integrations),
-            base: base_url(scope),
+            base,
+            sort,
             integrations: rows,
             kinds: IntegrationKind::ALL
                 .iter()
@@ -163,7 +195,7 @@ pub async fn integrations(
         &state,
         &principal,
         &scope,
-        StatusCode::OK,
+        (StatusCode::OK, query.sort.as_deref()),
         draft,
         Vec::new(),
     )
@@ -174,6 +206,7 @@ pub async fn integrations(
 pub struct IntegrationQuery {
     /// Shows the form for this kind.
     kind: Option<String>,
+    sort: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -211,7 +244,7 @@ pub async fn create_integration(
             &state,
             &principal,
             &scope,
-            StatusCode::UNPROCESSABLE_ENTITY,
+            (StatusCode::UNPROCESSABLE_ENTITY, None),
             Draft {
                 kind: IntegrationKind::parse(&form.kind),
                 name: form.name.clone(),
@@ -381,6 +414,7 @@ struct RulesPage {
     rules: Vec<RuleRow>,
     integrations: Vec<IntegrationChoice>,
     event_kinds: &'static [&'static str],
+    sort: Sorter,
     errors: Vec<String>,
 }
 
@@ -388,12 +422,22 @@ async fn render_rules(
     state: &AppState,
     principal: &Principal,
     scope: &ProjectScope,
-    status: StatusCode,
+    (status, sort): (StatusCode, Option<&str>),
     errors: Vec<String>,
 ) -> Result<Response, AppError> {
     let project_id = scope.project().id;
-    let rules = alerts::list_rules(&state.pool, project_id)
-        .await?
+    let base = base_url(scope);
+    let sort = Sorter::new(
+        format!("{base}/alert-rules"),
+        &RULE_SORT_COLUMNS,
+        sort,
+        Vec::new(),
+    )?;
+    let mut found = alerts::list_rules(&state.pool, project_id).await?;
+    if sort.current == "severity" {
+        found.sort_by_key(|rule| std::cmp::Reverse(rule.min_severity));
+    }
+    let mut rules: Vec<RuleRow> = found
         .into_iter()
         .map(|r| RuleRow {
             id: r.id,
@@ -407,6 +451,14 @@ async fn render_rules(
             is_enabled: r.enabled,
         })
         .collect();
+    match sort.current {
+        "name" => rules.sort_by_cached_key(|rule| rule.name.to_lowercase()),
+        "events" => rules.sort_by_cached_key(|rule| rule.kinds.to_lowercase()),
+        "destination" => rules.sort_by_cached_key(|rule| rule.destination.to_lowercase()),
+        "delivery" => rules.sort_by(|a, b| a.digest.cmp(&b.digest)),
+        "status" => rules.sort_by_key(|rule| !rule.is_enabled),
+        _ => {}
+    }
     let integrations = alerts::list_integrations(&state.pool, project_id)
         .await?
         .into_iter()
@@ -419,7 +471,8 @@ async fn render_rules(
         status,
         &RulesPage {
             page: principal.page_in(scope, Section::AlertRules),
-            base: base_url(scope),
+            base,
+            sort,
             rules,
             integrations,
             event_kinds: &EVENT_KINDS,
@@ -432,8 +485,16 @@ pub async fn rules(
     State(state): State<AppState>,
     principal: Principal,
     scope: ProjectScope,
+    AppQuery(query): AppQuery<SortQuery>,
 ) -> Result<Response, AppError> {
-    render_rules(&state, &principal, &scope, StatusCode::OK, Vec::new()).await
+    render_rules(
+        &state,
+        &principal,
+        &scope,
+        (StatusCode::OK, query.sort.as_deref()),
+        Vec::new(),
+    )
+    .await
 }
 
 #[derive(Default)]
@@ -511,7 +572,7 @@ pub async fn create_rule(
             &state,
             &principal,
             &scope,
-            StatusCode::UNPROCESSABLE_ENTITY,
+            (StatusCode::UNPROCESSABLE_ENTITY, None),
             vec![message.to_owned()],
         )
     };

@@ -27,7 +27,8 @@ use serde_json::Value;
 
 use super::{
     support::{
-        PAGE_SIZE, base_url, choice, clean_body, clean_term, query_string, severity_label, shorten,
+        PAGE_SIZE, SortColumn, Sorter, base_url, choice, clean_body, clean_term, query_string,
+        severity_label, shorten,
     },
     targets::{Adder, URL_MESSAGE},
 };
@@ -58,6 +59,15 @@ const SCOPES: [&str; 5] = [
 ];
 const STATES: [&str; 4] = ["active", "missing", "stale", "retired"];
 const KINDS: [&str; 4] = ["root_domain", "hostname", "ip", "cidr"];
+/// The sortable columns; "Tags" is a list of pills with no single value to order a row by.
+const SORT_COLUMNS: [SortColumn; 6] = [
+    ("value", "ascending"),
+    ("scope", "ascending"),
+    ("state", "ascending"),
+    ("score", "ascending"),
+    ("findings", "descending"),
+    ("last_seen", "descending"),
+];
 /// The longest host name.
 const MAX_NAME_CHARS: usize = 253;
 const MAX_REASON_CHARS: usize = 500;
@@ -74,6 +84,7 @@ pub struct AssetQuery {
     tag: Option<String>,
     q: Option<String>,
     after: Option<i64>,
+    sort: Option<String>,
 }
 
 impl AssetQuery {
@@ -185,6 +196,7 @@ struct AssetsPage {
     filter_query: String,
     is_first_page: bool,
     next_query: Option<String>,
+    sort: Sorter,
     can_act: bool,
     errors: Vec<String>,
     form_kind: String,
@@ -338,10 +350,14 @@ async fn render_list(
 ) -> Result<Response, AppError> {
     let filter = query.filter()?;
     let after = query.after.unwrap_or(0).max(0);
-    let mut found = assets::list_filtered(
+    // An unknown key is a bad request before anything is read.
+    let sort_key =
+        choice(query.sort.as_deref(), &SORT_COLUMNS.map(|(key, _)| key))?.unwrap_or_default();
+    let mut found = assets::list_sorted(
         &state.pool,
         scope.project().id,
         &filter,
+        sort_key,
         after,
         PAGE_SIZE + 1,
     )
@@ -363,9 +379,22 @@ async fn render_list(
             ("kind", &filters.kind),
             ("tag", &filters.tag),
             ("q", &filters.q),
+            ("sort", sort_key),
             ("after", after),
         ])
     };
+    let sort = Sorter::new(
+        format!("{}/assets", base_url(scope)),
+        &SORT_COLUMNS,
+        Some(sort_key),
+        vec![
+            ("scope", filters.scope.clone()),
+            ("state", filters.state.clone()),
+            ("kind", filters.kind.clone()),
+            ("tag", filters.tag.clone()),
+            ("q", filters.q.clone()),
+        ],
+    )?;
     let filter_query = query_after("");
     let next_query = found
         .last()
@@ -403,7 +432,11 @@ async fn render_list(
             has_tags: rows.iter().any(|row| !row.tags.is_empty()),
             has_candidates: rows.iter().any(|row| row.is_candidate),
             has_more_filters: !filters.state.is_empty() || !filters.tag.is_empty(),
-            is_filtered: !filter_query.is_empty(),
+            is_filtered: !(filters.scope.is_empty()
+                && filters.state.is_empty()
+                && filters.kind.is_empty()
+                && filters.tag.is_empty()
+                && filters.q.is_empty()),
             rows,
             filters,
             scopes: &SCOPES,
@@ -414,6 +447,7 @@ async fn render_list(
             filter_query,
             is_first_page: after == 0,
             next_query,
+            sort,
             can_act: scope.role().allows(limes_core::role::Role::Standard),
             errors,
             form_kind: form_kind.to_owned(),

@@ -11,6 +11,9 @@ First release: attack-surface management for the root domains you own.
 ### Added
 
 #### Inventory and targets
+- The overview shows assets and open findings week by week, the latest changes, and scan targets that need a look:
+  failed last scan, no scheduled scan, or not scanned in 30 days.
+- Tables sort by their column headings; a sorted list keeps its filters and its order across pages.
 - A button collapses the sidebar to its icons on wide screens; the browser remembers the choice.
 - Projects with `read_only`, `standard` and `admin` roles; root domains, hostnames, IP addresses and networks; per-asset
   facts with history, notes and tags.

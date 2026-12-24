@@ -15,7 +15,7 @@ use serde::Deserialize;
 use super::{
     remediation::parse_due_date,
     reports::csv_response,
-    support::{PAGE_SIZE, base_url, clean_term, query_string},
+    support::{PAGE_SIZE, SortColumn, Sorter, base_url, clean_term, query_string},
 };
 use crate::{
     AppState,
@@ -28,6 +28,13 @@ use crate::{
 
 const MAX_ACTOR_CHARS: usize = 150;
 const MAX_ACTION_CHARS: usize = 100;
+const SORT_COLUMNS: [SortColumn; 5] = [
+    ("at", "ascending"),
+    ("actor", "ascending"),
+    ("project", "ascending"),
+    ("action", "ascending"),
+    ("target", "ascending"),
+];
 
 #[derive(Deserialize, Default)]
 pub struct AuditQuery {
@@ -36,6 +43,7 @@ pub struct AuditQuery {
     from: Option<String>,
     to: Option<String>,
     before: Option<i64>,
+    sort: Option<String>,
 }
 
 /// An event with its target in words, when the target is something with a page.
@@ -125,6 +133,7 @@ struct AuditPage {
     from: String,
     to: String,
     export_query: String,
+    sort: Sorter,
     next_query: Option<String>,
 }
 
@@ -152,10 +161,14 @@ async fn render(
     query: &AuditQuery,
 ) -> Result<Response, AppError> {
     let filter = parse_filter(query)?;
-    let mut rows = audit::list_events(
+    let sort_key =
+        super::support::choice(query.sort.as_deref(), &SORT_COLUMNS.map(|(key, _)| key))?
+            .unwrap_or_default();
+    let mut rows = audit::list_events_sorted(
         &state.pool,
         scope,
         &filter,
+        sort_key,
         query.before.unwrap_or(i64::MAX),
         PAGE_SIZE + 1,
     )
@@ -170,9 +183,21 @@ async fn render(
             ("action", &action),
             ("from", &from),
             ("to", &to),
+            ("sort", sort_key),
             ("before", before),
         ])
     };
+    let sort = Sorter::new(
+        path.clone(),
+        &SORT_COLUMNS,
+        Some(sort_key),
+        vec![
+            ("actor", actor.clone()),
+            ("action", action.clone()),
+            ("from", from.clone()),
+            ("to", to.clone()),
+        ],
+    )?;
     let assets = match scope {
         AuditScope::Project(project_id) => {
             let ids: Vec<i64> = rows.iter().filter_map(target_asset).collect();
@@ -213,6 +238,7 @@ async fn render(
             from,
             to,
             export_query,
+            sort,
             next_query,
         },
     ))
