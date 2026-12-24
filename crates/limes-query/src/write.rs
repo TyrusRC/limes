@@ -1,6 +1,7 @@
 //! The write operations: start and stop a scan, add assets and tag them. The caller has already passed the write keys (see
 //! [`crate::engine::Engine`]); the validation is shared with the web form through `limes_db::scans`.
 
+use limes_core::scan_level::ScanProfile;
 use std::str::FromStr;
 
 use limes_core::{asset::AssetKind, tag as tag_rules};
@@ -41,6 +42,14 @@ pub struct StartScanParams {
     pub asset_id: i64,
     /// asm (default), full or check.
     pub mode: Option<String>,
+    /// light, standard (default), maximum or custom: how many of the vetted templates an asm or full run uses.
+    pub level: Option<String>,
+    /// Custom level only: critical, high, medium, low, info or unknown. None means all.
+    pub severities: Option<Vec<String>>,
+    /// Custom level only: template tags, any of which selects a template. None means all.
+    pub tags: Option<Vec<String>>,
+    /// Maximum and custom level only: time limit for each batch of five services, 1 to 24 hours.
+    pub timeout_hours: Option<i64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -65,6 +74,14 @@ pub async fn start_scan(
         None => RunMode::Asm,
         Some(text) => RunMode::parse(text).ok_or(ToolFailure::Invalid("unknown scan mode"))?,
     };
+    let profile = ScanProfile::parse(
+        params.level.as_deref().unwrap_or("standard"),
+        &[],
+        params.tags.as_deref().unwrap_or_default(),
+        params.severities.as_deref().unwrap_or_default(),
+        params.timeout_hours,
+    )
+    .map_err(|_| ToolFailure::Invalid("unknown scan level, severity, tag or time limit"))?;
     let mut transaction = scope
         .pool
         .begin()
@@ -94,12 +111,13 @@ pub async fn start_scan(
         PipelineError::Scans(ScanError::RunInFlight) => RUN_IN_FLIGHT,
         _ => ToolFailure::Internal,
     })?;
+    scans::set_run_profile(&mut transaction, project_id, run_id, &profile).await?;
     transaction
         .commit()
         .await
         .map_err(|_| ToolFailure::Internal)?;
     Ok(json!({
-        "run_id": run_id, "status": "queued", "mode": mode.as_str(),
+        "run_id": run_id, "status": "queued", "mode": mode.as_str(), "level": profile.level.as_str(),
         "message": format!("Scan queued {}", surface.label()),
     }))
 }

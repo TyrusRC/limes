@@ -11,6 +11,7 @@ use crate::scope::{self, VettedTargets};
 use crate::sink::{FindingBatch, FindingSink, IdentityProvider, NucleiCoverage, VigilCoverage};
 use crate::stage::{OptionalStages, Stage, next_stage_for};
 use crate::stream::{self, StreamSettings, Streamed};
+use limes_core::scan_level::{ScanLevel, ScanProfile};
 use limes_db::scans::{self, CommandLog, JobStatus, RunMode, RunStatus};
 use limes_exec::{Limits, Outcome, Redactor, RunSpec, SecretFiles};
 use limes_jobs::{FailureKind, Job};
@@ -100,6 +101,7 @@ struct JobInfo {
     asset_id: i64,
     stage: Stage,
     mode: RunMode,
+    profile: ScanProfile,
     attempt: i32,
     queue_job_id: i64,
 }
@@ -261,6 +263,7 @@ pub(crate) fn failure_kind(error: &PipelineError) -> FailureKind {
     match error {
         PipelineError::ToolMissing(_)
         | PipelineError::TemplatesMissing
+        | PipelineError::NothingSelected
         | PipelineError::InvalidPayload
         | PipelineError::InvalidTarget
         | PipelineError::ProviderRejected => FailureKind::Permanent,
@@ -277,6 +280,7 @@ async fn job_info<R>(env: &Env<R>, job: &Job) -> Result<JobInfo, PipelineError> 
         .await?
         .ok_or(PipelineError::InvalidPayload)?;
     let mode = RunMode::parse(&run.mode).ok_or(PipelineError::InvalidPayload)?;
+    let profile = scans::run_profile(&env.pool, job.project_id, run_id).await?;
     Ok(JobInfo {
         project_id: job.project_id,
         run_id,
@@ -284,6 +288,7 @@ async fn job_info<R>(env: &Env<R>, job: &Job) -> Result<JobInfo, PipelineError> 
         asset_id: payload.asset_id,
         stage,
         mode,
+        profile,
         attempt: job.attempts,
         queue_job_id: job.id,
     })
@@ -375,17 +380,25 @@ where
         groma_cache_dir: env.config.groma_cache_dir.as_deref(),
         nuclei_templates_dir: &nuclei_templates_dir,
         nuclei_rate: env.config.nuclei_rate,
+        scan_profile: &info.profile,
         unidentified_ports: &unidentified_ports,
         web_ports: &web_ports,
     };
     let invocations = plan::build(&plan_input)?;
     let nuclei_templates = if info.stage == Stage::Nuclei && !invocations.is_empty() {
         let bundle = nuclei_templates_dir.clone();
-        let ids = tokio::task::spawn_blocking(move || nuclei_stage::runnable_templates(&bundle))
-            .await
-            .unwrap_or_default();
+        let profile = info.profile.clone();
+        let ids = tokio::task::spawn_blocking(move || {
+            nuclei_stage::runnable_templates(&bundle, &profile)
+        })
+        .await
+        .unwrap_or_default();
         if ids.is_empty() {
-            return Err(PipelineError::TemplatesMissing);
+            return Err(if info.profile.level == ScanLevel::Custom {
+                PipelineError::NothingSelected
+            } else {
+                PipelineError::TemplatesMissing
+            });
         }
         ids
     } else {
@@ -919,7 +932,7 @@ async fn run_invocation<R>(
         args: invocation.args.clone(),
         job_dir: job_dir.to_owned(),
         env: env_vars.to_vec(),
-        limits: Limits::new(env.config.timeouts.for_stage(info.stage)),
+        limits: Limits::new(env.config.timeouts.for_run(info.stage, &info.profile)),
     };
     let tool_cancel = control.token.child_token();
     let (sender, receiver) = mpsc::channel(LINE_CHANNEL_CAPACITY);

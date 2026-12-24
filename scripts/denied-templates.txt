@@ -10,6 +10,9 @@ redis-cve-2022-0543-sandbox-escape
 # Request smuggling probes can corrupt other users' requests.
 te-cl-http-smuggling
 cl-te-http-smuggling
+# State-changing requests that carry no excluded tag and that the content rules do not catch.
+CVE-2024-5276
+CVE-2018-19410
 # Make the target fetch third parties, internal services or cloud metadata.
 open-proxy-external
 open-proxy-internal

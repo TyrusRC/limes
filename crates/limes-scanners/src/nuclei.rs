@@ -19,17 +19,19 @@ use crate::scope::Scope;
 use crate::target::{FilePath, url_host};
 
 pub const TOOL_NAME: &str = "nuclei";
-/// The part of the template bundle that runs.
+/// The part of the template bundle a standard scan runs.
 pub const TEMPLATE_SUBDIRECTORIES: [&str; 3] = ["http/cves", "http/exposures", "http/technologies"];
 /// The subdirectory whose matches are inventory (a technology fingerprint), not a finding.
 const TECHNOLOGIES_SUBDIRECTORY: &str = "http/technologies/";
 /// Templates with one of these tags never run: they flood or fuzz, log in with default credentials, or change or run
 /// something on the target. The image build drops them too (`scripts/intrusive-templates.awk`), with those only their
 /// requests give away and those named in `scripts/denied-templates.txt`.
-pub const EXCLUDED_TAGS: [&str; 17] = [
+pub const EXCLUDED_TAGS: [&str; 18] = [
     "dos",
     "fuzz",
     "intrusive",
+    // A typo that upstream templates carry.
+    "instrusive",
     "bruteforce",
     "brute-force",
     "default-login",
@@ -45,6 +47,8 @@ pub const EXCLUDED_TAGS: [&str; 17] = [
     "prototype-pollution",
     "creds-stuffing",
 ];
+/// The id list the image build uses, embedded so that a bundle built without it still runs none of these.
+const DENIED_TEMPLATES: &str = include_str!("../../../scripts/denied-templates.txt");
 const CONCURRENCY: u32 = 10;
 /// Errors after which nuclei stops testing a host.
 const MAX_HOST_ERRORS: usize = 30;
@@ -87,6 +91,12 @@ pub struct NucleiInput {
     pub urls_file: FilePath,
     /// The read-only template bundle. nuclei also resolves payload files against it.
     pub templates_dir: FilePath,
+    /// The subdirectories of the bundle to run.
+    pub directories: Vec<&'static str>,
+    /// Only templates of these severities; empty means all.
+    pub severities: Vec<String>,
+    /// Only templates with one of these tags; empty means all. It only narrows: excluded tags stay excluded.
+    pub tags: Vec<String>,
     /// Where nuclei writes one JSON line per failed request (see [`parse_errors`]).
     pub error_log: FilePath,
     /// Resolver addresses, one per line; without it nuclei asks public resolvers.
@@ -97,14 +107,22 @@ pub struct NucleiInput {
     pub rate: u32,
 }
 
+fn denied_ids() -> impl Iterator<Item = &'static str> {
+    DENIED_TEMPLATES
+        .lines()
+        .filter_map(|line| line.split('#').next())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
+
 pub fn build_argv(input: &NucleiInput) -> Vec<OsString> {
-    let [cves, exposures, technologies] =
-        TEMPLATE_SUBDIRECTORIES.map(|part| format!("{}/{part}", input.templates_dir));
-    Argv::new()
-        .option("-l", &input.urls_file)
-        .option("-t", cves)
-        .option("-t", exposures)
-        .option("-t", technologies)
+    let mut argv = Argv::new().option("-l", &input.urls_file);
+    for part in &input.directories {
+        argv = argv.option("-t", format!("{}/{part}", input.templates_dir));
+    }
+    let list = |values: &[String]| (!values.is_empty()).then(|| values.join(","));
+    argv.option_if_some("-s", list(&input.severities).as_ref())
+        .option_if_some("-tags", list(&input.tags).as_ref())
         .option("-ud", &input.templates_dir)
         .flag("-duc")
         .flag("-ni")
@@ -115,6 +133,7 @@ pub fn build_argv(input: &NucleiInput) -> Vec<OsString> {
         .flag("-lna")
         .option("-pt", "http")
         .option("-etags", EXCLUDED_TAGS.join(","))
+        .option("-eid", denied_ids().collect::<Vec<_>>().join(","))
         .option("-rl", input.rate)
         .option("-c", CONCURRENCY)
         .option("-mhe", MAX_HOST_ERRORS)
@@ -129,10 +148,20 @@ pub fn build_argv(input: &NucleiInput) -> Vec<OsString> {
         .build()
 }
 
-/// The id of a template that this argv really runs, or `None` when nuclei skips it (excluded tag, no signature) or
-/// it can never match (it waits for an out-of-band callback, which `-ni` switches off). When in doubt it is `None`:
+/// What of a template decides whether a selection runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateInfo {
+    pub id: String,
+    /// Lower case; `unknown` when the template states none.
+    pub severity: String,
+    /// Lower case.
+    pub tags: Vec<String>,
+}
+
+/// A template that nuclei really runs when selected, or `None` when it skips it (excluded tag or id, no signature) or it
+/// can never match (it waits for an out-of-band callback, which `-ni` switches off). When in doubt it is `None`:
 /// the ids are used to prove that something was looked for.
-pub fn runnable_template_id(template: &str) -> Option<String> {
+pub fn runnable_template(template: &str) -> Option<TemplateInfo> {
     let value_of = |prefix: &str| {
         template
             .lines()
@@ -140,13 +169,25 @@ pub fn runnable_template_id(template: &str) -> Option<String> {
             .map(|value| value.trim().trim_matches(['"', '\'']))
             .filter(|value| !value.is_empty())
     };
-    let id = value_of("id:").filter(|id| is_template_id(id))?;
-    let has_excluded_tag = value_of("  tags:")?
+    let id = value_of("id:").filter(|id| {
+        is_template_id(id) && !denied_ids().any(|denied| denied.eq_ignore_ascii_case(id))
+    })?;
+    let tags: Vec<String> = value_of("  tags:")?
         .split(',')
-        .any(|tag| EXCLUDED_TAGS.contains(&tag.trim().to_ascii_lowercase().as_str()));
+        .map(|tag| tag.trim().to_ascii_lowercase())
+        .collect();
+    let has_excluded_tag = tags.iter().any(|tag| EXCLUDED_TAGS.contains(&tag.as_str()));
     let is_signed_http = template.lines().any(|line| line.starts_with("http:"))
         && template.lines().any(|line| line.starts_with("# digest:"));
-    (is_signed_http && !has_excluded_tag && !template.contains("interactsh")).then(|| id.to_owned())
+    (is_signed_http && !has_excluded_tag && !template.contains("interactsh")).then(|| {
+        TemplateInfo {
+            id: id.to_owned(),
+            severity: value_of("  severity:")
+                .unwrap_or("unknown")
+                .to_ascii_lowercase(),
+            tags,
+        }
+    })
 }
 
 fn is_template_id(id: &str) -> bool {
@@ -372,6 +413,9 @@ mod tests {
         NucleiInput {
             urls_file: path("/work/urls.txt"),
             templates_dir: path("/opt/templates"),
+            directories: TEMPLATE_SUBDIRECTORIES.to_vec(),
+            severities: Vec::new(),
+            tags: Vec::new(),
             error_log: path("/work/errors.jsonl"),
             resolvers_file: Some(path("/work/resolvers.txt")),
             headers_file: Some(path("/work/secrets/nuclei-headers")),
@@ -381,6 +425,9 @@ mod tests {
 
     #[test]
     fn argv_is_exact() {
+        let eid = denied_ids().collect::<Vec<_>>().join(",");
+        assert!(eid.starts_with("CVE-2022-22965,spring4shell-"), "{eid}");
+        assert!(!eid.contains(['#', ' ', '\n']), "{eid}");
         let expected = [
             "-l",
             "/work/urls.txt",
@@ -401,8 +448,10 @@ mod tests {
             "-pt",
             "http",
             "-etags",
-            "dos,fuzz,intrusive,bruteforce,brute-force,default-login,rce,cmdi,code-injection,ssti,deserialization,\
+            "dos,fuzz,intrusive,instrusive,bruteforce,brute-force,default-login,rce,cmdi,code-injection,ssti,deserialization,\
              fileupload,file-upload,smuggling,desync,prototype-pollution,creds-stuffing",
+            "-eid",
+            &eid,
             "-rl",
             "50",
             "-c",
@@ -427,7 +476,7 @@ mod tests {
             headers_file: None,
             ..input()
         };
-        assert_eq!(argv_strings(&build_argv(&plain)), expected[..33]);
+        assert_eq!(argv_strings(&build_argv(&plain)), expected[..35]);
     }
 
     #[test]
@@ -442,17 +491,37 @@ mod tests {
         }
     }
 
+    fn id_of(template: &str) -> Option<String> {
+        runnable_template(template).map(|found| found.id)
+    }
+
+    #[test]
+    fn a_selection_only_narrows() {
+        let built = build_argv(&NucleiInput {
+            severities: vec!["critical".into(), "high".into()],
+            tags: vec!["wordpress".into()],
+            ..input()
+        });
+        let argv = argv_strings(&built);
+        let joined = argv.join(" ");
+        assert!(
+            joined.contains("-s critical,high -tags wordpress -ud"),
+            "{joined}"
+        );
+        assert!(joined.contains("-etags dos,fuzz,intrusive,"), "{joined}");
+        assert!(
+            argv.iter()
+                .all(|part| !FORBIDDEN_FLAGS.iter().any(|flag| part == flag))
+        );
+    }
+
     const TEMPLATE: &str = "id: CVE-2021-1\n\ninfo:\n  name: x\n  tags: cve,xss\n\nhttp:\n  - method: GET\n# digest: 4a0a\n";
 
     #[test]
     fn only_templates_that_really_run_count() {
+        assert_eq!(id_of(TEMPLATE).as_deref(), Some("CVE-2021-1"));
         assert_eq!(
-            runnable_template_id(TEMPLATE).as_deref(),
-            Some("CVE-2021-1")
-        );
-        assert_eq!(
-            runnable_template_id(&TEMPLATE.replace("id: CVE-2021-1", "id: 'CVE-2021-1'"))
-                .as_deref(),
+            id_of(&TEMPLATE.replace("id: CVE-2021-1", "id: 'CVE-2021-1'")).as_deref(),
             Some("CVE-2021-1")
         );
         for (from, to) in [
@@ -465,10 +534,13 @@ mod tests {
             ("method: GET", "raw: '{{interactsh-url}}'"),
             ("http:", "code:"),
             ("CVE-2021-1", "../x"),
+            ("CVE-2021-1", "CVE-2024-5276"),
+            ("CVE-2021-1", "cve-2018-19410"),
+            ("cve,xss", "cve,instrusive"),
         ] {
             let changed = TEMPLATE.replace(from, to);
             assert_ne!(changed, TEMPLATE);
-            assert_eq!(runnable_template_id(&changed), None, "{to}");
+            assert_eq!(id_of(&changed), None, "{to}");
         }
     }
 

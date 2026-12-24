@@ -13,7 +13,7 @@ BEGIN {
     if (line != "") denied[tolower(line)] = 1
   }
   if (status < 0 || ids == "") { print "intrusive-templates.awk: cannot read the id list" > "/dev/stderr"; exit 2 }
-  split("dos,fuzz,intrusive,bruteforce,brute-force,default-login,rce,cmdi,code-injection,ssti,deserialization,fileupload,file-upload,smuggling,desync,prototype-pollution,creds-stuffing", list, ",")
+  split("dos,fuzz,intrusive,instrusive,bruteforce,brute-force,default-login,rce,cmdi,code-injection,ssti,deserialization,fileupload,file-upload,smuggling,desync,prototype-pollution,creds-stuffing", list, ",")
   for (i in list) excluded[list[i]] = 1
 }
 
@@ -35,7 +35,12 @@ done { next }
   count = split(value, tags, ",")
   for (i = 1; i <= count; i++) if (tags[i] in excluded) deny()
 }
-# A request that writes: an HTTP method that changes things, or a file upload.
-/^[ \t]*(- )?method:[ \t]*["\047]?(PUT|DELETE|PATCH)/ || /^[ \t]+(PUT|DELETE|PATCH) +(\/|[{][{])/ || /filename=\\?"/ { deny() }
+# The content rules below ignore case.
+{ lower = tolower($0) }
+# A request that writes: an HTTP method that changes things or is only filled in at run time, or a file upload.
+lower ~ /^[ \t]*(- )?method:[ \t]*["\047]?(put|delete|patch|[{][{])/ { deny() }
+# The same as the request line of a raw request, as a block line or a quoted list item.
+lower ~ /^[ \t]+(- )?["\047]?(put|delete|patch) +(\/|[{][{])/ || lower ~ /filename=\\?"/ { deny() }
 # The proof is the output of a command, or the delay of one.
-/uid=(\[|\\+d|\(|0)|gid=|duration *>=/ { deny() }
+# `gid=` in any case only as a word of its own, or `orgId=` in a URL would count.
+lower ~ /uid=(\[|\\+d|\(|0)|(^|[^a-z])gid=|duration(_[0-9]+)? *>=?/ || /gid=/ { deny() }

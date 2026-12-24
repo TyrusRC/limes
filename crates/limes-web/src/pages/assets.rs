@@ -26,6 +26,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
+    scan_level::{LevelFields, LevelView},
     support::{
         PAGE_SIZE, SortColumn, Sorter, base_url, choice, clean_body, clean_term, query_string,
         severity_label, shorten,
@@ -147,6 +148,8 @@ pub struct NoteForm {
 pub struct CadenceForm {
     tier: String,
     mode: String,
+    #[serde(flatten)]
+    level: LevelFields,
 }
 
 #[derive(Deserialize, Default)]
@@ -265,6 +268,7 @@ struct AssetPage {
     is_web_only: bool,
     cadence_tiers: &'static [&'static str],
     scheduled_modes: &'static [&'static str],
+    level: LevelView,
     notes: Vec<MessageRow>,
     tags: Vec<Tag>,
     addable_tags: Vec<Tag>,
@@ -704,6 +708,9 @@ async fn render_detail(
             is_web_only,
             cadence_tiers: &assets::CADENCE_TIERS,
             scheduled_modes: &assets::SCHEDULED_MODES,
+            level: LevelView::of(
+                &assets::scheduled_profile(&state.pool, project_id, asset_id).await?,
+            ),
             can_decide: asset.scope_tier == "candidate"
                 && scope.role().allows(limes_core::role::Role::Standard),
             glance: glance(&facts),
@@ -936,18 +943,26 @@ pub async fn cadence(
         .ok_or(AppError::BadRequest(StatusCode::BAD_REQUEST))?;
     let mode = choice(Some(form.mode.as_str()), &assets::SCHEDULED_MODES)?
         .ok_or(AppError::BadRequest(StatusCode::BAD_REQUEST))?;
+    let profile = form
+        .level
+        .profile()
+        .map_err(|_| AppError::BadRequest(StatusCode::UNPROCESSABLE_ENTITY))?;
     if !assets::set_cadence_tier(&state.pool, project_id, asset_id, tier).await? {
         return Ok(views::not_found(principal.page()));
     }
     if !assets::set_scheduled_mode(&state.pool, project_id, asset_id, mode).await? {
         return Ok(views::not_found(principal.page()));
     }
+    if !assets::set_scheduled_profile(&state.pool, project_id, asset_id, &profile).await? {
+        return Ok(views::not_found(principal.page()));
+    }
+    let level = profile.level.as_str();
     record_audit_event(
         &state.pool,
         Some(principal.user_id()),
         Some(project_id),
         CADENCE_CHANGED_ACTION,
-        &format!("{asset_id}:{tier}:{mode}"),
+        &format!("{asset_id}:{tier}:{mode}:{level}"),
     )
     .await?;
     Ok(flash::redirect(

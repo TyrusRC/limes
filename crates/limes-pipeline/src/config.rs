@@ -3,6 +3,7 @@
 use crate::error::PipelineError;
 use crate::monitor::MonitorConfig;
 use crate::stage::Stage;
+use limes_core::scan_level::ScanProfile;
 use limes_scanners::{FilePath, PortSpec};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,8 @@ pub struct StageTimeouts {
     pub probe: Duration,
     /// For one nuclei run over a batch of URLs, not for the whole stage.
     pub nuclei: Duration,
+    /// The same for a maximum or custom scan, which runs several times as many templates, unless the run sets its own.
+    pub nuclei_maximum: Duration,
     pub crawl: Duration,
     pub dast: Duration,
 }
@@ -42,6 +45,7 @@ impl Default for StageTimeouts {
             nmap_fallback: hour,
             probe: hour,
             nuclei: hour * 2,
+            nuclei_maximum: hour * 6,
             crawl: hour * 2,
             dast: hour * 6,
         }
@@ -49,6 +53,16 @@ impl Default for StageTimeouts {
 }
 
 impl StageTimeouts {
+    /// The time limit of one tool invocation of this stage in a run of this profile.
+    pub fn for_run(&self, stage: Stage, profile: &ScanProfile) -> Duration {
+        if stage != Stage::Nuclei || !profile.level.takes_timeout() {
+            return self.for_stage(stage);
+        }
+        profile.timeout_hours.map_or(self.nuclei_maximum, |hours| {
+            Duration::from_secs(u64::from(hours) * 3600)
+        })
+    }
+
     pub fn for_stage(&self, stage: Stage) -> Duration {
         match stage {
             Stage::Discovery => self.discovery,

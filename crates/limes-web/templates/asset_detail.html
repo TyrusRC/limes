@@ -187,6 +187,7 @@
         <label for="scheduled-mode">Scheduled scan mode</label>
         <select id="scheduled-mode" name="mode">{% for mode in scheduled_modes %}<option value="{{ mode }}"{% if **mode == asset.scheduled_mode %} selected{% endif %}>{{ mode|label }}</option>{% endfor %}</select>
       </div>
+      {% include "_scan_level.html" %}
       <button type="submit" class="secondary">Save cadence</button>
     </form>
     <dl>
@@ -214,6 +215,7 @@
     <dl>
       <dt>Scan cadence</dt><dd>{{ asset.cadence_tier|label }}</dd>
       <dt>Scheduled scan mode</dt><dd>{{ asset.scheduled_mode|label }}</dd>
+      <dt>Scheduled scan level</dt><dd>{{ level.selected|label }}</dd>
       <dt>Next scheduled scan</dt>
       <dd>{% if asset.cadence_tier == "off" %}Paused{% else if let Some(next) = asset.next_scan_at %}{% call ui::when(next) %}{% endcall %}{% else %}Due now{% endif %}</dd>
     </dl>

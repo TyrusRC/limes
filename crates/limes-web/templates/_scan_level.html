@@ -1,0 +1,18 @@
+<div class="field">
+  <label for="scan-level">Level</label>
+  <select id="scan-level" name="level" aria-describedby="level-hint">{% for name in level.levels %}<option value="{{ name }}"{% if *name == level.selected %} selected{% endif %}>{{ name|label }}</option>{% endfor %}</select>
+  <p id="level-hint" class="hint">Light looks for exposed files and technologies, Standard adds known CVEs, Maximum runs every vetted web check and takes much longer, Custom narrows Maximum. At every level, templates known to change a target or try passwords are excluded by id and tag; the list may not be complete.</p>
+</div>
+<fieldset class="field choices">
+  <legend>Custom: severities (none means all)</legend>
+  {% for (name, is_ticked) in level.severities.iter() %}<label><input type="checkbox" name="severity_{{ name }}" value="yes"{% if *is_ticked %} checked{% endif %}> {{ name|label }}</label>
+  {% endfor %}
+</fieldset>
+<div class="field">
+  <label for="scan-tags">Custom: tags (none means all)</label>
+  <input id="scan-tags" name="tags" type="text" value="{{ level.tags }}" maxlength="500" autocomplete="off" spellcheck="false">
+</div>
+<div class="field">
+  <label for="scan-timeout">Maximum and Custom: time limit in hours for each batch of five services</label>
+  <input id="scan-timeout" name="timeout_hours" type="number" min="1" max="24" value="{{ level.timeout_hours }}">
+</div>

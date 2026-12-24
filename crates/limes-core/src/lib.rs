@@ -4,5 +4,6 @@ pub mod asset;
 pub mod finding;
 pub mod ip;
 pub mod role;
+pub mod scan_level;
 pub mod shared_hosting;
 pub mod tag;

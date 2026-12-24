@@ -1,8 +1,9 @@
 //! Inventory repository. Every function takes the project id and filters on it, so an id from another project
 //! can never be read or changed through here (the composite foreign keys enforce the same in the database).
 
-use crate::{DbError, briefing::escape_like};
+use crate::{DbError, briefing::escape_like, scans};
 use limes_core::asset::{self, AssetError, AssetKind};
+use limes_core::scan_level::ScanProfile;
 use limes_core::shared_hosting;
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
@@ -1051,6 +1052,48 @@ pub async fn set_scheduled_mode(
             .execute(pool)
             .await?;
     Ok(result.rows_affected() == 1)
+}
+
+/// Sets how much an asset's own cadence scans look for; `false` when the asset is not in this project.
+pub async fn set_scheduled_profile(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+    profile: &ScanProfile,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE assets SET scheduled_level = $3, scheduled_protocols = $4, scheduled_tags = $5,
+                scheduled_severities = $6, scheduled_timeout_hours = $7
+         WHERE project_id = $1 AND id = $2",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(profile.level.as_str())
+    .bind(scans::protocol_names(profile))
+    .bind(profile.tags.iter().cloned().collect::<Vec<_>>())
+    .bind(profile.severities.iter().cloned().collect::<Vec<_>>())
+    .bind(profile.timeout_hours.map(i16::from))
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+pub async fn scheduled_profile(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+) -> Result<ScanProfile, DbError> {
+    let row: scans::ProfileRow = sqlx::query_as(
+        "SELECT scheduled_level AS level, scheduled_protocols AS protocols, scheduled_tags AS tags,
+                scheduled_severities AS severities, scheduled_timeout_hours AS timeout_hours
+         FROM assets WHERE project_id = $1 AND id = $2",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(DbError::Invalid)?;
+    row.profile()
 }
 
 /// What a bulk review does with candidates.

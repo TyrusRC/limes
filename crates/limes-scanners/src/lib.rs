@@ -42,11 +42,11 @@ pub use httpx::{
 };
 pub use nmap::{NmapInput, build_argv as build_nmap_argv, parse_xml as parse_nmap_xml};
 pub use nuclei::{
-    EXCLUDED_TAGS as NUCLEI_EXCLUDED_TAGS,
-    FORBIDDEN_FLAGS as NUCLEI_FORBIDDEN_FLAGS, NucleiErrors, NucleiInput,
-    TEMPLATE_SUBDIRECTORIES as NUCLEI_TEMPLATE_SUBDIRECTORIES, build_argv as build_nuclei_argv,
+    EXCLUDED_TAGS as NUCLEI_EXCLUDED_TAGS, FORBIDDEN_FLAGS as NUCLEI_FORBIDDEN_FLAGS, NucleiErrors,
+    NucleiInput, TEMPLATE_SUBDIRECTORIES as NUCLEI_TEMPLATE_SUBDIRECTORIES,
+    TemplateInfo as NucleiTemplate, build_argv as build_nuclei_argv,
     parse_errors as parse_nuclei_errors, parse_report as parse_nuclei_report,
-    runnable_template_id as runnable_nuclei_template_id,
+    runnable_template as runnable_nuclei_template,
 };
 pub use subfinder::{
     SubfinderInput, build_argv as build_subfinder_argv, parse_line as parse_subfinder_line,

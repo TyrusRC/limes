@@ -5,6 +5,7 @@
     <dl>
       <dt>Target</dt><dd>{{ root }}</dd>
       <dt>Type</dt><dd>{{ mode|label }}</dd>
+      <dt>Level</dt><dd>{{ level|label }}</dd>
       <dt>Started</dt><dd>{% if started_at.is_empty() %}not yet{% else %}{{ started_at|when }}{% endif %}</dd>
       <dt>Finished</dt><dd>{% if finished_at.is_empty() %}not yet{% else %}{{ finished_at|when }}{% endif %}</dd>
       {% if !error.is_empty() %}<dt>Problem</dt><dd>{{ error|problem }}</dd>{% endif %}

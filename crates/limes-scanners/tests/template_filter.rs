@@ -69,10 +69,14 @@ fn named_templates_are_denied_whatever_they_say() {
         "redis-cve-2022-0543-sandbox-escape",
         "CVE-2022-0543",
         "open-proxy-external",
+        "CVE-2024-5276",
+        "cve-2018-19410",
     ] {
         assert!(denied(&tagged(id, "cve", GET)), "{id}");
     }
     assert!(!denied(&tagged("CVE-2021-1", "cve,xss", GET)));
+    let org = GET.replace("uid=1", "orgId=1");
+    assert!(!denied(&tagged("CVE-2021-1", "cve,xss", &org)));
 }
 
 #[test]
@@ -95,6 +99,26 @@ fn templates_that_write_or_run_something_are_denied() {
         "    matchers:\n      - type: regex\n        regex:\n          - \"uid=[0-9]+.*gid=[0-9]+\"\n",
         "    matchers:\n      - type: regex\n        regex:\n          - 'uid=\\d+'\n",
         "    matchers:\n      - type: dsl\n        dsl:\n          - 'duration>=6'\n",
+    ] {
+        assert!(denied(&tagged("x", "cve", body)), "{body}");
+    }
+}
+
+#[test]
+fn the_content_rules_see_through_case_quoting_and_templating() {
+    for body in [
+        "  - method: put\n",
+        "  - method: 'Delete'\n",
+        "  - raw:\n      - |\n        patch /api/x HTTP/1.1\n",
+        "  - raw:\n      - \"PUT /api/x HTTP/1.1\"\n",
+        "  - raw:\n      - 'DELETE {{BaseURL}}/x HTTP/1.1'\n",
+        "  - raw:\n      - |\n        content-disposition: form-data; FileName=\"a.jsp\"\n",
+        "    matchers:\n      - type: regex\n        regex:\n          - \"UID=[0-9]+\"\n          - \"GID=[0-9]+\"\n",
+        "    matchers:\n      - type: dsl\n        dsl:\n          - 'duration>6'\n",
+        "    matchers:\n      - type: dsl\n        dsl:\n          - 'duration_1 >= 6'\n",
+        "    matchers:\n      - type: dsl\n        dsl:\n          - 'Duration_2>5'\n",
+        "  - method: \"{{method}}\"\n",
+        "  - method: '{{verb}}'\n",
     ] {
         assert!(denied(&tagged("x", "cve", body)), "{body}");
     }

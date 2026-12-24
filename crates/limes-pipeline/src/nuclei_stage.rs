@@ -6,21 +6,56 @@ use crate::plan::{ServiceBatch, service_urls_of};
 use crate::runner::Env;
 use crate::scope::{self, ScopeRefusal, VettedTargets};
 use crate::sink::NucleiCoverage;
+use limes_core::scan_level::{ScanLevel, ScanProfile};
 use limes_db::scans::StageUrl;
 use limes_net::Resolve;
 use limes_scanners::{
-    NUCLEI_TEMPLATE_SUBDIRECTORIES, NucleiErrors, Url, runnable_nuclei_template_id,
+    NUCLEI_TEMPLATE_SUBDIRECTORIES, NucleiErrors, NucleiTemplate, Url, runnable_nuclei_template,
 };
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
-/// The ids of the templates that run. An unreadable directory or template is left out: what is not known to have run
-/// proves nothing.
-pub(crate) fn runnable_templates(bundle: &Path) -> BTreeSet<String> {
+const LIGHT_DIRECTORIES: [&str; 2] = ["http/exposures", "http/technologies"];
+/// Every vetted part of the bundle. Default logins, fuzzing, credential stuffing and checks that send tokens or names
+/// to third parties are not among them.
+const ALL_DIRECTORIES: [&str; 10] = [
+    "http/cnvd",
+    "http/cves",
+    "http/exposed-panels",
+    "http/exposures",
+    "http/iot",
+    "http/miscellaneous",
+    "http/misconfiguration",
+    "http/takeovers",
+    "http/technologies",
+    "http/vulnerabilities",
+];
+
+/// The parts of the bundle a level runs.
+pub(crate) fn template_directories(level: ScanLevel) -> &'static [&'static str] {
+    match level {
+        ScanLevel::Light => &LIGHT_DIRECTORIES,
+        ScanLevel::Standard => &NUCLEI_TEMPLATE_SUBDIRECTORIES,
+        ScanLevel::Maximum | ScanLevel::Custom => &ALL_DIRECTORIES,
+    }
+}
+
+/// Whether the selection of a custom profile takes this template; other levels take all of their directories.
+// TODO: a custom tag or severity filter also drops `http/technologies` templates that do not match it, so such a
+// run can lose its technology fingerprints. Changing this changes what a run covers; test before doing so.
+fn is_selected(profile: &ScanProfile, template: &NucleiTemplate) -> bool {
+    (profile.severities.is_empty() || profile.severities.contains(&template.severity))
+        && (profile.tags.is_empty() || template.tags.iter().any(|tag| profile.tags.contains(tag)))
+}
+
+/// The ids of the templates a run of this profile runs. An unreadable directory or template is left out: what is not
+/// known to have run proves nothing, and only these can close a finding.
+pub(crate) fn runnable_templates(bundle: &Path, profile: &ScanProfile) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
-    let mut directories = NUCLEI_TEMPLATE_SUBDIRECTORIES
+    let mut directories: Vec<_> = template_directories(profile.level)
+        .iter()
         .map(|part| bundle.join(part))
-        .to_vec();
+        .collect();
     while let Some(directory) = directories.pop() {
         let Ok(entries) = std::fs::read_dir(&directory) else {
             continue;
@@ -38,7 +73,9 @@ pub(crate) fn runnable_templates(bundle: &Path) -> BTreeSet<String> {
                     ids.extend(
                         std::fs::read_to_string(&path)
                             .ok()
-                            .and_then(|text| runnable_nuclei_template_id(&text))
+                            .and_then(|text| runnable_nuclei_template(&text))
+                            .filter(|found| is_selected(profile, found))
+                            .map(|found| found.id)
                             // The error log names the file, a finding names the id: they must agree.
                             .filter(|id| path.file_stem().is_some_and(|stem| stem == id.as_str())),
                     );
@@ -143,9 +180,63 @@ mod tests {
             std::fs::write(year.join(file), template(id)).unwrap();
         }
         assert_eq!(
-            runnable_templates(bundle.path()),
+            runnable_templates(bundle.path(), &ScanProfile::default()),
             BTreeSet::from(["CVE-2021-1000".to_owned()])
         );
-        assert!(runnable_templates(&bundle.path().join("missing")).is_empty());
+        let missing = bundle.path().join("missing");
+        assert!(runnable_templates(&missing, &ScanProfile::default()).is_empty());
+    }
+
+    #[test]
+    fn the_image_fetches_every_part_a_level_runs() {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fetch-tools.sh");
+        let script = std::fs::read_to_string(script).unwrap();
+        let line = script
+            .lines()
+            .find_map(|line| line.strip_prefix("parts=(http/{"))
+            .and_then(|line| line.strip_suffix("})"))
+            .unwrap();
+        let fetched: Vec<String> = line.split(',').map(|part| format!("http/{part}")).collect();
+        assert_eq!(fetched, ALL_DIRECTORIES);
+    }
+
+    #[test]
+    fn a_level_runs_only_its_own_templates() {
+        let bundle = tempfile::tempdir().unwrap();
+        for (directory, id, severity, tags) in [
+            ("http/cves", "CVE-2021-1", "critical", "cve,wordpress"),
+            ("http/exposures", "env-file", "medium", "exposure"),
+            ("http/misconfiguration", "open-panel", "low", "misconfig"),
+        ] {
+            let directory = bundle.path().join(directory);
+            std::fs::create_dir_all(&directory).unwrap();
+            let text = format!(
+                "id: {id}\ninfo:\n  severity: {severity}\n  tags: {tags}\nhttp:\n  - raw:\n# digest: 00\n"
+            );
+            std::fs::write(directory.join(format!("{id}.yaml")), text).unwrap();
+        }
+        let ids = |profile: &ScanProfile| {
+            runnable_templates(bundle.path(), profile)
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        let level = ScanProfile::of_level;
+        assert_eq!(ids(&level(ScanLevel::Light)), ["env-file"]);
+        assert_eq!(ids(&level(ScanLevel::Standard)), ["CVE-2021-1", "env-file"]);
+        assert_eq!(
+            ids(&level(ScanLevel::Maximum)),
+            ["CVE-2021-1", "env-file", "open-panel"]
+        );
+        let custom = |tags: &[&str], severities: &[&str]| {
+            ScanProfile::parse("custom", &[], tags, severities, None).unwrap()
+        };
+        assert_eq!(
+            ids(&custom(&["wordpress", "misconfig"], &[])),
+            ["CVE-2021-1", "open-panel"]
+        );
+        assert_eq!(
+            ids(&custom(&["wordpress", "misconfig"], &["low"])),
+            ["open-panel"]
+        );
     }
 }
