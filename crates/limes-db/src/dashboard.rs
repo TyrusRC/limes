@@ -3,7 +3,7 @@
 
 use sqlx::PgPool;
 
-use crate::{DbError, findings::waiver_lateral};
+use crate::{DbError, findings::waiver_lateral, sla};
 
 /// A host with open findings, for the "riskiest hosts" list.
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -39,6 +39,53 @@ pub async fn riskiest_hosts(
         .bind(limit)
         .fetch_all(pool)
         .await?)
+}
+
+/// Open findings past their SLA due date (first seen plus the project's days-to-fix for the severity, or the
+/// built-in default). A waived finding is never counted: its clock is paused while the waiver holds.
+pub async fn overdue_findings(pool: &PgPool, project_id: i64) -> Result<i64, DbError> {
+    let sql = format!(
+        "SELECT count(*) FROM findings f
+         LEFT JOIN sla_policies sp ON sp.project_id = f.project_id AND sp.severity = f.severity
+         {lateral}
+         WHERE f.project_id = $1 AND f.status IN ('open', 'regressed') AND active_waiver.kind IS NULL
+           AND f.first_seen + make_interval(days => COALESCE(sp.days, {default_days})) < now()",
+        lateral = waiver_lateral("now()"),
+        default_days = sla::default_days_case("f.severity"),
+    );
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .fetch_one(pool)
+        .await?)
+}
+
+/// How long it took to fix a finding, over the last `window_days` of fixes (`None` fields mean none in that
+/// window). The last fix cycle only: `first_seen` resets when a finding is reopened.
+#[derive(Debug, Clone, Copy, Default, sqlx::FromRow)]
+pub struct TimeToFix {
+    pub median_days: Option<f64>,
+    pub average_days: Option<f64>,
+    pub sample_size: i64,
+}
+
+pub async fn time_to_fix(
+    pool: &PgPool,
+    project_id: i64,
+    window_days: i32,
+) -> Result<TimeToFix, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM fixed_at - first_seen) / 86400)
+                AS median_days,
+                avg(extract(epoch FROM fixed_at - first_seen) / 86400) AS average_days,
+                count(*) AS sample_size
+         FROM findings
+         WHERE project_id = $1 AND status = 'fixed' AND fixed_at IS NOT NULL
+           AND fixed_at > now() - make_interval(days => $2)",
+    )
+    .bind(project_id)
+    .bind(window_days)
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Open findings whose CVE is in the known-exploited catalogue.

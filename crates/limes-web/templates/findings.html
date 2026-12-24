@@ -83,6 +83,7 @@
       <td class="nowrap">{{ row.status|label }}</td>
       <td>{% call ui::when(row.first_seen) %}{% endcall %}</td>
       <td>{% call ui::when(row.last_seen) %}{% endcall %}</td>
+      <td class="nowrap">{% call ui::when(row.due_at) %}{% endcall %}{% if row.is_overdue %}<br><span class="tag-exploited">Overdue</span>{% endif %}</td>
     </tr>
     {% endfor %}
   </tbody>

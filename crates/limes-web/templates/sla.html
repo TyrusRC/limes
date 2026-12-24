@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}SLA policy - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>SLA policy</h1>
+    <p class="lede">Days to fix a finding, per severity. A finding's due date is first seen plus this many days; it is never recomputed and stored, so a change here moves every due date right away.</p>
+  </div>
+</header>
+{% include "_errors.html" %}
+<section class="panel">
+  <form method="post" action="{{ base }}/sla">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <table>
+      <caption class="visually-hidden">Days to fix, per severity</caption>
+      <thead><tr><th scope="col">Severity</th><th scope="col">Days to fix</th><th scope="col">In force</th></tr></thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td>{{ row.severity }}</td>
+          <td><input name="{{ row.field }}" type="number" min="{{ min_days }}" max="{{ max_days }}" value="{{ row.days }}" required></td>
+          <td class="muted">{% if row.is_custom %}Set for this project{% else %}Built-in default{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p><button type="submit">Save SLA policy</button></p>
+  </form>
+</section>
+<section class="panel">
+  <h2>Time to fix</h2>
+  {% if let Some(fix_time) = fix_time %}
+  <p>Over the last {{ window_days }} days, {{ sample_count }} fixed took {{ fix_time }} from first seen to fixed.</p>
+  {% else %}
+  <p class="muted">No finding was fixed in the last {{ window_days }} days.</p>
+  {% endif %}
+</section>
+{% endblock %}

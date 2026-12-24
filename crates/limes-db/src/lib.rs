@@ -25,6 +25,7 @@ pub mod retention;
 pub mod scan_identity;
 pub mod scans;
 pub mod sessions;
+pub mod sla;
 pub mod system;
 pub mod tags;
 pub mod totp;

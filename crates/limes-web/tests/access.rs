@@ -650,6 +650,18 @@ impl Fixture {
                 "/projects/{slug}/scan-identity/override/headers/{header_id}/delete",
                 vec![("asset_id", ids.candidate.to_string())],
             ),
+            alpha("GET", "/projects/{slug}/sla", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/sla",
+                vec![
+                    ("days_critical", "7".into()),
+                    ("days_high", "30".into()),
+                    ("days_medium", "90".into()),
+                    ("days_low", "180".into()),
+                    ("days_info", "365".into()),
+                ],
+            ),
             alpha("GET", "/projects/{slug}/alert-rules", vec![]),
             alpha(
                 "POST",

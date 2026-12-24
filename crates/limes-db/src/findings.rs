@@ -1078,6 +1078,9 @@ pub struct FindingFilter {
     pub first_seen_within_days: Option<i32>,
     /// First seen more than this many days ago.
     pub older_than_days: Option<i32>,
+    /// Open or regressed, and past its SLA due date. A waived or fixed finding is never overdue: its clock is
+    /// paused (waived) or stopped (fixed), whatever its age.
+    pub overdue_only: bool,
 }
 
 /// The order of a findings page. Every order ends with the id, so paging never skips or repeats a row.
@@ -1147,6 +1150,10 @@ pub struct FindingRow {
     pub cvss: Option<f32>,
     pub epss: Option<f32>,
     pub kev: bool,
+    /// `first_seen` plus the SLA policy's days for this severity (the project's own, else the built-in default).
+    pub due_at: String,
+    /// Open or regressed, past `due_at`. Always `false` while a waiver covers the finding.
+    pub is_overdue: bool,
     pub sort_key: f64,
 }
 
@@ -1189,17 +1196,19 @@ pub async fn list_findings(
     .await
 }
 
-/// The findings `filter` selects, as a subquery with the parameters $1 to $18 of [`filter_arguments`].
+/// The findings `filter` selects, as a subquery with the parameters $1 to $19 of [`filter_arguments`].
 fn selected_findings(columns: &str, page_columns: &str) -> String {
     format!(
         "SELECT {columns} FROM (
              SELECT f.id, {page_columns}
                     CASE WHEN f.status IN ('open', 'regressed') AND active_waiver.kind IS NOT NULL
                          THEN CASE active_waiver.kind WHEN 'false_positive' THEN 'false_positive' ELSE 'waived' END
-                         ELSE f.status END AS effective_status
+                         ELSE f.status END AS effective_status,
+                    (f.first_seen + make_interval(days => COALESCE(sp.days, {default_days})))::text AS due_at
              FROM findings f
              JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
              JOIN finding_definitions d ON d.id = f.definition_id
+             LEFT JOIN sla_policies sp ON sp.project_id = f.project_id AND sp.severity = f.severity
              {lateral}
              CROSS JOIN LATERAL (
                  SELECT max(ci.cvss) AS cvss, max(ci.epss) AS epss, COALESCE(bool_or(ci.kev), false) AS kev,
@@ -1226,12 +1235,20 @@ fn selected_findings(columns: &str, page_columns: &str) -> String {
                AND ($18::int IS NULL OR f.first_seen < now() - make_interval(days => $18))
          ) page
          WHERE ($4::text IS NULL OR effective_status = $4)
-           AND (NOT $9 OR effective_status IN ('open', 'regressed'))",
-        lateral = waiver_lateral("now()")
+           AND (NOT $9 OR effective_status IN ('open', 'regressed'))
+           AND (NOT $19 OR (effective_status IN ('open', 'regressed') AND due_at::timestamptz < now()))",
+        lateral = waiver_lateral("now()"),
+        default_days = crate::sla::default_days_case("f.severity"),
     )
 }
 
-/// The parameters $1 to $18 of [`selected_findings`].
+/// `*` plus whether the row is overdue, for [`list_findings_sorted`] (not for [`count_findings`], which never
+/// returns the column).
+fn is_overdue_column() -> &'static str {
+    "*, (effective_status IN ('open', 'regressed') AND due_at::timestamptz < now()) AS is_overdue"
+}
+
+/// The parameters $1 to $19 of [`selected_findings`].
 fn filter_arguments(
     project_id: i64,
     filter: &FindingFilter,
@@ -1257,6 +1274,7 @@ fn filter_arguments(
         arguments.add(filter.min_epss)?;
         arguments.add(filter.first_seen_within_days)?;
         arguments.add(filter.older_than_days)?;
+        arguments.add(filter.overdue_only)?;
         Ok(())
     };
     add().map_err(|error| DbError::from(sqlx::Error::Encode(error)))?;
@@ -1279,9 +1297,9 @@ pub async fn list_findings_sorted(
         sort_key = sort.key()
     );
     let sql = format!(
-        "{selected} AND ($19::float8 IS NULL OR sort_key < $19 OR (sort_key = $19 AND id > $20))
-         ORDER BY sort_key DESC, id ASC LIMIT $21",
-        selected = selected_findings("*", &columns)
+        "{selected} AND ($20::float8 IS NULL OR sort_key < $20 OR (sort_key = $20 AND id > $21))
+         ORDER BY sort_key DESC, id ASC LIMIT $22",
+        selected = selected_findings(is_overdue_column(), &columns)
     );
     Ok(sqlx::query_as_with(
         sqlx::AssertSqlSafe(sql),
