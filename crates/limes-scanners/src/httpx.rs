@@ -15,7 +15,7 @@ use crate::argv::Argv;
 use crate::error::ParseError;
 use crate::header::InlineHeaders;
 use crate::json::decode_line;
-use crate::observation::{HttpService, Observation};
+use crate::observation::{CookieFlags, HttpService, Observation};
 use crate::sanitize::{
     MAX_ITEMS_PER_FIELD, MAX_LABEL_CHARS, MAX_TITLE_CHARS, clean_list, clean_text,
 };
@@ -155,10 +155,20 @@ fn kept_headers(
     Some(kept)
 }
 
-/// The names of the cookies in `set_cookie`. httpx joins several headers with `, `, which also occurs inside
-/// `Expires`, so a part counts only when a cookie name (no spaces) stands before its first `=`.
-fn cookie_names(raw: Option<&std::collections::HashMap<String, serde_json::Value>>) -> Vec<String> {
-    let mut names = std::collections::BTreeSet::new();
+/// One cookie a response set: its name and protective attributes. The value is never read out of the header.
+struct SetCookie<'a> {
+    name: &'a str,
+    secure: bool,
+    http_only: bool,
+    /// The response removes the cookie instead of setting it.
+    expired: bool,
+}
+
+/// httpx joins several headers with `, `, which also occurs inside `Expires`, so a part starts a cookie only when a
+/// cookie name (no spaces) stands before its first `=`; any other part continues the cookie before it.
+fn set_cookies(
+    raw: Option<&std::collections::HashMap<String, serde_json::Value>>,
+) -> Vec<SetCookie<'_>> {
     let values = raw
         .into_iter()
         .flatten()
@@ -168,16 +178,85 @@ fn cookie_names(raw: Option<&std::collections::HashMap<String, serde_json::Value
             single => vec![single],
         })
         .filter_map(serde_json::Value::as_str);
-    for part in values.flat_map(|value| value.split(", ")) {
-        let Some((name, _)) = part.split_once('=') else {
-            continue;
-        };
-        if !name.is_empty() && name.chars().all(|c| c.is_ascii_graphic() && c != ';') {
-            names.insert(clean_text(name, MAX_LABEL_CHARS));
+    let mut cookies: Vec<SetCookie<'_>> = Vec::new();
+    for value in values {
+        for part in value.split(", ") {
+            let mut attributes = part.split(';');
+            let start = part.split_once('=').filter(|(name, _)| {
+                !name.is_empty() && name.chars().all(|c| c.is_ascii_graphic() && c != ';')
+            });
+            if let Some((name, _)) = start {
+                attributes.next();
+                cookies.push(SetCookie {
+                    name,
+                    secure: false,
+                    http_only: false,
+                    expired: false,
+                });
+            }
+            let Some(cookie) = cookies.last_mut() else {
+                continue;
+            };
+            for attribute in attributes {
+                let (key, value) = attribute.split_once('=').unwrap_or((attribute, ""));
+                match key.trim().to_ascii_lowercase().as_str() {
+                    "secure" => cookie.secure = true,
+                    "httponly" => cookie.http_only = true,
+                    "max-age" => cookie.expired |= value.trim() == "0",
+                    _ => {}
+                }
+            }
         }
     }
+    cookies
+}
+
+/// The names of the cookies the response set.
+fn cookie_names(cookies: &[SetCookie<'_>]) -> Vec<String> {
     // Not capped: a cap would let a server push a WAF cookie out, and only listed names are ever stored.
-    names.into_iter().collect()
+    cookies
+        .iter()
+        .map(|cookie| clean_text(cookie.name, MAX_LABEL_CHARS))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// The cookies that lack `Secure` or `HttpOnly`. Generated ids in a name become `*`, or every probe would change
+/// the fact.
+fn weak_cookies(cookies: &[SetCookie<'_>]) -> Vec<CookieFlags> {
+    let mut weak = std::collections::BTreeMap::new();
+    for cookie in cookies {
+        if cookie.expired || (cookie.secure && cookie.http_only) {
+            continue;
+        }
+        let name = stable_name(&clean_text(cookie.name, MAX_LABEL_CHARS));
+        let flags = weak.entry(name).or_insert((true, true));
+        flags.0 &= cookie.secure;
+        flags.1 &= cookie.http_only;
+    }
+    weak.into_iter()
+        .take(MAX_ITEMS_PER_FIELD)
+        .map(|(name, (secure, http_only))| CookieFlags {
+            name,
+            secure,
+            http_only,
+        })
+        .collect()
+}
+
+/// A run of letters and digits that is long and holds at least four digits is taken for a generated id.
+fn stable_name(name: &str) -> String {
+    name.split_inclusive(|c: char| !c.is_ascii_alphanumeric())
+        .map(|piece| {
+            let word = piece.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+            if word.chars().filter(char::is_ascii_digit).count() >= 4 {
+                format!("*{}", &piece[word.len()..])
+            } else {
+                piece.to_owned()
+            }
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -240,6 +319,8 @@ pub fn parse_line(line: &str, scope: &Scope) -> Result<Option<Observation>, Pars
     tls_sans.truncate(MAX_SANS);
     let mut technologies = clean_list(&record.tech, MAX_LABEL_CHARS);
     technologies.truncate(MAX_ITEMS_PER_FIELD);
+    let cookies = set_cookies(record.header.as_ref());
+    let (cookie_names, weak_cookies) = (cookie_names(&cookies), weak_cookies(&cookies));
     Ok(Some(Observation::HttpService(Box::new(HttpService {
         url,
         host,
@@ -262,7 +343,8 @@ pub fn parse_line(line: &str, scope: &Scope) -> Result<Option<Observation>, Pars
         tls_self_signed: tls.self_signed,
         tls_protocol: label(tls.version, MAX_LABEL_CHARS),
         tls_cipher: label(tls.cipher, MAX_LABEL_CHARS),
-        cookie_names: cookie_names(record.header.as_ref()),
+        cookie_names,
+        weak_cookies,
         headers: kept_headers(record.header),
         // Also the cloud an address belongs to; `cdn_type` tells them apart.
         cdn_name: label(record.cdn_name, MAX_LABEL_CHARS),
@@ -516,6 +598,22 @@ mod tests {
         ] {
             assert!(parse_line(line, &scope).is_err(), "{line}");
         }
+    }
+
+    #[test]
+    fn cookie_flags_are_read_per_cookie_without_values() {
+        let line = r#"{"url":"https://a.example.com","header":{"set_cookie":"sid_8f3a9c1d22=SECRET; Expires=Wed, 21 Oct 2027 07:28:00 GMT; secure, theme=dark; Path=/, ok=1; Secure; HttpOnly, gone=; Max-Age=0"}}"#;
+        let Some(Observation::HttpService(service)) = parse_line(line, &example_scope()).unwrap()
+        else {
+            panic!("expected an http service");
+        };
+        let flags: Vec<_> = service
+            .weak_cookies
+            .iter()
+            .map(|cookie| (cookie.name.as_str(), cookie.secure, cookie.http_only))
+            .collect();
+        assert_eq!(flags, [("sid_*", true, false), ("theme", false, false)]);
+        assert!(!format!("{:?}", service.weak_cookies).contains("SECRET"));
     }
 
     #[test]

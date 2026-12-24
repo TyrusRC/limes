@@ -2,6 +2,7 @@
 
 use crate::CheckFinding;
 use crate::facts::{AssetFacts, text};
+use crate::hygiene;
 use limes_core::finding::Confidence;
 use serde_json::{Map, Value, json};
 
@@ -75,6 +76,7 @@ pub(crate) fn check(asset: &AssetFacts) -> Vec<CheckFinding> {
         if let Some(headers) = service.value.get("headers").and_then(Value::as_object) {
             header_checks(service.key, headers, &mut findings);
         }
+        hygiene::cookies(service.key, service.value, &mut findings);
     }
     findings
 }
@@ -136,4 +138,5 @@ fn header_checks(location: &str, headers: &Map<String, Value>, findings: &mut Ve
     {
         missing("web.content_type_options_missing");
     }
+    hygiene::headers(location, header, findings);
 }

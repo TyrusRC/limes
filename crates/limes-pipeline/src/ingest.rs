@@ -545,6 +545,16 @@ fn http_value(service: &HttpService) -> Value {
             .collect();
         // Written even when empty: it also says that this probe collected what a WAF verdict needs.
         object.insert("edge_cookies".to_owned(), json!(cookies));
+        let weak: Vec<Value> = service
+            .weak_cookies
+            .iter()
+            .map(|cookie| {
+                json!({ "name": cookie.name, "secure": cookie.secure, "http_only": cookie.http_only })
+            })
+            .collect();
+        if !weak.is_empty() {
+            object.insert("cookies".to_owned(), json!(weak));
+        }
     }
     value
 }

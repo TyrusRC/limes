@@ -533,3 +533,85 @@ fn a_looked_up_name_is_assessed_for_dns_whichever_stage_stored_it() {
         );
     }
 }
+
+#[test]
+fn present_but_weak_headers_are_flagged() {
+    let weak = |name: &str, value: &str| {
+        let mut headers = json!({
+            "strict-transport-security": "max-age=31536000",
+            "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
+            "x-content-type-options": "nosniff",
+            "x-frame-options": "DENY" });
+        headers[name] = json!(value);
+        let service = http("https:443", json!({ "status": 200, "headers": headers }));
+        ids(&evaluate(&asset("a.example.com", vec![service])))
+    };
+    for value in [
+        "max-age=0",
+        "max-age=300; includeSubDomains",
+        "includeSubDomains",
+        "max-age=x",
+    ] {
+        assert_eq!(
+            weak("strict-transport-security", value),
+            ["web.hsts_weak"],
+            "{value}"
+        );
+    }
+    for value in [
+        "Max-Age=\"15552000\"",
+        "max-age=99999999999999999999999, max-age=1",
+    ] {
+        assert!(
+            weak("strict-transport-security", value).is_empty(),
+            "{value}"
+        );
+    }
+    for value in [
+        "frame-ancestors 'none'",
+        "default-src 'self' 'unsafe-inline'",
+        "default-src 'none'; script-src *",
+        "script-src https:",
+    ] {
+        assert_eq!(
+            weak("content-security-policy", value),
+            ["web.csp_weak"],
+            "{value}"
+        );
+    }
+    for value in [
+        "script-src 'unsafe-inline' 'nonce-abc'",
+        "script-src 'strict-dynamic' 'sha256-abc' https: 'unsafe-inline'",
+        "script-src *, default-src 'self'",
+    ] {
+        assert!(weak("content-security-policy", value).is_empty(), "{value}");
+    }
+    // A policy cut at the capture limit is not judged.
+    let cut = format!("img-src {}", "a".repeat(504));
+    assert!(weak("content-security-policy", &cut).is_empty());
+    assert_eq!(
+        weak("referrer-policy", "origin, unsafe-url"),
+        ["web.referrer_policy_unsafe"]
+    );
+    assert!(weak("referrer-policy", "unsafe-url, same-origin").is_empty());
+}
+
+#[test]
+fn cookie_flags_are_checked_on_https_only() {
+    let value = json!({ "status": 200, "cookies": [
+        { "name": "theme", "secure": false, "http_only": false },
+        { "name": "XSRF-TOKEN", "secure": true, "http_only": false },
+        { "name": "PHPSESSID", "secure": true, "http_only": false } ] });
+    let found = evaluate(&asset(
+        "a.example.com",
+        vec![http("https:443", value.clone())],
+    ));
+    assert_eq!(
+        ids(&found),
+        ["web.cookie_no_httponly", "web.cookie_no_secure"]
+    );
+    assert_eq!(found[0].evidence["cookies"], json!(["PHPSESSID"]));
+    assert_eq!(found[1].evidence["cookies"], json!(["theme"]));
+    let plain = evaluate(&asset("a.example.com", vec![http("http:80", value)]));
+    assert!(!ids(&plain).iter().any(|id| id.starts_with("web.cookie")));
+}

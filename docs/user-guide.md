@@ -128,6 +128,16 @@ them in the list ("Waive the selected findings": all of them or none), or a whol
 **By issue**. A waived finding stops counting toward the score until the waiver expires; "Reopen" on the finding page
 revokes a waiver that names that finding alone. Waivers are audited.
 
+## Web hygiene checks
+Besides missing HTTPS, redirects and security headers, a scan reports settings that are present but weak: an HSTS
+lifetime under 180 days or without a valid `max-age`, a Content-Security-Policy that leaves scripts unrestricted, and
+`Referrer-Policy: unsafe-url`. On HTTPS services it also reports cookies without `Secure`, and cookies whose name
+suggests a session or login without `HttpOnly`.
+
+These read only the response the web probe already gets (the front page), so cookies set later, for instance at login,
+are not seen. Cookie values are never stored. Exposed files such as `.git/` are looked for by the nuclei step; the
+templates that look for `.env` files are not in the shipped bundle, so those are not checked.
+
 ## Page change watch
 Limes remembers the title and a fingerprint of the content of each web page it probes. The first page seen is the
 accepted version. When both the title and most of the content differ from it, the finding "The page was replaced"

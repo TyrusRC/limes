@@ -33,6 +33,14 @@ impl Severity {
     }
 }
 
+/// The protective attributes of one cookie, never its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookieFlags {
+    pub name: String,
+    pub secure: bool,
+    pub http_only: bool,
+}
+
 /// What httpx learned about one URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpService {
@@ -60,6 +68,8 @@ pub struct HttpService {
     pub headers: Option<std::collections::BTreeMap<String, String>>,
     /// Names of the cookies the response set. Values are never read out of the header.
     pub cookie_names: Vec<String>,
+    /// Cookies the response set without `Secure` or `HttpOnly`.
+    pub weak_cookies: Vec<CookieFlags>,
     /// The CDN, WAF or cloud provider httpx recognised from the address or CNAME, if any.
     pub cdn_name: Option<String>,
     /// `cdn`, `waf` or `cloud`: what `cdn_name` is, by the provider list httpx uses.
