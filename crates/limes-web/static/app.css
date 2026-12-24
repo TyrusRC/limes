@@ -437,6 +437,29 @@ a:hover .g-node circle, a:focus-visible .g-node circle { stroke: var(--lime); }
   .record { grid-template-columns: minmax(0, 1fr) 18rem; }
 }
 
+/* The sidebar button, on wide screens; narrower ones collapse or hide the rail by themselves. */
+.rail-head { display: flex; flex: none; align-items: center; gap: 0.25rem; }
+.rail-head .brand { flex: 1; }
+.rail .rail-toggle { display: none; min-height: 2rem; padding: 0.35rem; border: 0; background: none; color: var(--rail-muted); }
+.rail .rail-toggle:hover { background: var(--rail-hover); color: #fff; }
+.rail-toggle .icon:last-child, .rail-collapsed .rail-toggle .icon:first-child { display: none; }
+.rail-collapsed .rail-toggle .icon:last-child { display: inline; }
+@media (min-width: 75.01rem) {
+  html.has-script .rail .rail-toggle { display: inline-flex; }
+  html.rail-collapsed { --rail-width: 4rem; }
+  .rail-collapsed .rail { padding: 0 0.6rem 0.75rem; }
+  .rail-collapsed .rail .brand { justify-content: center; padding: 0; font-size: 0; gap: 0; }
+  .rail-collapsed .rail .brand::before { width: 1.1rem; height: 1.1rem; }
+  .rail-collapsed .nav-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .rail-collapsed .menu summary { justify-content: center; } .rail-collapsed .menu summary .icon:last-child { display: none; }
+  .rail-collapsed .menu-list { position: fixed; left: 4.25rem; width: 14rem; margin-top: -2.25rem; } .rail-collapsed .menu-account .menu-list { bottom: 0.75rem; }
+  .rail-collapsed .section-nav a { position: relative; justify-content: center; }
+  .rail-collapsed .section-nav .nav-badge { position: absolute; top: 0; right: 0; padding: 0 0.25rem; font-size: 0.625rem; }
+  .rail-collapsed .nav-heading { height: 1px; margin: 0.6rem 0.4rem; padding: 0; overflow: hidden; font-size: 0; background: var(--rail-line); }
+  .rail-collapsed .rail-head { flex-direction: column; padding-top: 0.5rem; }
+  .rail-collapsed .rail-head .brand { flex: none; min-height: 2rem; }
+}
+
 /* Small screens: the rail opens from the menu button, and app.js turns table rows into cards. */
 @media (max-width: 56rem) {
   .app { display: block; }

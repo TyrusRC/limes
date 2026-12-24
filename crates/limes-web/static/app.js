@@ -141,3 +141,25 @@ for (const bar of document.querySelectorAll("[data-selection]")) {
   bar.closest("form").addEventListener("change", update);
   update();
 }
+
+// Collapses the sidebar to its icons on wide screens and remembers the choice in this browser.
+const railToggle = document.querySelector("[data-rail-toggle]");
+if (railToggle) {
+  const show = (collapsed) => {
+    document.documentElement.classList.toggle("rail-collapsed", collapsed);
+    const name = collapsed ? "Expand the sidebar" : "Collapse the sidebar";
+    railToggle.setAttribute("aria-pressed", String(collapsed));
+    railToggle.setAttribute("aria-label", name);
+    railToggle.title = name;
+  };
+  show(document.documentElement.classList.contains("rail-collapsed"));
+  railToggle.addEventListener("click", () => {
+    const collapsed = !document.documentElement.classList.contains("rail-collapsed");
+    show(collapsed);
+    try {
+      localStorage.setItem("rail", collapsed ? "collapsed" : "open");
+    } catch {
+      // Storage is off: the choice lasts until the next page.
+    }
+  });
+}

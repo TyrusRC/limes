@@ -9,6 +9,7 @@
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="preload" href="/static/inter/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/rail.js"></script>
   <script src="/static/htmx.min.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
@@ -28,7 +29,10 @@
     {% endif %}
   </header>
   <div class="rail" id="rail" popover>
-    <a class="brand" href="/">Limes</a>
+    <div class="rail-head">
+      <a class="brand" href="/">Limes</a>
+      <button type="button" class="rail-toggle" data-rail-toggle aria-controls="rail" aria-pressed="false" aria-label="Collapse the sidebar" title="Collapse the sidebar">{% call ui::icon("panel-left-close") %}{% endcall %}{% call ui::icon("panel-left-open") %}{% endcall %}</button>
+    </div>
     <details class="menu">
       <summary title="Switch project">{% call ui::icon("folder") %}{% endcall %}<span class="nav-label">{% if let Some(project) = page.project %}{{ project.name }}{% else %}Projects{% endif %}</span>{% call ui::icon("chevrons-up-down") %}{% endcall %}</summary>
       <ul class="menu-list">
