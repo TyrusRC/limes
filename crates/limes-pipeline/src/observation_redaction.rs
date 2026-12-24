@@ -52,6 +52,10 @@ pub(crate) fn redact_observation(redactor: &Redactor, observation: &mut Observat
             }
         }
         Observation::DiscoveredUrl { url, .. } => clean(url),
+        Observation::Technology { url, name } => {
+            clean(url);
+            clean(name);
+        }
         _ => {}
     }
 }

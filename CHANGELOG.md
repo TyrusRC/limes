@@ -21,7 +21,8 @@ First release: attack-surface management for the root domains you own.
 
 #### Scanning and monitoring
 - Scans that discover hosts, resolve DNS, find open ports and services, probe web services, crawl, test for web
-  vulnerabilities and run signed templates for known CVEs and for configuration files, repositories and keys served by mistake; an optional nmap fallback for unidentified services.
+  vulnerabilities and run signed templates for known CVEs, for configuration files, repositories and keys served by
+  mistake, and for CMS/framework fingerprints merged into the technology inventory; an optional nmap fallback for unidentified services.
 - Scheduled scans, with a configurable interval per deployment.
 - Port scans cover every TCP port by default (`LIMES_GROMA_PORTS` narrows it), and only remove port facts or close
   findings on the ports they scanned.

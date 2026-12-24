@@ -29,7 +29,7 @@ Add `--worker` to validate the worker settings too (with Compose: `docker compos
 | `LIMES_GROMA_CACHE_DIR` | no | unset | Absolute path of an existing directory holding groma's KEV/EPSS cache. When set, the worker passes it as `groma scan --intel-cache <dir>`; groma still runs with `--offline` and only reads it, so mount it read-only. Without it the offline scans carry no KEV/EPSS data. Fill it outside Limes, for example from a cron job running `groma scan --intel-cache <dir> <a public host>` with network access (groma keeps the files 24 hours but an offline run uses them at any age). Validated: absolute, existing directory, plain characters only; a bad value stops the worker at start. |
 | `LIMES_VULN_INTEL` | no | `true` | The worker downloads the CISA KEV catalogue (`www.cisa.gov`) and the EPSS scores (`epss.empiricalsecurity.com`) once a day when findings carry CVEs. Both files are fetched whole, so no CVE of yours is sent. `false` turns it off, for example without internet access. |
 | `LIMES_NMAP_FALLBACK` | no | `false` | `true` adds an `nmap_fallback` stage after `network`: nmap `-sV` (no scripts) runs only on TCP ports the same run found open and groma left without an identified service and product (never on those it marks `not_probed`), and fills in what it learns. Off by default; the image ships nmap either way. |
-| `LIMES_NUCLEI` | no | `true` | Runs nuclei's CVE and exposure templates on the probed web services as the last stage of asm and full runs. `false` leaves the stage out. See below. |
+| `LIMES_NUCLEI` | no | `true` | Runs nuclei's CVE, exposure and technology templates on the probed web services as the last stage of asm and full runs. `false` leaves the stage out. See below. |
 | `LIMES_NUCLEI_RATE` | no | `50` | Requests per second of a nuclei run, 10 to 500. Each scan slot (`LIMES_SCAN_SLOTS`) can run one. A lower rate is gentler on the scanned services and takes proportionally longer. See below. |
 | `LIMES_KEEP_FAILED_JOBS` | no | `false` | `1` keeps the scratch directory of a failed job for debugging. Every other job directory is deleted when the job ends, and directories older than 24 h are swept when the worker starts. |
 | `LIMES_CONTINUOUS_SCANS` | no | `true` | `false` stops all automatic (scheduled) scans; manual scans still run. |
@@ -78,12 +78,13 @@ only a check that Limes switches off (`--safe`, browser checks) could see, stays
 Run `groma`'s SYN scanner only with `CAP_NET_RAW`; the container drops all capabilities, so groma uses its TCP-connect
 scanner (slower on filtered hosts, same results).
 
-### Known CVEs and exposed files (nuclei)
+### Known CVEs, exposed files and technologies (nuclei)
 
 The `nuclei` stage (the last one of asm and full runs) gives nuclei the root URL of every probed web service, one per
 scheme, host and port, for hosts that pass the scope gate; crawled URLs are not used. It runs the signed HTTP templates
-of `nuclei-templates/http/cves` and `http/exposures` (configuration files, repository folders, backups and keys a
-service serves by mistake) at `LIMES_NUCLEI_RATE` requests per second, without redirects, out-of-band callbacks, updates or
+of `nuclei-templates/http/cves`, `http/exposures` (configuration files, repository folders, backups and keys a
+service serves by mistake) and `http/technologies` (CMS and framework fingerprints by path and favicon hash) at
+`LIMES_NUCLEI_RATE` requests per second, without redirects, out-of-band callbacks, updates or
 connections to private addresses, and never the templates tagged `dos`, `fuzz`, `intrusive` or `bruteforce`. The image
 build also leaves out every template that is not proven to contact only the probed service
 (`scripts/unsafe-templates.awk`).
@@ -95,14 +96,19 @@ build also leaves out every template that is not proven to contact only the prob
   runs again: a host that is no longer owned or no longer has only public addresses is left out. A batch that fails or
   times out stores and closes nothing and shows in the command log; the others count. The stage fails only when no batch
   finished.
-- **Findings.** A CVE is the shared finding `cve:CVE-YYYY-NNNN` at `<hostname>:<port>`; anything else is
-  `nuclei:<template id>` at its URL. The CVE id comes from the template's classification or id, never from its references.
+- **Findings.** A CVE is the shared finding `cve:CVE-YYYY-NNNN` at `<hostname>:<port>`; anything from `http/exposures`
+  is `nuclei:<template id>` at its URL. The CVE id comes from the template's classification or id, never from its
+  references.
+- **Technologies.** A match from `http/technologies` is not a finding: the technology (the template's own `product`
+  metadata when it has one, the template id otherwise) is added to the service's `technologies`, merged and deduped
+  case-insensitively with what httpx already found there.
 - **Closing.** A finding is closed only when its service was in a finished batch, nuclei did not give up on any service
   of the host, the web probe of the same run did not get a 401, 403 or 429 from the service, and the template that found it is still in the bundle and ran there without a failed request.
   A finding whose template was removed by an update stays open until you decide about it, and so does one on a service
   that always asks for a login at its root. nuclei does not report the status of answers that match nothing, so a
   firewall that starts to block during the stage, or blocks only some paths, can still close a finding.
-- The stage claims no coverage of the vulnerabilities category in the score: it only looks for known CVEs and exposed files.
+- The stage claims no coverage of the vulnerabilities category in the score: it only looks for known CVEs, exposed files
+  and technologies.
 - **Secrets.** What an exposure template reads can be the secret itself. Limes stores which template matched and where,
   never what it extracted.
 
