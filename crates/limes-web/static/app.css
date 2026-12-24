@@ -523,3 +523,11 @@ a:hover .g-node circle, a:focus-visible .g-node circle { stroke: var(--lime); }
 .land-2 { fill: var(--accent); fill-opacity: 0.65; }
 .land-3 { fill: var(--accent); }
 .geo, .waf-counts { margin-bottom: 1.25rem; }
+
+/* Info hint: small icon that opens a tooltip bubble on click. */
+.info-hint { position: relative; display: inline-block; vertical-align: middle; }
+.info-toggle { all: unset; cursor: pointer; display: inline-flex; align-items: center; color: var(--muted); }
+.info-toggle:hover, .info-toggle:focus-visible { color: var(--fg); }
+.info-toggle svg { width: 1.1rem; height: 1.1rem; }
+.info-bubble { position: absolute; left: 50%; transform: translateX(-50%); top: calc(100% + 0.5rem); z-index: 10; width: max(16rem, min(28rem, 60vw)); padding: 0.75rem 1rem; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: 0 4px 12px rgb(0 0 0 / 0.12); font-size: 0.8125rem; line-height: 1.5; color: var(--fg); }
+.info-bubble a { color: var(--accent); }

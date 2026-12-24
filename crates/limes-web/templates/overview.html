@@ -47,7 +47,10 @@
 </a>
 
 {% if explain_grade %}
-<p class="note span-12"><strong>Why the rating can look better than the findings:</strong> it follows the weakest tenth of the assets that have a score, and a finding that rests only on a version number does not cap a score. {% if exploited > 0 %}The {{ exploited }} actively exploited finding{% if exploited != 1 %}s{% endif %} still come{% if exploited == 1 %}s{% endif %} first, whatever the grade. {% endif %}<a href="#rating-method">How this is scored</a></p>
+<span class="info-hint span-12">
+  <button type="button" class="info-toggle" aria-expanded="false" aria-controls="grade-hint">{% call ui::icon("info") %}{% endcall %}<span class="visually-hidden">Why the rating differs from the findings</span></button>
+  <span class="info-bubble" id="grade-hint" role="tooltip" hidden>The rating follows the weakest tenth of scored assets, and a finding based only on a version number does not cap a score. {% if exploited > 0 %}The {{ exploited }} actively exploited finding{% if exploited != 1 %}s{% endif %} still come{% if exploited == 1 %}s{% endif %} first, whatever the grade. {% endif %}<a href="#rating-method">How this is scored</a></span>
+</span>
 {% endif %}
 
 <section class="tile span-8" id="rating" aria-labelledby="score-heading">
