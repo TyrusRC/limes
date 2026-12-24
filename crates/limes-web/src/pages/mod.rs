@@ -689,6 +689,16 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
         )
         .get("/admin/siem", Policy::GlobalAdmin, siem::show)
         .post("/admin/siem", Policy::GlobalAdmin, siem::save)
-        .post("/admin/siem/remove", Policy::GlobalAdmin, siem::remove);
+        .post("/admin/siem/remove", Policy::GlobalAdmin, siem::remove)
+        .get(
+            "/projects/{slug}/audit/{event_id}",
+            Policy::ProjectRole(Role::Admin),
+            audit::project_event,
+        )
+        .get(
+            "/admin/audit/{event_id}",
+            Policy::GlobalAdmin,
+            audit::instance_event,
+        );
     router.public_static_files(STATIC_URL_PREFIX, STATIC_DIRECTORY)
 }

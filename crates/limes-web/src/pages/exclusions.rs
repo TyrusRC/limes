@@ -9,10 +9,11 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use limes_db::{
-    DbError, record_audit_event,
+    DbError, record_audit_event_with_detail,
     scope_rules::{self, MAX_REASON_LEN, ScopeRuleRow},
 };
 use serde::Deserialize;
+use serde_json::json;
 
 use super::support::base_url;
 use crate::{
@@ -111,12 +112,13 @@ pub async fn add(
     .await;
     let refusal = match added {
         Ok(rule) => {
-            record_audit_event(
+            record_audit_event_with_detail(
                 &mut *tx,
                 Some(principal.user_id()),
                 Some(project_id),
                 "scope_exclusion_added",
                 &rule.pattern,
+                &json!({"match_kind": rule.match_kind, "pattern": rule.pattern, "reason": rule.reason}),
             )
             .await?;
             tx.commit().await.map_err(DbError::from)?;
@@ -148,13 +150,15 @@ pub async fn remove(
 ) -> Result<Response, AppError> {
     let project_id = scope.project().id;
     let mut tx = state.pool.begin().await.map_err(DbError::from)?;
-    if let Some(pattern) = scope_rules::remove_rule(&mut *tx, project_id, exclusion_id).await? {
-        record_audit_event(
+    let removed = scope_rules::remove_rule(&mut *tx, project_id, exclusion_id).await?;
+    if let Some((pattern, match_kind, reason)) = removed {
+        record_audit_event_with_detail(
             &mut *tx,
             Some(principal.user_id()),
             Some(project_id),
             "scope_exclusion_removed",
             &pattern,
+            &json!({"match_kind": match_kind, "pattern": pattern, "reason": reason}),
         )
         .await?;
         tx.commit().await.map_err(DbError::from)?;

@@ -6,8 +6,9 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Redirect, Response},
 };
-use limes_db::{DbError, projects, record_audit_event, users};
+use limes_db::{DbError, projects, record_audit_event_with_detail, users};
 use serde::Deserialize;
+use serde_json::json;
 
 use crate::{
     AppState,
@@ -152,12 +153,13 @@ pub async fn add(
         .await;
     }
     projects::set_member_role(&state.pool, project_id, user.id, role).await?;
-    record_audit_event(
+    record_audit_event_with_detail(
         &state.pool,
         Some(principal.user_id()),
         Some(project_id),
         MEMBER_ADDED_ACTION,
         &format!("{}:{}", user.username, role.as_str()),
+        &json!({"user_id": user.id, "from": null, "to": role.as_str()}),
     )
     .await?;
     Ok(Redirect::to(&members_url(&scope)).into_response())
@@ -182,12 +184,9 @@ pub async fn change_role(
         .await;
     };
     // `set_member_role` would add a stranger as a member, so the target must already belong to this project.
-    if projects::role_in_project(&state.pool, project_id, user_id)
-        .await?
-        .is_none()
-    {
+    let Some(previous) = projects::role_in_project(&state.pool, project_id, user_id).await? else {
         return Ok(views::not_found(principal.page()));
-    }
+    };
     match projects::set_member_role(&state.pool, project_id, user_id, role).await {
         Ok(()) => {}
         Err(DbError::LastAdmin) => {
@@ -202,12 +201,13 @@ pub async fn change_role(
         }
         Err(error) => return Err(error.into()),
     }
-    record_audit_event(
+    record_audit_event_with_detail(
         &state.pool,
         Some(principal.user_id()),
         Some(project_id),
         MEMBER_ROLE_CHANGED_ACTION,
         &format!("{user_id}:{}", role.as_str()),
+        &json!({"user_id": user_id, "from": previous.as_str(), "to": role.as_str()}),
     )
     .await?;
     Ok(Redirect::to(&members_url(&scope)).into_response())
@@ -220,16 +220,18 @@ pub async fn remove(
     AppPath((_, user_id)): AppPath<(String, i64)>,
 ) -> Result<Response, AppError> {
     let project_id = scope.project().id;
+    let previous = projects::role_in_project(&state.pool, project_id, user_id).await?;
     match projects::remove_member(&state.pool, project_id, user_id).await {
         // Removing someone who is no longer a member is a no-op, so a double click is harmless.
         Ok(false) => {}
         Ok(true) => {
-            record_audit_event(
+            record_audit_event_with_detail(
                 &state.pool,
                 Some(principal.user_id()),
                 Some(project_id),
                 MEMBER_REMOVED_ACTION,
                 &user_id.to_string(),
+                &json!({"user_id": user_id, "from": previous.map(|role| role.as_str()), "to": null}),
             )
             .await?;
         }

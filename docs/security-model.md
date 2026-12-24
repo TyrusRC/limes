@@ -193,8 +193,20 @@ What is built, and how it is protected.
   failures (password and SSO), user creation, disabling, enabling, signing out and global role changes, password links and resets, API token creation, revocation and burning, MCP calls,
   asset and scan changes, retried scan steps and jobs, testing authorisations, automatic approval and what it approved, tags, finding waivers and reopening, remediation changes and notes, membership changes.
   Project admins read the events of their project, global admins those of the instance. The pages and their CSV export
-  leave out the stored `detail` and the name typed in a failed sign-in unless it is a user's, and cells that would start
-  a formula are defused.
+  leave out the name typed in a failed sign-in unless it is a user's, and cells that would start a formula are defused.
+- **Audit origin and detail.** Events of web, API and MCP requests also store the client address (the TCP peer;
+  `X-Real-IP` only when the peer is in `LIMES_TRUSTED_PROXIES`, as for rate limiting) and the `User-Agent`, cleaned and
+  cut to 300 characters. The `User-Agent` is chosen by the client and proves nothing. Changes to roles, members, SSO
+  settings, integrations, exclusions and waivers store a `detail` object. Limes puts no stored secret and no integration
+  address in it, but it does hold the free text people typed as a waiver justification or exclusion reason, which may
+  contain anything, including a secret or personal data, and cannot be erased. The forms say so. In a project's log
+  (pages and CSV) the address and agent are shown only for actors who are current members of that project; those of
+  global admins and other outsiders, of removed members and of deleted users are left empty, and only the instance log
+  shows them. **Privacy and retention:**
+  addresses and agents are personal data. The log is append-only, so they are kept as long as the event: 90 days for
+  `api.*` and `mcp.*` call records, without limit for everything else, also after the user is deleted (only the link to
+  the user is removed). Operators who need a shorter period must cover this in their privacy notice; Limes has no
+  option to erase or anonymise them.
 - **Container.** Non-root, read-only root filesystem, all capabilities dropped, no-new-privileges, no Python or
   shell tooling beyond the base image, Postgres not published to the host, HTTP bound to loopback by default.
 

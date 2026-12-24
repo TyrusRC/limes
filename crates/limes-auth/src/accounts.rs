@@ -5,7 +5,11 @@
 
 use limes_crypto::{RandomFailed, hash_token_bytes, new_token};
 use limes_db::users::{self, Account, NewUser, User};
-use limes_db::{DbError, account_links, api_tokens, record_audit_event, sessions, totp};
+use limes_db::{
+    DbError, account_links, api_tokens, record_audit_event, record_audit_event_with_detail,
+    sessions, totp,
+};
+use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 use std::net::IpAddr;
 
@@ -194,7 +198,15 @@ pub async fn create(
     )
     .await?;
     if role != GlobalRole::User {
-        apply_role(&mut transaction, actor_id, user.id, &user.username, role).await?;
+        apply_role(
+            &mut transaction,
+            actor_id,
+            user.id,
+            &user.username,
+            None,
+            role,
+        )
+        .await?;
     }
     let link = store_link(
         &mut transaction,
@@ -345,6 +357,7 @@ async fn apply_role(
     actor_id: i64,
     user_id: i64,
     username: &str,
+    previous: Option<&str>,
     role: GlobalRole,
 ) -> Result<bool, AccountError> {
     let is_changed = users::set_global_role(
@@ -355,12 +368,13 @@ async fn apply_role(
     )
     .await?;
     if is_changed {
-        record_audit_event(
+        record_audit_event_with_detail(
             &mut *connection,
             Some(actor_id),
             None,
             ROLE_CHANGED_ACTION,
             &format!("{username}:{}", role.as_str()),
+            &json!({"user_id": user_id, "from": previous, "to": role.as_str()}),
         )
         .await?;
     }
@@ -377,7 +391,26 @@ pub async fn set_role(
 ) -> Result<(), AccountError> {
     let mut transaction = pool.begin().await?;
     let account = other_account(&mut transaction, actor_id, user_id).await?;
-    if apply_role(&mut transaction, actor_id, user_id, &account.username, role).await? {
+    let previous = if account.is_global_admin {
+        Some(GlobalRole::GlobalAdmin.as_str())
+    } else {
+        Some(
+            account
+                .global_role
+                .as_deref()
+                .unwrap_or(GlobalRole::User.as_str()),
+        )
+    };
+    if apply_role(
+        &mut transaction,
+        actor_id,
+        user_id,
+        &account.username,
+        previous,
+        role,
+    )
+    .await?
+    {
         sessions::delete_all_for_user(&mut *transaction, user_id).await?;
         account_links::delete_for_user(&mut *transaction, user_id).await?;
     }

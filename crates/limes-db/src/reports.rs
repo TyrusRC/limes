@@ -834,7 +834,8 @@ pub async fn assets_xlsx(pool: &PgPool, project_id: i64) -> Result<Vec<u8>, DbEr
         .xlsx()
 }
 
-/// The newest audit events of `scope` that pass the filter as CSV, capped.
+/// The newest audit events of `scope` that pass the filter as CSV, capped. In project scope `client_ip` and `user_agent`
+/// are empty for actors who are not members of the project.
 pub async fn audit_csv(
     pool: &PgPool,
     scope: AuditScope,
@@ -843,7 +844,17 @@ pub async fn audit_csv(
     let events = audit::list_events(pool, scope, filter, i64::MAX, MAX_EXPORT_ROWS as i64).await?;
     let table = Table {
         name: "Audit log",
-        header: &["id", "at_utc", "actor", "project", "action", "target"],
+        header: &[
+            "id",
+            "at_utc",
+            "actor",
+            "project",
+            "action",
+            "target",
+            "client_ip",
+            "user_agent",
+            "detail",
+        ],
         rows: events
             .into_iter()
             .map(|e| {
@@ -854,6 +865,9 @@ pub async fn audit_csv(
                     e.project,
                     e.action,
                     e.target,
+                    e.client_ip,
+                    e.user_agent,
+                    e.detail,
                 ]
             })
             .collect(),

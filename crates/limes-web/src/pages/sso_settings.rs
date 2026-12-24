@@ -13,10 +13,11 @@ use limes_auth::{OidcError, OidcSettings, ProviderEndpoints};
 use limes_config::{CALLBACK_PATH, ConfigError};
 use limes_db::{
     oidc_providers::{self, Provider},
-    record_audit_event,
+    record_audit_event, record_audit_event_with_detail,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
+use serde_json::json;
 
 use crate::{
     AppState,
@@ -483,12 +484,23 @@ pub async fn save(
     .collect();
     let mut transaction = state.pool.begin().await.map_err(limes_db::DbError::from)?;
     oidc_providers::save(&mut *transaction, &provider).await?;
-    record_audit_event(
+    record_audit_event_with_detail(
         &mut *transaction,
         Some(principal.user_id()),
         None,
         "sso_provider_saved",
         &target,
+        &json!({
+            "enabled": provider.enabled,
+            "issuer": provider.issuer_url,
+            "client_secret": changes.secret,
+            "changed": changes.fields,
+            "auto_provision": provider.auto_provision,
+            "link_by_email": provider.link_by_email,
+            "allowed_email_domains": provider.allowed_email_domains,
+            "admin_groups": provider.admin_groups,
+            "project_groups": provider.project_groups,
+        }),
     )
     .await?;
     transaction

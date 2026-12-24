@@ -1,6 +1,7 @@
 //! The client address used for rate limiting. `X-Real-IP` is trusted only when the TCP peer is one of the
 //! configured reverse proxies; from anyone else the header is attacker-controlled and ignored.
 
+pub use limes_db::request_origin::{RequestOrigin, with_origin};
 use std::net::IpAddr;
 use std::str::FromStr;
 
@@ -78,6 +79,16 @@ pub fn client_ip(peer: IpAddr, x_real_ip: Option<&str>, trusted_proxies: &[Cidr]
     x_real_ip
         .and_then(|value| value.trim().parse::<IpAddr>().ok())
         .map_or(peer, |address| address.to_canonical())
+}
+
+/// What the audit trail records about a request: the address as [`client_ip`] sees it, and the `User-Agent`.
+pub fn request_origin(
+    peer: IpAddr,
+    x_real_ip: Option<&str>,
+    user_agent: Option<&str>,
+    trusted_proxies: &[Cidr],
+) -> RequestOrigin {
+    RequestOrigin::new(client_ip(peer, x_real_ip, trusted_proxies), user_agent)
 }
 
 #[cfg(test)]

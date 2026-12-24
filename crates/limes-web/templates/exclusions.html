@@ -23,7 +23,8 @@
     <input id="ex-pattern" name="pattern" type="text" maxlength="255" value="{{ pattern }}" required aria-describedby="ex-pattern-hint">
     <p class="hint" id="ex-pattern-hint">admin.example.com is that name only. *.example.com is every name below example.com, not example.com itself. Excluding a root domain such as example.com blocks the entire scan, including all of its subdomains.192.0.2.7 or 192.0.2.0/24 are addresses. A hostname rule does not protect an address that other names share; exclude the address for that.</p></div>
   <div class="field"><label for="ex-reason">Reason (optional)</label>
-    <input id="ex-reason" name="reason" type="text" maxlength="{{ max_reason }}" value="{{ reason }}"></div>
+    <input id="ex-reason" name="reason" type="text" maxlength="{{ max_reason }}" value="{{ reason }}" aria-describedby="ex-reason-hint">
+    <p class="hint" id="ex-reason-hint">Kept in the audit log, where it cannot be erased. Do not enter secrets or personal data.</p></div>
   <button type="submit">Add rule</button>
 </form>
 {% endcall %}

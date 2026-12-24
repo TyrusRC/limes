@@ -61,14 +61,14 @@ pub async fn list_rules(pool: &PgPool, project_id: i64) -> Result<Vec<ScopeRuleR
     .await?)
 }
 
-/// Removes the rule from this project and returns its pattern; `None` when there is no such rule there.
+/// Removes the rule from this project and returns its pattern, kind and reason; `None` when there is no such rule there.
 pub async fn remove_rule(
     executor: impl PgExecutor<'_>,
     project_id: i64,
     rule_id: i64,
-) -> Result<Option<String>, DbError> {
-    Ok(sqlx::query_scalar(
-        "DELETE FROM scope_rules WHERE project_id = $1 AND id = $2 RETURNING pattern",
+) -> Result<Option<(String, String, Option<String>)>, DbError> {
+    Ok(sqlx::query_as(
+        "DELETE FROM scope_rules WHERE project_id = $1 AND id = $2 RETURNING pattern, match_kind, reason",
     )
     .bind(project_id)
     .bind(rule_id)

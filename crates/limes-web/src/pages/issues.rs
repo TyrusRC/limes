@@ -7,9 +7,10 @@ use limes_core::role::Role;
 use limes_db::{
     DbError,
     findings::{self, IssueGroup, NewWaiver, WaiverScope},
-    overview, record_audit_event,
+    overview, record_audit_event_with_detail,
 };
 use serde::Deserialize;
+use serde_json::json;
 
 use super::support::{
     Decision, EXPIRY_CHOICES_DAYS, PAGE_CHANGED_NOT_WAIVABLE, base_url, parse_decision,
@@ -185,12 +186,14 @@ pub async fn waive(
         }
         Err(error) => return Err(error.into()),
     }
-    record_audit_event(
+    record_audit_event_with_detail(
         &state.pool,
         Some(principal.user_id()),
         Some(project_id),
         ISSUE_WAIVED_ACTION,
         &format!("{definition_id}:{}", kind.as_str()),
+        &json!({"kind": kind.as_str(), "scope": "definition_all_assets", "justification": justification,
+                "expires_at_unix": expires_at}),
     )
     .await?;
     findings::recompute_project_scores(&state.pool, project_id).await?;

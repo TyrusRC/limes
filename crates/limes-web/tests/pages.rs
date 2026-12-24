@@ -3452,12 +3452,14 @@ async fn the_audit_log_is_filtered_scoped_exported_safely_and_for_admins_only(po
         "attachment; filename=\"audit-log.csv\""
     );
     let csv = text(csv).await;
-    assert!(csv.starts_with("id,at_utc,actor,project,action,target\r\n"));
     assert!(
-        csv.contains(",2026-01-02 23:59:59,standard,alpha,scan_started,'=cmd()\r\n"),
+        csv.starts_with("id,at_utc,actor,project,action,target,client_ip,user_agent,detail\r\n")
+    );
+    assert!(
+        csv.contains(",2026-01-02 23:59:59,standard,alpha,scan_started,'=cmd(),,,"),
         "a formula is defused: {csv}"
     );
-    assert!(!csv.contains("beta-only") && !csv.contains("detail-stays-hidden"));
+    assert!(!csv.contains("beta-only"));
 
     // The instance log has everything, but not what someone typed that is not a user's name.
     for path in ["/admin/audit", "/admin/audit.csv"] {
@@ -3468,7 +3470,12 @@ async fn the_audit_log_is_filtered_scoped_exported_safely_and_for_admins_only(po
         );
         assert!(all.contains("(not a known user)"), "{path}");
         assert!(!all.contains("hunter2"), "{path}");
-        assert!(!all.contains("detail-stays-hidden"), "{path}");
+        // The detail is exported, and shown on the entry's own page, not in the list.
+        assert_eq!(
+            all.contains("detail-stays-hidden"),
+            path.ends_with(".csv"),
+            "{path}"
+        );
     }
 }
 

@@ -20,12 +20,13 @@ mod sso_config;
 mod validation;
 mod views;
 
-use std::{sync::Arc, time::Duration};
+use limes_auth::client_ip::{RequestOrigin, with_origin};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{
     Router,
     body::Body,
-    extract::Request,
+    extract::{ConnectInfo, Request, State, rejection::ExtensionRejection},
     http::{Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -33,7 +34,7 @@ use axum::{
 use http_body_util::Limited;
 use limes_auth::{
     GuardedTransport,
-    client_ip::Cidr,
+    client_ip::{Cidr, request_origin},
     sso::{SsoConnector, SsoFlow, SsoPolicy},
     throttle::LoginThrottle,
 };
@@ -200,7 +201,11 @@ pub fn build(state: AppState) -> App {
             csrf::CsrfGuard::new(state.login_tokens.clone(), is_secure),
             csrf::require_csrf,
         ))
-        .layer(middleware::from_fn_with_state(state, session::load_session))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            session::load_session,
+        ))
+        .layer(middleware::from_fn_with_state(state, audit_origin))
         .layer(RequestBodyTimeoutLayer::new(BODY_READ_TIMEOUT))
         .layer(middleware::from_fn(limit_body))
         .layer(TimeoutLayer::with_status_code(
@@ -216,4 +221,34 @@ pub fn build(state: AppState) -> App {
             security::add_security_headers,
         ));
     App { router, routes }
+}
+
+/// The address and `User-Agent` for the audit trail.
+fn origin_of(state: &AppState, peer: SocketAddr, request: &Request) -> RequestOrigin {
+    let text = |name: &str| request.headers().get(name)?.to_str().ok();
+    // Lossy, so that an agent with bytes outside ASCII is still recorded.
+    let agent = request
+        .headers()
+        .get("user-agent")
+        .map(|value| String::from_utf8_lossy(value.as_bytes()));
+    request_origin(
+        peer.ip(),
+        text("x-real-ip"),
+        agent.as_deref(),
+        &state.config.trusted_proxies,
+    )
+}
+
+/// Names the request's address and `User-Agent` in the audit events it records.
+async fn audit_origin(
+    State(state): State<AppState>,
+    peer: Result<ConnectInfo<SocketAddr>, ExtensionRejection>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Ok(ConnectInfo(peer)) = peer else {
+        return next.run(request).await;
+    };
+    let origin = origin_of(&state, peer, &request);
+    with_origin(origin, next.run(request)).await
 }

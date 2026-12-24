@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use limes_crypto::{RandomFailed, api_token_matches, new_api_token, parse_api_token};
-use limes_db::{DbError, api_tokens, record_audit_event, users};
+use limes_db::{DbError, api_tokens, record_audit_event, request_origin::RequestOrigin, users};
 use sqlx::PgPool;
 
 use crate::key_limiter::KeyedRateLimiter;
@@ -209,6 +209,8 @@ pub struct VerifiedToken {
     pub is_global_admin: bool,
     /// `pentester`, `auditor` or none.
     pub global_role: Option<String>,
+    /// Set by a server whose tool calls run outside the request's task, so their audit events still name it.
+    pub origin: Option<RequestOrigin>,
 }
 
 /// Verifies bearer tokens. Holds the per-token attempt limiter.
@@ -263,6 +265,7 @@ impl TokenVerifier {
         // `last_used_at` is informational: a failed write must not turn a valid token away.
         let _ = api_tokens::touch_last_used(pool, stored.id).await;
         Ok(VerifiedToken {
+            origin: None,
             token_id: stored.id,
             public_id: stored.public_id,
             scope,

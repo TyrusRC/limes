@@ -39,7 +39,7 @@
   <tbody>
     {% for row in rows %}
     <tr>
-      <td class="nowrap">{{ row.event.at }}</td>
+      <td class="nowrap"><a href="{{ path }}/{{ row.event.id }}" title="Show this entry">{{ row.event.at }}</a></td>
       <td>{% if row.event.actor.is_empty() %}<span class="muted">None</span>{% else %}{{ row.event.actor }}{% endif %}</td>
       {% if is_instance %}<td>{% if row.event.project.is_empty() %}<span class="muted">None</span>{% else %}<a href="/projects/{{ row.event.project }}/audit">{{ row.event.project }}</a>{% endif %}</td>{% endif %}
       <th scope="row">{{ row.event.action|label }}</th>

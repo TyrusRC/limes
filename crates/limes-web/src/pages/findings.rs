@@ -15,10 +15,11 @@ use limes_db::{
     intel,
     manual_findings::{self, ManualDetail},
     projects::{self, Member},
-    record_audit_event,
+    record_audit_event, record_audit_event_with_detail,
     remediation::{self, MessageRow, NoteTarget},
 };
 use serde::Deserialize;
+use serde_json::json;
 
 use super::support::{
     Decision, EXPIRY_CHOICES_DAYS, PAGE_CHANGED_NOT_WAIVABLE, base_url, clean_body, cvss_text,
@@ -377,12 +378,13 @@ pub async fn waive(
         }
         Err(error) => return Err(error.into()),
     }
-    record_audit_event(
+    record_audit_event_with_detail(
         &state.pool,
         Some(principal.user_id()),
         Some(project_id),
         FINDING_WAIVED_ACTION,
         &format!("{finding_id}:{}", kind.as_str()),
+        &json!({"kind": kind.as_str(), "justification": justification, "expires_at_unix": expires_at}),
     )
     .await?;
     findings::recompute_project_scores(&state.pool, project_id).await?;
@@ -416,12 +418,13 @@ pub async fn reopen(
     .await?;
     let notice = if revoked > 0 || resolved {
         findings::recompute_project_scores(&state.pool, project_id).await?;
-        record_audit_event(
+        record_audit_event_with_detail(
             &state.pool,
             Some(principal.user_id()),
             Some(project_id),
             FINDING_REOPENED_ACTION,
             &finding_id.to_string(),
+            &json!({"revoked_waivers": revoked, "reopened_manual_finding": resolved}),
         )
         .await?;
         Flash::FindingReopened

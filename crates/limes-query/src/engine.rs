@@ -2,6 +2,7 @@
 //! member means not found), check the four write keys for write operations, run the body and write the audit
 //! event. A call whose audit event cannot be written returns nothing.
 
+use limes_auth::client_ip::with_origin;
 use std::{future::Future, sync::Arc};
 
 use limes_core::role::Role;
@@ -97,6 +98,26 @@ impl Engine {
 
     /// Runs `body` for `caller`. `surface` and `operation` name the audit action.
     pub async fn call<F, Fut>(
+        &self,
+        caller: &Caller,
+        surface: Surface,
+        operation: &str,
+        kind: Kind,
+        project: Option<&str>,
+        body: F,
+    ) -> Result<Value, ToolFailure>
+    where
+        F: FnOnce(Scope) -> Fut,
+        Fut: Future<Output = Result<Value, ToolFailure>>,
+    {
+        let work = self.call_and_audit(caller, surface, operation, kind, project, body);
+        match caller.origin.clone() {
+            Some(origin) => with_origin(origin, work).await,
+            None => work.await,
+        }
+    }
+
+    async fn call_and_audit<F, Fut>(
         &self,
         caller: &Caller,
         surface: Surface,
