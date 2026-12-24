@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use super::{
     assets::readable,
-    support::{PAGE_SIZE, base_url, query_string, severity_label, shorten},
+    support::{PAGE_SIZE, SortColumn, Sorter, base_url, query_string, severity_label, shorten},
 };
 use crate::{
     AppState,
@@ -25,11 +25,19 @@ use crate::{
 const MAX_KIND_CHARS: usize = 60;
 const MAX_VALUES_SHOWN: usize = 4;
 const MAX_VALUE_CHARS: usize = 160;
+/// "Old and new value" is several fields, with no single value to order a row by.
+const SORT_COLUMNS: [SortColumn; 4] = [
+    ("at", "ascending"),
+    ("severity", "descending"),
+    ("title", "ascending"),
+    ("asset", "ascending"),
+];
 
 #[derive(Deserialize, Default)]
 pub struct ChangeQuery {
     kind: Option<String>,
     before: Option<i64>,
+    sort: Option<String>,
 }
 
 struct ChangeRow {
@@ -86,6 +94,7 @@ struct ChangesPage {
     rows: Vec<ChangeRow>,
     kinds: Vec<String>,
     kind: String,
+    sort: Sorter,
     next_query: Option<String>,
 }
 
@@ -124,11 +133,18 @@ pub async fn list(
     if kind.as_deref().is_some_and(|kind| !is_event_kind(kind)) {
         return Err(AppError::BadRequest(StatusCode::BAD_REQUEST));
     }
-    let mut found = briefing::change_events_page(
+    let base = base_url(&scope);
+    let sort = Sorter::new(
+        format!("{base}/changes"),
+        &SORT_COLUMNS,
+        query.sort.as_deref(),
+        vec![("kind", kind.clone().unwrap_or_default())],
+    )?;
+    let mut found = briefing::change_events_sorted(
         &state.pool,
         project_id,
         kind.as_deref(),
-        None,
+        sort.current,
         query.before.unwrap_or(i64::MAX),
         PAGE_SIZE + 1,
     )
@@ -145,6 +161,7 @@ pub async fn list(
     let next_query = match (has_more, found.last()) {
         (true, Some(last)) => Some(query_string(&[
             ("kind", &kind),
+            ("sort", sort.current),
             ("before", &last.id.to_string()),
         ])),
         _ => None,
@@ -157,7 +174,7 @@ pub async fn list(
         StatusCode::OK,
         &ChangesPage {
             page: principal.page_in(&scope, Section::Changes),
-            base: base_url(&scope),
+            base,
             rows: found
                 .into_iter()
                 .map(|row| {
@@ -167,6 +184,7 @@ pub async fn list(
                 .collect(),
             kinds,
             kind,
+            sort,
             next_query,
         },
     ))

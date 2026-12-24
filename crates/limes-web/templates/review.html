@@ -16,7 +16,7 @@
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
   <table>
     <caption class="visually-hidden">Candidate assets</caption>
-    <thead><tr>{% if can_act %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}<th scope="col">Value</th><th scope="col">Kind</th><th scope="col">First seen</th></tr></thead>
+    <thead><tr>{% if can_act %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}{% call ui::sort_head("Value", sort.head("value")) %}{% endcall %}{% call ui::sort_head("Kind", sort.head("kind")) %}{% endcall %}{% call ui::sort_head("First seen", sort.head("first_seen")) %}{% endcall %}</tr></thead>
     <tbody>
       {% for row in rows %}
       <tr>

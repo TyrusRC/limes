@@ -16,7 +16,7 @@ use limes_db::{
 use limes_pipeline::{PipelineError, start_run};
 use serde::Deserialize;
 
-use super::support::{PAGE_SIZE, base_url, query_string};
+use super::support::{PAGE_SIZE, SortColumn, Sorter, base_url, query_string};
 use crate::{
     AppState,
     error::AppError,
@@ -31,6 +31,13 @@ const SCAN_STARTED_ACTION: &str = "scan_started";
 const SCAN_STOP_REQUESTED_ACTION: &str = "scan_stop_requested";
 const MODES: [&str; 3] = ["asm", "full", "check"];
 const POLL_SECONDS: u8 = 3;
+const SORT_COLUMNS: [SortColumn; 5] = [
+    ("run", "ascending"),
+    ("target", "ascending"),
+    ("mode", "ascending"),
+    ("status", "ascending"),
+    ("finished", "descending"),
+];
 /// Hosts outside the owned roots offered in the form.
 const MAX_STANDALONE_TARGETS: i64 = 500;
 
@@ -41,6 +48,7 @@ pub struct RunQuery {
     asset: Option<i64>,
     /// The scan type the form starts with, for links such as "Re-check this asset".
     mode: Option<String>,
+    sort: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -73,6 +81,7 @@ struct ScansPage {
     /// Hosts outside the owned roots that may be tested.
     hosts: Vec<RootChoice>,
     modes: &'static [&'static str],
+    sort: Sorter,
     next_query: Option<String>,
     can_act: bool,
     /// The id of the target the form starts with; 0 for the first one.
@@ -170,9 +179,16 @@ async fn render_list(
     query: &RunQuery,
 ) -> Result<Response, AppError> {
     let project_id = scope.project().id;
-    let mut runs = scans::list_runs(
+    let sort = Sorter::new(
+        format!("{}/scans", base_url(scope)),
+        &SORT_COLUMNS,
+        query.sort.as_deref(),
+        Vec::new(),
+    )?;
+    let mut runs = scans::list_runs_sorted(
         &state.pool,
         project_id,
+        sort.current,
         query.before.unwrap_or(i64::MAX),
         PAGE_SIZE + 1,
     )
@@ -181,7 +197,10 @@ async fn render_list(
     let has_more = runs.len() > PAGE_SIZE as usize;
     runs.truncate(PAGE_SIZE as usize);
     let next_query = match (has_more, runs.last()) {
-        (true, Some(last)) => Some(query_string(&[("before", &last.id.to_string())])),
+        (true, Some(last)) => Some(query_string(&[
+            ("sort", sort.current),
+            ("before", &last.id.to_string()),
+        ])),
         _ => None,
     };
     let values = root_values(
@@ -235,6 +254,7 @@ async fn render_list(
             roots,
             hosts,
             modes: &MODES,
+            sort,
             next_query,
             selected: query.asset.unwrap_or(0),
             selected_mode: query

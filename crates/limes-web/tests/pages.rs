@@ -2566,8 +2566,8 @@ async fn the_changes_page_is_newest_first_filtered_paged_and_scoped(pool: PgPool
 
     let facts = get("?kind=fact_new").await;
     assert!(facts.contains("event-05") && !facts.contains("event-04"));
-    let next = facts.split("/changes?").nth(1).unwrap().split('"').next();
-    let next = next.unwrap().replace("&#38;", "&").replace("&amp;", "&");
+    let next = page_link(&facts, "Older changes");
+    let (_, next) = next.split_once('?').unwrap();
     assert!(next.contains("kind=fact_new"));
     let second = get(&format!("?{next}")).await;
     assert!(second.contains("event-04") && second.contains("event-00"));
@@ -3824,4 +3824,185 @@ async fn a_project_card_shows_its_rating_and_urgent_findings(pool: PgPool) {
         "{home}"
     );
     assert!(!home.contains("Beta"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn every_sortable_column_sorts_and_unknown_keys_are_refused(pool: PgPool) {
+    let lab = lab(pool).await;
+    let run: i64 = sqlx::query_scalar(
+        "INSERT INTO report_runs (project_id, period_key, snapshot) VALUES ($1, '2026-01-01', $2) RETURNING id",
+    )
+    .bind(lab.project)
+    .bind(serde_json::json!({
+        "project_name": "Alpha", "period_key": "2026-01-01", "score": null, "grade": null,
+        "coverage_percent": 0, "open_issues": 0, "categories": [], "top_issues": [], "assets": [],
+        "severity_counts": [0, 0, 0, 0, 0], "findings": [], "findings_total": 0, "waivers": []
+    }))
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let report = format!("/projects/alpha/reports/{run}");
+    let pages: [(&str, &[&str]); 12] = [
+        (
+            "/projects/alpha/assets",
+            &["value", "scope", "state", "score", "findings", "last_seen"],
+        ),
+        (
+            "/projects/alpha/audit",
+            &["at", "actor", "action", "target"],
+        ),
+        (
+            "/projects/alpha/changes",
+            &["at", "severity", "title", "asset"],
+        ),
+        (
+            "/projects/alpha/remediation",
+            &["title", "status", "owner", "due", "fixed"],
+        ),
+        (
+            &report,
+            &["severity", "title", "asset", "status", "first_seen"],
+        ),
+        (
+            "/projects/alpha/scans",
+            &["run", "target", "mode", "status", "finished"],
+        ),
+        ("/projects/alpha/reports", &["period", "generated"]),
+        ("/projects/alpha/review", &["value", "kind", "first_seen"]),
+        ("/projects/alpha/members", &["user", "role"]),
+        (
+            "/projects/alpha/notifications",
+            &["severity", "event", "when", "state"],
+        ),
+        (
+            "/projects/alpha/alert-rules",
+            &[
+                "name",
+                "severity",
+                "events",
+                "destination",
+                "delivery",
+                "status",
+            ],
+        ),
+        (
+            "/projects/alpha/integrations",
+            &["name", "target", "delivery"],
+        ),
+    ];
+    for (path, keys) in pages {
+        for key in keys {
+            let response = lab.app.get(&lab.admin, &format!("{path}?sort={key}")).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path} {key}");
+        }
+        let bad = lab
+            .app
+            .get(&lab.admin, &format!("{path}?sort=id%3BDROP+TABLE+assets"))
+            .await;
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST, "{path}");
+    }
+    for key in ["name", "scope", "expires", "last_used", "status"] {
+        let response = lab
+            .app
+            .get(&lab.admin, &format!("/settings/tokens?sort={key}"))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "tokens {key}");
+    }
+    let bad = lab
+        .app
+        .get(&lab.admin, "/settings/tokens?sort=secret")
+        .await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    for key in ["cadence", "target", "last_run"] {
+        let path = format!("/projects/alpha/reports?schedule_sort={key}");
+        assert_eq!(
+            lab.app.get(&lab.admin, &path).await.status(),
+            StatusCode::OK,
+            "{key}"
+        );
+    }
+    let html = text(
+        lab.app
+            .get(&lab.admin, "/projects/alpha/assets?sort=value&q=org")
+            .await,
+    )
+    .await;
+    assert!(html.contains("aria-sort=\"ascending\""), "{html}");
+    assert!(
+        html.contains("/projects/alpha/assets?q=org&#38;sort=score"),
+        "headings keep the filters: {html}"
+    );
+    assert!(html.contains("name=\"sort\" value=\"value\""), "{html}");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_sorted_asset_list_keeps_its_order_across_pages(pool: PgPool) {
+    let lab = lab(pool).await;
+    sqlx::query(
+        "INSERT INTO assets (project_id, kind, value, scope_tier)
+         SELECT $1, 'hostname', 'h' || lpad((60 - n)::text, 2, '0') || '.example.com', 'owned_host'
+         FROM generate_series(1, 55) n",
+    )
+    .bind(lab.project)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    let first = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/assets?sort=value")
+            .await,
+    )
+    .await;
+    // cand.other.org, example.com, then h05 to h52.
+    assert!(first.contains(">h52.example.com<") && !first.contains(">h53.example.com<"));
+    let next = page_link(&first, "Next page");
+    assert!(next.contains("sort=value"), "{next}");
+    let second = text(lab.app.get(&lab.reader, &next).await).await;
+    assert!(second.contains(">h53.example.com<") && second.contains(">h59.example.com<"));
+    assert!(!second.contains(">h52.example.com<"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_overview_lists_weekly_lines_activity_and_targets_to_look_at(pool: PgPool) {
+    let lab = lab(pool).await;
+    let html = text(lab.app.get(&lab.reader, "/projects/alpha").await).await;
+    assert!(
+        html.contains("The lines start in the second week"),
+        "{html}"
+    );
+    assert!(html.contains("Recent activity"));
+    assert!(!html.contains("Targets with no scheduled scan"));
+    sqlx::query("UPDATE assets SET first_seen = now() - interval '21 days', cadence_tier = 'off'")
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO scan_runs (project_id, root_asset_id, mode, status, trigger)
+         VALUES ($1, $2, 'asm', 'failed', 'manual')",
+    )
+    .bind(lab.project)
+    .bind(lab.ids.root)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO change_events (project_id, kind, title) VALUES ($1, 'asset_discovered', $2)",
+    )
+    .bind(lab.project)
+    .bind(HOSTILE)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    let html = text(lab.app.get(&lab.reader, "/projects/alpha").await).await;
+    assert!(
+        html.contains("Targets with no scheduled scan: example.com"),
+        "{html}"
+    );
+    assert!(
+        html.contains("Targets whose last scan failed: example.com"),
+        "{html}"
+    );
+    assert!(html.contains("class=\"weekly\""), "{html}");
+    assert!(!html.contains(HOSTILE), "activity titles are escaped");
+    assert!(!html.contains(" style="), "no inline style");
 }

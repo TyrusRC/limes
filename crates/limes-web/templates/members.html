@@ -33,7 +33,7 @@
 {% else %}
 <table>
   <caption class="visually-hidden">Members of {{ name }}</caption>
-  <thead><tr><th scope="col">User</th><th scope="col">Role</th><th scope="col">Actions</th></tr></thead>
+  <thead><tr>{% call ui::sort_head("User", sort.head("user")) %}{% endcall %}{% call ui::sort_head("Role", sort.head("role")) %}{% endcall %}<th scope="col">Actions</th></tr></thead>
   <tbody>
     {% for member in members %}
     <tr>

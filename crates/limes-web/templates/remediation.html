@@ -12,6 +12,7 @@
 {% include "_errors.html" %}
 {% if !rows.is_empty() || !status_filter.is_empty() %}
 <form class="filter-bar" method="get" action="{{ base }}/remediation">
+  {% if !sort.current.is_empty() %}<input type="hidden" name="sort" value="{{ sort.current }}">{% endif %}
   <div class="field">
     <label for="filter-status">Status</label>
     <select id="filter-status" name="status"><option value="">Any</option>{% for option in statuses %}<option value="{{ option }}"{% if **option == status_filter %} selected{% endif %}>{{ option|label }}</option>{% endfor %}</select>
@@ -29,7 +30,7 @@
 {% else %}
 <table>
   <caption class="visually-hidden">Remediation requests, newest first</caption>
-  <thead><tr><th scope="col">Request</th><th scope="col">Status</th><th scope="col">Owner</th><th scope="col">Due</th><th scope="col">Findings fixed</th></tr></thead>
+  <thead><tr>{% call ui::sort_head("Request", sort.head("title")) %}{% endcall %}{% call ui::sort_head("Status", sort.head("status")) %}{% endcall %}{% call ui::sort_head("Owner", sort.head("owner")) %}{% endcall %}{% call ui::sort_head("Due", sort.head("due")) %}{% endcall %}{% call ui::sort_head("Findings fixed", sort.head("fixed")) %}{% endcall %}</tr></thead>
   <tbody>
     {% for row in rows %}
     <tr{% if row.is_overdue %} class="overdue"{% endif %}>

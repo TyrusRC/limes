@@ -10,7 +10,7 @@ use limes_db::api_tokens::TokenSummary;
 use limes_db::projects::{Member, Project};
 use std::sync::Arc;
 
-use crate::{filters, flash::Flash};
+use crate::{filters, flash::Flash, pages::support::Sorter};
 
 /// What the layout needs on every page.
 #[derive(Clone, Default)]
@@ -319,6 +319,7 @@ pub struct MembersPage {
     pub name: String,
     pub slug: String,
     pub members: Vec<MemberRow>,
+    pub sort: Sorter,
     pub roles: [&'static str; 3],
     pub errors: Vec<String>,
 }
@@ -396,6 +397,7 @@ pub struct Snippet {
 pub struct TokensPage {
     pub page: Page,
     pub tokens: Vec<TokenRow>,
+    pub sort: Sorter,
     pub errors: Vec<String>,
     pub new_token: Option<NewTokenView>,
     pub scopes: [&'static str; 2],

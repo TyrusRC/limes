@@ -19,7 +19,7 @@
 {% else %}
 <table>
   <caption class="visually-hidden">Notifications</caption>
-  <thead><tr><th scope="col">Severity</th><th scope="col">Event</th><th scope="col">When</th><th scope="col">State</th></tr></thead>
+  <thead><tr>{% call ui::sort_head("Severity", sort.head("severity")) %}{% endcall %}{% call ui::sort_head("Event", sort.head("event")) %}{% endcall %}{% call ui::sort_head("When", sort.head("when")) %}{% endcall %}{% call ui::sort_head("State", sort.head("state")) %}{% endcall %}</tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>

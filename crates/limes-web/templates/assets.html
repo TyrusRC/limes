@@ -84,6 +84,7 @@
 <datalist id="category-names"><option value="cobrand"></option><option value="demo"></option>{% for option in tags %}{% if option.name != "cobrand" && option.name != "demo" %}<option value="{{ option.name }}"></option>{% endif %}{% endfor %}</datalist>
 {% endif %}
 <form class="filter-bar" method="get" action="{{ base }}/assets">
+  {% if !sort.current.is_empty() %}<input type="hidden" name="sort" value="{{ sort.current }}">{% endif %}
   <div class="field">
     <label for="filter-q">Name contains</label>
     <input id="filter-q" name="q" type="text" maxlength="253" value="{{ filters.q }}">
@@ -122,7 +123,7 @@
 <p class="result-count">{{ total }} asset{% if total != 1 %}s{% endif %} in total.{% if next_query.is_some() || !is_first_page %} {{ rows.len() }} on this page.{% endif %}</p>
 <table>
   <caption class="visually-hidden">Assets</caption>
-  <thead><tr><th scope="col">Asset</th><th scope="col">Scope</th><th scope="col">State</th><th scope="col">Score</th><th scope="col">Open findings</th>{% if has_tags %}<th scope="col">Tags</th>{% endif %}<th scope="col">Last seen</th>{% if can_act && has_candidates %}<th scope="col">Decision</th>{% endif %}</tr></thead>
+  <thead><tr>{% call ui::sort_head("Asset", sort.head("value")) %}{% endcall %}{% call ui::sort_head("Scope", sort.head("scope")) %}{% endcall %}{% call ui::sort_head("State", sort.head("state")) %}{% endcall %}{% call ui::sort_head("Score", sort.head("score")) %}{% endcall %}{% call ui::sort_head("Open findings", sort.head("findings")) %}{% endcall %}{% if has_tags %}<th scope="col">Tags</th>{% endif %}{% call ui::sort_head("Last seen", sort.head("last_seen")) %}{% endcall %}{% if can_act && has_candidates %}<th scope="col">Decision</th>{% endif %}</tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>

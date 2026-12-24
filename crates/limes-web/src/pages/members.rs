@@ -12,7 +12,8 @@ use serde::Deserialize;
 use crate::{
     AppState,
     error::AppError,
-    extract::{AppForm, AppPath},
+    extract::{AppForm, AppPath, AppQuery},
+    pages::support::{SortColumn, SortQuery, Sorter},
     policy::{Principal, ProjectScope},
     validation::parse_role,
     views::{self, MemberRow, MembersPage, Section},
@@ -25,6 +26,7 @@ const ROLES: [&str; 3] = ["read_only", "standard", "admin"];
 const LAST_ADMIN_MESSAGE: &str =
     "A project must keep at least one admin. Make someone else an admin first.";
 const UNKNOWN_ROLE_MESSAGE: &str = "Choose one of the listed roles.";
+const SORT_COLUMNS: [SortColumn; 2] = [("user", "ascending"), ("role", "descending")];
 
 #[derive(Deserialize)]
 pub struct AddMember {
@@ -41,25 +43,38 @@ pub async fn list(
     State(state): State<AppState>,
     principal: Principal,
     scope: ProjectScope,
+    AppQuery(query): AppQuery<SortQuery>,
 ) -> Result<Response, AppError> {
-    render_members(&state, &principal, &scope, StatusCode::OK, Vec::new()).await
+    render_members(
+        &state,
+        &principal,
+        &scope,
+        (StatusCode::OK, query.sort.as_deref()),
+        Vec::new(),
+    )
+    .await
 }
 
 async fn render_members(
     state: &AppState,
     principal: &Principal,
     scope: &ProjectScope,
-    status: StatusCode,
+    (status, sort): (StatusCode, Option<&str>),
     errors: Vec<String>,
 ) -> Result<Response, AppError> {
+    let sort = Sorter::new(members_url(scope), &SORT_COLUMNS, sort, Vec::new())?;
     let members = projects::members(&state.pool, scope.project().id).await?;
-    let rows = members
+    let mut rows: Vec<MemberRow> = members
         .into_iter()
         .filter_map(|member| {
             let role = parse_role(&member.role)?.as_str();
             Some(MemberRow::new(member, role))
         })
         .collect();
+    // The list arrives by user name, which stays the order within a role.
+    if sort.current == "role" {
+        rows.sort_by_key(|row| ROLES.iter().rev().position(|role| *role == row.role));
+    }
     Ok(views::render(
         status,
         &MembersPage {
@@ -67,6 +82,7 @@ async fn render_members(
             name: scope.project().name.clone(),
             slug: scope.project().slug.clone(),
             members: rows,
+            sort,
             roles: ROLES,
             errors,
         },
@@ -84,7 +100,14 @@ async fn refuse(
     status: StatusCode,
     message: &str,
 ) -> Result<Response, AppError> {
-    render_members(state, principal, scope, status, vec![message.to_owned()]).await
+    render_members(
+        state,
+        principal,
+        scope,
+        (status, None),
+        vec![message.to_owned()],
+    )
+    .await
 }
 
 pub async fn add(

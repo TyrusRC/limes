@@ -8,16 +8,24 @@ use axum::{
 };
 use limes_db::alerts;
 
-use super::support::{base_url, severity_label};
+use super::support::{SortColumn, SortQuery, Sorter, base_url, severity_label};
 use crate::{
     AppState,
     error::AppError,
-    extract::AppPath,
+    extract::{AppPath, AppQuery},
     filters,
     flash::{self, Flash},
     policy::{Principal, ProjectScope},
     views::{self, Page, Section},
 };
+
+/// Sorting reorders the newest notifications the page shows; it does not reach older ones.
+const SORT_COLUMNS: [SortColumn; 4] = [
+    ("severity", "descending"),
+    ("event", "ascending"),
+    ("when", "ascending"),
+    ("state", "ascending"),
+];
 
 pub struct NotificationRow {
     id: i64,
@@ -36,18 +44,30 @@ struct NotificationsPage {
     base: String,
     unread: usize,
     rows: Vec<NotificationRow>,
+    sort: Sorter,
 }
 
 pub async fn list(
     State(state): State<AppState>,
     principal: Principal,
     scope: ProjectScope,
+    AppQuery(query): AppQuery<SortQuery>,
 ) -> Result<Response, AppError> {
     let base = base_url(&scope);
-    let rows: Vec<NotificationRow> =
+    let sort = Sorter::new(
+        format!("{base}/notifications"),
+        &SORT_COLUMNS,
+        query.sort.as_deref(),
+        Vec::new(),
+    )?;
+    let mut severity_of = std::collections::HashMap::new();
+    let mut rows: Vec<NotificationRow> =
         alerts::list_notifications(&state.pool, scope.project().id, principal.user_id())
             .await?
             .into_iter()
+            .inspect(|n| {
+                severity_of.insert(n.id, n.severity);
+            })
             .map(|n| NotificationRow {
                 link: match (n.finding_id, n.asset_id) {
                     (Some(id), _) => Some(format!("{base}/findings/{id}")),
@@ -62,6 +82,13 @@ pub async fn list(
                 is_read: n.is_read,
             })
             .collect();
+    match sort.current {
+        "severity" => rows.sort_by_key(|row| std::cmp::Reverse(severity_of.get(&row.id).copied())),
+        "event" => rows.sort_by_cached_key(|row| row.title.to_lowercase()),
+        "when" => rows.reverse(),
+        "state" => rows.sort_by_key(|row| row.is_read),
+        _ => {}
+    }
     Ok(views::render(
         StatusCode::OK,
         &NotificationsPage {
@@ -69,6 +96,7 @@ pub async fn list(
             unread: rows.iter().filter(|r| !r.is_read).count(),
             base,
             rows,
+            sort,
         },
     ))
 }

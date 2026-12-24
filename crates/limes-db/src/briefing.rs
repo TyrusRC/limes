@@ -60,6 +60,47 @@ pub struct ChangeEventRow {
     pub created_at: String,
 }
 
+/// The change list of the web page: newest first by default, or in the order of `sort`. `cursor` is the last row of
+/// the page before (`i64::MAX` for the first page); in a sorted list the next page starts after that row's place.
+pub async fn change_events_sorted(
+    pool: &PgPool,
+    project_id: i64,
+    kind: Option<&str>,
+    sort: &str,
+    cursor: i64,
+    limit: i64,
+) -> Result<Vec<ChangeEventRow>, DbError> {
+    let order = match sort {
+        "at" => "e.created_at, e.id",
+        "severity" => "e.severity DESC, e.id DESC",
+        "title" => "lower(e.title), e.id DESC",
+        "asset" => "lower(a.value) NULLS LAST, e.id DESC",
+        _ => return change_events_page(pool, project_id, kind, None, cursor, limit).await,
+    };
+    let sql = format!(
+        "WITH ranked AS (
+             SELECT e.id AS ranked_id, row_number() OVER (ORDER BY {order}) AS place
+             FROM change_events e LEFT JOIN assets a ON a.project_id = e.project_id AND a.id = e.asset_id
+             WHERE e.project_id = $1
+         )
+         SELECT e.id, e.kind, e.asset_id, a.value AS asset_value, e.severity, e.title, e.detail,
+                e.created_at::text AS created_at
+         FROM change_events e
+         JOIN ranked r ON r.ranked_id = e.id
+         LEFT JOIN assets a ON a.project_id = e.project_id AND a.id = e.asset_id
+         WHERE e.project_id = $1 AND ($3::text IS NULL OR e.kind = $3)
+           AND r.place > COALESCE((SELECT place FROM ranked WHERE ranked_id = $2), 0)
+         ORDER BY r.place LIMIT $4"
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(cursor)
+        .bind(kind)
+        .bind(clamp(limit))
+        .fetch_all(pool)
+        .await?)
+}
+
 /// Change events, newest first, below `before_id` (`i64::MAX` for the first page).
 pub async fn change_events_page(
     pool: &PgPool,

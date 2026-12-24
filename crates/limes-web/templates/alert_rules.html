@@ -38,7 +38,7 @@
 {% else %}
 <table>
   <caption class="visually-hidden">Alert rules</caption>
-  <thead><tr><th scope="col">Name</th><th scope="col">Minimum severity</th><th scope="col">Events</th><th scope="col">Destination</th><th scope="col">Delivery</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+  <thead><tr>{% call ui::sort_head("Name", sort.head("name")) %}{% endcall %}{% call ui::sort_head("Minimum severity", sort.head("severity")) %}{% endcall %}{% call ui::sort_head("Events", sort.head("events")) %}{% endcall %}{% call ui::sort_head("Destination", sort.head("destination")) %}{% endcall %}{% call ui::sort_head("Delivery", sort.head("delivery")) %}{% endcall %}{% call ui::sort_head("Status", sort.head("status")) %}{% endcall %}<th scope="col">Actions</th></tr></thead>
   <tbody>
     {% for rule in rules %}
     <tr>

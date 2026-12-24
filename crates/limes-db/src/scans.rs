@@ -359,6 +359,42 @@ pub async fn list_runs(
     .await?)
 }
 
+/// Like [`list_runs`], in the order of `sort`; anything unknown is the default, newest first. `cursor` is the last
+/// run of the page before (`i64::MAX` for the first page), and the next page starts after that run's place.
+pub async fn list_runs_sorted(
+    pool: &PgPool,
+    project_id: i64,
+    sort: &str,
+    cursor: i64,
+    limit: i64,
+) -> Result<Vec<Run>, ScanError> {
+    let order = match sort {
+        "run" => "r.id",
+        "target" => "lower(a.value) NULLS LAST, r.id DESC",
+        "mode" => "r.mode, r.id DESC",
+        "status" => "r.status, r.id DESC",
+        "finished" => "r.finished_at DESC NULLS LAST, r.id DESC",
+        _ => return list_runs(pool, project_id, cursor, limit).await,
+    };
+    let sql = format!(
+        "WITH ranked AS (
+             SELECT r.id AS ranked_id, row_number() OVER (ORDER BY {order}) AS place
+             FROM scan_runs r LEFT JOIN assets a ON a.project_id = r.project_id AND a.id = r.root_asset_id
+             WHERE r.project_id = $1
+         )
+         SELECT {columns} FROM scan_runs JOIN ranked ON ranked_id = id
+         WHERE project_id = $1 AND place > COALESCE((SELECT place FROM ranked WHERE ranked_id = $2), 0)
+         ORDER BY place LIMIT $3",
+        columns = run_columns!()
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(cursor)
+        .bind(limit.clamp(1, MAX_RUN_PAGE_SIZE))
+        .fetch_all(pool)
+        .await?)
+}
+
 /// Moves a run to `next`, refusing a transition the table does not allow. Sets `started_at` on the first
 /// `running` and `finished_at` on a terminal status.
 pub async fn set_run_status(

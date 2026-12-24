@@ -107,7 +107,6 @@ pub async fn known_exploited(pool: &PgPool, project_id: i64) -> Result<i64, DbEr
 #[derive(Debug, Clone, Copy, Default, sqlx::FromRow)]
 pub struct Waiting {
     pub candidates: i64,
-    pub failed_runs: i64,
     pub overdue_requests: i64,
 }
 
@@ -116,14 +115,111 @@ pub async fn waiting(pool: &PgPool, project_id: i64) -> Result<Waiting, DbError>
         "SELECT
             (SELECT count(*) FROM assets WHERE project_id = $1 AND scope_tier = 'candidate'
                 AND state = 'active') AS candidates,
-            (SELECT count(*) FROM scan_runs WHERE project_id = $1 AND status = 'failed'
-                AND created_at > now() - interval '7 days') AS failed_runs,
             (SELECT count(*) FROM remediation_requests WHERE project_id = $1
                 AND status IN ('open', 'in_progress') AND due_date < current_date) AS overdue_requests",
     )
     .bind(project_id)
     .fetch_one(pool)
     .await?)
+}
+
+/// Days without a finished scan after which a scheduled target counts as stale.
+const STALE_SCAN_DAYS: i32 = 30;
+
+/// A scan target (what the scheduler would scan: an owned root, or a testable host outside the roots) that needs a
+/// look.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct TargetProblem {
+    pub asset_id: i64,
+    pub value: String,
+    /// Scheduled scans are switched off for it.
+    pub is_unscheduled: bool,
+    /// Scheduled, but no scan of it finished with a result in the last [`STALE_SCAN_DAYS`] days, and it is not new.
+    /// The rarely scanned `inactive` tier is left out.
+    pub is_stale: bool,
+    /// The id of its newest finished run, when that run failed.
+    pub failed_run_id: Option<i64>,
+}
+
+/// The targets with at least one problem, by name.
+pub async fn target_problems(
+    pool: &PgPool,
+    project_id: i64,
+) -> Result<Vec<TargetProblem>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT * FROM (
+             SELECT a.id AS asset_id, a.value, a.cadence_tier = 'off' AS is_unscheduled,
+                    a.cadence_tier IN ('crown_jewel', 'standard')
+                        AND a.first_seen < now() - make_interval(days => $2)
+                        AND NOT EXISTS (SELECT 1 FROM scan_runs r
+                            WHERE r.project_id = a.project_id AND r.root_asset_id = a.id
+                              AND r.status IN ('succeeded', 'partial')
+                              AND r.finished_at > now() - make_interval(days => $2)) AS is_stale,
+                    (SELECT CASE WHEN r.status = 'failed' THEN r.id END FROM scan_runs r
+                     WHERE r.project_id = a.project_id AND r.root_asset_id = a.id
+                       AND r.status IN ('succeeded', 'partial', 'failed')
+                     ORDER BY r.id DESC LIMIT 1) AS failed_run_id
+             FROM assets a
+             WHERE a.project_id = $1 AND a.state = 'active'
+               AND ((a.kind = 'root_domain' AND a.scope_tier = 'owned_root')
+                    OR (a.kind = 'hostname'
+                        AND (a.scope_tier = 'owned_host' OR (a.scope_tier = 'co_brand' AND a.active_authorized))
+                        AND NOT is_under_owned_root(a.project_id, a.value)))
+         ) target
+         WHERE is_unscheduled OR is_stale OR failed_run_id IS NOT NULL
+         ORDER BY value",
+    )
+    .bind(project_id)
+    .bind(STALE_SCAN_DAYS)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The inventory and the open findings as they stood at the end of one week.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct WeekTotal {
+    /// The Monday the week starts on, `YYYY-MM-DD`.
+    pub week: String,
+    pub assets: i64,
+    pub findings: i64,
+}
+
+/// The last `weeks` weeks, oldest first, starting no earlier than the project's first asset. Worked out from the
+/// first-seen and fixed dates of what is there now: retired, rejected, candidate and waived items are left out of
+/// every week, and a finding that came back counts from when it came back.
+pub async fn weekly_totals(
+    pool: &PgPool,
+    project_id: i64,
+    weeks: i32,
+) -> Result<Vec<WeekTotal>, DbError> {
+    let sql = format!(
+        "WITH counted AS (
+             SELECT id, first_seen FROM assets
+             WHERE project_id = $1 AND scope_tier NOT IN ('candidate', 'rejected') AND state <> 'retired'
+         ), found AS (
+             SELECT f.first_seen, f.status, f.fixed_at FROM findings f
+             JOIN counted a ON a.id = f.asset_id
+             {lateral}
+             WHERE f.project_id = $1 AND f.status IN ('open', 'regressed', 'fixed') AND active_waiver.kind IS NULL
+         ), week AS (
+             SELECT generate_series(
+                        greatest(date_trunc('week', now()) - make_interval(weeks => $2 - 1),
+                                 date_trunc('week', min(first_seen))),
+                        date_trunc('week', now()), interval '1 week') AS start
+             FROM counted HAVING count(*) > 0
+         )
+         SELECT to_char(start, 'YYYY-MM-DD') AS week,
+                (SELECT count(*) FROM counted c WHERE c.first_seen < start + interval '1 week') AS assets,
+                (SELECT count(*) FROM found f WHERE f.first_seen < start + interval '1 week'
+                    AND (f.status <> 'fixed' OR f.fixed_at >= start + interval '1 week')) AS findings
+         FROM week ORDER BY start",
+        lateral = waiver_lateral("now()")
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(weeks)
+        .fetch_all(pool)
+        .await?)
 }
 
 /// What moved in the last seven days.

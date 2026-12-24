@@ -458,8 +458,7 @@ pub struct AssetFilter {
 
 /// The conditions of an [`AssetFilter`], with the project as `$1` and the filter's values as `$2` to `$6`.
 const FILTERED: &str = r"
-    FROM assets
-    WHERE project_id = $1
+    project_id = $1
       AND ($2::text IS NULL OR scope_tier = $2)
       AND ($3::text IS NULL OR state = $3)
       AND ($4::text IS NULL OR kind = $4)
@@ -467,6 +466,35 @@ const FILTERED: &str = r"
            SELECT 1 FROM asset_tags link JOIN tags t ON t.project_id = link.project_id AND t.id = link.tag_id
            WHERE link.project_id = assets.project_id AND link.asset_id = assets.id AND t.name = $5))
       AND ($6::text IS NULL OR value ILIKE '%' || $6 || '%' ESCAPE '\')";
+
+const ASSET_COLUMNS: &str = "id, kind, value, scope_tier, state, cadence_tier, scheduled_mode,
+    next_scan_at::text AS next_scan_at, first_seen::text AS first_seen, last_seen::text AS last_seen";
+
+/// The `ORDER BY` of a sort key over `assets`; `None` for the default order (by id) and for any unknown key.
+fn asset_order(sort: &str) -> Option<String> {
+    let order = match sort {
+        "value" => "lower(value), id",
+        "kind" => "kind, lower(value), id",
+        "scope" => "scope_tier, lower(value), id",
+        "state" => "state, lower(value), id",
+        // The weakest first; assets without a score last.
+        "score" => {
+            "(SELECT s.score FROM asset_scores s WHERE s.asset_id = assets.id) ASC NULLS LAST, id"
+        }
+        "findings" => {
+            return Some(format!(
+                "(SELECT count(*) FROM findings f {lateral}
+                  WHERE f.project_id = assets.project_id AND f.asset_id = assets.id
+                    AND f.status IN ('open', 'regressed') AND active_waiver.kind IS NULL) DESC, id",
+                lateral = crate::findings::waiver_lateral("now()")
+            ));
+        }
+        "first_seen" => "assets.first_seen DESC, id DESC",
+        "last_seen" => "assets.last_seen DESC, id",
+        _ => return None,
+    };
+    Some(order.to_owned())
+}
 
 /// Like [`list`], with filters. An unknown filter value simply matches nothing.
 pub async fn list_filtered(
@@ -476,10 +504,36 @@ pub async fn list_filtered(
     after_id: i64,
     limit: i64,
 ) -> Result<Vec<Asset>, DbError> {
-    let sql = format!(
-        "SELECT id, kind, value, scope_tier, state, cadence_tier, scheduled_mode, next_scan_at::text AS next_scan_at, first_seen::text AS first_seen, last_seen::text AS last_seen
-         {FILTERED} AND id > $7 ORDER BY id LIMIT $8"
-    );
+    list_sorted(pool, project_id, filter, "", after_id, limit).await
+}
+
+/// Like [`list_filtered`], in the order of `sort` (see the keys of the asset list; anything else is by id).
+/// `after_id` is still the last row of the page before: its place in the whole project's order is where the next
+/// page starts, also when that row no longer matches the filter. An id that is not in the project starts again at
+/// the first row.
+pub async fn list_sorted(
+    pool: &PgPool,
+    project_id: i64,
+    filter: &AssetFilter,
+    sort: &str,
+    after_id: i64,
+    limit: i64,
+) -> Result<Vec<Asset>, DbError> {
+    let sql = match asset_order(sort) {
+        None => format!(
+            "SELECT {ASSET_COLUMNS} FROM assets WHERE {FILTERED} AND id > $7 ORDER BY id LIMIT $8"
+        ),
+        Some(order) => format!(
+            "WITH ranked AS (
+                 SELECT id AS ranked_id, row_number() OVER (ORDER BY {order}) AS place
+                 FROM assets WHERE project_id = $1
+             )
+             SELECT {ASSET_COLUMNS} FROM assets JOIN ranked ON ranked_id = id
+             WHERE {FILTERED}
+               AND place > COALESCE((SELECT place FROM ranked WHERE ranked_id = $7), 0)
+             ORDER BY place LIMIT $8"
+        ),
+    };
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(project_id)
         .bind(filter.scope_tier.as_deref())
@@ -499,7 +553,7 @@ pub async fn count_filtered(
     project_id: i64,
     filter: &AssetFilter,
 ) -> Result<i64, DbError> {
-    let sql = format!("SELECT count(*) {FILTERED}");
+    let sql = format!("SELECT count(*) FROM assets WHERE {FILTERED}");
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(project_id)
         .bind(filter.scope_tier.as_deref())

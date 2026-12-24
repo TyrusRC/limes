@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use super::{
     assets::AssetQuery,
-    support::{base_url, choice},
+    support::{SortColumn, SortQuery, Sorter, base_url, choice},
 };
 use crate::{
     AppState,
@@ -34,6 +34,20 @@ const SEVERITY_ORDER: [(usize, &str); 5] = [
     (2, "medium"),
     (1, "low"),
     (0, "info"),
+];
+
+const RUN_SORT_COLUMNS: [SortColumn; 2] = [("period", "ascending"), ("generated", "ascending")];
+const SCHEDULE_SORT_COLUMNS: [SortColumn; 3] = [
+    ("cadence", "ascending"),
+    ("target", "ascending"),
+    ("last_run", "descending"),
+];
+const REPORT_SORT_COLUMNS: [SortColumn; 5] = [
+    ("severity", "descending"),
+    ("title", "ascending"),
+    ("asset", "ascending"),
+    ("status", "ascending"),
+    ("first_seen", "ascending"),
 ];
 
 pub struct ScheduleRow {
@@ -58,24 +72,50 @@ struct ReportsPage {
     emails: Vec<EmailChoice>,
     can_manage: bool,
     can_generate: bool,
+    sort: Sorter,
+    schedule_sort: Sorter,
     errors: Vec<String>,
+}
+
+/// The orders of the two tables of the list page, each under its own parameter.
+#[derive(Deserialize, Default)]
+pub struct ListQuery {
+    sort: Option<String>,
+    schedule_sort: Option<String>,
 }
 
 async fn render_list(
     state: &AppState,
     principal: &Principal,
     scope: &ProjectScope,
-    status: StatusCode,
+    (status, query): (StatusCode, &ListQuery),
     errors: Vec<String>,
 ) -> Result<Response, AppError> {
     let project_id = scope.project().id;
+    let path = format!("{}/reports", base_url(scope));
+    let kept = |name: &'static str, value: &Option<String>| {
+        vec![(name, value.clone().unwrap_or_default())]
+    };
+    let sort = Sorter::new(
+        path.clone(),
+        &RUN_SORT_COLUMNS,
+        query.sort.as_deref(),
+        kept("schedule_sort", &query.schedule_sort),
+    )?;
+    let schedule_sort = Sorter::named(
+        "schedule_sort",
+        path,
+        &SCHEDULE_SORT_COLUMNS,
+        query.schedule_sort.as_deref(),
+        kept("sort", &query.sort),
+    )?;
     let can_manage = scope.role().allows(limes_core::role::Role::Admin);
     let integrations = if can_manage {
         alerts::list_integrations(&state.pool, project_id).await?
     } else {
         Vec::new()
     };
-    let schedules = reports::list_schedules(&state.pool, project_id)
+    let mut schedules: Vec<ScheduleRow> = reports::list_schedules(&state.pool, project_id)
         .await?
         .into_iter()
         .map(|s| ScheduleRow {
@@ -88,12 +128,29 @@ async fn render_list(
             last_run: s.last_run_at.unwrap_or_else(|| "never".to_owned()),
         })
         .collect();
+    match schedule_sort.current {
+        "cadence" => schedules.sort_by(|a, b| a.cadence.cmp(&b.cadence)),
+        "target" => schedules.sort_by_cached_key(|row| row.target.to_lowercase()),
+        // "never" is no date and comes last.
+        "last_run" => schedules.sort_by_cached_key(|row| {
+            std::cmp::Reverse((row.last_run != "never").then(|| row.last_run.clone()))
+        }),
+        _ => {}
+    }
+    let mut runs = reports::list_runs(&state.pool, project_id).await?;
+    match sort.current {
+        "period" => runs.sort_by(|a, b| a.period_key.cmp(&b.period_key)),
+        "generated" => runs.sort_by(|a, b| a.generated_at.cmp(&b.generated_at)),
+        _ => {}
+    }
     Ok(views::render(
         status,
         &ReportsPage {
             page: principal.page_in(scope, Section::Reports),
             base: base_url(scope),
-            runs: reports::list_runs(&state.pool, project_id).await?,
+            runs,
+            sort,
+            schedule_sort,
             schedules,
             emails: integrations
                 .into_iter()
@@ -114,8 +171,16 @@ pub async fn list(
     State(state): State<AppState>,
     principal: Principal,
     scope: ProjectScope,
+    AppQuery(query): AppQuery<ListQuery>,
 ) -> Result<Response, AppError> {
-    render_list(&state, &principal, &scope, StatusCode::OK, Vec::new()).await
+    render_list(
+        &state,
+        &principal,
+        &scope,
+        (StatusCode::OK, &query),
+        Vec::new(),
+    )
+    .await
 }
 
 pub async fn generate(
@@ -161,6 +226,7 @@ struct ReportPage {
     run: ReportRunRow,
     snapshot: Snapshot,
     severities: Vec<SeverityRow>,
+    sort: Sorter,
 }
 
 pub async fn show(
@@ -168,14 +234,41 @@ pub async fn show(
     principal: Principal,
     scope: ProjectScope,
     AppPath((_, report_id)): AppPath<(String, i64)>,
+    AppQuery(query): AppQuery<SortQuery>,
 ) -> Result<Response, AppError> {
-    let Some((run, snapshot)) =
+    let sort = Sorter::new(
+        format!("{}/reports/{report_id}", base_url(&scope)),
+        &REPORT_SORT_COLUMNS,
+        query.sort.as_deref(),
+        Vec::new(),
+    )?;
+    let Some((run, mut snapshot)) =
         reports::find_run(&state.pool, scope.project().id, report_id).await?
     else {
         return Ok(views::not_found(
             principal.page_in(&scope, Section::Reports),
         ));
     };
+    // The findings the snapshot holds; a long list was cut when the report was made, whatever the order.
+    let rank = |severity: &str| {
+        SEVERITY_ORDER
+            .iter()
+            .position(|(_, label)| *label == severity)
+    };
+    match sort.current {
+        "severity" => snapshot.findings.sort_by_key(|f| rank(&f.severity)),
+        "title" => snapshot
+            .findings
+            .sort_by_cached_key(|f| f.title.to_lowercase()),
+        "asset" => snapshot
+            .findings
+            .sort_by_cached_key(|f| f.asset.to_lowercase()),
+        "status" => snapshot.findings.sort_by(|a, b| a.status.cmp(&b.status)),
+        "first_seen" => snapshot
+            .findings
+            .sort_by(|a, b| a.first_seen.cmp(&b.first_seen)),
+        _ => {}
+    }
     let severities = SEVERITY_ORDER
         .iter()
         .map(|(index, label)| SeverityRow {
@@ -191,6 +284,7 @@ pub async fn show(
             run,
             snapshot,
             severities,
+            sort,
         },
     ))
 }
@@ -276,12 +370,13 @@ pub async fn save_schedule(
     scope: ProjectScope,
     AppForm(form): AppForm<ScheduleForm>,
 ) -> Result<Response, AppError> {
+    let no_query = ListQuery::default();
     let refuse = |message: &str| {
         render_list(
             &state,
             &principal,
             &scope,
-            StatusCode::UNPROCESSABLE_ENTITY,
+            (StatusCode::UNPROCESSABLE_ENTITY, &no_query),
             vec![message.to_owned()],
         )
     };

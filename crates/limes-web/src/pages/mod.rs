@@ -33,7 +33,7 @@ mod scans;
 mod search;
 mod sla;
 mod sso;
-mod support;
+pub(crate) mod support;
 mod targets;
 mod tokens;
 mod users;

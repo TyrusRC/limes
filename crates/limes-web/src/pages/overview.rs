@@ -3,7 +3,8 @@
 use axum::{extract::State, http::StatusCode, response::Response};
 use limes_core::role::Role;
 use limes_db::{
-    dashboard::{self, WeekChanges},
+    briefing,
+    dashboard::{self, TargetProblem, WeekChanges, WeekTotal},
     findings,
     inventory::{self, PortFilter, Slice},
     overview::{self, CategoryView, PreviewView, SnapshotRow},
@@ -22,6 +23,10 @@ const HISTORY_ROWS: i64 = 30;
 const FIX_FIRST_ROWS: usize = 5;
 const HOST_ROWS: i64 = 8;
 const PORT_ROWS: i64 = 8;
+const ACTIVITY_ROWS: i64 = 8;
+const TREND_WEEKS: i32 = 12;
+/// Target names written out in one "needs attention" line.
+const NAMED_TARGETS: usize = 2;
 /// The width of every bar chart's coordinate system.
 const BAR_WIDTH: i64 = 1000;
 const SEVERITY_ORDER: [(usize, &str); 5] = [
@@ -149,6 +154,137 @@ fn trend(newest_first: &[SnapshotRow]) -> Option<Trend> {
     })
 }
 
+/// One weekly line, in a 1000 by 950 box whose bottom is zero and whose top is a little above the largest week.
+pub struct WeeklyLine {
+    title: &'static str,
+    line: String,
+    area: String,
+    latest: i64,
+    peak: i64,
+}
+
+fn weekly_line(title: &'static str, values: &[i64]) -> WeeklyLine {
+    let peak = values.iter().copied().max().unwrap_or(0);
+    let last = i64::try_from(values.len()).unwrap_or(1) - 1;
+    let line = (0..)
+        .zip(values)
+        .map(|(index, value): (i64, &i64)| {
+            format!(
+                "{},{}",
+                index * 1000 / last.max(1),
+                950 - value * 900 / peak.max(1)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let area = format!("0,950 {line} 1000,950");
+    WeeklyLine {
+        title,
+        area,
+        line,
+        latest: values.last().copied().unwrap_or(0),
+        peak,
+    }
+}
+
+/// The weekly lines of assets and findings; they need two weeks.
+struct Weekly {
+    lines: [WeeklyLine; 2],
+    weeks: Vec<WeekTotal>,
+    first_week: String,
+    last_week: String,
+}
+
+fn weekly(weeks: Vec<WeekTotal>) -> Option<Weekly> {
+    let [first, .., last] = weeks.as_slice() else {
+        return None;
+    };
+    let assets: Vec<i64> = weeks.iter().map(|week| week.assets).collect();
+    let findings: Vec<i64> = weeks.iter().map(|week| week.findings).collect();
+    Some(Weekly {
+        lines: [
+            weekly_line("Assets", &assets),
+            weekly_line("Open findings", &findings),
+        ],
+        first_week: first.week.clone(),
+        last_week: last.week.clone(),
+        weeks,
+    })
+}
+
+pub struct Activity {
+    title: String,
+    severity: &'static str,
+    created_at: String,
+    /// The asset's page, or the change list for an event about no asset.
+    href: String,
+    asset: Option<String>,
+}
+
+/// A "needs attention" line about scan targets: how many, the first names, and where to go.
+fn target_item(label: &str, targets: &[&TargetProblem], one: String, many: String) -> Option<Item> {
+    let count = i64::try_from(targets.len()).unwrap_or(i64::MAX);
+    if count == 0 {
+        return None;
+    }
+    let mut names = targets
+        .iter()
+        .take(NAMED_TARGETS)
+        .map(|target| target.value.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if targets.len() > NAMED_TARGETS {
+        names.push_str(", ...");
+    }
+    Some(Item {
+        label: format!("{label}: {names}"),
+        count,
+        href: if count == 1 { one } else { many },
+        width: 0,
+        class: "",
+    })
+}
+
+fn target_items(problems: &[TargetProblem], base: &str) -> impl Iterator<Item = Item> {
+    let of = |wanted: fn(&TargetProblem) -> bool| -> Vec<&TargetProblem> {
+        problems.iter().filter(|target| wanted(target)).collect()
+    };
+    let asset_page = |targets: &[&TargetProblem]| {
+        targets.first().map_or_else(String::new, |target| {
+            format!("{base}/assets/{}", target.asset_id)
+        })
+    };
+    let failed = of(|target| target.failed_run_id.is_some());
+    let unscheduled = of(|target| target.is_unscheduled);
+    let stale = of(|target| target.is_stale);
+    let failed_run = failed
+        .first()
+        .and_then(|target| target.failed_run_id)
+        .map_or_else(String::new, |id| format!("{base}/scans/{id}"));
+    [
+        target_item(
+            "Targets whose last scan failed",
+            &failed,
+            failed_run,
+            format!("{base}/scans?sort=status"),
+        ),
+        target_item(
+            "Targets with no scheduled scan",
+            &unscheduled,
+            asset_page(&unscheduled),
+            format!("{base}/assets?scope=owned_root"),
+        ),
+        target_item(
+            "Targets not scanned in 30 days",
+            &stale,
+            asset_page(&stale),
+            format!("{base}/scans"),
+        ),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 #[derive(askama::Template)]
 #[template(path = "overview.html")]
 pub struct OverviewPage {
@@ -186,6 +322,8 @@ pub struct OverviewPage {
     certificates: Vec<Item>,
     history: Vec<SnapshotRow>,
     trend: Option<Trend>,
+    weekly: Option<Weekly>,
+    activity: Vec<Activity>,
     base: String,
 }
 
@@ -322,7 +460,8 @@ pub async fn show(
     let exploited = dashboard::known_exploited(pool, project_id).await?;
     let overdue = dashboard::overdue_findings(pool, project_id).await?;
     let urgent = counts[3] + counts[4];
-    let attention = [
+    let targets = dashboard::target_problems(pool, project_id).await?;
+    let mut attention: Vec<Item> = [
         (
             "Findings with an actively exploited CVE",
             exploited,
@@ -359,11 +498,6 @@ pub async fn show(
             format!("{base}/remediation"),
         ),
         (
-            "Scans that failed this week",
-            waiting.failed_runs,
-            format!("{base}/scans"),
-        ),
-        (
             "Assets waiting for review",
             waiting.candidates,
             format!("{base}/review"),
@@ -379,6 +513,24 @@ pub async fn show(
         class: "",
     })
     .collect();
+    attention.extend(target_items(&targets, &base));
+
+    let activity =
+        briefing::change_events_page(pool, project_id, None, None, i64::MAX, ACTIVITY_ROWS)
+            .await?
+            .into_iter()
+            .map(|event| Activity {
+                href: event.asset_id.map_or_else(
+                    || format!("{base}/changes"),
+                    |id| format!("{base}/assets/{id}"),
+                ),
+                severity: severity_label(event.severity),
+                title: event.title,
+                created_at: event.created_at,
+                asset: event.asset_value,
+            })
+            .collect();
+    let weekly = weekly(dashboard::weekly_totals(pool, project_id, TREND_WEEKS).await?);
 
     let top_ports = Slice {
         limit: PORT_ROWS,
@@ -479,6 +631,8 @@ pub async fn show(
             ports,
             certificates: certificate_bars,
             trend: trend(&history),
+            weekly,
+            activity,
             history,
             base,
         },
@@ -534,6 +688,20 @@ mod tests {
         );
         assert_eq!(delta(&[snapshot(None), snapshot(Some(900))]), None);
         assert_eq!(delta(&[snapshot(Some(900))]), None);
+    }
+
+    #[test]
+    fn weekly_lines_share_the_bottom_at_zero_and_need_two_weeks() {
+        let week = |assets, findings| WeekTotal {
+            week: String::new(),
+            assets,
+            findings,
+        };
+        assert!(weekly(vec![week(1, 1)]).is_none());
+        let both = weekly(vec![week(5, 0), week(10, 0)]).expect("two weeks draw a line");
+        assert_eq!(both.lines[0].line, "0,500 1000,50");
+        assert_eq!(both.lines[0].latest, 10);
+        assert_eq!(both.lines[1].line, "0,950 1000,950");
     }
 
     #[test]
