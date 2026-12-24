@@ -83,7 +83,7 @@ host names below it, a network has the addresses and networks inside it. Candida
 left out, and a host under two targets (a root domain below another one) is counted in both.
 
 Open a target to see its latest runs, what needs attention, the issues to fix first and the recent changes. The counts
-link to the asset and finding lists limited to that target. The schedule shown there is changed on the target's asset
+link to the asset, service and finding lists limited to that target, and "All changes here" to its changes. The schedule shown there is changed on the target's asset
 page. Networks are not scanned on a schedule. A target cannot be deleted here.
 
 ## Changes
@@ -158,7 +158,12 @@ severity, description, remediation, location URL, CVE and CWE ids, references an
 headers and of curl's cookie (`-b`) and user (`-u`) options are removed, any other secret is yours to take out). The finding is marked **Manual** with its author and appears in
 lists, filters (source `manual`), exports, the SLA and remediation like any other. It does not change the score,
 so reports and the score history count open manual findings separately.
+Issue views mark them too, and alert messages and change entries start with `Manual:`.
 No scan closes it or proves it fixed, so there is no fix claim: **Resolve** it with a note. "Reopen" undoes that and keeps the first-seen date, so the SLA clock does not restart.
+
+## Exposed dotenv files
+The known vulnerability scan asks each web service for a fixed list of dotenv paths (read only) and reports a file
+that holds settings or secrets.
 
 ## Web hygiene checks
 Besides missing HTTPS, redirects and security headers, a scan reports settings that are present but weak: an HSTS
@@ -254,7 +259,7 @@ is set) and a `limes-ref` line that stops a retry from opening a second issue. U
 At most 60 issues an hour are opened per integration; the rest wait, and any still waiting after a day are dropped.
 At most 1440 can wait per integration; findings beyond that get no issue. When GitHub or GitLab limits the rate,
 Limes waits as long as it asks. A plain "403 Forbidden" is final: check the token's permissions.
-A finding whose issue could not be opened is not tried again.
+A finding whose issue could not be opened is not tried again; its page names the integration and the error code.
 
 ## Workers and scan tools
 Global administrators and auditors see **Workers** and **Scan tools** in the sidebar outside a project. Both only read.

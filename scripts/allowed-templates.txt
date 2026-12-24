@@ -1,0 +1,7 @@
+# Official nuclei templates that run although unsafe-templates.awk cannot classify them: they build the path as
+# `{{BaseURL}}{{paths}}`, with the list under `payloads`. Each was read: GET only, on the probed service, a fixed list of
+# .env paths ({{DN}} and {{SD}} are parts of the target's own host name). The lines are `sha256sum` output, so a changed
+# template stops the image build until someone has read it again. intrusive-templates.awk still applies to them.
+37566f5fb1764be65072836390d4ff3f40af4917ecf00bdb08dbfcf862bb09c7  http/exposures/configs/laravel-env.yaml
+aec8c2d2c10842f7e05b8cda92958e65cd76de182080193d7699d390b2a189c5  http/exposures/configs/codeigniter-env.yaml
+8c95d2e28ea8caf9ef162ffbcba11afc8980ffb10c6f84c00b7b74a816a67eb4  http/vulnerabilities/generic/generic-env.yaml

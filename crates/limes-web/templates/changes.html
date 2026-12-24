@@ -8,20 +8,24 @@
     <p class="lede">What scans and monitoring saw change in this project, newest first: new assets, new and changed facts, DNS and certificate events, and findings.</p>
   </div>
 </header>
+{% if !target.is_empty() %}
+<p class="note">Showing only changes under {% if let Some(name) = target_name.as_ref() %}<a href="{{ base }}/targets/{{ target }}">{{ name }}</a>{% else %}a target that is not in this project{% endif %}. <a href="{{ base }}/changes">Show all changes</a></p>
+{% endif %}
 <form class="filter-bar" method="get" action="{{ base }}/changes">
+  {% if !target.is_empty() %}<input type="hidden" name="target" value="{{ target }}">{% endif %}
   {% if !sort.current.is_empty() %}<input type="hidden" name="sort" value="{{ sort.current }}">{% endif %}
   <div class="field">
     <label for="filter-kind">Kind</label>
     <select id="filter-kind" name="kind"><option value="">Any</option>{% for option in kinds %}<option value="{{ option }}"{% if option.as_str() == kind.as_str() %} selected{% endif %}>{{ option|label }}</option>{% endfor %}</select>
   </div>
   <button type="submit" class="secondary">Apply filter</button>
-  {% if !kind.is_empty() %}<a href="{{ base }}/changes">Clear</a>{% endif %}
+  {% if !kind.is_empty() %}<a href="{{ base }}/changes{% if !target.is_empty() %}?target={{ target }}{% endif %}">Clear</a>{% endif %}
 </form>
 {% if rows.is_empty() %}
-{% if kind.is_empty() %}
+{% if kind.is_empty() && target.is_empty() %}
 {% call ui::empty("history", "No changes yet", "No changes match because nothing has been scanned. The first scan records what is there; later ones record what is different.") %}<a class="button secondary" href="{{ base }}/scans">Go to Scans</a>{% endcall %}
 {% else %}
-{% call ui::empty("search", "No changes match", "Nothing of this kind has been recorded.") %}<a class="button secondary" href="{{ base }}/changes">Show all changes</a>{% endcall %}
+{% call ui::empty("search", "No changes match", "Nothing that matches has been recorded.") %}<a class="button secondary" href="{{ base }}/changes">Show all changes</a>{% endcall %}
 {% endif %}
 {% else %}
 <table>

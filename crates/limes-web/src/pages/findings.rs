@@ -123,6 +123,8 @@ struct FindingPage {
     accept_page: Option<u64>,
     /// Issues opened for this finding in GitHub or GitLab.
     issues: Vec<String>,
+    /// Trackers that gave up opening an issue, with the error code.
+    failed_issues: Vec<(String, Option<String>)>,
     errors: Vec<String>,
 }
 
@@ -295,6 +297,12 @@ async fn render_detail(
             recheck_asset_id,
             accept_page,
             issues: limes_db::alerts::finding_issue_urls(
+                &state.pool,
+                scope.project().id,
+                finding_id,
+            )
+            .await?,
+            failed_issues: limes_db::alerts::failed_finding_issues(
                 &state.pool,
                 scope.project().id,
                 finding_id,

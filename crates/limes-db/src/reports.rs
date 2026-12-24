@@ -35,6 +35,9 @@ pub struct IssueLine {
     pub worst_severity: String,
     pub finding_count: i64,
     pub asset_count: i64,
+    /// Recorded by a person; absent in reports stored before this was kept.
+    #[serde(default)]
+    pub manual: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -182,12 +185,15 @@ struct LimitedFinding {
     first_seen: String,
 }
 
+/// One definition of a limited report: title, category, worst severity, findings, their assets, and whether a
+/// person recorded it.
+type Group<'a> = (&'a str, &'a str, i16, i64, BTreeSet<i64>, bool);
+
 /// Replaces the finding parts of a whole-project snapshot with those the options select. The score, the categories
 /// and the waivers stay those of the whole project.
 fn limit_snapshot(snapshot: &mut Snapshot, rows: Vec<LimitedFinding>) {
     let mut counts = [0i64; 5];
-    // Per definition: title, category, worst severity, findings and their assets.
-    let mut groups: BTreeMap<&str, (&str, &str, i16, i64, BTreeSet<i64>)> = BTreeMap::new();
+    let mut groups: BTreeMap<&str, Group<'_>> = BTreeMap::new();
     for row in &rows {
         if let Some(slot) = usize::try_from(row.severity)
             .ok()
@@ -195,9 +201,17 @@ fn limit_snapshot(snapshot: &mut Snapshot, rows: Vec<LimitedFinding>) {
         {
             *slot += 1;
         }
-        let group = groups
-            .entry(&row.definition_id)
-            .or_insert_with(|| (&row.title, &row.category, row.severity, 0, BTreeSet::new()));
+        let group = groups.entry(&row.definition_id).or_insert_with(|| {
+            let manual = row.source == "manual";
+            (
+                &row.title,
+                &row.category,
+                row.severity,
+                0,
+                BTreeSet::new(),
+                manual,
+            )
+        });
         group.2 = group.2.max(row.severity);
         group.3 += 1;
         group.4.insert(row.asset_id);
@@ -207,13 +221,16 @@ fn limit_snapshot(snapshot: &mut Snapshot, rows: Vec<LimitedFinding>) {
     snapshot.top_issues = groups
         .into_iter()
         .take(10)
-        .map(|(title, category, severity, findings, assets)| IssueLine {
-            title: title.to_owned(),
-            category: category.to_owned(),
-            worst_severity: severity_name(severity).to_owned(),
-            finding_count: findings,
-            asset_count: assets.len() as i64,
-        })
+        .map(
+            |(title, category, severity, findings, assets, manual)| IssueLine {
+                title: title.to_owned(),
+                category: category.to_owned(),
+                worst_severity: severity_name(severity).to_owned(),
+                finding_count: findings,
+                asset_count: assets.len() as i64,
+                manual,
+            },
+        )
         .collect();
     snapshot.severity_counts = counts;
     snapshot.findings_total = counts.iter().sum();
@@ -307,6 +324,7 @@ pub async fn build_limited_snapshot(
                 worst_severity: severity_name(i.worst_severity).to_owned(),
                 finding_count: i.finding_count,
                 asset_count: i.asset_count,
+                manual: i.manual,
             })
             .collect(),
         assets: asset_rows

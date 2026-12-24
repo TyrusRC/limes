@@ -16,6 +16,13 @@ First release: attack-surface management for the root domains you own.
 - A Scan tools page lists the pinned scanners and template bundle of the build with versions, checksums, stages and
   scan levels. Both pages are read-only, for global administrators and auditors.
 
+#### Failed tracker issues
+- A finding's page says when a GitHub or GitLab issue could not be created for it, with the error code.
+
+#### Dotenv exposure
+- The official Laravel, CodeIgniter and generic dotenv exposure templates now run. The template filter used to drop
+  them; they are allowed by name and content.
+
 #### Manual findings
 - A member with write access can record a finding on an asset (name, severity, description, remediation, location URL,
   CVE and CWE ids, references, request and response text). It is marked manual with its author, appears in lists,
@@ -23,8 +30,12 @@ First release: attack-surface management for the root domains you own.
 - No scan closes a manual finding; a person resolves it with a note and can reopen it. Reopening keeps the date it was
   first seen.
 - Reports, the score history and the briefing give the number of open manual findings next to the scored counts.
+- The **Manual** mark also shows on issue views (findings by issue, Fix first, the report's top issues), in the list
+  of findings to add to a remediation request, and in the title of alerts and change entries.
 
 #### Targets
+- The services count of a target opens the services list limited to it, and "All changes here" opens the changes list
+  limited to it.
 - A Targets page lists each root domain and network with its assets, services, open findings by severity, last and
   next scan and latest run. A page per target shows its runs, what needs attention, what to fix first and recent
   changes. The asset and finding lists can be limited to one target.

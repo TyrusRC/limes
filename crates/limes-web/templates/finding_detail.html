@@ -192,6 +192,7 @@
       <dt>First seen</dt><dd>{% call ui::when(finding.first_seen) %}{% endcall %}</dd>
       {% if manual.is_none() %}<dt>Last seen</dt><dd>{% call ui::when(finding.last_seen) %}{% endcall %}</dd>{% endif %}
       {% if !issues.is_empty() %}<dt>Issues</dt>{% for url in issues %}<dd><a href="{{ url }}" rel="noopener noreferrer">{{ url }}</a></dd>{% endfor %}{% endif %}
+      {% if !failed_issues.is_empty() %}<dt>Issue creation failed</dt>{% for failed in failed_issues.iter() %}<dd>{{ failed.0 }}{% if let Some(code) = failed.1.as_ref() %} <code>{{ code }}</code>{% endif %}</dd>{% endfor %}{% endif %}
     </dl>
     <p class="hint"><a href="{{ base }}/findings?definition={{ finding.definition_id|urlencode }}">Other assets with this issue</a></p>
     {% if has_attack_path %}<p class="hint"><a href="{{ base }}/attack-paths#finding-{{ finding.id }}">See the path behind this finding</a></p>{% endif %}

@@ -4627,11 +4627,29 @@ async fn a_full_manual_finding_form_fits_and_shows_as_manual(pool: PgPool) {
     )
     .await;
     assert!(search.contains(">Manual</span>"));
+    for page in ["", "/findings/issues"] {
+        let body = text(
+            lab.app
+                .get(&lab.reader, &format!("/projects/alpha{page}"))
+                .await,
+        )
+        .await;
+        assert!(body.contains(">Manual</span>"), "{page}");
+    }
+    let marked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM change_events WHERE finding_id = $1 AND title LIKE 'Manual: %'",
+    )
+    .bind(id)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(marked, 3, "new, fixed and reopened");
     let snapshot = limes_db::reports::build_snapshot(&lab.pool, lab.project, "2026-12")
         .await
         .unwrap();
     assert_eq!(snapshot.manual_open, 1);
     assert!(snapshot.findings.iter().any(|f| f.manual));
+    assert!(snapshot.top_issues.iter().any(|i| i.manual));
     limes_db::reports::store_report(&lab.pool, lab.project, "2026-12", &snapshot, None)
         .await
         .unwrap();
@@ -4732,6 +4750,27 @@ async fn a_target_counts_what_lies_under_it_and_its_links_list_the_same(pool: Pg
             .await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
+    for (asset, port) in [(host, "443"), (network, "8443")] {
+        sqlx::query(
+            "INSERT INTO asset_facts (project_id, asset_id, kind, key, value, value_hash, source)
+             VALUES ($1, $2, 'http', $3, '{}', sha256('x'), 'test')",
+        )
+        .bind(lab.project)
+        .bind(asset)
+        .bind(port)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    }
+    assert!(detail.contains(&format!("changes?target={root}")));
+    assert!(detail.contains(&format!("assets/services?target={root}")));
+    let services = get(format!("assets/services?target={root}")).await;
+    assert!(services.contains("www.example.com") && services.contains("1 in total"));
+    for sort in ["", "&sort=title"] {
+        let changes = get(format!("changes?target={root}{sort}")).await;
+        assert!(changes.contains("under-change") && !changes.contains("elsewhere-change"));
+    }
+
     let foreign = get(format!("assets?target={}", lab.other.root)).await;
     assert!(foreign.contains("not in this project") && foreign.contains("No assets match"));
 }

@@ -45,7 +45,7 @@
     <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
     <div class="field">
       <label for="add-finding">Open finding (the 200 most severe are listed)</label>
-      <select id="add-finding" name="finding_id">{% for item in addable %}<option value="{{ item.finding_id }}">{{ item.severity }}: {{ item.title }} on {{ item.asset }}</option>{% endfor %}</select>
+      <select id="add-finding" name="finding_id">{% for item in addable %}<option value="{{ item.finding_id }}">{{ item.severity }}: {{ item.title }} on {{ item.asset }}{% if item.manual %} (manual){% endif %}</option>{% endfor %}</select>
     </div>
     <button type="submit" class="secondary">Add finding</button>
   </form>

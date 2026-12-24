@@ -261,8 +261,10 @@ pub(crate) async fn record_finding_events(
         return Ok(());
     }
     sqlx::query(
+        // Alert messages and the changes feed show this title, so a manual finding says so in it.
         "INSERT INTO change_events (project_id, kind, asset_id, finding_id, severity, title)
-         SELECT f.project_id, $3, f.asset_id, f.id, f.severity, left(d.title || ' on ' || a.value, 300)
+         SELECT f.project_id, $3, f.asset_id, f.id, f.severity,
+                left(CASE WHEN d.source = 'manual' THEN 'Manual: ' ELSE '' END || d.title || ' on ' || a.value, 300)
          FROM findings f
          JOIN finding_definitions d ON d.id = f.definition_id
          JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
@@ -1579,6 +1581,8 @@ pub struct IssueGroup {
     pub worst_severity: i16,
     pub finding_count: i64,
     pub asset_count: i64,
+    /// Recorded by a person.
+    pub manual: bool,
 }
 
 const MAX_ISSUE_GROUPS: i64 = 500;
@@ -1617,7 +1621,7 @@ pub async fn list_issue_groups_page(
     let sql = format!(
         "SELECT d.id AS definition_id, d.title, d.category, d.informational, d.provisional,
                 max(f.severity) AS worst_severity, count(*) AS finding_count,
-                count(DISTINCT f.asset_id) AS asset_count
+                count(DISTINCT f.asset_id) AS asset_count, d.source = 'manual' AS manual
          FROM findings f
          JOIN finding_definitions d ON d.id = f.definition_id
          {lateral}

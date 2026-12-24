@@ -214,6 +214,8 @@ pub struct ServiceFilter {
     pub certificate: Option<String>,
     /// A column to sort by; anything not recognised here keeps the default order.
     pub sort: Option<String>,
+    /// Only what lies under this target (see the SQL function `target_assets`).
+    pub target_id: Option<i64>,
 }
 
 /// The services view's order, from a sort key; anything else is the default, by host.
@@ -279,6 +281,7 @@ pub async fn services(
                                   WHERE h.kind IN ('tech', 'cdn')
                                     AND lower(btrim(COALESCE(h.value ->> 'name', h.key))) = lower($6)))
            AND ($7::text IS NULL OR s.state = $7)
+           AND ($10::bigint IS NULL OR s.asset_id IN (SELECT m.asset_id FROM target_assets($1, $10) m))
          ORDER BY {order}
          LIMIT $8 OFFSET $9"
     );
@@ -292,6 +295,7 @@ pub async fn services(
         .bind(filter.certificate.as_deref())
         .bind(slice.limit)
         .bind(slice.offset)
+        .bind(filter.target_id)
         .fetch_all(pool)
         .await?)
 }

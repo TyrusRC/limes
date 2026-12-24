@@ -276,6 +276,29 @@ pub async fn set_issue_url(
     Ok(())
 }
 
+/// The trackers that gave up opening an issue for a finding: the tracker's name and the error code.
+pub async fn failed_finding_issues(
+    pool: &PgPool,
+    project_id: i64,
+    finding_id: i64,
+) -> Result<Vec<(String, Option<String>)>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT i.name, d.last_error_code
+         FROM change_events e
+         JOIN deliveries d ON d.project_id = e.project_id AND d.event_id = e.id AND d.status = 'failed'
+         JOIN alert_integrations i ON i.project_id = d.project_id AND i.id = d.integration_id
+         WHERE e.project_id = $1 AND e.finding_id = $2 AND i.kind IN ('github', 'gitlab')
+           AND NOT EXISTS (SELECT 1 FROM finding_issues f
+                           WHERE f.integration_id = i.id AND f.finding_id = e.finding_id
+                             AND f.issue_url IS NOT NULL)
+         ORDER BY d.id",
+    )
+    .bind(project_id)
+    .bind(finding_id)
+    .fetch_all(pool)
+    .await?)
+}
+
 /// The addresses of the issues opened for a finding, oldest first.
 pub async fn finding_issue_urls(
     pool: &PgPool,

@@ -11,7 +11,11 @@
 </header>
 {% let tab = "services" %}
 {% include "_inventory_tabs.html" %}
+{% if !filters.target.is_empty() %}
+<p class="note">Showing only services under {% if let Some(name) = target_name.as_ref() %}<a href="{{ base }}/targets/{{ filters.target }}">{{ name }}</a>{% else %}a target that is not in this project{% endif %}. <a href="{{ base }}/assets/services">Show all services</a></p>
+{% endif %}
 <form class="filter-bar" method="get" action="{{ base }}/assets/services">
+  {% if !filters.target.is_empty() %}<input type="hidden" name="target" value="{{ filters.target }}">{% endif %}
   <div class="field">
     <label for="filter-q">Search</label>
     <input id="filter-q" name="q" type="text" maxlength="300" value="{{ filters.q }}">

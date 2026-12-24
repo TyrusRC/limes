@@ -15,7 +15,7 @@
 </header>
 <div class="dash">
 <a class="kpi span-3" href="{{ base }}/assets?target={{ target.id }}"><span class="kpi-label">Assets</span><span class="kpi-value">{{ assets }}</span></a>
-<div class="kpi span-3"><span class="kpi-label">Services</span><span class="kpi-value">{{ services }}</span><span class="kpi-note">Web services and open ports</span></div>
+<a class="kpi span-3" href="{{ base }}/assets/services?target={{ target.id }}"><span class="kpi-label">Services</span><span class="kpi-value">{{ services }}</span><span class="kpi-note">Web services and open ports</span></a>
 <a class="kpi span-3" href="{{ base }}/findings?target={{ target.id }}"><span class="kpi-label">Open findings</span><span class="kpi-value">{{ open_findings }}</span></a>
 <div class="kpi span-3">
   <span class="kpi-label">Next scan</span>
@@ -64,7 +64,7 @@
 </section>
 
 <section class="tile span-8" aria-labelledby="change-heading">
-  <div class="tile-head"><h2 id="change-heading">Recent changes here</h2><a href="{{ base }}/changes">All project changes</a></div>
+  <div class="tile-head"><h2 id="change-heading">Recent changes here</h2><a href="{{ base }}/changes?target={{ target.id }}">All changes here</a></div>
   {% if changes.is_empty() %}
   <p class="muted">Nothing has changed under this target yet.</p>
   {% else %}

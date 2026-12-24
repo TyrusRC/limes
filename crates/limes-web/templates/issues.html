@@ -31,7 +31,7 @@
     {% for row in rows %}
     <tr>
       <td data-sort="{{ row.group.worst_severity }}">{% call ui::severity(row.severity) %}{% endcall %}</td>
-      <th scope="row"><a href="{{ row.href }}">{{ row.group.title }}</a> <span class="pill">{{ row.group.category|label }}</span>{% if row.group.informational %} <span class="muted">(informational)</span>{% endif %}{% if row.group.provisional %} <span class="muted">(provisional)</span>{% endif %}</th>
+      <th scope="row"><a href="{{ row.href }}">{{ row.group.title }}</a> <span class="pill">{{ row.group.category|label }}</span>{% if row.group.manual %} <span class="pill">Manual</span>{% endif %}{% if row.group.informational %} <span class="muted">(informational)</span>{% endif %}{% if row.group.provisional %} <span class="muted">(provisional)</span>{% endif %}</th>
       <td>{{ row.group.finding_count }}</td>
       <td>{{ row.group.asset_count }}</td>
       <td class="nowrap" data-sort="{% if let Some(gain) = row.gain %}{{ gain.assets }}{% endif %}">{% if let Some(gain) = row.gain %}{% if gain.project > 0 %}<strong class="up">+{{ gain.project }}</strong> rating<br>{% endif %}<span class="muted">{% if gain.assets > 0 %}+{{ gain.assets }} asset points{% else %}No points{% endif %}</span>{% else %}<span class="muted">Not assessed</span>{% endif %}</td>
