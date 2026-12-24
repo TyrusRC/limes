@@ -24,6 +24,8 @@ pub enum PipelineError {
     ToolMissing(&'static str),
     #[error("the nuclei template bundle is missing or empty in the tools directory")]
     TemplatesMissing,
+    #[error("no vetted template matches the tags and severities of this custom scan")]
+    NothingSelected,
     #[error("the job payload is invalid")]
     InvalidPayload,
     #[error("a target or identity header was refused by validation")]

@@ -3,6 +3,7 @@
 
 mod support;
 
+use limes_core::scan_level::ScanLevel;
 use limes_db::scans::RunMode;
 use limes_pipeline::{DatabaseFindingSink, NoIdentity, Worker};
 use serde_json::{Value, json};
@@ -518,4 +519,67 @@ async fn a_stale_technology_is_gone_once_nuclei_stops_matching_it(pool: PgPool) 
     lab.nuclei_tool("", "");
     scan_ok(&lab, &worker(&lab), RunMode::Asm).await;
     assert_eq!(service_technologies(&lab).await, Some(json!(["Nginx"])));
+}
+
+/// Runs an asm scan of this level and expects it to succeed.
+async fn scan_level(lab: &Lab, worker: &Worker<FakeResolver>, level: ScanLevel) {
+    let run = lab.start(RunMode::Asm).await;
+    sqlx::query("UPDATE scan_runs SET scan_level = $2 WHERE id = $1")
+        .bind(run)
+        .bind(level.as_str())
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    lab.drain(worker).await;
+    assert_eq!(
+        lab.run_status(run).await,
+        "succeeded",
+        "{:?}",
+        lab.job_states(run).await
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_standard_scan_never_closes_what_only_a_maximum_scan_looks_for(pool: PgPool) {
+    let lab = lab(pool).await;
+    let directory = lab
+        .tools_dir()
+        .join("nuclei-templates/http/misconfiguration");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join("open-panel.yaml"),
+        "id: open-panel\ninfo:\n  name: x\n  tags: misconfig\nhttp:\n  - raw:\n# digest: 00\n",
+    )
+    .unwrap();
+    // A light scan needs something of its own to run.
+    let directory = lab.tools_dir().join("nuclei-templates/http/exposures");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join("env-file.yaml"),
+        "id: env-file\ninfo:\n  name: x\n  tags: exposure\nhttp:\n  - raw:\n# digest: 00\n",
+    )
+    .unwrap();
+    let panel = |status: &'static str| [(format!("{SERVICE}/admin"), status.to_owned())];
+    let panel_findings = || async {
+        findings(&lab, "nuclei:open-panel")
+            .await
+            .into_iter()
+            .map(|found| (found.0, found.1))
+            .collect::<Vec<_>>()
+    };
+    lab.nuclei_tool(
+        &finding("open-panel", &format!("{SERVICE}/admin"), None),
+        "",
+    );
+    let worker = worker(&lab);
+    scan_level(&lab, &worker, ScanLevel::Maximum).await;
+    assert_eq!(panel_findings().await, panel("open"));
+
+    lab.nuclei_tool("", "");
+    for level in [ScanLevel::Light, ScanLevel::Standard] {
+        scan_level(&lab, &worker, level).await;
+        assert_eq!(panel_findings().await, panel("open"), "{level:?}");
+    }
+    scan_level(&lab, &worker, ScanLevel::Maximum).await;
+    assert_eq!(panel_findings().await, panel("fixed"));
 }

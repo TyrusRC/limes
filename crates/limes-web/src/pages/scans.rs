@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
 use limes_core::role::Role;
+use limes_core::scan_level::ScanProfile;
 use limes_db::{
     assets::{self, AssetFilter},
     record_audit_event,
@@ -16,6 +17,7 @@ use limes_db::{
 use limes_pipeline::{PipelineError, start_run};
 use serde::Deserialize;
 
+use super::scan_level::{LevelFields, LevelView};
 use super::support::{PAGE_SIZE, SortColumn, Sorter, base_url, query_string};
 use crate::{
     AppState,
@@ -55,6 +57,8 @@ pub struct RunQuery {
 pub struct NewRun {
     asset_id: i64,
     mode: String,
+    #[serde(flatten)]
+    level: LevelFields,
 }
 
 struct RunRow {
@@ -88,6 +92,7 @@ struct ScansPage {
     selected: i64,
     /// The scan type the form starts with; empty for the first one.
     selected_mode: String,
+    level: LevelView,
     errors: Vec<String>,
 }
 
@@ -115,6 +120,7 @@ struct RunStatusFragment {
     base: String,
     run_id: i64,
     mode: String,
+    level: String,
     status: String,
     root: String,
     error: String,
@@ -166,6 +172,7 @@ pub async fn list(
         StatusCode::OK,
         Vec::new(),
         &query,
+        LevelView::of(&ScanProfile::default()),
     )
     .await
 }
@@ -177,6 +184,7 @@ async fn render_list(
     status: StatusCode,
     errors: Vec<String>,
     query: &RunQuery,
+    level: LevelView,
 ) -> Result<Response, AppError> {
     let project_id = scope.project().id;
     let sort = Sorter::new(
@@ -263,6 +271,7 @@ async fn render_list(
                 .filter(|mode| MODES.contains(mode))
                 .unwrap_or_default()
                 .to_owned(),
+            level,
             can_act: scope.role().allows(Role::Standard),
             errors,
         },
@@ -298,6 +307,7 @@ pub async fn start(
             status,
             vec![message.to_owned()],
             &no_query,
+            form.level.view(),
         )
     };
     let Some(mode) = RunMode::parse(&form.mode) else {
@@ -306,6 +316,12 @@ pub async fn start(
             "Choose one of the listed scan types.",
         )
         .await;
+    };
+    let profile = match form.level.profile() {
+        Ok(profile) => profile,
+        Err(error) => {
+            return refuse(StatusCode::UNPROCESSABLE_ENTITY, &error.to_string()).await;
+        }
     };
     let mut transaction = state.pool.begin().await.map_err(limes_db::DbError::from)?;
     let root = match scans::ensure_can_start_run(&mut transaction, project_id, form.asset_id).await
@@ -341,6 +357,9 @@ pub async fn start(
             return Err(AppError::Internal);
         }
     };
+    scans::set_run_profile(&mut transaction, project_id, run_id, &profile)
+        .await
+        .map_err(scan_failure)?;
     transaction
         .commit()
         .await
@@ -405,6 +424,7 @@ async fn load_status(
         base: base_url(scope),
         run_id,
         mode: run.mode.clone(),
+        level: run.scan_level.clone(),
         root: run
             .root_asset_id
             .and_then(|id| root.get(&id).cloned())

@@ -4,9 +4,11 @@
 use crate::config::Tool;
 use crate::error::PipelineError;
 use crate::ingest::UrlParts;
+use crate::nuclei_stage::template_directories;
 use crate::scope::VettedTargets;
 use crate::sink::IdentityHeader;
 use crate::stage::Stage;
+use limes_core::scan_level::ScanProfile;
 use limes_db::scans::StageUrl;
 use limes_exec::SecretFiles;
 use limes_scanners::CrawlDepth;
@@ -124,6 +126,8 @@ pub struct PlanInput<'a> {
     pub groma_cache_dir: Option<&'a Path>,
     pub nuclei_templates_dir: &'a Path,
     pub nuclei_rate: u32,
+    /// How much the run looks for.
+    pub scan_profile: &'a ScanProfile,
     /// Open TCP ports of the vetted hosts that no scanner has identified yet, for the nmap fallback.
     pub unidentified_ports: &'a [UnidentifiedPort],
     /// Open ports of the vetted hosts that the probe stage asks besides 80 and 443.
@@ -465,6 +469,9 @@ fn nuclei_invocations(
             let argv = build_nuclei_argv(&NucleiInput {
                 urls_file: FilePath::parse(&urls_file).map_err(invalid)?,
                 templates_dir: templates_dir.clone(),
+                directories: template_directories(input.scan_profile.level).to_vec(),
+                severities: input.scan_profile.severities.iter().cloned().collect(),
+                tags: input.scan_profile.tags.iter().cloned().collect(),
                 error_log: FilePath::parse(&error_log).map_err(invalid)?,
                 resolvers_file: resolvers_file.clone(),
                 headers_file: headers_file.clone(),

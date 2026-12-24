@@ -3,6 +3,7 @@
 
 mod support;
 
+use limes_core::scan_level::ScanProfile;
 use limes_db::scans::{self, RunMode};
 use limes_db::{assets, scans as scan_repo};
 use limes_pipeline::{DatabaseFindingSink, LoggingFindingSink, NoIdentity, SchedulerOptions};
@@ -1187,6 +1188,10 @@ async fn due_scans_respect_cadence_in_flight_runs_and_caps(pool: PgPool) {
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn a_root_s_scheduled_mode_chooses_its_cadence_run(pool: PgPool) {
     let lab = Lab::new(pool).await;
+    let profile = ScanProfile::parse("custom", &[], &["wordpress"], &["high"], Some(8)).unwrap();
+    assets::set_scheduled_profile(&lab.pool, lab.project, lab.root, &profile)
+        .await
+        .unwrap();
     sqlx::query("UPDATE assets SET scheduled_mode = 'full' WHERE id = $1")
         .bind(lab.root)
         .execute(&lab.pool)
@@ -1211,6 +1216,10 @@ async fn a_root_s_scheduled_mode_chooses_its_cadence_run(pool: PgPool) {
         mode, "full",
         "the root's own scheduled_mode, not the asm default"
     );
+    let stored = limes_db::scans::run_profile(&lab.pool, lab.project, started[0])
+        .await
+        .unwrap();
+    assert_eq!(stored, profile, "the schedule's level goes to the run");
 }
 
 /// A host outside the owned roots that a person may test, added as the web form does.

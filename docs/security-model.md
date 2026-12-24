@@ -74,7 +74,12 @@ What is built, and how it is protected.
   a fixed request rate (`LIMES_NUCLEI_RATE`, 50 per second), and none of the flags that run code or a browser, fuzz,
   read the environment or upload results. Templates and nuclei are pinned by version and SHA-256. The image build
   keeps only templates that provably send every request to the probed service (`scripts/unsafe-templates.awk`, which
-  drops what it cannot classify), because nuclei would attach the scan identity to the others. Not covered: a template
+  drops what it cannot classify), because nuclei would attach the scan identity to the others. Destructive templates
+  (they change or run something on the target, try default logins, flood or fuzz) are excluded by id and tag at every
+  level and custom selection: the image build removes them (`scripts/intrusive-templates.awk`,
+  `scripts/denied-templates.txt`), and nuclei is given the same tags and ids. The list may not be complete. The rules read tags and
+  request text, so a template that writes through an ordinary `POST` and says nothing about it can pass; add its id to
+  the list. Not covered: a template
   that builds an `@Host:` annotation at run time, from an answer of the scanned service or with an encoding function.
   The scope gate runs again before each batch of services. Findings on hosts outside the scope are dropped.
 - **Secrets at rest.** The secret key file (base64, 32 bytes) is required at start-up; config refuses placeholders

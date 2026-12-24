@@ -32,6 +32,98 @@ fn dropped_file(text: &str) -> bool {
     !named.is_empty()
 }
 
+/// Whether `scripts/intrusive-templates.awk` denies `text`, by the id list or by its rules.
+fn denied(text: &str) -> bool {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let name = format!("intrusive-{}.yaml", NEXT.fetch_add(1, Ordering::Relaxed));
+    let template = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&template, text).unwrap();
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+    let mut ids = std::ffi::OsString::from("ids=");
+    ids.push(scripts.join("denied-templates.txt"));
+    let output = Command::new("awk")
+        .env("LC_ALL", "C")
+        .arg("-v")
+        .arg(ids)
+        .arg("-f")
+        .arg(scripts.join("intrusive-templates.awk"))
+        .arg(&template)
+        .output()
+        .unwrap();
+    std::fs::remove_file(&template).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    !output.stdout.is_empty()
+}
+
+fn tagged(id: &str, tags: &str, body: &str) -> String {
+    format!("id: {id}\n\ninfo:\n  name: x\n  tags: {tags}\n\nhttp:\n{body}")
+}
+
+const GET: &str = "  - method: GET\n    path:\n      - \"{{BaseURL}}/?uid=1\"\n";
+
+#[test]
+fn named_templates_are_denied_whatever_they_say() {
+    for id in [
+        "CVE-2022-22965",
+        "spring4shell-cve-2022-22965",
+        "redis-cve-2022-0543-sandbox-escape",
+        "CVE-2022-0543",
+        "open-proxy-external",
+        "CVE-2024-5276",
+        "cve-2018-19410",
+    ] {
+        assert!(denied(&tagged(id, "cve", GET)), "{id}");
+    }
+    assert!(!denied(&tagged("CVE-2021-1", "cve,xss", GET)));
+    let org = GET.replace("uid=1", "orgId=1");
+    assert!(!denied(&tagged("CVE-2021-1", "cve,xss", &org)));
+}
+
+#[test]
+fn excluded_tags_are_the_ones_nuclei_is_given() {
+    for tag in limes_scanners::NUCLEI_EXCLUDED_TAGS {
+        assert!(denied(&tagged("x", &format!("cve,{tag}"), GET)), "{tag}");
+        let quoted = format!("\"{}\"", tag.to_uppercase());
+        assert!(denied(&tagged("x", &quoted, GET)), "{tag}");
+    }
+    assert!(denied("id: x\ninfo:\n  tags:\n    - cve\nhttp:\n"));
+}
+
+#[test]
+fn templates_that_write_or_run_something_are_denied() {
+    for body in [
+        "  - method: PUT\n",
+        "  - method: \"DELETE\"\n",
+        "  - raw:\n      - |\n        PATCH /api/x HTTP/1.1\n",
+        "  - raw:\n      - |\n        Content-Disposition: form-data; name=\"f\"; filename=\"a.jsp\"\n",
+        "    matchers:\n      - type: regex\n        regex:\n          - \"uid=[0-9]+.*gid=[0-9]+\"\n",
+        "    matchers:\n      - type: regex\n        regex:\n          - 'uid=\\d+'\n",
+        "    matchers:\n      - type: dsl\n        dsl:\n          - 'duration>=6'\n",
+    ] {
+        assert!(denied(&tagged("x", "cve", body)), "{body}");
+    }
+}
+
+#[test]
+fn the_content_rules_see_through_case_quoting_and_templating() {
+    for body in [
+        "  - method: put\n",
+        "  - method: 'Delete'\n",
+        "  - raw:\n      - |\n        patch /api/x HTTP/1.1\n",
+        "  - raw:\n      - \"PUT /api/x HTTP/1.1\"\n",
+        "  - raw:\n      - 'DELETE {{BaseURL}}/x HTTP/1.1'\n",
+        "  - raw:\n      - |\n        content-disposition: form-data; FileName=\"a.jsp\"\n",
+        "    matchers:\n      - type: regex\n        regex:\n          - \"UID=[0-9]+\"\n          - \"GID=[0-9]+\"\n",
+        "    matchers:\n      - type: dsl\n        dsl:\n          - 'duration>6'\n",
+        "    matchers:\n      - type: dsl\n        dsl:\n          - 'duration_1 >= 6'\n",
+        "    matchers:\n      - type: dsl\n        dsl:\n          - 'Duration_2>5'\n",
+        "  - method: \"{{method}}\"\n",
+        "  - method: '{{verb}}'\n",
+    ] {
+        assert!(denied(&tagged("x", "cve", body)), "{body}");
+    }
+}
+
 #[test]
 fn ordinary_templates_are_kept() {
     for body in [

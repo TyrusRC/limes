@@ -85,9 +85,17 @@ scheme, host and port, for hosts that pass the scope gate; crawled URLs are not 
 of `nuclei-templates/http/cves`, `http/exposures` (configuration files, repository folders, backups and keys a
 service serves by mistake) and `http/technologies` (CMS and framework fingerprints by path and favicon hash) at
 `LIMES_NUCLEI_RATE` requests per second, without redirects, out-of-band callbacks, updates or
-connections to private addresses, and never the templates tagged `dos`, `fuzz`, `intrusive` or `bruteforce`. The image
-build also leaves out every template that is not proven to contact only the probed service
-(`scripts/unsafe-templates.awk`).
+connections to private addresses. Templates that flood or fuzz, try default passwords, or change or run something on the
+target are excluded by tag, request content and id: the image build leaves them out (`scripts/intrusive-templates.awk`,
+`scripts/denied-templates.txt`), and nuclei is given the same tags and ids. The list may not be complete. The image build
+also leaves out every template that is not proven to contact only the probed
+service (`scripts/unsafe-templates.awk`).
+
+- **Level.** Chosen when a scan is started and, per root, for its scheduled scans. `light` runs exposures and
+  technologies; `standard` (the default) adds CVEs; `maximum` runs every vetted web part of the bundle (also CNVD,
+  exposed panels, IoT, misconfigurations, takeovers and other vulnerabilities); `custom` narrows `maximum` by severity
+  and tag. A level only ever closes findings of templates it ran itself, so a standard scan leaves what a maximum scan
+  found open. A maximum or custom batch has a limit of six hours, or the hours set on the run or schedule (1 to 24).
 
 - **Duration.** About 6,000 requests per service. At 50 per second that is two minutes: 30 services an hour, 100 services
   in 3.3 hours. At 10 it is ten minutes per service, at 200 half a minute if the services answer that fast. The run stays

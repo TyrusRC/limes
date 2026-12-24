@@ -2,6 +2,7 @@
 
 use crate::error::PipelineError;
 use crate::run::start_run;
+use limes_db::assets;
 use limes_db::monitoring::{self, CT_KIND};
 use limes_db::scans::{self, RunMode, RunTrigger};
 use limes_jobs::{NewJob, Queue};
@@ -143,6 +144,13 @@ pub async fn enqueue_due_scans(
             None,
         )
         .await?;
+        // A schedule that cannot be read scans as standard rather than not at all.
+        // TODO: this also turns a database read error into a standard scan, which can be more than a light or custom
+        // schedule asked for. Telling the two apart needs testing with the surrounding transaction.
+        let profile = assets::scheduled_profile(pool, root.project_id, root.id)
+            .await
+            .unwrap_or_default();
+        scans::set_run_profile(&mut transaction, root.project_id, run_id, &profile).await?;
         sqlx::query(
             "UPDATE assets SET next_scan_at = to_timestamp($3) WHERE project_id = $1 AND id = $2",
         )

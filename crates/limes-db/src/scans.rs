@@ -4,6 +4,7 @@
 //! finished run can never be revived and a stop request can never be undone.
 
 use crate::DbError;
+use limes_core::scan_level::{ScanProfile, ScanProtocol};
 use limes_core::shared_hosting;
 use limes_jobs::JobsError;
 use sqlx::{PgConnection, PgPool};
@@ -199,6 +200,7 @@ pub struct Run {
     pub id: i64,
     pub root_asset_id: Option<i64>,
     pub mode: String,
+    pub scan_level: String,
     pub status: String,
     pub trigger: String,
     pub created_at: String,
@@ -217,7 +219,7 @@ impl Run {
 /// sqlx only accepts literal SQL, so the column lists are macros that `concat!` into each statement.
 macro_rules! run_columns {
     () => {
-        "id, root_asset_id, mode, status, trigger, created_at::text AS created_at,
+        "id, root_asset_id, mode, scan_level, status, trigger, created_at::text AS created_at,
          started_at::text AS started_at, finished_at::text AS finished_at, error"
     };
 }
@@ -285,6 +287,81 @@ pub async fn create_run(
         DbError::Conflict => ScanError::RunInFlight,
         other => ScanError::Db(other),
     })
+}
+
+/// The columns of a stored [`ScanProfile`].
+#[derive(sqlx::FromRow)]
+pub(crate) struct ProfileRow {
+    pub level: String,
+    pub protocols: Vec<String>,
+    pub tags: Vec<String>,
+    pub severities: Vec<String>,
+    pub timeout_hours: Option<i16>,
+}
+
+impl ProfileRow {
+    /// The check constraints allow only known levels; a row that still does not parse is refused.
+    pub(crate) fn profile(&self) -> Result<ScanProfile, DbError> {
+        ScanProfile::parse(
+            &self.level,
+            &self.protocols,
+            &self.tags,
+            &self.severities,
+            self.timeout_hours.map(i64::from),
+        )
+        .map_err(|_| DbError::Invalid)
+    }
+}
+
+pub(crate) fn protocol_names(profile: &ScanProfile) -> Vec<&'static str> {
+    profile
+        .protocols
+        .iter()
+        .copied()
+        .map(ScanProtocol::as_str)
+        .collect()
+}
+
+/// Sets how much a run looks for. Call it in the transaction that created the run: without it the run is standard.
+pub async fn set_run_profile(
+    connection: &mut PgConnection,
+    project_id: i64,
+    run_id: i64,
+    profile: &ScanProfile,
+) -> Result<(), ScanError> {
+    sqlx::query(
+        "UPDATE scan_runs SET scan_level = $3, scan_protocols = $4, scan_tags = $5, scan_severities = $6,
+                scan_timeout_hours = $7
+         WHERE project_id = $1 AND id = $2",
+    )
+    .bind(project_id)
+    .bind(run_id)
+    .bind(profile.level.as_str())
+    .bind(protocol_names(profile))
+    .bind(profile.tags.iter().cloned().collect::<Vec<_>>())
+    .bind(profile.severities.iter().cloned().collect::<Vec<_>>())
+    .bind(profile.timeout_hours.map(i16::from))
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+pub async fn run_profile(
+    pool: &PgPool,
+    project_id: i64,
+    run_id: i64,
+) -> Result<ScanProfile, ScanError> {
+    let row: ProfileRow = sqlx::query_as(
+        "SELECT scan_level AS level, scan_protocols AS protocols, scan_tags AS tags,
+                scan_severities AS severities, scan_timeout_hours AS timeout_hours
+         FROM scan_runs WHERE project_id = $1 AND id = $2",
+    )
+    .bind(project_id)
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(ScanError::NotFound)?;
+    Ok(row.profile()?)
 }
 
 /// Adds the domain record of one stage job. A run has at most one job per stage.

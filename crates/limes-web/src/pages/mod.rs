@@ -29,6 +29,7 @@ mod remediation;
 mod reports;
 mod review;
 mod scan_identity;
+mod scan_level;
 mod scans;
 mod search;
 mod sla;

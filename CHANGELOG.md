@@ -10,6 +10,13 @@ First release: attack-surface management for the root domains you own.
 
 ### Added
 
+#### Scan levels
+- Light, standard, maximum and custom levels for a scan and for each root's scheduled scans; a level only closes what it
+  looked for itself.
+- Destructive nuclei templates (those that change or run something on the target, or try default logins) are excluded by
+  id and tag, and by what their requests say, so the standard scan has fewer CVE templates than before. The list may not
+  be complete.
+
 #### Inventory and targets
 - The overview shows assets and open findings week by week, the latest changes, and scan targets that need a look:
   failed last scan, no scheduled scan, or not scanned in 30 days.

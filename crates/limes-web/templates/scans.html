@@ -29,6 +29,7 @@
     <select id="scan-mode" name="mode" aria-describedby="mode-hint">{% for mode in modes %}<option value="{{ mode }}"{% if **mode == selected_mode %} selected{% endif %}>{{ mode|label }}</option>{% endfor %}</select>
     <p id="mode-hint" class="hint">Attack surface maps what is reachable and looks for known CVEs, exposed files and technologies, Full adds crawling and the web vulnerability scan, Check only re-probes known web services.</p>
   </div>
+  {% include "_scan_level.html" %}
   <button type="submit">Start scan</button>
 </form>
 {% endcall %}
