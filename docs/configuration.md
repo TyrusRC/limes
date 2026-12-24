@@ -58,6 +58,10 @@ and a host that runs out of time is reported incomplete. One groma run takes 2 a
 selected, else 8. The 2-hour stage timeout applies to each run, not to the whole stage, so the stage lasts about
 (addresses / 2) runs of up to 20 minutes each, and an address where nothing answers is scanned a second time.
 
+**Web services.** The `probe` stage asks every vetted hostname on 80 and 443, and on its other open TCP ports (up to
+100 per host) unless groma identified a service there that cannot be HTTP or marks the port `not_probed`. The
+identity headers configured for a host are sent to those ports too.
+
 Findings: groma's CVE matches and other findings reach the finding sink. A CVE reported by groma, vigil and nuclei for
 the same asset and port is one finding, `cve:CVE-YYYY-NNNN` at `<hostname>:<port>`, closed only when no tool reports it
 any more. groma's KEV flag, CVSS and EPSS are merged into `cve_intel`; KEV is only ever set, never cleared, because a

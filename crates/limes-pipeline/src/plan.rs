@@ -123,6 +123,8 @@ pub struct PlanInput<'a> {
     pub nuclei_rate: u32,
     /// Open TCP ports of the vetted hosts that no scanner has identified yet, for the nmap fallback.
     pub unidentified_ports: &'a [UnidentifiedPort],
+    /// Open ports of the vetted hosts that the probe stage asks besides 80 and 443.
+    pub web_ports: &'a BTreeMap<String, Vec<u16>>,
 }
 
 /// Hosts that share one effective identity. A group without headers is a plain run.
@@ -188,7 +190,7 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                 let hosts_file = write_list(
                     input.job_dir,
                     &indexed("hosts", "txt", index),
-                    group.host_names.iter().map(ToString::to_string),
+                    probe_targets(&group.host_names, input.web_ports),
                 )?;
                 let httpx = HttpxInput {
                     targets: HttpxTargets::List(hosts_file),
@@ -286,6 +288,22 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
             Ok(invocations)
         }
     }
+}
+
+/// Each host by name, which httpx probes on 80 and 443, then `name:port` for its other open ports. Only the vetted
+/// names appear, so a target stays in scope whatever the stored ports say.
+fn probe_targets<'a>(
+    names: &'a [Hostname],
+    web_ports: &'a BTreeMap<String, Vec<u16>>,
+) -> impl Iterator<Item = String> + 'a {
+    let others = names.iter().flat_map(|name| {
+        web_ports
+            .get(name.as_str())
+            .into_iter()
+            .flatten()
+            .map(move |port| format!("{name}:{port}"))
+    });
+    names.iter().map(ToString::to_string).chain(others)
 }
 
 /// `base.ext` for the first group and `base-N.ext` for the others, so one file name never serves two identities.

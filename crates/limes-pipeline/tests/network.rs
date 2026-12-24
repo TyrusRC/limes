@@ -822,3 +822,60 @@ async fn a_narrower_port_list_removes_and_closes_nothing_outside_it(pool: PgPool
         expected(["fixed", "fixed", "fixed", "open"])
     );
 }
+
+/// Open ports besides 80 and 443 reach httpx as `name:port`, so a web service there is seen. Ports that cannot be
+/// web services, or must not be probed, do not.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn open_web_ports_are_handed_to_the_probe(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let port = |port: u16, extra: &str| {
+        format!(
+            r#"{{"type":"open_port","severity":"info","host":"{PUBLIC_IP}","port":{port},"protocol":"tcp"{extra}}}"#
+        )
+    };
+    lab.groma_report(&format!(
+        r#"{{"findings":[{},{},{},{},{}]}}"#,
+        port(22, r#","service":"ssh","service_source":"probe""#),
+        port(443, ""),
+        port(3000, ""),
+        port(8443, r#","service":"https","service_source":"probe""#),
+        port(9100, r#","not_probed":true"#),
+    ));
+    let targets = lab.tools_dir().join("httpx.targets");
+    lab.tool(
+        "httpx",
+        &format!(
+            "while [ $# -gt 0 ]; do if [ \"$1\" = -l ]; then cat \"$2\" >> '{}'; fi; shift; done\n\
+             echo '{{\"url\":\"https://app.example.com:8443\",\"status_code\":200,\"host_ip\":\"{PUBLIC_IP}\"}}'",
+            targets.display()
+        ),
+    );
+    let worker = lab.worker(FakeResolver::public());
+    let run = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+
+    let listed = std::fs::read_to_string(&targets).unwrap();
+    let of_app: Vec<&str> = listed
+        .lines()
+        .filter(|line| line.split(':').next() == Some("app.example.com"))
+        .collect();
+    assert_eq!(
+        of_app,
+        [
+            "app.example.com",
+            "app.example.com:8443",
+            "app.example.com:3000"
+        ]
+    );
+    // Only vetted names are listed.
+    assert!(!listed.contains("evil-example.com") && !listed.contains(PUBLIC_IP));
+    let found: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM asset_facts WHERE kind = 'http' AND key = 'https:8443'",
+    )
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(found, 1);
+}

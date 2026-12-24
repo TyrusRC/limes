@@ -20,7 +20,7 @@ use limes_scanners::{
     parse_nuclei_errors, parse_nuclei_report, parse_vigil_report,
 };
 use sqlx::PgPool;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::net::IpAddr;
 use std::os::unix::fs::DirBuilderExt;
@@ -358,6 +358,7 @@ where
     let secrets = SecretFiles::new(&job_dir)?;
     let (service_urls, crawled_urls) = load_urls(env, info, &targets).await?;
     let unidentified_ports = load_unidentified_ports(env, info, &targets).await?;
+    let web_ports = load_web_ports(env, info, &targets).await?;
     let nuclei_templates_dir = env.tools.nuclei_templates_dir();
     let plan_input = PlanInput {
         stage: info.stage,
@@ -372,6 +373,7 @@ where
         nuclei_templates_dir: &nuclei_templates_dir,
         nuclei_rate: env.config.nuclei_rate,
         unidentified_ports: &unidentified_ports,
+        web_ports: &web_ports,
     };
     let invocations = plan::build(&plan_input)?;
     let nuclei_templates = if info.stage == Stage::Nuclei && !invocations.is_empty() {
@@ -1141,6 +1143,89 @@ async fn load_unidentified_ports<R>(
             })
         })
         .collect())
+}
+
+/// Services groma identifies that never speak HTTP. Anything else, unidentified ports included, is worth a probe.
+const NON_HTTP_SERVICES: &[&str] = &[
+    "amqp",
+    "domain",
+    "ftp",
+    "imap",
+    "imaps",
+    "ldap",
+    "ldaps",
+    "memcached",
+    "microsoft-ds",
+    "mongodb",
+    "mssql",
+    "mysql",
+    "netbios-ssn",
+    "pop3",
+    "pop3s",
+    "postgres",
+    "rdp",
+    "redis",
+    "smtp",
+    "smtps",
+    "snmp",
+    "ssh",
+    "telnet",
+    "vnc",
+    "zookeeper",
+];
+/// Ports of one host handed to httpx besides 80 and 443. A host that answers on every port must not turn one probe
+/// into 65535; identified HTTP services come first, then the lowest ports.
+const MAX_WEB_PORTS_PER_HOST: usize = 100;
+
+/// The open TCP ports, for the probe stage, of each vetted host: without them a web service on 8080 or 8443 is never
+/// seen. A port recorded on an address the host no longer resolves to is left out, as is one groma must not probe.
+/// A web-only target gets none, since its ports may not be scanned.
+async fn load_web_ports<R>(
+    env: &Env<R>,
+    info: &JobInfo,
+    targets: &VettedTargets,
+) -> Result<BTreeMap<String, Vec<u16>>, PipelineError> {
+    if info.stage != Stage::Probe || targets.web_only {
+        return Ok(BTreeMap::new());
+    }
+    let asset_ids: Vec<i64> = targets.hosts.iter().map(|host| host.asset_id).collect();
+    let rows: Vec<(i64, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT asset_id, key, value ->> 'address', value ->> 'service' FROM asset_facts
+         WHERE project_id = $1 AND asset_id = ANY($2) AND kind = 'ports' AND key LIKE 'tcp:%'
+           AND value ->> 'not_probed' IS DISTINCT FROM 'true'",
+    )
+    .bind(info.project_id)
+    .bind(&asset_ids)
+    .fetch_all(&env.pool)
+    .await?;
+    let mut web_ports = BTreeMap::new();
+    for host in &targets.hosts {
+        let mut ports: Vec<(bool, u16)> = rows
+            .iter()
+            .filter(|(asset_id, _, address, _)| {
+                *asset_id == host.asset_id
+                    && address
+                        .as_deref()
+                        .and_then(|text| text.parse().ok())
+                        .is_some_and(|address| host.addresses.contains(&address))
+            })
+            .filter_map(|(_, key, _, service)| {
+                let port: u16 = key.strip_prefix("tcp:")?.parse().ok()?;
+                let service = service.as_deref().unwrap_or_default();
+                (!matches!(port, 80 | 443) && !NON_HTTP_SERVICES.contains(&service))
+                    .then_some((!service.starts_with("http"), port))
+            })
+            .collect();
+        ports.sort_unstable();
+        ports.truncate(MAX_WEB_PORTS_PER_HOST);
+        if !ports.is_empty() {
+            web_ports.insert(
+                host.name.to_string(),
+                ports.into_iter().map(|(_, port)| port).collect(),
+            );
+        }
+    }
+    Ok(web_ports)
 }
 
 /// Probed service URLs and crawled URLs of the vetted hosts, for the stages that take URLs.
