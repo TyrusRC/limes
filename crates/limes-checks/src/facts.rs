@@ -4,7 +4,8 @@
 //!
 //! Fact shapes the checks read (kind / key: value):
 //! - `tls` / `<port>`: `{issuer_cn, subject_cn, not_after, sans?, self_signed?, protocol?, protocols?}`
-//! - `http` / `<scheme>:<port>`: `{status, redirect_location, headers?}` (`headers` keys are lowercase)
+//! - `http` / `<scheme>:<port>`: `{status, redirect_location, headers?, cookies?}` (`headers` keys are lowercase; `cookies` is
+//!   `[{name, secure, http_only}]`, only those lacking a flag)
 //! - `dns` / `email`: `{mx: [host], spf: string | null, dmarc: string | null}`
 //! - `dns` / `cname_target`: `{target, nxdomain}`
 //! - `dns` / `resolution`: `{addresses, cnames}`

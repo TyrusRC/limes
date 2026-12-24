@@ -22,7 +22,8 @@ pub use argv::{Headers, PortList};
 pub use error::{ParseError, TargetError};
 pub use header::{Header, InlineHeaders};
 pub use observation::{
-    EngineIdentity, HttpService, NetworkDetail, Observation, PortService, Protocol, Severity,
+    CookieFlags, EngineIdentity, HttpService, NetworkDetail, Observation, PortService, Protocol,
+    Severity,
 };
 pub use scope::Scope;
 pub use target::{FilePath, Host, Hostname, IpAddress, Url};

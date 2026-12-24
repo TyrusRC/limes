@@ -12,6 +12,7 @@ mod dns;
 mod evidence;
 mod facts;
 mod http;
+mod hygiene;
 pub mod page;
 mod ports;
 mod surface;
@@ -59,6 +60,12 @@ impl CheckFinding {
             evidence: evidence::capped(&evidence),
         }
     }
+}
+
+/// `(definition_id, location)` pairs these facts cannot judge. The caller must not close a finding there merely
+/// because [`evaluate`] did not report it.
+pub fn unjudged(asset: &AssetFacts) -> Vec<(&'static str, String)> {
+    http::unjudged(asset)
 }
 
 /// Runs every check over the asset's facts. The result is deterministic: sorted by definition and location.

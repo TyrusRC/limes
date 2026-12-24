@@ -10,6 +10,11 @@ First release: attack-surface management for the root domains you own.
 
 ### Added
 
+#### Web hygiene checks
+- Findings for a short or invalid Strict-Transport-Security lifetime, a Content-Security-Policy that does not limit
+  scripts, `Referrer-Policy: unsafe-url`, cookies from HTTPS without `Secure`, and session cookies without `HttpOnly`.
+  They use only what the web probe already receives; cookie values are not stored.
+
 #### Remediation rules
 - Project admins can add rules that group findings into remediation requests as they open or reopen, by definition id
   pattern, minimum severity, category or asset tag. Rules never resolve or verify anything.

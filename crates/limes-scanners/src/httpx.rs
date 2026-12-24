@@ -15,9 +15,10 @@ use crate::argv::Argv;
 use crate::error::ParseError;
 use crate::header::InlineHeaders;
 use crate::json::decode_line;
-use crate::observation::{HttpService, Observation};
+use crate::observation::{CookieFlags, HttpService, Observation};
 use crate::sanitize::{
     MAX_ITEMS_PER_FIELD, MAX_LABEL_CHARS, MAX_TITLE_CHARS, clean_list, clean_text,
+    clean_text_flagged,
 };
 use crate::scope::Scope;
 use crate::target::{FilePath, Url, url_host};
@@ -123,15 +124,21 @@ const KEPT_HEADERS: &[&str] = &[
 /// Headers that carry an id of the request: only their presence is kept, or every probe would change the fact.
 const PRESENCE_ONLY_HEADERS: &[&str] = &["cf-ray", "x-amz-cf-id", "x-azure-ref", "x-iinfo"];
 const MAX_HEADER_VALUE_CHARS: usize = 512;
+/// A policy is judged as a whole, so its cap is far above what real sites send.
+const MAX_CSP_CHARS: usize = 16 * 1024;
+const CSP_HEADER: &str = "content-security-policy";
 const MAX_SANS: usize = 100;
 
 /// httpx names headers with underscores (`strict_transport_security`); only allowlisted names are kept, each
-/// value cleaned and capped.
+/// value cleaned and capped. The flag says that the `Content-Security-Policy` was cut.
 fn kept_headers(
     raw: Option<std::collections::HashMap<String, serde_json::Value>>,
-) -> Option<std::collections::BTreeMap<String, String>> {
-    let raw = raw?;
+) -> (Option<std::collections::BTreeMap<String, String>>, bool) {
+    let Some(raw) = raw else {
+        return (None, false);
+    };
     let mut kept = std::collections::BTreeMap::new();
+    let mut csp_truncated = false;
     for (name, value) in raw {
         let name = name.to_ascii_lowercase().replace('_', "-");
         if !KEPT_HEADERS.contains(&name.as_str()) {
@@ -150,15 +157,35 @@ fn kept_headers(
                 .join(", "),
             _ => continue,
         };
-        kept.insert(name, clean_text(&text, MAX_HEADER_VALUE_CHARS));
+        let is_csp = name == CSP_HEADER;
+        let max_chars = if is_csp {
+            MAX_CSP_CHARS
+        } else {
+            MAX_HEADER_VALUE_CHARS
+        };
+        let (value, cut) = clean_text_flagged(&text, max_chars);
+        csp_truncated |= is_csp && cut;
+        kept.insert(name, value);
     }
-    Some(kept)
+    (Some(kept), csp_truncated)
 }
 
-/// The names of the cookies in `set_cookie`. httpx joins several headers with `, `, which also occurs inside
-/// `Expires`, so a part counts only when a cookie name (no spaces) stands before its first `=`.
-fn cookie_names(raw: Option<&std::collections::HashMap<String, serde_json::Value>>) -> Vec<String> {
-    let mut names = std::collections::BTreeSet::new();
+/// One cookie a response set: its name and protective attributes. The value is never read out of the header.
+struct SetCookie<'a> {
+    name: &'a str,
+    secure: bool,
+    http_only: bool,
+    /// The response removes the cookie instead of setting it.
+    expired: bool,
+}
+
+/// httpx joins several headers with `, `, which also occurs inside `Expires`, so a part starts a cookie only when a
+/// cookie name (no spaces) stands before its first `=`; any other part continues the cookie before it. A cookie
+/// whose name is not an RFC 6265 token is dropped with its attributes: it may be a piece of a value.
+fn set_cookies(
+    raw: Option<&std::collections::HashMap<String, serde_json::Value>>,
+    now: i64,
+) -> Vec<SetCookie<'_>> {
     let values = raw
         .into_iter()
         .flatten()
@@ -168,16 +195,194 @@ fn cookie_names(raw: Option<&std::collections::HashMap<String, serde_json::Value
             single => vec![single],
         })
         .filter_map(serde_json::Value::as_str);
-    for part in values.flat_map(|value| value.split(", ")) {
-        let Some((name, _)) = part.split_once('=') else {
-            continue;
-        };
-        if !name.is_empty() && name.chars().all(|c| c.is_ascii_graphic() && c != ';') {
-            names.insert(clean_text(name, MAX_LABEL_CHARS));
+    let mut cookies = Vec::new();
+    for value in values {
+        // Each cookie as a slice of the header, so that a date split by the joining `, ` is whole again.
+        let mut starts = Vec::new();
+        let mut offset = 0;
+        for part in value.split(", ") {
+            let starts_cookie = part.split_once('=').is_some_and(|(name, _)| {
+                !name.is_empty() && name.chars().all(|c| c.is_ascii_graphic() && c != ';')
+            });
+            if starts_cookie {
+                starts.push(offset);
+            }
+            offset += part.len() + ", ".len();
+        }
+        let ends = starts
+            .iter()
+            .skip(1)
+            .map(|next| next - ", ".len())
+            .chain([value.len()]);
+        cookies.extend(
+            starts
+                .iter()
+                .zip(ends)
+                .filter_map(|(start, end)| set_cookie(&value[*start..end], now)),
+        );
+    }
+    cookies
+}
+
+fn set_cookie(text: &str, now: i64) -> Option<SetCookie<'_>> {
+    let mut attributes = text.split(';');
+    let (name, _) = attributes.next()?.split_once('=')?;
+    if !is_token(name) {
+        return None;
+    }
+    let mut cookie = SetCookie {
+        name,
+        secure: false,
+        http_only: false,
+        expired: false,
+    };
+    let (mut max_age, mut expires) = (None, None);
+    for attribute in attributes {
+        let (key, value) = attribute.split_once('=').unwrap_or((attribute, ""));
+        let value = value.trim();
+        match key.trim().to_ascii_lowercase().as_str() {
+            "secure" => cookie.secure = true,
+            "httponly" => cookie.http_only = true,
+            "max-age" => max_age = max_age_deletes(value).or(max_age),
+            "expires" => expires = cookie_date(value).map(|at| at <= now).or(expires),
+            _ => {}
         }
     }
+    // `Max-Age` wins over `Expires` (RFC 6265, 5.3).
+    cookie.expired = max_age.or(expires).unwrap_or(false);
+    Some(cookie)
+}
+
+/// RFC 6265 cookie names are RFC 7230 tokens.
+fn is_token(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+/// Whether this `Max-Age` removes the cookie: zero or negative. `None` for a value browsers ignore.
+fn max_age_deletes(value: &str) -> Option<bool> {
+    let (negative, digits) = match value.strip_prefix('-') {
+        Some(digits) => (true, digits),
+        None => (false, value),
+    };
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| negative || digits.bytes().all(|b| b == b'0'))
+}
+
+/// A cookie `Expires` date as Unix seconds, read as leniently as browsers do (RFC 6265, 5.1.1).
+fn cookie_date(text: &str) -> Option<i64> {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let (mut time, mut day, mut month, mut year) = (None, None, None, None);
+    for token in text.split(|c: char| !c.is_ascii_alphanumeric() && c != ':') {
+        let number = |digits: &str| digits.parse::<i64>().ok().filter(|n| *n >= 0);
+        if token.contains(':') {
+            let mut fields = token.split(':').map(number);
+            let mut field = |max| fields.next().flatten().filter(|n| *n <= max);
+            time = time.or_else(|| Some(field(23)? * 3600 + field(59)? * 60 + field(59)?));
+        } else if let Some(n) = number(token) {
+            if day.is_none() && token.len() <= 2 {
+                day = Some(n);
+            } else if year.is_none() && (2..=4).contains(&token.len()) {
+                year = Some(match n {
+                    70..=99 => n + 1900,
+                    0..=69 => n + 2000,
+                    _ => n,
+                });
+            }
+        } else if month.is_none() {
+            let start = token.get(..3).map(str::to_ascii_lowercase);
+            month = (1..)
+                .zip(MONTHS)
+                .find_map(|(number, name)| (start.as_deref() == Some(name)).then_some(number));
+        }
+    }
+    let (time, day, month, year) = (time?, day?, month?, year?);
+    if !(1..=31).contains(&day) || year < 1601 {
+        return None;
+    }
+    // Days since 1970-01-01, counting years from March so that the leap day comes last.
+    let year = if month <= 2 { year - 1 } else { year };
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = year * 365 + year / 4 - year / 100 + year / 400 + day_of_year - 719_468;
+    Some(days * 86_400 + time)
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// The names of the cookies the response set.
+fn cookie_names(cookies: &[SetCookie<'_>]) -> Vec<String> {
     // Not capped: a cap would let a server push a WAF cookie out, and only listed names are ever stored.
-    names.into_iter().collect()
+    cookies
+        .iter()
+        .map(|cookie| clean_text(cookie.name, MAX_LABEL_CHARS))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// The cookies that lack `Secure` or `HttpOnly`. Generated ids in a name become `*`, or every probe would change
+/// the fact.
+/// `None` when the response set no cookie at all: that says nothing about the flags.
+fn weak_cookies(cookies: &[SetCookie<'_>]) -> Option<Vec<CookieFlags>> {
+    if cookies.iter().all(|cookie| cookie.expired) {
+        return None;
+    }
+    let mut weak = std::collections::BTreeMap::new();
+    for cookie in cookies {
+        if cookie.expired || (cookie.secure && cookie.http_only) {
+            continue;
+        }
+        let name = stable_name(&clean_text(cookie.name, MAX_LABEL_CHARS));
+        let flags = weak.entry(name).or_insert((true, true));
+        flags.0 &= cookie.secure;
+        flags.1 &= cookie.http_only;
+    }
+    Some(
+        weak.into_iter()
+            .take(MAX_ITEMS_PER_FIELD)
+            .map(|(name, (secure, http_only))| CookieFlags {
+                name,
+                secure,
+                http_only,
+            })
+            .collect(),
+    )
+}
+
+/// Pieces of a name that look generated become `*`.
+fn stable_name(name: &str) -> String {
+    name.split_inclusive(|c: char| !c.is_ascii_alphanumeric())
+        .map(|piece| {
+            let word = piece.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+            if looks_random(word) {
+                format!("*{}", &piece[word.len()..])
+            } else {
+                piece.to_owned()
+            }
+        })
+        .collect()
+}
+
+/// At least four digits; or eight characters that keep switching between letters and digits; or too long to be a
+/// word somebody chose.
+fn looks_random(word: &str) -> bool {
+    let digits = word.bytes().filter(u8::is_ascii_digit).count();
+    let switches = word
+        .as_bytes()
+        .windows(2)
+        .filter(|pair| pair[0].is_ascii_digit() != pair[1].is_ascii_digit())
+        .count();
+    digits >= 4 || (word.len() >= 8 && switches >= 3) || word.len() >= 24
 }
 
 #[derive(Deserialize)]
@@ -240,6 +445,9 @@ pub fn parse_line(line: &str, scope: &Scope) -> Result<Option<Observation>, Pars
     tls_sans.truncate(MAX_SANS);
     let mut technologies = clean_list(&record.tech, MAX_LABEL_CHARS);
     technologies.truncate(MAX_ITEMS_PER_FIELD);
+    let cookies = set_cookies(record.header.as_ref(), now_unix());
+    let (cookie_names, weak_cookies) = (cookie_names(&cookies), weak_cookies(&cookies));
+    let (headers, csp_truncated) = kept_headers(record.header);
     Ok(Some(Observation::HttpService(Box::new(HttpService {
         url,
         host,
@@ -262,8 +470,10 @@ pub fn parse_line(line: &str, scope: &Scope) -> Result<Option<Observation>, Pars
         tls_self_signed: tls.self_signed,
         tls_protocol: label(tls.version, MAX_LABEL_CHARS),
         tls_cipher: label(tls.cipher, MAX_LABEL_CHARS),
-        cookie_names: cookie_names(record.header.as_ref()),
-        headers: kept_headers(record.header),
+        cookie_names,
+        weak_cookies,
+        headers,
+        csp_truncated,
         // Also the cloud an address belongs to; `cdn_type` tells them apart.
         cdn_name: label(record.cdn_name, MAX_LABEL_CHARS),
         cdn_type: record
@@ -519,6 +729,23 @@ mod tests {
     }
 
     #[test]
+    fn cookie_flags_are_read_per_cookie_without_values() {
+        let line = r#"{"url":"https://a.example.com","header":{"set_cookie":"sid_8f3a9c1d22=SECRET; Expires=Wed, 21 Oct 2027 07:28:00 GMT; secure, theme=dark; Path=/, ok=1; Secure; HttpOnly, gone=; Max-Age=0"}}"#;
+        let Some(Observation::HttpService(service)) = parse_line(line, &example_scope()).unwrap()
+        else {
+            panic!("expected an http service");
+        };
+        let flags: Vec<_> = service
+            .weak_cookies
+            .iter()
+            .flatten()
+            .map(|cookie| (cookie.name.as_str(), cookie.secure, cookie.http_only))
+            .collect();
+        assert_eq!(flags, [("sid_*", true, false), ("theme", false, false)]);
+        assert!(!format!("{:?}", service.weak_cookies).contains("SECRET"));
+    }
+
+    #[test]
     fn only_cookie_names_are_read_from_set_cookie() {
         let line = r#"{"url":"https://a.example.com","header":{"set_cookie":"incap_ses_1=SECRET; Expires=Wed, 21 Oct 2027 07:28:00 GMT; Path=/, __cf_bm=OTHER; Path=/"}}"#;
         let Some(Observation::HttpService(service)) = parse_line(line, &example_scope()).unwrap()
@@ -527,5 +754,78 @@ mod tests {
         };
         assert_eq!(service.cookie_names, ["__cf_bm", "incap_ses_1"]);
         assert!(!format!("{service:?}").contains("SECRET"));
+    }
+
+    fn parsed(header: serde_json::Value) -> HttpService {
+        let line = serde_json::json!({ "url": "https://a.example.com", "header": header });
+        let Some(Observation::HttpService(service)) =
+            parse_line(&line.to_string(), &example_scope()).unwrap()
+        else {
+            panic!("expected an http service");
+        };
+        *service
+    }
+
+    fn weak_names(set_cookie: &str) -> Option<Vec<String>> {
+        parsed(serde_json::json!({ "set_cookie": set_cookie }))
+            .weak_cookies
+            .map(|cookies| cookies.into_iter().map(|cookie| cookie.name).collect())
+    }
+
+    #[test]
+    fn deletion_cookies_count_as_expired() {
+        for deletion in [
+            "a=; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+            "a=; expires=Thu, 01-Jan-1970 00:00:01 GMT; Path=/",
+            "a=; Expires=Wed, 21 Oct 2015 07:28:00 GMT",
+            "a=; Max-Age=-1",
+            "a=; Max-Age=0; Expires=Wed, 21 Oct 2099 07:28:00 GMT",
+        ] {
+            assert_eq!(weak_names(deletion), None, "{deletion}");
+        }
+        for live in [
+            "a=1; Expires=Wed, 21 Oct 2099 07:28:00 GMT",
+            "a=1; Max-Age=60; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+            "a=1; Max-Age=soon",
+            "a=1; Expires=never",
+        ] {
+            assert_eq!(weak_names(live).unwrap(), ["a"], "{live}");
+        }
+        assert_eq!(cookie_date("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(
+            cookie_date("Tue, 29-Feb-2000 12:00:00 GMT"),
+            Some(951_825_600)
+        );
+    }
+
+    #[test]
+    fn only_token_names_are_kept_and_random_pieces_masked() {
+        let header = "ok=1; Secure; HttpOnly, a{secret}=2, x/y+z=3; Secure, \
+                      .AspNetCore.Antiforgery.9TtSrW0hXlo=4, t_qwertyuiopasdfghjklzxcvbn=5, oauth2TokenId=6";
+        assert_eq!(
+            weak_names(header).unwrap(),
+            [".AspNetCore.Antiforgery.*", "oauth2TokenId", "t_*"]
+        );
+        let service = parsed(serde_json::json!({ "set_cookie": header }));
+        assert!(
+            !service
+                .cookie_names
+                .iter()
+                .any(|name| name.contains("secret"))
+        );
+    }
+
+    #[test]
+    fn a_long_policy_is_kept_whole_or_flagged_as_cut() {
+        let csp = |length: usize| {
+            parsed(serde_json::json!({ "content_security_policy": "a".repeat(length) }))
+        };
+        let whole = csp(MAX_CSP_CHARS);
+        assert!(!whole.csp_truncated);
+        assert_eq!(whole.headers.unwrap()[CSP_HEADER].len(), MAX_CSP_CHARS);
+        assert!(csp(MAX_CSP_CHARS + 1).csp_truncated);
+        // Trimming the cut value must not hide that it was cut.
+        let spaced = format!("{} b", "a".repeat(MAX_CSP_CHARS - 1));
+        assert!(parsed(serde_json::json!({ "content_security_policy": spaced })).csp_truncated);
     }
 }

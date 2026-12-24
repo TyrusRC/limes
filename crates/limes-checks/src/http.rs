@@ -2,6 +2,7 @@
 
 use crate::CheckFinding;
 use crate::facts::{AssetFacts, text};
+use crate::hygiene;
 use limes_core::finding::Confidence;
 use serde_json::{Map, Value, json};
 
@@ -73,8 +74,10 @@ pub(crate) fn check(asset: &AssetFacts) -> Vec<CheckFinding> {
         .filter(|service| service.is_https && answered(service))
     {
         if let Some(headers) = service.value.get("headers").and_then(Value::as_object) {
-            header_checks(service.key, headers, &mut findings);
+            let csp_cut = hygiene::csp_is_cut(service.value);
+            header_checks(service.key, headers, csp_cut, &mut findings);
         }
+        hygiene::cookies(service.key, service.value, &mut findings);
     }
     findings
 }
@@ -104,7 +107,37 @@ fn is_https_url(value: &Value, field: &str) -> bool {
     text(value, field).is_some_and(|url| url.trim().to_ascii_lowercase().starts_with("https://"))
 }
 
-fn header_checks(location: &str, headers: &Map<String, Value>, findings: &mut Vec<CheckFinding>) {
+/// The definitions these facts can neither report nor clear, by location: a finding already open there stays open.
+pub(crate) fn unjudged(asset: &AssetFacts) -> Vec<(&'static str, String)> {
+    let mut held = Vec::new();
+    for fact in asset.of_kind("http") {
+        if !fact.key.starts_with("https:") {
+            continue;
+        }
+        let mut hold = |id| held.push((id, fact.key.clone()));
+        if hygiene::csp_is_cut(&fact.value) {
+            hold("web.csp_weak");
+            // `frame-ancestors` may be in the part that was cut off.
+            hold("web.frame_options_missing");
+        }
+        // Only a successful or redirecting answer that set cookies shows how they are protected now.
+        let status = fact.value.get("status").and_then(Value::as_u64);
+        let proven = status.is_some_and(|status| (200..400).contains(&status))
+            && fact.value.get("cookies").is_some_and(Value::is_array);
+        if !proven {
+            hold("web.cookie_no_secure");
+            hold("web.cookie_no_httponly");
+        }
+    }
+    held
+}
+
+fn header_checks(
+    location: &str,
+    headers: &Map<String, Value>,
+    csp_cut: bool,
+    findings: &mut Vec<CheckFinding>,
+) {
     let header = |name: &str| {
         headers
             .iter()
@@ -128,7 +161,7 @@ fn header_checks(location: &str, headers: &Map<String, Value>, findings: &mut Ve
     let framing_limited = header("x-frame-options").is_some()
         || header("content-security-policy")
             .is_some_and(|policy| policy.to_ascii_lowercase().contains("frame-ancestors"));
-    if !framing_limited {
+    if !framing_limited && !csp_cut {
         missing("web.frame_options_missing");
     }
     if !header("x-content-type-options")
@@ -136,4 +169,5 @@ fn header_checks(location: &str, headers: &Map<String, Value>, findings: &mut Ve
     {
         missing("web.content_type_options_missing");
     }
+    hygiene::headers(location, header, csp_cut, findings);
 }

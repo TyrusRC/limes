@@ -2,8 +2,10 @@
 //! in one transaction (findings, sightings, coverage and "fixed only when proven").
 
 use crate::error::PipelineError;
-use limes_checks::{AssetFacts, CheckFinding, Fact, auto_tags, coverage, definition, evaluate};
-use limes_core::finding::{Category, CoverageStatus, Source, normalise_location};
+use limes_checks::{
+    AssetFacts, CheckFinding, Fact, auto_tags, coverage, definition, evaluate, unjudged,
+};
+use limes_core::finding::{Category, CoverageStatus, Source, fingerprint, normalise_location};
 use limes_db::findings::{self, FindingChange, NewDefinition, Observation};
 use limes_db::{remediation_rules, tags};
 use sqlx::{PgConnection, PgPool};
@@ -64,6 +66,12 @@ pub async fn evaluate_in_transaction(
             FindingChange::Regressed => outcome.regressed += 1,
         }
         seen.push(recorded.fingerprint);
+    }
+    // What cannot be judged counts as still there, so that it is not closed below.
+    for (definition_id, location) in unjudged(&asset) {
+        let location = normalise_location(Source::Check, &location, None)
+            .map_err(|_| PipelineError::InvalidPayload)?;
+        seen.push(fingerprint(asset_id, definition_id, &location));
     }
     let mut assessed: Vec<Category> = Vec::new();
     let mut entries = coverage(&asset);
