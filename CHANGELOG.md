@@ -26,7 +26,8 @@ First release: attack-surface management for the root domains you own.
 #### Audit detail
 - Audit events record the client address and `User-Agent` of web, API and MCP requests, and changes to roles,
   members, single sign-on settings, integrations, exclusions and waivers record what changed.
-- Each audit entry has its own page, and the CSV export has `client_ip`, `user_agent` and `detail` columns.
+- Each audit entry has its own page, and the CSV export has `client_ip`, `user_agent` and `detail` columns. A project's log shows addresses and agents
+  only for current members of the project.
 
 #### Manual findings
 - A member with write access can record a finding on an asset (name, severity, description, remediation, location URL,

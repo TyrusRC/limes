@@ -834,7 +834,8 @@ pub async fn assets_xlsx(pool: &PgPool, project_id: i64) -> Result<Vec<u8>, DbEr
         .xlsx()
 }
 
-/// The newest audit events of `scope` that pass the filter as CSV, capped.
+/// The newest audit events of `scope` that pass the filter as CSV, capped. In project scope `client_ip` and `user_agent`
+/// are empty for actors who are not members of the project.
 pub async fn audit_csv(
     pool: &PgPool,
     scope: AuditScope,

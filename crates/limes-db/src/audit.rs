@@ -84,16 +84,24 @@ pub struct AuditRow {
     pub project: String,
     pub action: String,
     pub target: String,
-    /// Empty for events written outside a request and for those recorded before these columns existed.
+    /// Empty for events written outside a request, for those recorded before these columns existed and, in project
+    /// scope, when the actor is not a member of the project.
     pub client_ip: String,
     pub user_agent: String,
     /// What changed, as a JSON object; empty when the event has none.
     pub detail: String,
 }
 
-/// The columns of an [`AuditRow`] beside the target.
-const ORIGIN_AND_DETAIL: &str = "COALESCE(host(e.client_ip), '') AS client_ip,
-    COALESCE(e.user_agent, '') AS user_agent,
+/// The columns of an [`AuditRow`] beside the target. `$1` is the project of the scope, NULL for the instance. A project's
+/// admins see where its current members connected from, never the address or agent of anyone else (global admins,
+/// removed members, deleted users).
+const ORIGIN_AND_DETAIL: &str =
+    "CASE WHEN $1::bigint IS NULL OR EXISTS (SELECT 1 FROM project_members m
+            WHERE m.project_id = $1 AND m.user_id = e.actor_user_id)
+        THEN COALESCE(host(e.client_ip), '') ELSE '' END AS client_ip,
+    CASE WHEN $1::bigint IS NULL OR EXISTS (SELECT 1 FROM project_members m
+            WHERE m.project_id = $1 AND m.user_id = e.actor_user_id)
+        THEN COALESCE(e.user_agent, '') ELSE '' END AS user_agent,
     CASE WHEN e.detail = '{}' THEN '' ELSE e.detail::text END AS detail";
 
 /// A failed sign-in stores the name that was typed, and people type passwords into that field, so it is only shown

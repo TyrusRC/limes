@@ -226,10 +226,15 @@ pub fn build(state: AppState) -> App {
 /// The address and `User-Agent` for the audit trail.
 fn origin_of(state: &AppState, peer: SocketAddr, request: &Request) -> RequestOrigin {
     let text = |name: &str| request.headers().get(name)?.to_str().ok();
+    // Lossy, so that an agent with bytes outside ASCII is still recorded.
+    let agent = request
+        .headers()
+        .get("user-agent")
+        .map(|value| String::from_utf8_lossy(value.as_bytes()));
     request_origin(
         peer.ip(),
         text("x-real-ip"),
-        text("user-agent"),
+        agent.as_deref(),
         &state.config.trusted_proxies,
     )
 }

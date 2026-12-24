@@ -128,10 +128,15 @@ fn admit_address(guard: &Guard, request: &Request) -> bool {
 fn origin_of(guard: &Guard, request: &Request) -> Option<RequestOrigin> {
     let ConnectInfo(peer) = request.extensions().get::<ConnectInfo<SocketAddr>>()?;
     let text = |name| request.headers().get(name)?.to_str().ok();
+    // Lossy, so that an agent with bytes outside ASCII is still recorded.
+    let agent = request
+        .headers()
+        .get(header::USER_AGENT)
+        .map(|value| String::from_utf8_lossy(value.as_bytes()));
     Some(request_origin(
         peer.ip(),
         text(X_REAL_IP),
-        text(header::USER_AGENT.as_str()),
+        agent.as_deref(),
         &guard.trusted_proxies,
     ))
 }

@@ -218,10 +218,49 @@ async fn an_audit_entry_says_where_from_and_what_changed(pool: PgPool) {
         .await;
     assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
 
-    let rewritten = sqlx::query("UPDATE audit_events SET client_ip = NULL, actor_user_id = NULL")
-        .execute(&pool)
-        .await;
-    assert!(rewritten.is_err());
+    // The row has an address and an agent, so each of these would change it; only the trigger can refuse.
+    for change in [
+        "client_ip = NULL",
+        "user_agent = NULL",
+        "client_ip = NULL, actor_user_id = NULL",
+        "user_agent = NULL, actor_user_id = NULL",
+    ] {
+        let sql = format!("UPDATE audit_events SET {change} WHERE id = $1");
+        let error = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .execute(&pool)
+            .await
+            .expect_err(change);
+        assert!(error.to_string().contains("append-only"), "{error}");
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_project_log_hides_where_outsiders_connected_from(pool: PgPool) {
+    let (app, client, alpha, bob) = setup(pool.clone()).await;
+    // bob is not a member of alpha.
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO audit_events (actor_user_id, project_id, action, client_ip, user_agent)
+         VALUES ($1, $2, 'outsider_action', '198.51.100.7', 'outsider-agent') RETURNING id",
+    )
+    .bind(bob)
+    .bind(alpha)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    for path in [
+        "/projects/alpha/audit".to_owned(),
+        format!("/projects/alpha/audit/{id}"),
+        "/projects/alpha/audit.csv".to_owned(),
+    ] {
+        let body = text(app.get(&client, &path).await).await;
+        assert!(body.contains("outsider_action"), "{path}");
+        assert!(
+            !body.contains("198.51.100.7") && !body.contains("outsider-agent"),
+            "{path}"
+        );
+    }
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]

@@ -164,10 +164,15 @@ async fn finish_response(request: Request, next: Next) -> Response {
 fn origin_of(state: &ApiState, request: &Request) -> Option<RequestOrigin> {
     let ConnectInfo(peer) = request.extensions().get::<ConnectInfo<SocketAddr>>()?;
     let text = |name| request.headers().get(name)?.to_str().ok();
+    // Lossy, so that an agent with bytes outside ASCII is still recorded.
+    let agent = request
+        .headers()
+        .get(header::USER_AGENT)
+        .map(|value| String::from_utf8_lossy(value.as_bytes()));
     Some(request_origin(
         peer.ip(),
         text(X_REAL_IP),
-        text(header::USER_AGENT.as_str()),
+        agent.as_deref(),
         &state.trusted_proxies,
     ))
 }

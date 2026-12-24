@@ -5,7 +5,8 @@
 </div>
 <div class="field">
   <label for="{{ waive_id }}-justification">Justification (required)</label>
-  <textarea id="{{ waive_id }}-justification" name="justification" rows="4" maxlength="2000"{% if !is_bulk %} required{% endif %}>{{ justification_text }}</textarea>
+  <textarea id="{{ waive_id }}-justification" name="justification" rows="4" maxlength="2000"{% if !is_bulk %} required{% endif %} aria-describedby="{{ waive_id }}-justification-hint">{{ justification_text }}</textarea>
+  <p class="hint" id="{{ waive_id }}-justification-hint">Kept in the audit log, where it cannot be erased. Do not enter secrets or personal data.</p>
 </div>
 <div class="field">
   <label for="{{ waive_id }}-expiry">Expires after</label>

@@ -197,8 +197,12 @@ What is built, and how it is protected.
 - **Audit origin and detail.** Events of web, API and MCP requests also store the client address (the TCP peer;
   `X-Real-IP` only when the peer is in `LIMES_TRUSTED_PROXIES`, as for rate limiting) and the `User-Agent`, cleaned and
   cut to 300 characters. The `User-Agent` is chosen by the client and proves nothing. Changes to roles, members, SSO
-  settings, integrations, exclusions and waivers store a `detail` object. It never holds a secret or an integration's
-  address; it does hold what people typed as a waiver justification or exclusion reason. **Privacy and retention:**
+  settings, integrations, exclusions and waivers store a `detail` object. Limes puts no stored secret and no integration
+  address in it, but it does hold the free text people typed as a waiver justification or exclusion reason, which may
+  contain anything, including a secret or personal data, and cannot be erased. The forms say so. In a project's log
+  (pages and CSV) the address and agent are shown only for actors who are current members of that project; those of
+  global admins and other outsiders, of removed members and of deleted users are left empty, and only the instance log
+  shows them. **Privacy and retention:**
   addresses and agents are personal data. The log is append-only, so they are kept as long as the event: 90 days for
   `api.*` and `mcp.*` call records, without limit for everything else, also after the user is deleted (only the link to
   the user is removed). Operators who need a shorter period must cover this in their privacy notice; Limes has no

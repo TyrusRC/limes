@@ -282,7 +282,10 @@ sign-in is only shown when it belongs to a user, because people sometimes type a
 The time of an entry opens it. It shows the address and the `User-Agent` of the request, and, for changes to roles,
 members, single sign-on settings, integrations, exclusions and waivers, what changed. The CSV download has the same in
 the `client_ip`, `user_agent` and `detail` columns. Entries written by scheduled work or the command line, and entries
-from before an upgrade, have no address. The `User-Agent` is whatever the client chose to send.
+from before an upgrade, have no address. The `User-Agent` is whatever the client chose to send. A project's log shows
+the address and `User-Agent` only for people who are members of the project now; the instance log shows all of them.
+Waiver justifications and exclusion reasons are kept in the log and cannot be erased, so do not put secrets or personal
+data in them.
 
 Behind a reverse proxy, set `LIMES_TRUSTED_PROXIES`, or every entry shows the proxy's address. Addresses are personal
 data and entries cannot be edited or removed (except API and MCP call records, deleted after 90 days): say so in your
