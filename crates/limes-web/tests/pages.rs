@@ -3585,6 +3585,49 @@ async fn a_failed_monitor_job_and_a_missing_worker_are_shown(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_auditor_outside_a_project_sees_neither_its_slug_nor_its_failure(pool: PgPool) {
+    let lab = lab(pool).await;
+    let auditor = user_without_password(&lab.pool, "auditor", false).await;
+    sqlx::query("UPDATE users SET global_role = 'auditor' WHERE id = $1")
+        .bind(auditor)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let worker = limes_db::scans::register_worker(&lab.pool, "w1", &["io".into()], 1, "0.1.0")
+        .await
+        .unwrap();
+    for (project, error) in [
+        (lab.other_project, "beta secret failure"),
+        (0, "instance failure"),
+    ] {
+        sqlx::query(
+            "INSERT INTO jobs (queue, kind, project_id, payload, status, last_error, claimed_by, finished_at)
+             VALUES ('io', 'monitor.ct', $1, '{}'::jsonb, 'failed', $2, 'w1', now())",
+        )
+        .bind(project)
+        .bind(error)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    }
+    let auditor = lab.app.signed_in(auditor).await;
+    let page = text(
+        lab.app
+            .get(&auditor, &format!("/admin/workers/{worker}"))
+            .await,
+    )
+    .await;
+    assert!(!page.contains("beta"), "{page}");
+    assert!(!page.contains("beta secret failure"), "{page}");
+    assert!(page.contains("not shown"), "{page}");
+    assert!(
+        page.contains("instance failure") && page.contains(">instance<"),
+        "{page}"
+    );
+    assert!(page.contains("are not listed"), "{page}");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn assets_are_filtered_by_name_counted_and_exported_as_filtered(pool: PgPool) {
     let lab = lab(pool).await;
     let html = text(

@@ -93,13 +93,15 @@ pub struct WorkerStatus {
     pub failed: i64,
 }
 
-/// A job a worker runs or failed. No payload. `project` and `run_id` are empty unless the viewer may see the project.
+/// A job a worker runs or failed. No payload. `project` and `run_id` are empty unless the viewer may see the project,
+/// and `error` is empty unless the viewer may see the project or the job belongs to the instance (`instance`).
 #[derive(Debug, sqlx::FromRow)]
 pub struct WorkerJob {
     pub id: i64,
     pub kind: String,
     pub status: String,
     pub project: String,
+    pub instance: bool,
     pub run_id: Option<i64>,
     pub attempts: i32,
     pub error: String,
@@ -135,7 +137,7 @@ pub async fn worker_running_jobs(
     member: Option<i64>,
 ) -> Result<Vec<WorkerJob>, DbError> {
     Ok(sqlx::query_as(
-        "SELECT j.id, j.kind, j.status, COALESCE(p.slug, '') AS project,
+        "SELECT j.id, j.kind, j.status, COALESCE(p.slug, '') AS project, j.project_id = 0 AS instance,
                 CASE WHEN p.id IS NULL THEN NULL ELSE j.run_id END AS run_id, j.attempts, '' AS error,
                 to_char(j.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"') AS at
          FROM jobs j
@@ -157,9 +159,10 @@ pub async fn worker_failed_jobs(
     member: Option<i64>,
 ) -> Result<Vec<WorkerJob>, DbError> {
     Ok(sqlx::query_as(
-        "SELECT j.id, j.kind, j.status, COALESCE(p.slug, '') AS project,
+        "SELECT j.id, j.kind, j.status, COALESCE(p.slug, '') AS project, j.project_id = 0 AS instance,
                 CASE WHEN p.id IS NULL THEN NULL ELSE j.run_id END AS run_id, j.attempts,
-                left(COALESCE(j.last_error, ''), $5) AS error,
+                CASE WHEN $2::bigint IS NULL OR p.id IS NOT NULL OR j.project_id = 0
+                     THEN left(COALESCE(j.last_error, ''), $5) ELSE '' END AS error,
                 to_char(j.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"') AS at
          FROM jobs j
          LEFT JOIN projects p ON p.id = j.project_id AND ($2::bigint IS NULL OR EXISTS (

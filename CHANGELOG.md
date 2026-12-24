@@ -12,7 +12,7 @@ First release: attack-surface management for the root domains you own.
 
 #### Workers and scan tools
 - A Workers page shows each worker's version, queues, slots, last report, stale or offline state, running jobs and the
-  jobs that failed on it in the last 7 days.
+  jobs that failed on it in the last 7 days. An auditor sees a job's project and error only for projects they belong to.
 - A Scan tools page lists the pinned scanners and template bundle of the build with versions, checksums, stages and
   scan levels. Both pages are read-only, for global administrators and auditors.
 
