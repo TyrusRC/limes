@@ -50,7 +50,16 @@
 <p class="result-count">{{ links.range }}</p>
 <table>
   <caption class="visually-hidden">Services by host</caption>
-  <thead><tr><th scope="col">Host</th><th scope="col">Port</th><th scope="col">Service</th><th scope="col">Status</th><th scope="col">Title</th><th scope="col">Technologies</th><th scope="col">Certificate</th><th scope="col">Last seen</th></tr></thead>
+  <thead><tr>
+    <th scope="col"{% if let Some(order) = heads.host.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.host.href }}">Host<span class="sort-mark"></span></a></th>
+    <th scope="col"{% if let Some(order) = heads.port.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.port.href }}">Port<span class="sort-mark"></span></a></th>
+    <th scope="col"{% if let Some(order) = heads.service.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.service.href }}">Service<span class="sort-mark"></span></a></th>
+    <th scope="col"{% if let Some(order) = heads.status.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.status.href }}">Status<span class="sort-mark"></span></a></th>
+    <th scope="col"{% if let Some(order) = heads.title.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.title.href }}">Title<span class="sort-mark"></span></a></th>
+    <th scope="col">Technologies</th>
+    <th scope="col"{% if let Some(order) = heads.certificate.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.certificate.href }}">Certificate<span class="sort-mark"></span></a></th>
+    <th scope="col"{% if let Some(order) = heads.last_seen.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.last_seen.href }}">Last seen<span class="sort-mark"></span></a></th>
+  </tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>
