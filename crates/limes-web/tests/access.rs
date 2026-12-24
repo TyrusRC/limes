@@ -461,7 +461,7 @@ impl Fixture {
             alpha(
                 "POST",
                 "/projects/{slug}/assets/{asset_id}/cadence",
-                vec![("tier", "standard".into())],
+                vec![("tier", "standard".into()), ("mode", "asm".into())],
             ),
             alpha("GET", "/projects/{slug}/review", vec![]),
             alpha(

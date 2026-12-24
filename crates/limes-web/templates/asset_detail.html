@@ -183,8 +183,16 @@
         <label for="cadence-tier">Scan cadence</label>
         <select id="cadence-tier" name="tier">{% for tier in cadence_tiers %}<option value="{{ tier }}"{% if **tier == asset.cadence_tier %} selected{% endif %}>{{ tier|label }}</option>{% endfor %}</select>
       </div>
+      <div class="field">
+        <label for="scheduled-mode">Scheduled scan mode</label>
+        <select id="scheduled-mode" name="mode">{% for mode in scheduled_modes %}<option value="{{ mode }}"{% if **mode == asset.scheduled_mode %} selected{% endif %}>{{ mode|label }}</option>{% endfor %}</select>
+      </div>
       <button type="submit" class="secondary">Save cadence</button>
     </form>
+    <dl>
+      <dt>Next scheduled scan</dt>
+      <dd>{% if asset.cadence_tier == "off" %}Paused{% else if let Some(next) = asset.next_scan_at %}{% call ui::when(next) %}{% endcall %}{% else %}Due now{% endif %}</dd>
+    </dl>
     {% if is_co_brand %}
     <h3>Active testing</h3>
     {% if is_active_authorized %}
@@ -203,7 +211,12 @@
     {% endif %}
     {% endif %}
     {% else %}
-    <dl><dt>Scan cadence</dt><dd>{{ asset.cadence_tier|label }}</dd></dl>
+    <dl>
+      <dt>Scan cadence</dt><dd>{{ asset.cadence_tier|label }}</dd>
+      <dt>Scheduled scan mode</dt><dd>{{ asset.scheduled_mode|label }}</dd>
+      <dt>Next scheduled scan</dt>
+      <dd>{% if asset.cadence_tier == "off" %}Paused{% else if let Some(next) = asset.next_scan_at %}{% call ui::when(next) %}{% endcall %}{% else %}Due now{% endif %}</dd>
+    </dl>
     {% endif %}
   </section>
 </aside>
