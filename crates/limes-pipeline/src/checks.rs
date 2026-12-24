@@ -2,9 +2,10 @@
 //! in one transaction (findings, sightings, coverage and "fixed only when proven").
 
 use crate::error::PipelineError;
-use limes_checks::{AssetFacts, CheckFinding, Fact, coverage, definition, evaluate};
+use limes_checks::{AssetFacts, CheckFinding, Fact, auto_tags, coverage, definition, evaluate};
 use limes_core::finding::{Category, CoverageStatus, Source, normalise_location};
 use limes_db::findings::{self, FindingChange, NewDefinition, Observation};
+use limes_db::tags;
 use sqlx::{PgConnection, PgPool};
 
 /// Where an evaluation belongs: the run and stage job that triggered it, if any.
@@ -48,6 +49,7 @@ pub async fn evaluate_in_transaction(
 ) -> Result<CheckOutcome, PipelineError> {
     let asset = load(connection, project_id, asset_id).await?;
     let found = evaluate(&asset);
+    tags::set_auto(connection, project_id, asset_id, &auto_tags(&asset)).await?;
     let mut outcome = CheckOutcome::default();
     let mut seen = Vec::with_capacity(found.len());
     for finding in &found {

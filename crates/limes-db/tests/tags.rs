@@ -205,3 +205,87 @@ async fn the_number_of_tags_per_project_and_per_asset_is_limited(pool: PgPool) {
         0
     );
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn scan_tags_follow_the_scan_and_leave_the_person_s_tags_alone(pool: PgPool) {
+    let (alpha, user) = project(&pool, "alpha").await;
+    let asset = host(&pool, alpha, user, "example.com").await;
+    let held = async || -> Vec<(String, bool)> {
+        tags::for_asset(&pool, alpha, asset)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|tag| (tag.name, tag.auto))
+            .collect()
+    };
+    let mine = tags::create(&pool, alpha, "cdn", Some(user))
+        .await
+        .unwrap()
+        .tag;
+    tags::assign(&pool, alpha, asset, mine.id, Some(user))
+        .await
+        .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+
+    tags::set_auto(&mut connection, alpha, asset, &["cdn", "waf"])
+        .await
+        .unwrap();
+    assert_eq!(held().await, [("cdn".into(), false), ("waf".into(), true)]);
+
+    // A scan's tag becomes the person's when they put it there.
+    let waf = tags::find_by_name(&pool, alpha, "waf")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        tags::assign(&pool, alpha, asset, waf.id, Some(user))
+            .await
+            .unwrap(),
+        Assigned::Added
+    );
+    tags::set_auto(&mut connection, alpha, asset, &["mail"])
+        .await
+        .unwrap();
+    assert_eq!(
+        held().await,
+        [
+            ("cdn".into(), false),
+            ("mail".into(), true),
+            ("waf".into(), false)
+        ]
+    );
+    tags::set_auto(&mut connection, alpha, asset, &[])
+        .await
+        .unwrap();
+    assert_eq!(held().await, [("cdn".into(), false), ("waf".into(), false)]);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_scan_tag_is_not_pinned_past_the_limit_and_can_be_taken_off(pool: PgPool) {
+    let (alpha, user) = project(&pool, "alpha").await;
+    let asset = host(&pool, alpha, user, "example.com").await;
+    let mut connection = pool.acquire().await.unwrap();
+    tags::set_auto(&mut connection, alpha, asset, &["waf"])
+        .await
+        .unwrap();
+    for number in 0..MAX_TAGS_PER_ASSET {
+        let tag = tags::create(&pool, alpha, &format!("t{number}"), Some(user))
+            .await
+            .unwrap()
+            .tag;
+        tags::assign(&pool, alpha, asset, tag.id, Some(user))
+            .await
+            .unwrap();
+    }
+    let waf = tags::find_by_name(&pool, alpha, "waf")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        tags::assign(&pool, alpha, asset, waf.id, Some(user))
+            .await
+            .unwrap(),
+        Assigned::TooMany
+    );
+    assert!(tags::unassign(&pool, alpha, asset, waf.id).await.unwrap());
+}

@@ -3,8 +3,8 @@
 
 use std::collections::HashMap;
 
-use limes_core::tag::{MAX_TAGS_PER_ASSET, MAX_TAGS_PER_PROJECT};
-use sqlx::PgPool;
+use limes_core::tag::{AUTO_TAGS, MAX_TAGS_PER_ASSET, MAX_TAGS_PER_PROJECT};
+use sqlx::{PgConnection, PgPool};
 
 use crate::DbError;
 
@@ -12,6 +12,8 @@ use crate::DbError;
 pub struct Tag {
     pub id: i64,
     pub name: String,
+    /// Put on the asset by a scan, not by a person. `false` where no asset is involved.
+    pub auto: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
@@ -39,13 +41,15 @@ pub async fn create(
 ) -> Result<Created, DbError> {
     let inserted: Option<Tag> = sqlx::query_as(
         "INSERT INTO tags (project_id, name, created_by)
-         SELECT $1, $2, $3 WHERE (SELECT count(*) FROM tags WHERE project_id = $1) < $4
-         ON CONFLICT (project_id, name) DO NOTHING RETURNING id, name",
+         SELECT $1, $2, $3
+         WHERE (SELECT count(*) FROM tags WHERE project_id = $1 AND name <> ALL($5)) < $4 OR $2 = ANY($5)
+         ON CONFLICT (project_id, name) DO NOTHING RETURNING id, name, false AS auto",
     )
     .bind(project_id)
     .bind(name)
     .bind(created_by)
     .bind(MAX_TAGS_PER_PROJECT)
+    .bind(&AUTO_TAGS[..])
     .fetch_optional(pool)
     .await?;
     if let Some(tag) = inserted {
@@ -62,13 +66,13 @@ pub async fn find_by_name(
     project_id: i64,
     name: &str,
 ) -> Result<Option<Tag>, DbError> {
-    Ok(
-        sqlx::query_as("SELECT id, name FROM tags WHERE project_id = $1 AND name = $2")
-            .bind(project_id)
-            .bind(name)
-            .fetch_optional(pool)
-            .await?,
+    Ok(sqlx::query_as(
+        "SELECT id, name, false AS auto FROM tags WHERE project_id = $1 AND name = $2",
     )
+    .bind(project_id)
+    .bind(name)
+    .fetch_optional(pool)
+    .await?)
 }
 
 /// The project's tags by name, with how many assets carry each.
@@ -79,7 +83,7 @@ pub async fn list(pool: &PgPool, project_id: i64) -> Result<Vec<TagCount>, DbErr
          WHERE t.project_id = $1 GROUP BY t.id, t.name ORDER BY t.name LIMIT $2",
     )
     .bind(project_id)
-    .bind(MAX_TAGS_PER_PROJECT)
+    .bind(MAX_TAGS_PER_PROJECT + AUTO_TAGS.len() as i64)
     .fetch_all(pool)
     .await?)
 }
@@ -95,7 +99,7 @@ pub enum Assigned {
     TooMany,
 }
 
-/// Puts a tag on an asset of the same project.
+/// Puts a tag on an asset of the same project. A tag a scan had put there becomes the person's, and stays.
 pub async fn assign(
     pool: &PgPool,
     project_id: i64,
@@ -103,11 +107,26 @@ pub async fn assign(
     tag_id: i64,
     tagged_by: Option<i64>,
 ) -> Result<Assigned, DbError> {
+    let promoted = sqlx::query(
+        "UPDATE asset_tags SET auto = false, tagged_by = $4, tagged_at = now()
+         WHERE project_id = $1 AND asset_id = $2 AND tag_id = $3 AND auto
+           AND (SELECT count(*) FROM asset_tags WHERE project_id = $1 AND asset_id = $2 AND NOT auto) < $5",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(tag_id)
+    .bind(tagged_by)
+    .bind(MAX_TAGS_PER_ASSET)
+    .execute(pool)
+    .await?;
+    if promoted.rows_affected() == 1 {
+        return Ok(Assigned::Added);
+    }
     let attached = sqlx::query(
         "INSERT INTO asset_tags (project_id, asset_id, tag_id, tagged_by)
          SELECT a.project_id, a.id, t.id, $4 FROM assets a, tags t
          WHERE a.project_id = $1 AND a.id = $2 AND t.project_id = $1 AND t.id = $3
-           AND (SELECT count(*) FROM asset_tags WHERE project_id = $1 AND asset_id = $2) < $5
+           AND (SELECT count(*) FROM asset_tags WHERE project_id = $1 AND asset_id = $2 AND NOT auto) < $5
          ON CONFLICT DO NOTHING",
     )
     .bind(project_id)
@@ -124,8 +143,8 @@ pub async fn assign(
     let (both_exist, already, tag_count): (bool, bool, i64) = sqlx::query_as(
         "SELECT EXISTS (SELECT 1 FROM assets WHERE project_id = $1 AND id = $2)
                 AND EXISTS (SELECT 1 FROM tags WHERE project_id = $1 AND id = $3),
-                EXISTS (SELECT 1 FROM asset_tags WHERE project_id = $1 AND asset_id = $2 AND tag_id = $3),
-                (SELECT count(*) FROM asset_tags WHERE project_id = $1 AND asset_id = $2)",
+                EXISTS (SELECT 1 FROM asset_tags WHERE project_id = $1 AND asset_id = $2 AND tag_id = $3 AND NOT auto),
+                (SELECT count(*) FROM asset_tags WHERE project_id = $1 AND asset_id = $2 AND NOT auto)",
     )
     .bind(project_id)
     .bind(asset_id)
@@ -142,7 +161,8 @@ pub async fn assign(
     )
 }
 
-/// Takes a tag off an asset. `false` when it was not there.
+/// Takes a tag off an asset. `false` when it was not there. A scan's tag comes back with the next scan while the
+/// facts still support it.
 pub async fn unassign(
     pool: &PgPool,
     project_id: i64,
@@ -161,10 +181,49 @@ pub async fn unassign(
         == 1)
 }
 
+/// Makes `names` the tags scans have put on the asset. Tags a person put there are left as they are. `names` must be
+/// valid tag names.
+pub async fn set_auto(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+    names: &[&str],
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO tags (project_id, name) SELECT $1, name FROM unnest($2::text[]) AS name
+         ON CONFLICT (project_id, name) DO NOTHING",
+    )
+    .bind(project_id)
+    .bind(names)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query(
+        "INSERT INTO asset_tags (project_id, asset_id, tag_id, auto)
+         SELECT $1, $2, id, true FROM tags WHERE project_id = $1 AND name = ANY($3)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(names)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query(
+        "DELETE FROM asset_tags link USING tags t
+         WHERE link.project_id = $1 AND link.asset_id = $2 AND link.auto
+           AND t.project_id = link.project_id AND t.id = link.tag_id AND NOT (t.name = ANY($3))",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(names)
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
 /// The tags of one asset, by name.
 pub async fn for_asset(pool: &PgPool, project_id: i64, asset_id: i64) -> Result<Vec<Tag>, DbError> {
     Ok(sqlx::query_as(
-        "SELECT t.id, t.name FROM asset_tags a
+        "SELECT t.id, t.name, a.auto FROM asset_tags a
          JOIN tags t ON t.project_id = a.project_id AND t.id = a.tag_id
          WHERE a.project_id = $1 AND a.asset_id = $2 ORDER BY t.name",
     )

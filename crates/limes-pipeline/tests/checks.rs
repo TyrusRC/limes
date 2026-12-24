@@ -558,3 +558,32 @@ async fn unclaimed_provider_pages_and_dangling_references_become_findings(pool: 
         "{found:?}"
     );
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_checks_tag_the_asset_and_drop_the_tag_with_the_fact(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    fact(&lab, lab.root, "ports", "tcp:5432", json!({})).await;
+    let names = async || -> Vec<String> {
+        limes_db::tags::for_asset(&lab.pool, lab.project, lab.root)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|tag| tag.name)
+            .collect()
+    };
+    evaluate_checks(&lab.pool, lab.project, lab.root, CheckContext::default())
+        .await
+        .unwrap();
+    assert_eq!(names().await, ["database-exposed"]);
+
+    sqlx::query("DELETE FROM asset_facts WHERE project_id = $1 AND asset_id = $2")
+        .bind(lab.project)
+        .bind(lab.root)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    evaluate_checks(&lab.pool, lab.project, lab.root, CheckContext::default())
+        .await
+        .unwrap();
+    assert!(names().await.is_empty());
+}

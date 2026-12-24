@@ -25,6 +25,9 @@ First release: attack-surface management for the root domains you own.
 - Detection of a WAF or CDN in front of each web service, from what a scan already sees (DNS names, response headers,
   cookie names, address ranges; no attack is sent), as a WAF view in the inventory with filters and CSV export. Hosts behind Azure
   Front Door, Imperva or Sucuri names are treated as fronted, so their shared edge addresses are not port scanned.
+- Automatic tags from scan results (`waf`, `cdn`, `proxy`, `cloud`, `mail`, `login`, `admin-panel`,
+  `database-exposed`), recomputed after each scan and kept apart from the tags people set. A tag of your own with one of these names is
+  shared: filters show both.
 - Custom User-Agent and request headers for scans, with secret values stored encrypted.
 - Certificate transparency and DNS change monitoring per root domain.
 
