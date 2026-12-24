@@ -3,9 +3,11 @@
 
 mod support;
 
+use limes_crypto::{Key, SecretBox};
 use limes_db::assets;
+use limes_db::scan_identity::{self, StoredValue, seal_context};
 use limes_db::scans::RunMode;
-use limes_pipeline::{DatabaseFindingSink, NoIdentity};
+use limes_pipeline::{DatabaseFindingSink, DatabaseIdentity, NoIdentity};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -878,4 +880,151 @@ async fn open_web_ports_are_handed_to_the_probe(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(found, 1);
+}
+
+/// A group with a secret header must stay on the default web ports: an open port the network stage found is not
+/// vetted to receive it, so it is dropped from the probe's target list entirely rather than probed bare.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_secret_header_s_group_is_not_probed_on_extra_open_ports(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let port = |port: u16, extra: &str| {
+        format!(
+            r#"{{"type":"open_port","severity":"info","host":"{PUBLIC_IP}","port":{port},"protocol":"tcp"{extra}}}"#
+        )
+    };
+    lab.groma_report(&format!(
+        r#"{{"findings":[{}]}}"#,
+        port(8443, r#","service":"https","service_source":"probe""#),
+    ));
+    let targets = lab.tools_dir().join("httpx.targets");
+    lab.tool(
+        "httpx",
+        &format!(
+            "while [ $# -gt 0 ]; do if [ \"$1\" = -l ]; then cat \"$2\" >> '{}'; fi; shift; done\n\
+             echo '{{\"url\":\"https://app.example.com:8443\",\"status_code\":200,\"host_ip\":\"{PUBLIC_IP}\"}}'",
+            targets.display()
+        ),
+    );
+
+    let secrets = Arc::new(SecretBox::new(vec![Key::new(1, &[7u8; 32]).unwrap()]).unwrap());
+    let mut connection = lab.pool.acquire().await.unwrap();
+    let id = scan_identity::reserve_header_id(&mut *connection)
+        .await
+        .unwrap();
+    let value = "s3cr3t-value-0123456789";
+    let sealed = secrets
+        .encrypt(value.as_bytes(), &seal_context(lab.project, id))
+        .unwrap();
+    scan_identity::put_header(
+        &mut connection,
+        lab.project,
+        None,
+        id,
+        "X-Api-Key",
+        StoredValue::Sealed {
+            ciphertext: sealed.as_bytes(),
+            last4: scan_identity::tail_of(value).as_deref(),
+        },
+        lab.user,
+    )
+    .await
+    .unwrap();
+    drop(connection);
+
+    let worker = lab.worker_with(
+        lab.config(),
+        FakeResolver::public(),
+        Arc::new(DatabaseIdentity::new(lab.pool.clone(), Some(secrets))),
+        Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+    );
+    let run = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+
+    let listed = std::fs::read_to_string(&targets).unwrap();
+    let of_app: Vec<&str> = listed
+        .lines()
+        .filter(|line| line.split(':').next() == Some("app.example.com"))
+        .collect();
+    assert_eq!(
+        of_app,
+        ["app.example.com"],
+        "the secret-bearing group must not be probed on :8443: {listed}"
+    );
+}
+
+/// A host's port, once recorded as an http/https fact, must keep being probed even after the host moves to another
+/// address: a stale DNS answer at plan time must never quietly drop it and let it be marked fixed.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_stored_service_s_port_is_probed_again_after_the_host_s_address_changes(pool: PgPool) {
+    const OLD_IP: &str = PUBLIC_IP;
+    const NEW_IP: &str = "203.0.114.9";
+
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let marker = lab.dir.path().join("groma-ran-once");
+    lab.tool(
+        "groma",
+        &format!(
+            "while [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then out=\"$2\"; fi; shift; done\n\
+             if [ -f '{marker}' ]; then\n\
+             printf '{{\"findings\":[]}}' > \"$out\"\n\
+             else\n\
+             touch '{marker}'\n\
+             printf '{{\"findings\":[{{\"type\":\"open_port\",\"severity\":\"info\",\"host\":\"{OLD_IP}\",\"port\":8443,\"protocol\":\"tcp\",\"service\":\"https\",\"service_source\":\"probe\"}}]}}' > \"$out\"\n\
+             fi",
+            marker = marker.display()
+        ),
+    );
+    let targets = lab.tools_dir().join("httpx.targets");
+    lab.tool(
+        "httpx",
+        &format!(
+            "while [ $# -gt 0 ]; do if [ \"$1\" = -l ]; then cat \"$2\" >> '{}'; fi; shift; done\n\
+             echo '{{\"url\":\"https://app.example.com:8443\",\"status_code\":200,\"host_ip\":\"{OLD_IP}\"}}'",
+            targets.display()
+        ),
+    );
+
+    // Round 1: the host resolves to its original address, groma finds :8443 open and httpx records the service.
+    let worker = lab.worker(FakeResolver::public());
+    let run = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(
+        lab.run_status(run).await,
+        "succeeded",
+        "{:?}",
+        lab.job_states(run).await
+    );
+    let found: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM asset_facts WHERE kind = 'http' AND key = 'https:8443'",
+    )
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(found, 1, "the first round must have recorded the service");
+    std::fs::remove_file(&targets).unwrap();
+
+    // Round 2: the host now resolves elsewhere and groma reports nothing open there, but :8443 was proven once and
+    // must still be probed.
+    let worker = lab.worker(FakeResolver::public().with("app.example.com", &[NEW_IP]));
+    let run = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(
+        lab.run_status(run).await,
+        "succeeded",
+        "{:?}",
+        lab.job_states(run).await
+    );
+
+    let listed = std::fs::read_to_string(&targets).unwrap();
+    let of_app: Vec<&str> = listed
+        .lines()
+        .filter(|line| line.split(':').next() == Some("app.example.com"))
+        .collect();
+    assert!(
+        of_app.contains(&"app.example.com:8443"),
+        "a known service's port must survive a DNS change, not be dropped and marked fixed: {listed}"
+    );
 }

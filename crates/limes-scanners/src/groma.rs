@@ -304,6 +304,7 @@ pub fn parse_report(document: &str, scope: &Scope) -> Result<GromaReport, ParseE
         }
     }
     parsed.has_unplaced_gap |= report.incomplete && parsed.incomplete_hosts.is_empty();
+    parsed.has_unplaced_gap |= report.findings.len() > MAX_FINDINGS_PER_REPORT;
     for finding in report.findings.into_iter().take(MAX_FINDINGS_PER_REPORT) {
         if let Some(observation) = observation_of(finding, scope) {
             parsed.observations.push(observation);
@@ -734,6 +735,18 @@ mod tests {
         let report = parse_report(document, &example_scope()).unwrap();
         assert_eq!(report.incomplete_hosts, ["198.51.100.7"]);
         assert!(!report.has_unplaced_gap);
+    }
+
+    #[test]
+    fn findings_past_the_cap_are_dropped_and_mark_the_report_incomplete() {
+        let finding = r#"{"type":"open_port","severity":"info","host":"198.51.100.7","port":80,"protocol":"tcp"}"#;
+        let findings = std::iter::repeat_n(finding, MAX_FINDINGS_PER_REPORT + 1)
+            .collect::<Vec<_>>()
+            .join(",");
+        let document = format!(r#"{{"findings":[{findings}]}}"#);
+        let report = parse_report(&document, &example_scope()).unwrap();
+        assert_eq!(report.observations.len(), MAX_FINDINGS_PER_REPORT);
+        assert!(report.has_unplaced_gap);
     }
 
     #[test]

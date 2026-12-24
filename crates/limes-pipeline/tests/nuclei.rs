@@ -127,7 +127,7 @@ async fn nuclei_gets_probed_services_only_and_headers_in_a_private_file(pool: Pg
     let worker = lab.worker_with(
         config,
         FakeResolver::public(),
-        Arc::new(StaticIdentity(vec![(
+        Arc::new(StaticIdentity::plain(vec![(
             "X-Api-Key".to_owned(),
             "s3cr3t-value".to_owned(),
         )])),
