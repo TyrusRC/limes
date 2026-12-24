@@ -732,3 +732,93 @@ async fn a_silent_address_is_scanned_again(pool: PgPool) {
     let ports = ports_of(&lab, lab.root).await;
     assert!(format!("{ports:?}").contains("tcp:443"), "{ports:?}");
 }
+
+/// A run over fewer ports proves nothing about the others: their facts stay and their findings stay open. A later run
+/// that does scan them removes and closes them.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_narrower_port_list_removes_and_closes_nothing_outside_it(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.tool("httpx", "true");
+    let finding = |class: &str, port: u16, protocol: &str| {
+        format!(
+            r#"{{"type":"{class}","severity":"medium","host":"{PUBLIC_IP}","port":{port},"protocol":"{protocol}"}}"#
+        )
+    };
+    let report = |findings: &[String]| format!(r#"{{"findings":[{}]}}"#, findings.join(","));
+    lab.groma_report(&report(&[
+        finding("open_port", 80, "tcp"),
+        finding("open_port", 443, "tcp"),
+        finding("open_port", 9999, "tcp"),
+        finding("low-weak", 80, "tcp"),
+        finding("high-weak", 9999, "tcp"),
+        finding("CVE-2021-23017", 9999, "tcp"),
+        finding("udp-weak", 53, "udp"),
+        format!(
+            r#"{{"type":"os-detected","severity":"info","host":"{PUBLIC_IP}","title":"OS guess: Linux (confidence 85/100)"}}"#
+        ),
+    ]));
+    let scan = async |ports: &str| {
+        let mut config = lab.config();
+        config.groma_ports = limes_scanners::PortSpec::parse(ports).unwrap();
+        let worker = lab.worker_with(
+            config,
+            FakeResolver::public(),
+            Arc::new(NoIdentity),
+            Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+        );
+        let run = lab.start(RunMode::Asm).await;
+        lab.drain(&worker).await;
+        assert_eq!(lab.run_status(run).await, "succeeded");
+    };
+    let keys = async || -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT key FROM asset_facts WHERE asset_id = $1 AND kind IN ('ports', 'tech') ORDER BY key",
+        )
+        .bind(lab.root)
+        .fetch_all(&lab.pool)
+        .await
+        .unwrap()
+    };
+    let findings = async || -> Vec<(String, String)> {
+        sqlx::query_as(
+            "SELECT definition_id, status FROM findings WHERE asset_id = $1
+             AND (definition_id LIKE 'groma:%' OR definition_id LIKE 'cve:%') ORDER BY definition_id",
+        )
+        .bind(lab.root)
+        .fetch_all(&lab.pool)
+        .await
+        .unwrap()
+    };
+    let expected = |statuses: [&str; 4]| -> Vec<(String, String)> {
+        [
+            "cve:CVE-2021-23017",
+            "groma:high-weak",
+            "groma:low-weak",
+            "groma:udp-weak",
+        ]
+        .into_iter()
+        .zip(statuses)
+        .map(|(id, status)| (id.to_owned(), status.to_owned()))
+        .collect()
+    };
+    scan("1-65535").await;
+    assert_eq!(keys().await, ["linux", "tcp:443", "tcp:80", "tcp:9999"]);
+    assert_eq!(findings().await, expected(["open"; 4]));
+
+    lab.groma_report(&report(&[finding("open_port", 443, "tcp")]));
+    scan("1-1024").await;
+    // Port 80 was scanned and is gone; 9999, UDP and the OS guess were not looked at.
+    assert_eq!(keys().await, ["linux", "tcp:443", "tcp:9999"]);
+    assert_eq!(
+        findings().await,
+        expected(["open", "open", "fixed", "open"])
+    );
+
+    scan("1-65535").await;
+    assert_eq!(keys().await, ["tcp:443"]);
+    assert_eq!(
+        findings().await,
+        expected(["fixed", "fixed", "fixed", "open"])
+    );
+}

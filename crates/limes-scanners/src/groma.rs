@@ -92,6 +92,46 @@ impl PortSpec {
             Err(TargetError::Invalid("port specification"))
         }
     }
+
+    /// The selected ports as sorted ranges that neither overlap nor touch.
+    pub fn ranges(&self) -> Vec<(u16, u16)> {
+        let mut ranges: Vec<(u16, u16)> = self
+            .0
+            .split(',')
+            .filter_map(|part| {
+                let (low, high) = part.split_once('-').unwrap_or((part, part));
+                Some((low.parse().ok()?, high.parse().ok()?))
+            })
+            .collect();
+        ranges.sort_unstable();
+        let mut merged: Vec<(u16, u16)> = Vec::with_capacity(ranges.len());
+        for (low, high) in ranges {
+            match merged.last_mut() {
+                Some(last) if low <= last.1.saturating_add(1) => last.1 = last.1.max(high),
+                _ => merged.push((low, high)),
+            }
+        }
+        merged
+    }
+
+    pub fn contains(&self, port: u16) -> bool {
+        self.ranges()
+            .iter()
+            .any(|&(low, high)| (low..=high).contains(&port))
+    }
+
+    /// How many ports are selected.
+    pub fn count(&self) -> u32 {
+        self.ranges()
+            .iter()
+            .map(|&(low, high)| u32::from(high - low) + 1)
+            .sum()
+    }
+
+    /// Whether every TCP port is selected.
+    pub fn covers_all(&self) -> bool {
+        self.ranges() == [(1, u16::MAX)]
+    }
 }
 
 impl Display for PortSpec {
@@ -120,8 +160,12 @@ pub fn build_argv(input: &GromaInput) -> Result<Vec<OsString>, TargetError> {
     let mut argv = Argv::new()
         .flag("scan")
         .flags(&["--safe", "--offline"])
-        .option("-o", &input.output_file)
-        .option("--ports", &input.ports);
+        .option("-o", &input.output_file);
+    // For the full range the flag is left out: groma scans 1-65535 by default and then allows 15 minutes per host.
+    // With `--ports` it allows 5, which is too little for a host that drops the probes.
+    if !input.ports.covers_all() {
+        argv = argv.option("--ports", &input.ports);
+    }
     if let Some(directory) = &input.intel_cache_dir {
         argv = argv.option("--intel-cache", directory);
     }
@@ -559,6 +603,24 @@ mod tests {
             assert!(PortSpec::parse(bad).is_err(), "{bad:?}");
         }
         assert!(PortSpec::parse(&"80,".repeat(300)).is_err());
+    }
+
+    #[test]
+    fn the_full_range_is_left_to_groma_s_default() {
+        let mut full = input();
+        full.ports = PortSpec::parse("1-1024,1025-65535").unwrap();
+        let argv = build_argv(&full).unwrap();
+        assert!(!argv_strings(&argv).contains(&"--ports"));
+    }
+
+    #[test]
+    fn port_ranges_are_merged_and_queried() {
+        let ports = PortSpec::parse("8080,1-1024,1000-2000,2001").unwrap();
+        assert_eq!(ports.ranges(), [(1, 2001), (8080, 8080)]);
+        assert_eq!(ports.count(), 2002);
+        assert!(ports.contains(443) && ports.contains(8080) && !ports.contains(8443));
+        assert!(!ports.covers_all());
+        assert!(PortSpec::parse("1-65535,80").unwrap().covers_all());
     }
 
     #[test]

@@ -345,8 +345,12 @@ fn load_monitor(
     Ok(monitor)
 }
 
-/// The well-known range plus the common service ports above it, including every port `limes-checks` judges.
-const DEFAULT_GROMA_PORTS: &str = "1-1024,1433,1521,2049,2375,2376,3000,3306,3389,5000,5432,5601,5900,5985,5986,6379,\
+/// Every scan covers every TCP port unless `LIMES_GROMA_PORTS` says otherwise.
+const DEFAULT_GROMA_PORTS: &str = "1-65535";
+
+/// The well-known range plus the common service ports above it, including every port `limes-checks` judges. For a
+/// lighter scan level.
+pub const TOP_GROMA_PORTS: &str = "1-1024,1433,1521,2049,2375,2376,3000,3306,3389,5000,5432,5601,5900,5985,5986,6379,\
 8000,8008,8080,8081,8443,8888,9000,9090,9200,9300,10000,11211,27017";
 
 fn default_groma_ports() -> PortSpec {
@@ -515,7 +519,8 @@ mod tests {
         ] {
             assert!(WorkerConfig::load(lookup(refused)).is_err());
         }
-        assert!(defaults.groma_ports.to_string().starts_with("1-1024,"));
+        assert_eq!(defaults.groma_ports.to_string(), "1-65535");
+        assert!(PortSpec::parse(TOP_GROMA_PORTS).unwrap().contains(27017));
         let custom = WorkerConfig::load(lookup(&[
             ("LIMES_NMAP_FALLBACK", "true"),
             ("LIMES_GROMA_PORTS", "22,8000-8100"),

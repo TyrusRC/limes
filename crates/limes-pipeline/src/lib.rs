@@ -40,7 +40,7 @@ mod worker;
 pub use checks::{
     CheckContext, CheckOutcome, evaluate_checks, evaluate_in_transaction, seed_definition,
 };
-pub use config::{ConfigError, StageTimeouts, Tool, ToolPaths, WorkerConfig};
+pub use config::{ConfigError, StageTimeouts, TOP_GROMA_PORTS, Tool, ToolPaths, WorkerConfig};
 pub use error::PipelineError;
 pub use findings_sink::DatabaseFindingSink;
 pub use identity::DatabaseIdentity;

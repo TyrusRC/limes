@@ -35,6 +35,11 @@ const NMAP_MAX_PORTS_PER_HOST: usize = 256;
 /// Addresses handed to one groma run. A long list scanned at once makes large providers drop the probes: in one
 /// measurement of 74 addresses 38 answered in a single run and 57 in batches of this size.
 const GROMA_BATCH_ADDRESSES: usize = 8;
+/// The same for a wide port selection. groma's hosts share one budget of 1000 connections and each has its own time
+/// limit: eight silent hosts over 65535 ports need about 26 minutes for one pass, two need under 7.
+const GROMA_WIDE_BATCH_ADDRESSES: usize = 2;
+/// Above this many ports per address a selection is wide.
+const GROMA_WIDE_PORTS: u32 = 8192;
 const HTTPX_THREADS: u32 = 25;
 const CRAWL_DEPTH: u8 = 2;
 const KATANA_HEADERS_FILE: &str = "katana-headers";
@@ -317,8 +322,13 @@ pub(crate) fn groma_invocations(
     target_scope: &Scope,
     round: usize,
 ) -> Result<Vec<Invocation>, PipelineError> {
+    let batch_addresses = if input.groma_ports.count() > GROMA_WIDE_PORTS {
+        GROMA_WIDE_BATCH_ADDRESSES
+    } else {
+        GROMA_BATCH_ADDRESSES
+    };
     addresses
-        .chunks(GROMA_BATCH_ADDRESSES)
+        .chunks(batch_addresses)
         .enumerate()
         .map(|(batch, chunk)| {
             let targets = chunk

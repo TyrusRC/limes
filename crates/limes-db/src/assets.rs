@@ -710,6 +710,10 @@ pub async fn fact_history(
 /// clock, epoch seconds). Crawled `url:` facts are never removed here. Each removed fact is written to the history
 /// and a `fact_removed` change event. With `source`, only the `cdn` facts that source owns are removed, so a tool's cleanup
 /// cannot take away what another stage established. Returns how many were removed. Runs in the caller's transaction.
+///
+/// `scanned_tcp_ports` is for a port scan, as merged `(low, high)` ranges: then only the `ports` facts of TCP ports in
+/// them are removed (no UDP port is scanned), and `tech` facts (OS guesses, drawn from whatever ports answered) only
+/// when every port was scanned or the scan reported a newer one for the asset.
 pub async fn remove_unreported_facts(
     connection: &mut PgConnection,
     project_id: i64,
@@ -717,13 +721,33 @@ pub async fn remove_unreported_facts(
     kinds: &[&str],
     source: Option<&str>,
     seen_since_epoch: f64,
+    scanned_tcp_ports: Option<&[(u16, u16)]>,
 ) -> Result<u64, DbError> {
+    let (lows, highs): (Option<Vec<i32>>, Option<Vec<i32>>) = scanned_tcp_ports
+        .map(|ranges| {
+            ranges
+                .iter()
+                .map(|&(low, high)| (i32::from(low), i32::from(high)))
+                .unzip()
+        })
+        .unzip();
+    let every_port = scanned_tcp_ports == Some(&[(1, u16::MAX)]);
     let removed: i64 = sqlx::query_scalar(
         "WITH gone AS (
              DELETE FROM asset_facts
              WHERE project_id = $1 AND asset_id = ANY($2) AND kind = ANY($3)
                AND key NOT LIKE 'url:%' AND last_seen < to_timestamp($4)
                AND ($5::text IS NULL OR kind <> 'cdn' OR source = $5)
+               AND ($6::int[] IS NULL
+                    OR (kind = 'ports' AND CASE WHEN key ~ '^tcp:[0-9]{1,5}$' THEN EXISTS (
+                            SELECT 1 FROM unnest($6::int[], $7::int[]) AS scanned (low, high)
+                            WHERE substr(key, 5)::int BETWEEN scanned.low AND scanned.high
+                        ) ELSE false END)
+                    OR (kind = 'tech' AND ($8 OR EXISTS (
+                            SELECT 1 FROM asset_facts AS newer
+                            WHERE newer.project_id = $1 AND newer.asset_id = asset_facts.asset_id
+                              AND newer.kind = 'tech' AND newer.last_seen >= to_timestamp($4)
+                        ))))
              RETURNING asset_id, kind, key, value, source, last_seen
          ), history AS (
              INSERT INTO asset_fact_history (project_id, asset_id, kind, key, value, valid_from, source)
@@ -741,6 +765,9 @@ pub async fn remove_unreported_facts(
     .bind(kinds)
     .bind(seen_since_epoch)
     .bind(source)
+    .bind(lows)
+    .bind(highs)
+    .bind(every_port)
     .fetch_one(connection)
     .await?;
     Ok(u64::try_from(removed).unwrap_or(0))

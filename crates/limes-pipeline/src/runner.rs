@@ -1195,6 +1195,7 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
             let removal = Removal {
                 asset_ids: covered_asset_ids.clone(),
                 started_epoch,
+                scanned_ports: env.config.groma_ports.clone(),
             };
             let finding_tool = match info.stage {
                 Stage::Dast => Some("vigil"),
@@ -1215,6 +1216,7 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
                     nuclei,
                     vigil: vigil.map(|coverage| *coverage),
                     unchecked_ports,
+                    scanned_ports: (tool == "groma").then(|| env.config.groma_ports.clone()),
                 };
                 if env.findings.submit(batch).await.is_err() {
                     let end = End::Failed {

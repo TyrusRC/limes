@@ -25,7 +25,7 @@ Add `--worker` to validate the worker settings too (with Compose: `docker compos
 | `LIMES_TOOLS_DIR` | yes | `/opt/limes/tools` in the image | Absolute directory holding `subfinder`, `dnsx`, `groma`, `httpx`, `katana`, `gau`, `vigil`, `nuclei` with its `nuclei-templates` directory (unless `LIMES_NUCLEI=false`) and, only when `LIMES_NMAP_FALLBACK=true`, `nmap`. Tools run by absolute path, never via `PATH` lookup of user input. |
 | `LIMES_WORK_DIR` | no | `/work` in the image, else `<tmp>/limes-work` | Absolute directory for per-job output. |
 | `LIMES_SCAN_SLOTS` | no | `2` | Jobs run at once, 1 to 256. |
-| `LIMES_GROMA_PORTS` | no | `1-1024` plus common service ports | What the `network` stage scans, in nmap syntax (`22,80,8000-8100`). Validated: digits, commas and ranges only. Every TCP port (`1-65535`) is possible but a full sweep takes groma up to 15 minutes per host. |
+| `LIMES_GROMA_PORTS` | no | `1-65535` | What the `network` stage scans, in nmap syntax (`22,80,8000-8100`). Validated: digits, commas and ranges only. Every TCP port by default, which takes groma up to about 20 minutes per pair of addresses that drop probes; a shorter list is faster. See [Network scanning](#network-scanning-groma-nmap). |
 | `LIMES_GROMA_CACHE_DIR` | no | unset | Absolute path of an existing directory holding groma's KEV/EPSS cache. When set, the worker passes it as `groma scan --intel-cache <dir>`; groma still runs with `--offline` and only reads it, so mount it read-only. Without it the offline scans carry no KEV/EPSS data. Fill it outside Limes, for example from a cron job running `groma scan --intel-cache <dir> <a public host>` with network access (groma keeps the files 24 hours but an offline run uses them at any age). Validated: absolute, existing directory, plain characters only; a bad value stops the worker at start. |
 | `LIMES_VULN_INTEL` | no | `true` | The worker downloads the CISA KEV catalogue (`www.cisa.gov`) and the EPSS scores (`epss.empiricalsecurity.com`) once a day when findings carry CVEs. Both files are fetched whole, so no CVE of yours is sent. `false` turns it off, for example without internet access. |
 | `LIMES_NMAP_FALLBACK` | no | `false` | `true` adds an `nmap_fallback` stage after `network`: nmap `-sV` (no scripts) runs only on TCP ports the same run found open and groma left without an identified service and product (never on those it marks `not_probed`), and fills in what it learns. Off by default; the image ships nmap either way. |
@@ -39,7 +39,7 @@ Add `--worker` to validate the worker settings too (with Compose: `docker compos
 ### Network scanning (groma, nmap)
 
 The `network` stage (asm and full runs) runs
-`groma scan --safe --offline -o <job_dir>/groma.json --ports <spec> <vetted public addresses>`, reads the JSON report
+`groma scan --safe --offline -o <job_dir>/groma.json [--ports <spec>] <vetted public addresses>`, reads the JSON report
 after groma exits and stores the open ports as `ports` facts (`tcp:443`, `udp:53`) that carry `address` and, when groma
 identified them, `service`, `product` and `version`. The OS guess becomes a `tech` fact. A stage that fails, times out
 or produces an unreadable report removes nothing; hosts that groma reports as incomplete or with a coverage gap (a
@@ -47,6 +47,16 @@ failed TLS or SSH inspection, CVE lookup or sweep) keep their facts and open fin
 only guessed from the port number is not stored: the port counts as unidentified. Ports groma leaves alone on purpose
 (printers, industrial control) carry `not_probed`, and nmap is never run on them. Findings on a port that is still open
 but was not identified or probed this time stay open.
+
+**Ports.** A scan proves nothing about a port it did not scan: facts and findings on ports outside
+`LIMES_GROMA_PORTS` stay as they are, as do UDP ones (`--safe` sends no UDP probes). Unless every port is scanned, a
+finding that names no port stays open, and an OS guess is only replaced, never just removed.
+
+With the default `1-65535`, `--ports` is left out, so that groma allows 15 minutes per host for discovery (plus 5 for
+analysis) instead of the 5 it allows with `--ports`; a custom list that is not the full range keeps that 5-minute limit,
+and a host that runs out of time is reported incomplete. One groma run takes 2 addresses when more than 8192 ports are
+selected, else 8. The 2-hour stage timeout applies to each run, not to the whole stage, so the stage lasts about
+(addresses / 2) runs of up to 20 minutes each, and an address where nothing answers is scanned a second time.
 
 Findings: groma's CVE matches and other findings reach the finding sink. A CVE reported by groma, vigil and nuclei for
 the same asset and port is one finding, `cve:CVE-YYYY-NNNN` at `<hostname>:<port>`, closed only when no tool reports it

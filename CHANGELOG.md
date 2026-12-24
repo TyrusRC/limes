@@ -23,6 +23,8 @@ First release: attack-surface management for the root domains you own.
 - Scans that discover hosts, resolve DNS, find open ports and services, probe web services, crawl, test for web
   vulnerabilities and run signed templates for known CVEs and for configuration files, repositories and keys served by mistake; an optional nmap fallback for unidentified services.
 - Scheduled scans, with a configurable interval per deployment.
+- Port scans cover every TCP port by default (`LIMES_GROMA_PORTS` narrows it), and only remove port facts or close
+  findings on the ports they scanned.
 - Detection of a WAF or CDN in front of each web service, from what a scan already sees (DNS names, response headers,
   cookie names, address ranges; no attack is sent), as a WAF view in the inventory with filters and CSV export. Hosts behind Azure
   Front Door, Imperva or Sucuri names are treated as fronted, so their shared edge addresses are not port scanned.
