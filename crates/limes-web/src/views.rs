@@ -8,7 +8,6 @@ use axum::{
 };
 use limes_db::api_tokens::TokenSummary;
 use limes_db::projects::{Member, Project};
-use limes_db::users::User;
 use std::sync::Arc;
 
 use crate::{filters, flash::Flash};
@@ -273,29 +272,6 @@ pub struct MembersPage {
     pub members: Vec<MemberRow>,
     pub roles: [&'static str; 3],
     pub errors: Vec<String>,
-}
-
-pub struct UserRow {
-    pub username: String,
-    pub is_active: bool,
-    pub is_global_admin: bool,
-}
-
-impl From<User> for UserRow {
-    fn from(user: User) -> Self {
-        Self {
-            username: user.username,
-            is_active: user.is_active,
-            is_global_admin: user.is_global_admin,
-        }
-    }
-}
-
-#[derive(Template)]
-#[template(path = "admin_users.html")]
-pub struct AdminUsersPage {
-    pub page: Page,
-    pub users: Vec<UserRow>,
 }
 
 #[derive(Template)]

@@ -172,6 +172,8 @@ impl Scenario {
             client_id: CLIENT_ID.into(),
             client_secret: Some(CLIENT_SECRET.into()),
             redirect_url: "https://limes.example.com/callback".into(),
+            extra_scopes: vec!["groups".into()],
+            groups_claim: Some("groups".into()),
         };
         let provider = OidcProvider::discover(&canned, settings).await?;
         let (url, pending) = provider.begin();
@@ -203,12 +205,32 @@ fn expected_identity() -> Identity {
         subject: "user-1".into(),
         email: None,
         email_verified: false,
+        groups: Vec::new(),
+        are_groups_omitted: false,
     }
 }
 
 #[tokio::test]
 async fn a_valid_rs256_token_passes() {
     assert_eq!(rsa_login(|_| {}).await.unwrap(), expected_identity());
+}
+
+#[tokio::test]
+async fn groups_are_read_from_the_configured_claim_only() {
+    for (claim, value, wanted) in [
+        ("groups", json!(["a", 7, "b c"]), vec!["a", "b c"]),
+        ("groups", json!("only"), vec!["only"]),
+        ("groups", json!({"a": true}), vec![]),
+        ("roles", json!(["a"]), vec![]),
+    ] {
+        let identity = rsa_login(|claims| claims[claim] = value).await.unwrap();
+        assert_eq!(identity.groups, wanted);
+        assert!(!identity.are_groups_omitted);
+    }
+    let elsewhere = rsa_login(|claims| claims["_claim_names"] = json!({"groups": "src1"}))
+        .await
+        .unwrap();
+    assert!(elsewhere.groups.is_empty() && elsewhere.are_groups_omitted);
 }
 
 #[tokio::test]
@@ -348,6 +370,8 @@ async fn a_callback_with_the_wrong_state_is_refused_before_any_token_call() {
         client_id: CLIENT_ID.into(),
         client_secret: None,
         redirect_url: "https://limes.example.com/callback".into(),
+        extra_scopes: Vec::new(),
+        groups_claim: None,
     };
     let provider = OidcProvider::discover(&canned, settings).await.unwrap();
     let (_, pending) = provider.begin();

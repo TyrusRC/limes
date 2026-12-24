@@ -7,8 +7,9 @@
 //!    allowed, the account is active, is not a global admin and has no identity at this issuer yet;
 //! 3. create an account, only when enabled and under the same email rules.
 //!
-//! SSO never creates, links or promotes a global admin. A new account has no password, no global role and no
-//! project membership, so it can see nothing until a project admin adds it.
+//! Signing in never links to a global admin, and it promotes one only through the groups mapping ([`crate::groups`]),
+//! which is off by default. A new account has no password, and without the mapping no global role and no project
+//! membership, so it can see nothing until a project admin adds it.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -16,10 +17,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use limes_crypto::hash_token;
-use limes_db::{DbError, oidc_identities, record_audit_event, users};
+use limes_db::{DbError, account_links, oidc_identities, record_audit_event, users};
 use sqlx::PgPool;
 use tokio::sync::Mutex;
 
+use crate::groups::{self, GroupMapping};
 use crate::oidc::{Identity, OidcError, OidcProvider, OidcSettings, PendingLogin, StoredLogin};
 use crate::transport::HttpTransport;
 
@@ -32,6 +34,8 @@ const FALLBACK_USERNAME_HASH_CHARS: usize = 16;
 const LOGIN_SUCCESS_ACTION: &str = "sso_login_success";
 const LOGIN_FAILURE_ACTION: &str = "sso_login_failure";
 const LINKED_ACTION: &str = "sso_account_linked";
+/// The provider sent a pointer to the groups instead of the groups, so the user got no rights from them.
+const GROUPS_OMITTED_ACTION: &str = "sso_groups_omitted";
 const PROVISIONED_ACTION: &str = "sso_account_provisioned";
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -146,6 +150,8 @@ pub struct SsoPolicy {
     pub auto_provision: bool,
     /// Lowercase domains (exact match, no subdomains). Empty means any domain.
     pub allowed_email_domains: Vec<String>,
+    /// Rights from the provider's groups; `None` when the mapping is off.
+    pub groups: Option<GroupMapping>,
 }
 
 /// Why sign-in was refused. Shown to nobody; the audit log and logs get the code.
@@ -191,7 +197,7 @@ impl From<DbError> for SsoDenied {
 
 /// A plausible address: one `@`, non-empty local part and domain, printable ASCII-or-unicode without whitespace
 /// or control characters, within the column limit.
-fn email_parts(email: &str) -> Option<(&str, &str)> {
+pub(crate) fn email_parts(email: &str) -> Option<(&str, &str)> {
     if email.is_empty()
         || email.len() > MAX_EMAIL_BYTES
         || email.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -242,6 +248,19 @@ pub async fn resolve_account(
 ) -> Result<users::User, SsoDenied> {
     match resolve(pool, policy, identity).await {
         Ok((user, how)) => {
+            if let Some(mapping) = &policy.groups {
+                if identity.are_groups_omitted {
+                    record_audit_event(
+                        pool,
+                        Some(user.id),
+                        None,
+                        GROUPS_OMITTED_ACTION,
+                        &user.username,
+                    )
+                    .await?;
+                }
+                groups::apply(pool, mapping, &user, &identity.groups).await?;
+            }
             record_audit_event(
                 pool,
                 Some(user.id),
@@ -336,6 +355,8 @@ async fn link(
         "email",
     )
     .await?;
+    // The account now signs in through the provider, so a password link still under way is void.
+    account_links::delete_for_user(&mut *transaction, user.id).await?;
     transaction.commit().await.map_err(DbError::from)?;
     Ok((user, Resolution::Linked))
 }
@@ -386,6 +407,8 @@ mod tests {
             subject: "sub-1".into(),
             email: email.map(str::to_owned),
             email_verified: verified,
+            groups: Vec::new(),
+            are_groups_omitted: false,
         }
     }
 
@@ -394,6 +417,7 @@ mod tests {
             link_by_email: true,
             auto_provision: true,
             allowed_email_domains: domains.iter().map(|d| (*d).to_owned()).collect(),
+            groups: None,
         }
     }
 

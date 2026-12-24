@@ -2,15 +2,19 @@
 //! password, an inactive account and an account without a local password all give [`LoginError::InvalidCredentials`]
 //! after the same password-hashing work, so neither the response nor its timing says which one it was.
 
+use crate::groups;
 use crate::password::{hash_password, needs_rehash, verify_password};
 use crate::throttle::LoginThrottle;
+use limes_db::totp::{self, TotpState};
 use limes_db::users::{self, User};
 use limes_db::{DbError, record_audit_event};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::net::IpAddr;
 use tokio::sync::OwnedSemaphorePermit;
 
 const LOGIN_SUCCESS_ACTION: &str = "login_success";
+/// The password was right and a code is still needed, so this is not a sign-in yet.
+const PASSWORD_ACCEPTED_ACTION: &str = "login_password_accepted";
 const LOGIN_FAILURE_ACTION: &str = "login_failure";
 /// Attacker-controlled names are cut to this many characters before they reach the audit log.
 const AUDITED_USERNAME_CHARS: usize = 100;
@@ -36,13 +40,14 @@ impl From<DbError> for LoginError {
 }
 
 /// What the blocking password step found out.
-struct PasswordCheck {
-    matches: bool,
+pub(crate) struct PasswordCheck {
+    pub(crate) matches: bool,
     /// A hash with the current parameters, when the stored one is outdated and the password matched.
     upgraded_hash: Option<String>,
 }
 
-/// Checks the credentials and returns the user. The caller then starts a session with
+/// Checks the credentials and returns the user. The caller then asks for a code when
+/// [`crate::totp::pending_sign_in`] says so, and otherwise starts a session with
 /// [`crate::session::establish_login`].
 pub async fn authenticate(
     pool: &PgPool,
@@ -102,7 +107,7 @@ pub fn is_valid_username(username: &str) -> bool {
 
 /// Argon2 takes tens of milliseconds of CPU and 19 MiB, so it runs on the blocking pool, and the permit moves
 /// into the task so the concurrency limit covers the work itself even if the request is cancelled.
-async fn check_password_off_the_async_threads(
+pub(crate) async fn check_password_off_the_async_threads(
     stored_hash: Option<String>,
     password: &str,
     hashing_permit: OwnedSemaphorePermit,
@@ -126,6 +131,23 @@ async fn check_password_off_the_async_threads(
     .map_err(|_| LoginError::Internal)?
 }
 
+/// Records a completed sign-in with a password, which ends rights that came from single sign-on groups.
+pub(crate) async fn record_sign_in(
+    connection: &mut PgConnection,
+    user: &User,
+) -> Result<(), DbError> {
+    groups::withdraw_all(&mut *connection, user).await?;
+    users::record_login(&mut *connection, user.id).await?;
+    record_audit_event(
+        connection,
+        Some(user.id),
+        None,
+        LOGIN_SUCCESS_ACTION,
+        &audited_username(&user.username),
+    )
+    .await
+}
+
 async fn record_success(
     pool: &PgPool,
     throttle: &LoginThrottle,
@@ -134,18 +156,24 @@ async fn record_success(
     upgraded_hash: Option<&str>,
 ) -> Result<(), LoginError> {
     let mut transaction = pool.begin().await.map_err(DbError::from)?;
-    users::record_login(&mut *transaction, user.id).await?;
     if let Some(hash) = upgraded_hash {
         users::set_password_hash(&mut *transaction, user.id, hash).await?;
     }
-    record_audit_event(
-        &mut *transaction,
-        Some(user.id),
-        None,
-        LOGIN_SUCCESS_ACTION,
-        &audited_username(&user.username),
-    )
-    .await?;
+    if matches!(
+        totp::state(&mut *transaction, user.id).await?,
+        TotpState::On { .. }
+    ) {
+        record_audit_event(
+            &mut *transaction,
+            Some(user.id),
+            None,
+            PASSWORD_ACCEPTED_ACTION,
+            &audited_username(&user.username),
+        )
+        .await?;
+    } else {
+        record_sign_in(&mut transaction, user).await?;
+    }
     transaction.commit().await.map_err(DbError::from)?;
     throttle.record_success(ip, &user.username);
     Ok(())

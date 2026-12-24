@@ -1,19 +1,88 @@
 {% extends "base.html" %}
 {% block title %}Users - Limes{% endblock %}
 {% block content %}
-<nav aria-label="Breadcrumb"><a href="/">Projects</a></nav>
+<nav aria-label="Breadcrumb"><a href="/">Projects</a> / Users</nav>
 <h1>Users</h1>
+{% include "_errors.html" %}
+{% if let Some(link) = new_link %}
+<div class="notice" role="status">
+  <h2>Password link for {{ link.username }}</h2>
+  <p>Send this link to {{ link.username }} over a channel you trust. It is shown only once, works once and expires in {{ link.lifetime_hours }} hours. Whoever opens it first can set the password. Resetting a password also signs the user out everywhere and revokes their API tokens.</p>
+  <code class="secret">{{ link.url }}</code>
+</div>
+{% endif %}
 <table>
   <caption class="visually-hidden">All accounts</caption>
-  <thead><tr><th scope="col">Username</th><th scope="col">Active</th><th scope="col">Global admin</th></tr></thead>
+  <thead><tr><th scope="col">Username</th><th scope="col">Email</th><th scope="col">Status</th><th scope="col">Signs in with</th><th scope="col">Last sign-in (UTC)</th><th scope="col">Global role</th><th scope="col">Actions</th></tr></thead>
   <tbody>
     {% for user in users %}
     <tr>
-      <th scope="row">{{ user.username }}</th>
-      <td>{% if user.is_active %}yes{% else %}no{% endif %}</td>
-      <td>{% if user.is_global_admin %}yes{% else %}no{% endif %}</td>
+      <th scope="row">{{ user.username }}{% if user.is_self %} <span class="muted">(you)</span>{% endif %}</th>
+      <td>{{ user.email }}</td>
+      <td>{{ user.status|label }}{% if let Some(expires) = user.link_expires %} <span class="muted">Unused link until {{ expires }}</span>{% endif %}</td>
+      <td>{{ user.signs_in_with }}{% if user.has_totp %} <span class="muted">with two-step sign-in</span>{% if user.totp_failed_count > 0 %} <span class="muted">Wrong codes in a row: {{ user.totp_failed_count }}{% if let Some(until) = user.totp_locked_until %}, app codes locked until {{ until }}{% endif %}</span>{% endif %}{% endif %}</td>
+      <td>{{ user.last_login }}</td>
+      <td>
+        {% if user.is_self %}{{ user.role|label }}{% else %}
+        <form class="inline-form" method="post" action="/admin/users/{{ user.id }}/role">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <label class="visually-hidden" for="role-{{ user.id }}">Global role of {{ user.username }}</label>
+          <select id="role-{{ user.id }}" name="role">
+            {% for role in roles %}<option value="{{ role }}"{% if *role == user.role %} selected{% endif %}>{{ role|label }}</option>{% endfor %}
+            {% if user.role == "pentester" %}<option value="pentester" selected>{{ user.role|label }}</option>{% endif %}
+          </select>
+          <button type="submit">Change role</button>
+        </form>
+        {% if user.is_admin_from_sso %}<span class="muted">From single sign-on groups</span>{% endif %}
+        {% endif %}
+      </td>
+      <td>
+        {% if user.is_self %}<span class="muted">Another administrator can change your account.</span>{% else %}
+        {% if user.can_have_link %}
+        <form class="inline-form" method="post" action="/admin/users/{{ user.id }}/link">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit">{% if user.has_password %}Password reset link{% else %}New invitation link{% endif %}<span class="visually-hidden"> for {{ user.username }}</span></button>
+        </form>
+        {% endif %}
+        {% if user.has_totp %}
+        <form class="inline-form" method="post" action="/admin/users/{{ user.id }}/totp/reset">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit">Reset two-step sign-in<span class="visually-hidden"> of {{ user.username }}</span></button>
+        </form>
+        {% endif %}
+        <form class="inline-form" method="post" action="/admin/users/{{ user.id }}/{% if user.is_active %}disable{% else %}enable{% endif %}">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit">{% if user.is_active %}Disable{% else %}Enable{% endif %}<span class="visually-hidden"> {{ user.username }}</span></button>
+        </form>
+        {% endif %}
+      </td>
     </tr>
     {% endfor %}
   </tbody>
 </table>
+<p class="hint">Disabling a user signs them out everywhere and revokes their API tokens for good. An auditor's API and MCP tokens can never change anything; in the web pages their project role decides. A global administrator acts as admin in every project. A role you set here is kept: single sign-on groups no longer change it.</p>
+{% if has_local_login %}
+<h2>Create a user</h2>
+<p>You get a link with which the user sets their own password. A new user sees nothing until a project admin adds them.</p>
+<form method="post" action="/admin/users">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="new-username">Username</label>
+    <input id="new-username" name="username" type="text" value="{{ username_value }}" maxlength="100" autocomplete="off" required>
+  </div>
+  <div class="field">
+    <label for="new-email">Email (optional)</label>
+    <input id="new-email" name="email" type="email" value="{{ email_value }}" maxlength="254" autocomplete="off">
+  </div>
+  <div class="field">
+    <label for="new-role">Global role</label>
+    <select id="new-role" name="role">
+      {% for role in roles %}<option value="{{ role }}"{% if *role == role_value %} selected{% endif %}>{{ role|label }}</option>{% endfor %}
+    </select>
+  </div>
+  <button type="submit">Create user</button>
+</form>
+{% else %}
+<p>Password sign-in is off, so users come from the identity provider.</p>
+{% endif %}
 {% endblock %}

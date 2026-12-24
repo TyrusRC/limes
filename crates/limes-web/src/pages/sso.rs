@@ -216,6 +216,11 @@ pub async fn callback(
         Ok(identity) => identity,
         Err(error) => return fail(&state, Failure::from_oidc(&error)).await,
     };
+    if sso.policy.groups.is_some() && identity.are_groups_omitted {
+        tracing::warn!(
+            "the identity provider left the groups out of the ID token, so this sign-in gives no rights from groups; limit which groups it sends"
+        );
+    }
     let user = match resolve_account(&state.pool, &sso.policy, &identity).await {
         Ok(user) => user,
         Err(denied) => return already_audited(&state, denied.code()),

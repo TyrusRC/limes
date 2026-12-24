@@ -2,10 +2,11 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
+use limes_auth::password::{MIN_PASSWORD_CHARS, PasswordError};
 use limes_core::finding::{Severity, WaiverKind};
 
-use crate::{error::AppError, policy::ProjectScope};
+use crate::{AppState, error::AppError, policy::ProjectScope};
 
 /// Rows per page of every list; one more is fetched to know whether a next page exists.
 pub const PAGE_SIZE: i64 = 50;
@@ -27,6 +28,32 @@ pub fn query_string(pairs: &[(&str, &str)]) -> String {
         serializer.append_pair(key, value);
     }
     serializer.finish()
+}
+
+/// What to tell a person whose new password was refused.
+pub fn password_problem(error: &PasswordError) -> Result<String, AppError> {
+    match error {
+        PasswordError::TooShort => Ok(format!(
+            "The password must have at least {MIN_PASSWORD_CHARS} characters."
+        )),
+        PasswordError::TooLong => Ok("The password is too long.".to_owned()),
+        PasswordError::HashingFailed => Err(AppError::Internal),
+    }
+}
+
+/// This server's address as the request named it, for links and commands to copy. The host allow-list has already
+/// checked the host; the scheme follows the cookie setting, which is off only for plain-HTTP loopback use.
+pub fn own_origin(state: &AppState, headers: &HeaderMap) -> String {
+    let scheme = if state.config.cookie_secure {
+        "https"
+    } else {
+        "http"
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("localhost");
+    format!("{scheme}://{host}")
 }
 
 /// The project's address prefix, for building links. The slug is validated at project creation.

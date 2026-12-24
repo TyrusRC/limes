@@ -8,6 +8,7 @@ mod login_token;
 mod secret_box;
 mod signature;
 mod token;
+mod totp;
 
 pub use api_token::{
     API_TOKEN_LEN, NewApiToken, api_token_matches, find_api_token, new_api_token, parse_api_token,
@@ -16,3 +17,7 @@ pub use login_token::{LOGIN_TOKEN_LIFETIME_SECONDS, LoginTokenSigner};
 pub use secret_box::{KEY_LEN, Key, SecretBox, SecretBoxError};
 pub use signature::sign_body;
 pub use token::{RandomFailed, hash_token, hash_token_bytes, new_token, token_matches};
+pub use totp::{
+    TOTP_DIGITS, TOTP_SECRET_BYTES, matching_totp_step, new_totp_secret, totp_code,
+    totp_secret_text,
+};

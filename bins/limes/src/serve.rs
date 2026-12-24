@@ -3,6 +3,7 @@
 use limes_auth::client_ip::Cidr;
 use limes_auth::{
     GuardedTransport, OidcSettings,
+    groups::{GroupMapping, ProjectGrant},
     sso::{OidcService, SsoPolicy},
 };
 use limes_config::Config;
@@ -70,6 +71,8 @@ pub async fn run() -> Result<(), String> {
                 .as_ref()
                 .map(|secret| secret.expose_secret().to_owned()),
             redirect_url: oidc.redirect_url.clone(),
+            extra_scopes: oidc.extra_scopes.clone(),
+            groups_claim: oidc.groups.as_ref().map(|groups| groups.claim.clone()),
         };
         state = state.with_sso(SsoSetup {
             flow: Arc::new(OidcService::new(GuardedTransport::new(), settings)),
@@ -77,6 +80,18 @@ pub async fn run() -> Result<(), String> {
                 link_by_email: oidc.link_by_email,
                 auto_provision: oidc.auto_provision,
                 allowed_email_domains: oidc.allowed_email_domains.clone(),
+                groups: oidc.groups.as_ref().map(|groups| GroupMapping {
+                    admin_groups: groups.admin_groups.clone(),
+                    project_grants: groups
+                        .project_roles
+                        .iter()
+                        .map(|(group, slug, role)| ProjectGrant {
+                            group: group.clone(),
+                            slug: slug.clone(),
+                            role: *role,
+                        })
+                        .collect(),
+                }),
             },
             local_login: config.local_login,
         });

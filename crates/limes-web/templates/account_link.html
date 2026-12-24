@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Set your password - Limes{% endblock %}
+{% block content %}
+<h1>Set your password</h1>
+{% include "_errors.html" %}
+<form method="post" action="/account/link">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="link-code">Code from your link</label>
+    <input id="link-code" name="code" type="text" value="{{ code }}" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="link-code-hint" required>
+    <p class="hint" id="link-code-hint">Filled in when you open the link. If it is empty, paste the part of the link after the # sign.</p>
+  </div>
+  <div class="field">
+    <label for="new-password">New password</label>
+    <input id="new-password" name="password" type="password" autocomplete="new-password" minlength="{{ min_chars }}" maxlength="1024" aria-describedby="new-password-hint" required>
+    <p class="hint" id="new-password-hint">At least {{ min_chars }} characters.</p>
+  </div>
+  <div class="field">
+    <label for="repeat-password">Repeat the new password</label>
+    <input id="repeat-password" name="repeat" type="password" autocomplete="new-password" maxlength="1024" required>
+  </div>
+  <button type="submit">Set password</button>
+</form>
+{% endblock %}

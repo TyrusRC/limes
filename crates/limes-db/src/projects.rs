@@ -33,7 +33,8 @@ pub async fn create(
     Ok(project)
 }
 
-/// Adds the member, or changes the role of an existing one. Demoting the last admin is refused.
+/// Adds the member, or changes the role of an existing one, by hand: the identity provider's groups no longer change
+/// this membership, and an earlier removal is forgotten. Demoting the last admin is refused.
 pub async fn set_member_role(
     executor: impl PgExecutor<'_>,
     project_id: i64,
@@ -41,8 +42,9 @@ pub async fn set_member_role(
     role: Role,
 ) -> Result<(), DbError> {
     sqlx::query(
-        "INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, $3)
-         ON CONFLICT (project_id, user_id) DO UPDATE SET role = EXCLUDED.role",
+        "WITH readmitted AS (DELETE FROM project_sso_exclusions WHERE project_id = $1 AND user_id = $2)
+         INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, $3)
+         ON CONFLICT (project_id, user_id) DO UPDATE SET role = EXCLUDED.role, from_sso = false",
     )
     .bind(project_id)
     .bind(user_id)
@@ -52,17 +54,77 @@ pub async fn set_member_role(
     Ok(())
 }
 
-/// Removes the member. Removing the last admin is refused.
+/// Gives the user a role because of their groups at the identity provider; false when nothing changed. A membership
+/// set by hand is left alone, someone removed by hand is not added again, and demoting the last admin is refused.
+pub async fn grant_role_from_sso(
+    executor: impl PgExecutor<'_>,
+    project_id: i64,
+    user_id: i64,
+    role: Role,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "INSERT INTO project_members (project_id, user_id, role, from_sso)
+         SELECT $1, $2, $3, true
+         WHERE NOT EXISTS (SELECT 1 FROM project_sso_exclusions WHERE project_id = $1 AND user_id = $2)
+         ON CONFLICT (project_id, user_id) DO UPDATE SET role = EXCLUDED.role
+         WHERE project_members.from_sso AND project_members.role <> EXCLUDED.role",
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .bind(role.as_str())
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Id and slug of the projects the user belongs to because of their groups at the identity provider.
+pub async fn sso_memberships(
+    executor: impl PgExecutor<'_>,
+    user_id: i64,
+) -> Result<Vec<(i64, String)>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT p.id, p.slug FROM project_members m JOIN projects p ON p.id = m.project_id
+         WHERE m.user_id = $1 AND m.from_sso ORDER BY p.id",
+    )
+    .bind(user_id)
+    .fetch_all(executor)
+    .await?)
+}
+
+/// Removes the member by hand, so the identity provider's groups do not add them again. Removing the last admin is
+/// refused.
 pub async fn remove_member(
     executor: impl PgExecutor<'_>,
     project_id: i64,
     user_id: i64,
 ) -> Result<bool, DbError> {
-    let result = sqlx::query("DELETE FROM project_members WHERE project_id = $1 AND user_id = $2")
-        .bind(project_id)
-        .bind(user_id)
-        .execute(executor)
-        .await?;
+    let result = sqlx::query(
+        "WITH removed AS (DELETE FROM project_members WHERE project_id = $1 AND user_id = $2
+                          RETURNING project_id, user_id)
+         INSERT INTO project_sso_exclusions (project_id, user_id) SELECT project_id, user_id FROM removed
+         ON CONFLICT (project_id, user_id) DO UPDATE SET created_at = now()",
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Takes back [`grant_role_from_sso`]; false when the user has no such membership. Removing the last admin is
+/// refused.
+pub async fn withdraw_role_from_sso(
+    executor: impl PgExecutor<'_>,
+    project_id: i64,
+    user_id: i64,
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2 AND from_sso",
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .execute(executor)
+    .await?;
     Ok(result.rows_affected() == 1)
 }
 

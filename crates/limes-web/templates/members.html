@@ -31,6 +31,7 @@
     {% endfor %}
   </tbody>
 </table>
+<p class="hint">A role you change here, and a member you remove, stay that way: single sign-on groups no longer change them.</p>
 <h2>Add a member</h2>
 <form method="post" action="/projects/{{ slug }}/members">
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">

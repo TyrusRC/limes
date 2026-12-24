@@ -2,6 +2,7 @@
 //! redirect URL are required too. The client secret comes from a file (`LIMES_OIDC_CLIENT_SECRET_FILE`) or from
 //! the environment variable *named* by `LIMES_OIDC_CLIENT_SECRET_ENV`, never from a plain value in the config.
 
+use limes_core::role::Role;
 use secrecy::SecretString;
 
 use crate::{ConfigError, reject_placeholder};
@@ -21,6 +22,19 @@ pub struct OidcConfig {
     pub allowed_email_domains: Vec<String>,
     pub link_by_email: bool,
     pub auto_provision: bool,
+    /// Scopes to ask for on top of `openid`.
+    pub extra_scopes: Vec<String>,
+    /// Rights from the provider's groups; `None` (the default) is off.
+    pub groups: Option<GroupsConfig>,
+}
+
+/// Which ID-token claim lists the groups, and what each group gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupsConfig {
+    pub claim: String,
+    pub admin_groups: Vec<String>,
+    /// (group, project slug, role)
+    pub project_roles: Vec<(String, String, Role)>,
 }
 
 impl std::fmt::Debug for OidcConfig {
@@ -37,6 +51,8 @@ impl std::fmt::Debug for OidcConfig {
             .field("allowed_email_domains", &self.allowed_email_domains)
             .field("link_by_email", &self.link_by_email)
             .field("auto_provision", &self.auto_provision)
+            .field("extra_scopes", &self.extra_scopes)
+            .field("groups", &self.groups)
             .finish()
     }
 }
@@ -102,6 +118,91 @@ fn parse_domains(text: &str) -> Result<Vec<String>, ConfigError> {
                 .ok_or(invalid.clone())
         })
         .collect()
+}
+
+const MAX_CLAIM_CHARS: usize = 200;
+
+/// Items separated by `;`, because group names such as LDAP distinguished names contain commas.
+fn semicolon_list(text: &str) -> impl Iterator<Item = &str> {
+    text.split(';')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+}
+
+/// `group=project:role`. The group may contain `=` and `:` itself, so the text is read from its end.
+fn parse_project_role(item: &str) -> Option<(String, String, Role)> {
+    let (group, grant) = item.rsplit_once('=')?;
+    let (slug, role) = grant.split_once(':')?;
+    let (group, slug) = (group.trim(), slug.trim());
+    let is_slug = !slug.is_empty()
+        && slug
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    let role = role.trim().parse().ok()?;
+    (!group.is_empty() && is_slug).then(|| (group.to_owned(), slug.to_owned(), role))
+}
+
+fn parse_groups(
+    present: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<GroupsConfig>, ConfigError> {
+    let claim = present("LIMES_OIDC_GROUPS_CLAIM");
+    let admin_groups: Vec<String> = present("LIMES_OIDC_ADMIN_GROUPS")
+        .map(|text| semicolon_list(&text).map(str::to_owned).collect())
+        .unwrap_or_default();
+    let project_roles = present("LIMES_OIDC_PROJECT_GROUPS")
+        .map(|text| {
+            semicolon_list(&text)
+                .map(parse_project_role)
+                .collect::<Option<Vec<_>>>()
+                .ok_or(ConfigError::Invalid(
+                    "LIMES_OIDC_PROJECT_GROUPS",
+                    "expected group=project:role; ..., with role read_only, standard or admin",
+                ))
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let has_mapping = !admin_groups.is_empty() || !project_roles.is_empty();
+    match claim {
+        None if has_mapping => Err(ConfigError::Missing("LIMES_OIDC_GROUPS_CLAIM")),
+        None => Ok(None),
+        Some(_) if !has_mapping => Err(ConfigError::Invalid(
+            "LIMES_OIDC_GROUPS_CLAIM",
+            "needs LIMES_OIDC_ADMIN_GROUPS or LIMES_OIDC_PROJECT_GROUPS",
+        )),
+        Some(claim)
+            if claim.chars().count() > MAX_CLAIM_CHARS || claim.chars().any(char::is_control) =>
+        {
+            Err(ConfigError::Invalid(
+                "LIMES_OIDC_GROUPS_CLAIM",
+                "too long or has control characters",
+            ))
+        }
+        Some(claim) => Ok(Some(GroupsConfig {
+            claim,
+            admin_groups,
+            project_roles,
+        })),
+    }
+}
+
+/// Scope names separated by spaces (RFC 6749: printable ASCII without quotes and backslashes).
+fn parse_scopes(text: &str) -> Result<Vec<String>, ConfigError> {
+    let is_valid = |scope: &str| {
+        scope
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b'"' && byte != b'\\')
+    };
+    if !text.split_whitespace().all(is_valid) {
+        return Err(ConfigError::Invalid(
+            "LIMES_OIDC_EXTRA_SCOPES",
+            "expected scope names separated by spaces",
+        ));
+    }
+    Ok(text
+        .split_whitespace()
+        .filter(|scope| *scope != "openid")
+        .map(str::to_owned)
+        .collect())
 }
 
 pub(crate) fn load(
@@ -183,5 +284,7 @@ pub(crate) fn load(
             lookup("LIMES_OIDC_AUTO_PROVISION"),
             false,
         )?,
+        extra_scopes: parse_scopes(&lookup("LIMES_OIDC_EXTRA_SCOPES").unwrap_or_default())?,
+        groups: parse_groups(&present)?,
     }))
 }

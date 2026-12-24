@@ -5,7 +5,7 @@ use std::fmt::Display;
 use askama::{Result, Values, filter_fn};
 
 /// Stored names whose words are not simply the name with spaces.
-const NAMES: [(&str, &str); 31] = [
+const NAMES: [(&str, &str); 32] = [
     // Assets.
     ("ip", "IP address"),
     ("cidr", "Network (CIDR)"),
@@ -44,6 +44,8 @@ const NAMES: [(&str, &str); 31] = [
     ("read", "Read"),
     ("read_write", "Read and write"),
     ("read_only", "Read only"),
+    // Accounts.
+    ("global_admin", "Global administrator"),
 ];
 
 /// A stored name such as `owned_host` in words: `Owned host`. Text that is not such a name stays as it is.

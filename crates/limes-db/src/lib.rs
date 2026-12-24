@@ -3,6 +3,7 @@
 //! Repositories take a pool or an open transaction and never build SQL from caller text: every value is a bound
 //! parameter.
 
+pub mod account_links;
 pub mod alerts;
 pub mod api_tokens;
 pub mod assets;
@@ -26,6 +27,7 @@ pub mod scans;
 pub mod sessions;
 pub mod system;
 pub mod tags;
+pub mod totp;
 pub mod users;
 
 pub use audit::record_audit_event;

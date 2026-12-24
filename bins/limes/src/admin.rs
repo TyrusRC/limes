@@ -7,10 +7,11 @@ use std::io::{BufRead, IsTerminal};
 
 use limes_auth::login::is_valid_username;
 use limes_auth::password::{MIN_PASSWORD_CHARS, PasswordError, hash_new_password};
-use limes_db::{DbError, record_audit_event, sessions, users};
+use limes_db::{DbError, account_links, api_tokens, record_audit_event, sessions, totp, users};
 use sqlx::PgPool;
 
 const USER_CREATED_ACTION: &str = "user_created";
+const TOTP_RESET_ACTION: &str = "totp_reset";
 const PASSWORD_RESET_ACTION: &str = "password_reset";
 
 #[derive(Debug, thiserror::Error)]
@@ -101,7 +102,7 @@ pub async fn create_user(
     Ok(())
 }
 
-/// Sets a new password and ends the user's sessions, so a stolen session does not survive the reset.
+/// Sets a new password, ends the user's sessions and revokes their API tokens, so nothing stolen survives the reset.
 pub async fn reset_password(
     pool: &PgPool,
     username: &str,
@@ -117,11 +118,33 @@ pub async fn reset_password(
         .ok_or(AdminError::UnknownUser)?;
     users::set_password_hash(&mut *transaction, user.id, &password_hash).await?;
     sessions::delete_all_for_user(&mut *transaction, user.id).await?;
+    api_tokens::revoke_all_for_user(&mut *transaction, user.id).await?;
+    account_links::delete_for_user(&mut *transaction, user.id).await?;
     record_audit_event(
         &mut *transaction,
         None,
         None,
         PASSWORD_RESET_ACTION,
+        &user.username,
+    )
+    .await?;
+    transaction.commit().await.map_err(DbError::from)?;
+    Ok(())
+}
+
+/// Turns two-step sign-in off and ends the user's sessions. The way back in when the only admin lost their device.
+pub async fn reset_totp(pool: &PgPool, username: &str) -> Result<(), AdminError> {
+    let mut transaction = pool.begin().await.map_err(DbError::from)?;
+    let user = users::find_by_username(&mut *transaction, username)
+        .await?
+        .ok_or(AdminError::UnknownUser)?;
+    totp::delete(&mut *transaction, user.id).await?;
+    sessions::delete_all_for_user(&mut *transaction, user.id).await?;
+    record_audit_event(
+        &mut *transaction,
+        None,
+        None,
+        TOTP_RESET_ACTION,
         &user.username,
     )
     .await?;
@@ -204,6 +227,9 @@ mod tests {
         sessions::create(&pool, &[7u8; 32], Some(user.id), "token")
             .await
             .unwrap();
+        api_tokens::create(&pool, user.id, "ci", "abcdefgh", &[1u8; 32], "read", 30)
+            .await
+            .unwrap();
 
         reset_password(&pool, "carol", "another long passphrase")
             .await
@@ -217,6 +243,7 @@ mod tests {
         assert!(verify_password(Some(&hash), "another long passphrase"));
         assert!(!verify_password(Some(&hash), PASSWORD));
         assert!(sessions::load(&pool, &[7u8; 32]).await.unwrap().is_none());
+        assert_eq!(api_tokens::count_usable(&pool, user.id).await.unwrap(), 0);
         assert!(matches!(
             reset_password(&pool, "nobody", PASSWORD).await,
             Err(AdminError::UnknownUser)
@@ -224,6 +251,33 @@ mod tests {
         assert!(matches!(
             reset_password(&pool, "carol", "short").await,
             Err(AdminError::Password(PasswordError::TooShort))
+        ));
+    }
+
+    #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+    async fn reset_totp_turns_it_off_and_ends_sessions(pool: PgPool) {
+        create_user(&pool, "dora", PASSWORD, true).await.unwrap();
+        let user = users::find_by_username(&pool, "dora")
+            .await
+            .unwrap()
+            .unwrap();
+        totp::put_unconfirmed(&pool, user.id, "sealed")
+            .await
+            .unwrap();
+        assert!(totp::use_step(&pool, user.id, 1).await.unwrap());
+        sessions::create(&pool, &[7u8; 32], Some(user.id), "token")
+            .await
+            .unwrap();
+
+        reset_totp(&pool, "dora").await.unwrap();
+        assert_eq!(
+            totp::state(&pool, user.id).await.unwrap(),
+            totp::TotpState::Off
+        );
+        assert!(sessions::load(&pool, &[7u8; 32]).await.unwrap().is_none());
+        assert!(matches!(
+            reset_totp(&pool, "nobody").await,
+            Err(AdminError::UnknownUser)
         ));
     }
 }

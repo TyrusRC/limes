@@ -143,6 +143,20 @@ pub async fn revoke(
     Ok(result.rows_affected() == 1)
 }
 
+/// Revokes every token of the user that still works. Returns how many.
+pub async fn revoke_all_for_user(
+    executor: impl PgExecutor<'_>,
+    user_id: i64,
+) -> Result<u64, DbError> {
+    let result = sqlx::query(
+        "UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(user_id)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 /// Burns a token that is suspected to have leaked; false when it was already burned.
 pub async fn burn(executor: impl PgExecutor<'_>, token_id: i64) -> Result<bool, DbError> {
     let result =

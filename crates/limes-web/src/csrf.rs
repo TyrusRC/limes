@@ -15,6 +15,7 @@ use limes_crypto::LoginTokenSigner;
 
 use crate::{
     error::AppError,
+    pages::PASSWORD_LINK_PATH,
     session::{SessionContext, unix_now},
 };
 
@@ -24,8 +25,9 @@ const ORIGIN: &str = "origin";
 const SAME_SITE_FETCH_VALUES: [&str; 2] = ["same-origin", "none"];
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
 
-/// The one route whose token is not in a session: the sign-in form, shown before any session exists.
-const LOGIN_PATH: &str = "/login";
+/// The routes whose token is not in a session: the sign-in forms and the form that sets a password with a one-time
+/// link, both shown before any session exists.
+const SESSIONLESS_FORMS: [&str; 3] = ["/login", "/login/code", PASSWORD_LINK_PATH];
 
 #[derive(Clone)]
 pub struct CsrfGuard {
@@ -76,14 +78,14 @@ pub async fn require_csrf(
     if !guard.is_same_origin(request.headers()) {
         return AppError::Forbidden.into_response();
     }
-    let is_login = request.uri().path() == LOGIN_PATH;
+    let is_sessionless = SESSIONLESS_FORMS.contains(&request.uri().path());
     let session_token = request
         .extensions()
         .get::<SessionContext>()
         .map(|context| context.session.csrf_token.clone());
-    // Sign-in always uses the signed form token, whatever cookie the browser holds; everything else needs the
+    // These forms always use the signed form token, whatever cookie the browser holds; everything else needs the
     // session's token, so a request without a session is refused.
-    if !is_login && session_token.is_none() {
+    if !is_sessionless && session_token.is_none() {
         return AppError::Forbidden.into_response();
     }
 
@@ -105,7 +107,7 @@ pub async fn require_csrf(
     };
 
     let method = request.method().as_str().to_owned();
-    let is_valid = if is_login {
+    let is_valid = if is_sessionless {
         let presented = header_token
             .as_deref()
             .filter(|token| !token.is_empty())

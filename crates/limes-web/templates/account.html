@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Your account - Limes{% endblock %}
+{% block content %}
+<nav aria-label="Breadcrumb"><a href="/">Projects</a> / Your account</nav>
+<h1>Your account</h1>
+{% include "_errors.html" %}
+<dl>
+  <dt>Username</dt><dd>{{ username }}</dd>
+  {% if let Some(email) = email %}<dt>Email</dt><dd>{{ email }}</dd>{% endif %}
+</dl>
+<h2>Password</h2>
+{% if has_password %}
+<p>Changing it ends your other sessions. Your API tokens keep working; revoke them under <a href="/settings/tokens">API tokens</a>.</p>
+<form method="post" action="/settings/account/password">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="current-password">Current password</label>
+    <input id="current-password" name="current" type="password" autocomplete="current-password" maxlength="1024" required>
+  </div>
+  <div class="field">
+    <label for="new-password">New password</label>
+    <input id="new-password" name="password" type="password" autocomplete="new-password" minlength="{{ min_chars }}" maxlength="1024" aria-describedby="new-password-hint" required>
+    <p class="hint" id="new-password-hint">At least {{ min_chars }} characters.</p>
+  </div>
+  <div class="field">
+    <label for="repeat-password">Repeat the new password</label>
+    <input id="repeat-password" name="repeat" type="password" autocomplete="new-password" maxlength="1024" required>
+  </div>
+  <button type="submit">Change password</button>
+</form>
+{% else %}
+<p>{% if has_sso %}You sign in through your identity provider, so there is no password to change here.{% else %}You have no password to change here.{% endif %}</p>
+{% endif %}
+{% include "_account_totp.html" %}
+<h2>Sessions</h2>
+{% if other_sessions > 0 %}
+<p>You are signed in in {{ other_sessions }} other browser{% if other_sessions != 1 %}s{% endif %}.</p>
+<form method="post" action="/settings/account/sessions/end">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <button type="submit">Sign out other sessions</button>
+</form>
+{% else %}
+<p>You are signed in only here.</p>
+{% endif %}
+{% endblock %}

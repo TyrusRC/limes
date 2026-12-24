@@ -56,8 +56,13 @@ enum AdminCommand {
         #[arg(long)]
         global_admin: bool,
     },
-    /// Set a new password for an account and end its sessions.
+    /// Set a new password for an account, end its sessions and revoke its API tokens.
     ResetPassword {
+        #[arg(long)]
+        username: String,
+    },
+    /// Turn two-step sign-in off for an account whose owner lost the device and the recovery codes.
+    ResetTotp {
         #[arg(long)]
         username: String,
     },
@@ -182,6 +187,14 @@ async fn run_migrate() -> Result<(), String> {
 }
 
 async fn run_admin(command: AdminCommand) -> Result<(), String> {
+    if let AdminCommand::ResetTotp { username } = command {
+        let pool = connect().await?;
+        admin::reset_totp(&pool, &username)
+            .await
+            .map_err(|error| error.to_string())?;
+        println!("two-step sign-in is off for {username}; existing sessions were ended");
+        return Ok(());
+    }
     // Read the password first so a typo fails before any connection is made.
     let password = admin::read_password().map_err(|error| error.to_string())?;
     let pool = connect().await?;
@@ -199,8 +212,11 @@ async fn run_admin(command: AdminCommand) -> Result<(), String> {
             admin::reset_password(&pool, &username, &password)
                 .await
                 .map_err(|error| error.to_string())?;
-            println!("password reset for {username}; existing sessions were ended");
+            println!(
+                "password reset for {username}; existing sessions were ended and API tokens revoked"
+            );
         }
+        AdminCommand::ResetTotp { .. } => {}
     }
     Ok(())
 }

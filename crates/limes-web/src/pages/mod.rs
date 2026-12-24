@@ -1,6 +1,8 @@
 //! The pages. Each submodule adds its routes through the [`PolicyRouter`]; nothing here may call axum's
 //! `Router::route` directly (a test enforces that).
 
+mod account;
+mod account_link;
 mod admin;
 mod alerts;
 mod assets;
@@ -17,6 +19,7 @@ mod inventory;
 mod issues;
 mod legacy;
 mod login;
+mod login_code;
 mod members;
 mod monitoring;
 mod notifications;
@@ -32,12 +35,16 @@ mod sso;
 mod support;
 mod targets;
 mod tokens;
+mod users;
 mod waivers;
 
 use limes_core::role::Role;
 
 use crate::{policy::Policy, routing::PolicyRouter};
 
+/// Where a person sets a password with a one-time link. The code is in the fragment, so it reaches no server log.
+pub const PASSWORD_LINK_PATH: &str = "/account/link";
+const ACCOUNT_URL: &str = "/settings/account";
 const STATIC_URL_PREFIX: &str = "/static";
 const STATIC_DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/static");
 
@@ -48,8 +55,12 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
         .get("/healthz", Policy::Public, health::healthz)
         .get("/login", Policy::Public, login::form)
         .post("/login", Policy::Public, login::submit)
+        .get("/login/code", Policy::Public, login_code::form)
+        .post("/login/code", Policy::Public, login_code::submit)
         .get("/login/oidc", Policy::Public, sso::start)
         .get("/login/oidc/callback", Policy::Public, sso::callback)
+        .get(PASSWORD_LINK_PATH, Policy::Public, account_link::form)
+        .post(PASSWORD_LINK_PATH, Policy::Public, account_link::submit)
         .post("/logout", Policy::Authenticated, login::logout)
         .get("/", Policy::Authenticated, home::index)
         .post("/projects", Policy::GlobalAdmin, projects::create)
@@ -280,6 +291,37 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             Policy::ProjectRole(Role::Admin),
             members::remove,
         )
+        .get(ACCOUNT_URL, Policy::Authenticated, account::show)
+        .post(
+            "/settings/account/password",
+            Policy::Authenticated,
+            account::change_password,
+        )
+        .post(
+            "/settings/account/sessions/end",
+            Policy::Authenticated,
+            account::end_other_sessions,
+        )
+        .post(
+            "/settings/account/totp/start",
+            Policy::Authenticated,
+            account::start_totp,
+        )
+        .post(
+            "/settings/account/totp/confirm",
+            Policy::Authenticated,
+            account::confirm_totp,
+        )
+        .post(
+            "/settings/account/totp/codes",
+            Policy::Authenticated,
+            account::new_recovery_codes,
+        )
+        .post(
+            "/settings/account/totp/disable",
+            Policy::Authenticated,
+            account::disable_totp,
+        )
         .get("/settings/tokens", Policy::Authenticated, tokens::list)
         .post("/settings/tokens", Policy::Authenticated, tokens::create)
         .post(
@@ -414,7 +456,33 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             Policy::ProjectRole(Role::Admin),
             reports::delete_schedule,
         )
-        .get("/admin/users", Policy::GlobalAdmin, admin::users)
+        .get("/admin/users", Policy::GlobalAdmin, users::list)
+        .post("/admin/users", Policy::GlobalAdmin, users::create)
+        .post(
+            "/admin/users/{user_id}/role",
+            Policy::GlobalAdmin,
+            users::change_role,
+        )
+        .post(
+            "/admin/users/{user_id}/disable",
+            Policy::GlobalAdmin,
+            users::disable,
+        )
+        .post(
+            "/admin/users/{user_id}/enable",
+            Policy::GlobalAdmin,
+            users::enable,
+        )
+        .post(
+            "/admin/users/{user_id}/link",
+            Policy::GlobalAdmin,
+            users::issue_link,
+        )
+        .post(
+            "/admin/users/{user_id}/totp/reset",
+            Policy::GlobalAdmin,
+            users::reset_totp,
+        )
         .get("/admin/system", Policy::GlobalAdmin, admin::system)
         .get(
             "/projects/{slug}/audit",

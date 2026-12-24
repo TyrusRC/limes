@@ -14,10 +14,11 @@ use axum::{
 use limes_auth::{
     client_ip::client_ip,
     login::{LoginError, authenticate},
-    session,
+    session, totp,
 };
 use serde::Deserialize;
 
+use super::login_code;
 use crate::{
     AppState,
     error::AppError,
@@ -64,15 +65,20 @@ pub(super) fn admit(
     }
 }
 
+/// A signed CSRF token for a form shown before any session exists.
+pub(super) fn form_token(state: &AppState) -> Result<String, AppError> {
+    state
+        .login_tokens
+        .issue(unix_now())
+        .map_err(|_| AppError::Internal)
+}
+
 pub(super) fn form_page(
     state: &AppState,
     next: &str,
     errors: Vec<String>,
 ) -> Result<Response, AppError> {
-    let csrf_token = state
-        .login_tokens
-        .issue(unix_now())
-        .map_err(|_| AppError::Internal)?;
+    let csrf_token = form_token(state)?;
     Ok(views::render(
         if errors.is_empty() {
             StatusCode::OK
@@ -87,7 +93,7 @@ pub(super) fn form_page(
             next: next.to_owned(),
             errors,
             sso_enabled: state.sso.is_some(),
-            local_login: state.sso.as_ref().is_none_or(|sso| sso.local_login),
+            local_login: state.has_local_login(),
         },
     ))
 }
@@ -118,7 +124,7 @@ pub async fn submit(
     AppForm(form): AppForm<LoginForm>,
 ) -> Result<Response, AppError> {
     let ip = admit(&state, peer, &headers)?;
-    if state.sso.as_ref().is_some_and(|sso| !sso.local_login) {
+    if !state.has_local_login() {
         return Err(AppError::Forbidden);
     }
     let next = destination(form.next.as_deref()).to_owned();
@@ -144,13 +150,25 @@ pub async fn submit(
         Err(LoginError::Internal) => return Err(AppError::Internal),
     };
 
-    // An existing live session (a different user still signed in here) is rotated; otherwise a new one is made.
-    let current = session_context
-        .as_ref()
-        .map(|Extension(context)| &context.id);
-    let (id, _) = session::establish_login(&state.pool, current, user.id).await?;
+    let current = session_context.map(|Extension(context)| context);
+    if let Some(pending) = totp::pending_sign_in(&state.pool, user.id).await? {
+        return login_code::ask(&state, current.as_ref(), &pending, &next).await;
+    }
+    sign_in_response(&state, current.as_ref(), user.id, &next).await
+}
+
+/// Signs the user in and goes to `next`. An existing live session (a different user still signed in here, or the one
+/// that waited for a code) is rotated; otherwise a new one is made.
+pub(super) async fn sign_in_response(
+    state: &AppState,
+    current: Option<&SessionContext>,
+    user_id: i64,
+    next: &str,
+) -> Result<Response, AppError> {
+    let current = current.map(|context| &context.id);
+    let (id, _) = session::establish_login(&state.pool, current, user_id).await?;
     let cookie = cookie_header(&session::set_cookie(state.config.cookie_secure, &id))?;
-    let mut response = Redirect::to(&next).into_response();
+    let mut response = Redirect::to(next).into_response();
     response.headers_mut().append(header::SET_COOKIE, cookie);
     Ok(response)
 }

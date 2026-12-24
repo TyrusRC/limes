@@ -187,9 +187,36 @@ bad combination.
 | `LIMES_OIDC_ALLOWED_EMAIL_DOMAINS` | no | empty (any) | Comma separated domains whose verified emails may sign in. |
 | `LIMES_OIDC_LINK_BY_EMAIL` | no | `false` | Link a sign-in to an existing local account with the same verified email (never to a global admin). |
 | `LIMES_OIDC_AUTO_PROVISION` | no | `false` | Create an account on first sign-in. A new account has no password, no global role and no project membership: it sees nothing until a project admin adds it. |
+| `LIMES_OIDC_EXTRA_SCOPES` | no | empty | Scopes to ask for on top of `openid`, separated by spaces, for example `email groups`. Many providers send the email or groups claim only when asked. |
+| `LIMES_OIDC_GROUPS_CLAIM` | turns the groups mapping on | none (off) | Name of the top-level ID-token claim that lists the user's groups, for example `groups`. Needs at least one of the next two. |
+| `LIMES_OIDC_ADMIN_GROUPS` | no | empty | Groups whose members are global admins, separated by `;`. |
+| `LIMES_OIDC_PROJECT_GROUPS` | no | empty | `group=project:role` entries separated by `;`, with the project's short name and `read_only`, `standard` or `admin`. With several matching groups the highest role counts. |
 
 The provider is reached only through the guarded HTTP client (https, public addresses, no redirects). Sign-in
-through OIDC never creates, links or promotes a global admin.
+through OIDC never links to a global admin, and promotes one only through the groups mapping.
+
+**Groups mapping.** Rights are updated at each sign-in through the provider, from the exact group names in the ID token.
+No claim counts as no groups.
+
+- What a person decides in Limes wins, in both directions. A global role set on the Users page, or a project role changed
+  on the Members page, is no longer changed by the mapping. A demoted admin is not promoted again and a removed member is
+  not added again at the next sign-in; an admin can do either by hand.
+- Otherwise the mapping takes back what it gave when the group is gone. The last global admin and the last admin of a
+  project keep their role.
+- Signing in with a password takes back everything the mapping gave (again except from a last admin), because the
+  provider then has not confirmed the groups. The next sign-in through the provider gives it again. This also happens
+  when the mapping or OpenID Connect has been turned off; without a password sign-in the rights then stay.
+- Someone removed from a group who does not sign in again keeps the rights, for as long as their API tokens last. Disable
+  the user under Users to end access at once.
+- Entra ID leaves the groups out of the token for members of many groups (`_claim_names`). Such a sign-in gives no rights
+  from groups; it is logged as a warning and audited as `sso_groups_omitted`. Let the provider send only the groups
+  assigned to the application.
+- Whoever can edit these groups at the provider can become a global admin, so protect them accordingly.
+
+**Before you set `LIMES_LOCAL_LOGIN=false`**, sign in through the provider with a global admin account. The protection of
+the last global admin counts an account with a password as one that can sign in, also while the password form is off, so
+it cannot keep you from being locked out. To get back in, set `LIMES_LOCAL_LOGIN=true`, restart, and if needed run
+`limes admin create-user --username <name> --global-admin` or `limes admin reset-password --username <name>` on the server.
 
 ## API tokens and the MCP server
 

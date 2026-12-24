@@ -283,9 +283,52 @@ impl Fixture {
                 "/login".into(),
                 vec![("username", "nobody".into()), ("password", "x".into())],
             ),
+            plain("GET", "/login/code"),
+            spec(
+                "POST",
+                "/login/code",
+                "/login/code".into(),
+                vec![("code", "x".into())],
+            ),
             plain("GET", "/login/oidc"),
             plain("GET", "/login/oidc/callback"),
             plain("GET", "/settings/tokens"),
+            plain("GET", "/settings/account"),
+            spec(
+                "POST",
+                "/settings/account/password",
+                "/settings/account/password".into(),
+                vec![
+                    ("current", "x".into()),
+                    ("password", "x".into()),
+                    ("repeat", "x".into()),
+                ],
+            ),
+            plain("POST", "/settings/account/sessions/end"),
+            spec(
+                "POST",
+                "/settings/account/totp/start",
+                "/settings/account/totp/start".into(),
+                vec![("password", "x".into())],
+            ),
+            spec(
+                "POST",
+                "/settings/account/totp/confirm",
+                "/settings/account/totp/confirm".into(),
+                vec![("code", "x".into())],
+            ),
+            spec(
+                "POST",
+                "/settings/account/totp/codes",
+                "/settings/account/totp/codes".into(),
+                vec![("code", "x".into())],
+            ),
+            spec(
+                "POST",
+                "/settings/account/totp/disable",
+                "/settings/account/totp/disable".into(),
+                vec![("code", "x".into())],
+            ),
             spec(
                 "POST",
                 "/settings/tokens",
@@ -316,7 +359,37 @@ impl Fixture {
                     ),
                 ],
             ),
+            plain("GET", "/account/link"),
+            spec(
+                "POST",
+                "/account/link",
+                "/account/link".into(),
+                vec![
+                    ("code", "x".into()),
+                    ("password", "x".into()),
+                    ("repeat", "x".into()),
+                ],
+            ),
             plain("GET", "/admin/users"),
+            spec(
+                "POST",
+                "/admin/users",
+                "/admin/users".into(),
+                vec![
+                    ("username", "matrix".into()),
+                    ("email", String::new()),
+                    ("role", "user".into()),
+                ],
+            ),
+            alpha(
+                "POST",
+                "/admin/users/{user_id}/role",
+                vec![("role", "auditor".into())],
+            ),
+            alpha("POST", "/admin/users/{user_id}/disable", vec![]),
+            alpha("POST", "/admin/users/{user_id}/enable", vec![]),
+            alpha("POST", "/admin/users/{user_id}/link", vec![]),
+            alpha("POST", "/admin/users/{user_id}/totp/reset", vec![]),
             plain("GET", "/admin/system"),
             plain("GET", "/admin/audit"),
             plain("GET", "/admin/audit.csv"),
@@ -643,8 +716,10 @@ async fn access_matrix_over_role_route_and_method(pool: PgPool) {
         for actor in ACTORS {
             // Matrix requests run with a fresh session each, because logout and removal are destructive.
             let mut client = fixture.client(actor).await;
-            if spec.template == "/login" && spec.method == "POST" {
-                // Sign-in is the one route that takes the signed form token instead of a session token.
+            if ["/login", "/login/code", "/account/link"].contains(&spec.template)
+                && spec.method == "POST"
+            {
+                // These are the routes that take the signed form token instead of a session token.
                 client.csrf = Some(signer().issue(now()).unwrap());
             }
             // The matrix rows are asserted through the real router, including CSRF: the token is always valid.
@@ -705,12 +780,16 @@ async fn router_walk_every_registered_route_has_a_policy_and_a_matrix_row(pool: 
     assert_eq!(
         public,
         [
+            "GET /account/link",
             "GET /healthz",
             "GET /login",
+            "GET /login/code",
             "GET /login/oidc",
             "GET /login/oidc/callback",
             "GET /static/{file}",
-            "POST /login"
+            "POST /account/link",
+            "POST /login",
+            "POST /login/code"
         ]
     );
 

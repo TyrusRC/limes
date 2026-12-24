@@ -388,7 +388,11 @@ async fn project_listings_members_and_lookup(pool: PgPool) {
         None
     );
 
-    let everyone = users::list_all(&pool).await.unwrap();
+    let everyone = users::list_accounts(&pool).await.unwrap();
     assert_eq!(everyone.len(), 2);
-    assert!(everyone.iter().all(|u| u.password_hash.is_none()));
+    assert!(
+        everyone
+            .iter()
+            .all(|u| u.is_active && u.link_expires_at.is_none())
+    );
 }

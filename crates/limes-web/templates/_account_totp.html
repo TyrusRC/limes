@@ -1,0 +1,52 @@
+{% if has_password %}
+<h2 id="two-step">Two-step sign-in</h2>
+{% if let Some(codes) = new_codes %}
+<div class="notice" role="status">
+  <h3>Your recovery codes</h3>
+  <p>Two-step sign-in is on. Keep these codes somewhere safe; they are shown only now. Each one signs you in once when you do not have your device.</p>
+  <ul>{% for code in codes %}<li><code>{{ code }}</code></li>{% endfor %}</ul>
+</div>
+{% endif %}
+{% if let Some(secret) = new_secret %}
+<div class="notice" role="status">
+  <h3>Add Limes to your authenticator app</h3>
+  <p>Enter this key in the app (time based, six digits), or <a href="{{ secret.uri }}">open your app</a> on this device. The key is shown only now.</p>
+  <code class="secret">{{ secret.text }}</code>
+</div>
+{% endif %}
+{% match totp %}
+{% when TotpState::On with { recovery_codes_left } %}
+<p>On. After your password, Limes asks for a code from your app. You have {{ recovery_codes_left }} unused recovery code{% if *recovery_codes_left != 1 %}s{% endif %}.</p>
+<form method="post" action="/settings/account/totp/codes">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="codes-code">Code from your app or a recovery code</label>
+    <input id="codes-code" name="code" type="text" autocomplete="one-time-code" maxlength="40" required>
+  </div>
+  <button type="submit">Make new recovery codes</button>
+  <button type="submit" formaction="/settings/account/totp/disable">Turn off two-step sign-in</button>
+</form>
+{% when TotpState::Unconfirmed %}
+<p>Not on yet. Enter the code your app shows to turn it on.</p>
+<form method="post" action="/settings/account/totp/confirm">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="confirm-code">Code from your app</label>
+    <input id="confirm-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required>
+  </div>
+  <button type="submit">Turn on</button>
+</form>
+{% when TotpState::Off %}
+<p>Off. With it on, signing in needs your password and a code from an authenticator app.</p>
+{% endmatch %}
+{% if can_start_totp %}
+<form method="post" action="/settings/account/totp/start">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="totp-password">Your password</label>
+    <input id="totp-password" name="password" type="password" autocomplete="current-password" maxlength="1024" required>
+  </div>
+  <button type="submit">{% if totp == TotpState::Unconfirmed %}Make a new key{% else %}Set up two-step sign-in{% endif %}</button>
+</form>
+{% endif %}
+{% endif %}
