@@ -40,6 +40,7 @@ pub enum Flash {
     FindingWaived,
     FindingReopened,
     NothingToReopen,
+    FixClaimed,
     IssueWaived,
     ActiveTestingAuthorised,
     ActiveTestingRevoked,
@@ -79,7 +80,7 @@ pub enum Flash {
     TotpReset,
 }
 
-const ALL: [Flash; 48] = [
+const ALL: [Flash; 49] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -91,6 +92,7 @@ const ALL: [Flash; 48] = [
     Flash::FindingWaived,
     Flash::FindingReopened,
     Flash::NothingToReopen,
+    Flash::FixClaimed,
     Flash::IssueWaived,
     Flash::ActiveTestingAuthorised,
     Flash::ActiveTestingRevoked,
@@ -144,6 +146,7 @@ impl Flash {
             Self::FindingWaived => "finding_waived",
             Self::FindingReopened => "finding_reopened",
             Self::NothingToReopen => "nothing_to_reopen",
+            Self::FixClaimed => "fix_claimed",
             Self::IssueWaived => "issue_waived",
             Self::ActiveTestingAuthorised => "active_testing_authorised",
             Self::ActiveTestingRevoked => "active_testing_revoked",
@@ -223,6 +226,9 @@ impl Flash {
                 "The decision was recorded for every asset with this issue, and the score was updated."
             }
             Self::FindingReopened => "The finding is open again.",
+            Self::FixClaimed => {
+                "The claim was recorded. The finding stays open until a re-check no longer finds it."
+            }
             Self::RemediationCreated => "The remediation request was created.",
             Self::RemediationUpdated => "The owner and due date were saved.",
             Self::RemediationStatusChanged => "The status was changed.",

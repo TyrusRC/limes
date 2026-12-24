@@ -39,6 +39,8 @@ pub struct RunQuery {
     before: Option<i64>,
     /// The target the form starts with, for links such as "Scan now".
     asset: Option<i64>,
+    /// The scan type the form starts with, for links such as "Re-check this asset".
+    mode: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -75,6 +77,8 @@ struct ScansPage {
     can_act: bool,
     /// The id of the target the form starts with; 0 for the first one.
     selected: i64,
+    /// The scan type the form starts with; empty for the first one.
+    selected_mode: String,
     errors: Vec<String>,
 }
 
@@ -233,6 +237,12 @@ async fn render_list(
             modes: &MODES,
             next_query,
             selected: query.asset.unwrap_or(0),
+            selected_mode: query
+                .mode
+                .as_deref()
+                .filter(|mode| MODES.contains(mode))
+                .unwrap_or_default()
+                .to_owned(),
             can_act: scope.role().allows(Role::Standard),
             errors,
         },

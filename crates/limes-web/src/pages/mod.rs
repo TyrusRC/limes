@@ -200,6 +200,11 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             standard,
             findings::reopen,
         )
+        .post(
+            "/projects/{slug}/findings/{finding_id}/claim-fix",
+            standard,
+            findings::claim_fix,
+        )
         .get("/projects/{slug}/attack-paths", read_only, graph::show)
         .get("/projects/{slug}/findings/issues", read_only, issues::list)
         .post(

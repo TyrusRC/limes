@@ -33,6 +33,19 @@
 </form>
 {% endcall %}
 {% endif %}
+{% if can_claim_fix %}
+{% call ui::drawer("claim-fix", "Claim this is fixed", is_open) %}
+<p class="muted">Records that someone believes this is fixed. It does not close the finding: only a re-check that no longer finds it does that.</p>
+<form method="post" action="{{ base }}/findings/{{ finding.id }}/claim-fix">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="claim-note">What was done</label>
+    <textarea id="claim-note" name="note" rows="3" required maxlength="4000"></textarea>
+  </div>
+  <button type="submit">Record the claim</button>
+</form>
+{% endcall %}
+{% endif %}
 <div class="record">
 <div class="record-main">
 {% if let Some(text) = text %}
@@ -83,6 +96,12 @@
   </tbody>
 </table>
 {% endif %}
+{% if !claims.is_empty() %}
+<h2>Fix claims</h2>
+<ul class="notes">
+  {% for claim in claims %}<li><strong>{{ claim.author }}</strong> <span class="muted">{{ claim.created_at|when }}</span><br>{{ claim.body }}</li>{% endfor %}
+</ul>
+{% endif %}
 {% if !timeline.is_empty() %}
 <h2>Timeline</h2>
 <ol class="timeline">
@@ -100,13 +119,19 @@
 </div>
 
 <aside class="record-side" aria-label="About this finding">
-  {% if can_waive || can_reopen %}
+  {% if can_waive || can_claim_fix || can_reopen %}
   <section class="panel">
     <h2>Actions</h2>
     <div class="actions">
       {% if can_waive %}
       {% call ui::opener("request-fix", "Request a fix", "wrench", "", false) %}{% endcall %}
       {% call ui::opener("waive-form", "Accept risk or false positive", "shield-check", "secondary", is_open) %}{% endcall %}
+      {% endif %}
+      {% if can_claim_fix %}
+      {% call ui::opener("claim-fix", "Claim this is fixed", "check", "secondary", is_open) %}{% endcall %}
+      {% if let Some(recheck_asset_id) = recheck_asset_id %}
+      <a class="button secondary" href="{{ base }}/scans?asset={{ recheck_asset_id }}&mode=check#start-scan">Re-check this asset</a>
+      {% endif %}
       {% endif %}
       {% if can_reopen %}
       <form method="post" action="{{ base }}/findings/{{ finding.id }}/reopen">

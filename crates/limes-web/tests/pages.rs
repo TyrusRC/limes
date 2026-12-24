@@ -640,6 +640,94 @@ async fn findings_filters_detail_waiving_and_reopening(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn claiming_a_fix_records_it_but_never_closes_the_finding(pool: PgPool) {
+    let lab = lab(pool).await;
+    let path = format!("/projects/alpha/findings/{}", lab.ids.finding);
+    let claim = format!("{path}/claim-fix");
+
+    let detail = text(lab.app.get(&lab.standard, &path).await).await;
+    assert!(detail.contains("Claim this is fixed"));
+    assert!(
+        !text(lab.app.get(&lab.reader, &path).await)
+            .await
+            .contains("Claim this is fixed"),
+        "a reader may not claim a fix"
+    );
+    // The finding's asset is the seeded root domain, which is scannable on its own.
+    assert!(detail.contains(&format!("/scans?asset={}&mode=check", lab.ids.root)));
+
+    let empty = lab.app.post(&lab.standard, &claim, &[("note", "  ")]).await;
+    assert_eq!(empty.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        count(&lab.pool, "SELECT count(*) FROM finding_claims").await,
+        0
+    );
+
+    let response = lab
+        .app
+        .post(
+            &lab.standard,
+            &claim,
+            &[("note", "patched the template and redeployed")],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(header_value(&response, "set-cookie").contains("fix_claimed"));
+    assert_eq!(
+        count(&lab.pool, "SELECT count(*) FROM finding_claims").await,
+        1
+    );
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'finding_fix_claimed'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM change_events WHERE kind = 'finding.fix_claimed'"
+        )
+        .await,
+        1
+    );
+    // The claim is only a record: the finding is still open, nothing but a scan's own result closes it.
+    let status: String = sqlx::query_scalar("SELECT status FROM findings WHERE id = $1")
+        .bind(lab.ids.finding)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "open");
+
+    let detail = text(lab.app.get(&lab.standard, &path).await).await;
+    assert!(detail.contains("patched the template and redeployed"));
+    assert!(detail.contains("Fix claims"));
+
+    // Findings of another project are untouched by a foreign claim id.
+    let other_path = format!("/projects/alpha/findings/{}/claim-fix", lab.other.finding);
+    let foreign = lab
+        .app
+        .post(&lab.standard, &other_path, &[("note", "nope")])
+        .await;
+    assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+
+    // A note between the old 2000-char waiver-justification bound and the 4000 characters the migration, the
+    // web-layer validation and the textarea all agree a note may hold.
+    let long_note = "x".repeat(3000);
+    let long = lab
+        .app
+        .post(&lab.standard, &claim, &[("note", long_note.as_str())])
+        .await;
+    assert_eq!(long.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        count(&lab.pool, "SELECT count(*) FROM finding_claims").await,
+        2
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn waiving_a_whole_issue_is_validated_audited_scoped_and_rescores(pool: PgPool) {
     let lab = lab(pool).await;
     let waive = "/projects/alpha/findings/issues/waive";

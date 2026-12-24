@@ -814,6 +814,116 @@ fn waived_event_kind(kind: WaiverKind) -> &'static str {
     }
 }
 
+/// What recording a claim did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimOutcome {
+    Recorded,
+    NotFound,
+    /// The finding is not open or regressed, so there is nothing to claim fixed.
+    NotOpen,
+}
+
+pub const FINDING_FIX_CLAIMED_ACTION: &str = "finding_fix_claimed";
+
+/// Records that someone believes a finding is fixed. This **never** changes `findings.status`: the only thing that
+/// closes a finding is a scan that no longer sees it (`mark_fixed_if_covered` and its siblings). Queue a re-check
+/// (the existing `check`-mode scan, which goes through the same scope gate as any other active scan) after this;
+/// only its result can prove the claim and close the finding.
+pub async fn claim_fix(
+    pool: &PgPool,
+    project_id: i64,
+    finding_id: i64,
+    actor_id: i64,
+    note: &str,
+) -> Result<ClaimOutcome, DbError> {
+    let note = note.trim();
+    if note.is_empty() || note.chars().count() > crate::remediation::MAX_BODY_CHARS {
+        return Err(DbError::Invalid);
+    }
+    let mut transaction = pool.begin().await?;
+    let inserted = sqlx::query(
+        "INSERT INTO finding_claims (project_id, finding_id, actor_id, note)
+         SELECT $1, f.id, $3, $4 FROM findings f
+         WHERE f.project_id = $1 AND f.id = $2 AND f.status IN ('open', 'regressed')",
+    )
+    .bind(project_id)
+    .bind(finding_id)
+    .bind(actor_id)
+    .bind(note)
+    .execute(&mut *transaction)
+    .await?
+    .rows_affected();
+    if inserted == 0 {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM findings WHERE project_id = $1 AND id = $2)",
+        )
+        .bind(project_id)
+        .bind(finding_id)
+        .fetch_one(&mut *transaction)
+        .await?;
+        return Ok(if exists {
+            ClaimOutcome::NotOpen
+        } else {
+            ClaimOutcome::NotFound
+        });
+    }
+    record_finding_events(
+        &mut transaction,
+        project_id,
+        "finding.fix_claimed",
+        &[finding_id],
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(ClaimOutcome::Recorded)
+}
+
+/// The claims made of this finding, oldest first.
+pub async fn list_claims(
+    pool: &PgPool,
+    project_id: i64,
+    finding_id: i64,
+) -> Result<Vec<crate::remediation::MessageRow>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT COALESCE(u.username::text, 'deleted user') AS author, c.note AS body,
+                c.created_at::text AS created_at
+         FROM finding_claims c LEFT JOIN users u ON u.id = c.actor_id
+         WHERE c.project_id = $1 AND c.finding_id = $2 ORDER BY c.id",
+    )
+    .bind(project_id)
+    .bind(finding_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The asset a `check`-mode re-scan should target to re-probe this finding: the asset itself when it is already a
+/// scannable root or standalone host, otherwise the owned root domain it falls under. `None` when nothing here is
+/// in scope for an active scan (a candidate asset, or one outside the owned estate) — the caller falls back to
+/// the general scan picker, which refuses the same way [`crate::scans::ensure_can_start_run`] does.
+pub async fn recheck_target(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+) -> Result<Option<i64>, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT CASE
+            WHEN a.kind = 'root_domain' AND a.scope_tier = 'owned_root' THEN a.id
+            WHEN a.kind = 'hostname' AND a.scope_tier = 'owned_host' THEN
+                COALESCE(a.parent_id, (SELECT r.id FROM assets r
+                    WHERE r.project_id = a.project_id AND r.kind = 'root_domain' AND r.scope_tier = 'owned_root'
+                      AND right(a.value, length(r.value) + 1) = '.' || r.value
+                    ORDER BY length(r.value) DESC LIMIT 1))
+            WHEN a.kind = 'hostname' AND a.scope_tier = 'co_brand' AND a.active_authorized THEN a.id
+         END
+         FROM assets a WHERE a.project_id = $1 AND a.id = $2 AND a.state <> 'retired'",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .fetch_optional(pool)
+    .await?
+    .flatten())
+}
+
 /// Most findings one bulk decision may cover.
 pub const MAX_BULK_WAIVERS: usize = 200;
 pub const FINDING_WAIVED_ACTION: &str = "finding_waived";
