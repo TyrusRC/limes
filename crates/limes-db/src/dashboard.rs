@@ -88,6 +88,8 @@ pub struct WeekChanges {
     pub regressed: i64,
     pub fixed: i64,
     pub dns_changes: i64,
+    /// The first scan is less than a week old, so most of these numbers are its first inventory and not a trend.
+    pub is_first_week: bool,
 }
 
 pub async fn week_changes(pool: &PgPool, project_id: i64) -> Result<WeekChanges, DbError> {
@@ -102,7 +104,9 @@ pub async fn week_changes(pool: &PgPool, project_id: i64) -> Result<WeekChanges,
                               AND e.created_at > now() - interval '7 days')) AS regressed,
             (SELECT count(*) FROM findings WHERE project_id = $1
                 AND fixed_at > now() - interval '7 days') AS fixed,
-            count(*) FILTER (WHERE kind = 'dns_changed') AS dns_changes
+            count(*) FILTER (WHERE kind = 'dns_changed') AS dns_changes,
+            COALESCE((SELECT min(created_at) > now() - interval '7 days' FROM scan_runs
+                      WHERE project_id = $1), false) AS is_first_week
          FROM change_events WHERE project_id = $1 AND created_at > now() - interval '7 days'",
         lateral = waiver_lateral("now()")
     );
@@ -130,4 +134,83 @@ pub async fn assessed_per_category(
             .fetch_one(pool)
             .await?;
     Ok((categories, scored, total))
+}
+
+/// How one asset stands, for the asset list.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct AssetRisk {
+    pub asset_id: i64,
+    /// `None` means the asset is not assessed.
+    pub score: Option<i16>,
+    pub grade: Option<String>,
+    pub open_findings: i64,
+    /// `None` without an open finding.
+    pub worst_severity: Option<i16>,
+}
+
+/// The stored score and the open findings of these assets of the project.
+pub async fn asset_risks(
+    pool: &PgPool,
+    project_id: i64,
+    asset_ids: &[i64],
+) -> Result<Vec<AssetRisk>, DbError> {
+    let sql = format!(
+        "SELECT a.id AS asset_id, s.score, s.grade, count(open.severity) AS open_findings,
+                max(open.severity) AS worst_severity
+         FROM assets a
+         LEFT JOIN asset_scores s ON s.asset_id = a.id
+         LEFT JOIN LATERAL (
+             SELECT f.severity FROM findings f {lateral}
+             WHERE f.project_id = a.project_id AND f.asset_id = a.id AND f.status IN ('open', 'regressed')
+               AND active_waiver.kind IS NULL
+         ) open ON true
+         WHERE a.project_id = $1 AND a.id = ANY($2)
+         GROUP BY a.id, s.score, s.grade",
+        lateral = waiver_lateral("now()")
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(asset_ids)
+        .fetch_all(pool)
+        .await?)
+}
+
+/// How one project stands, for the list of projects.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct ProjectSummary {
+    pub project_id: i64,
+    pub score: Option<i16>,
+    pub grade: Option<String>,
+    /// Open findings of high or critical severity.
+    pub urgent_findings: i64,
+    pub assets: i64,
+    /// When the newest scan with a result ended.
+    pub last_scan: Option<String>,
+}
+
+/// One row per project of `project_ids`. The caller has already checked that the user may see them.
+pub async fn project_summaries(
+    pool: &PgPool,
+    project_ids: &[i64],
+) -> Result<Vec<ProjectSummary>, DbError> {
+    let sql = format!(
+        "SELECT p.id AS project_id, latest.score, latest.grade,
+                (SELECT count(*) FROM findings f {lateral}
+                 WHERE f.project_id = p.id AND f.status IN ('open', 'regressed') AND f.severity >= 3
+                   AND active_waiver.kind IS NULL) AS urgent_findings,
+                (SELECT count(*) FROM assets a WHERE a.project_id = p.id
+                    AND a.scope_tier NOT IN ('candidate', 'rejected')) AS assets,
+                (SELECT max(r.finished_at)::text FROM scan_runs r
+                 WHERE r.project_id = p.id AND r.status IN ('succeeded', 'partial')) AS last_scan
+         FROM projects p
+         LEFT JOIN LATERAL (
+             SELECT score, grade FROM score_snapshots WHERE project_id = p.id ORDER BY date DESC LIMIT 1
+         ) latest ON true
+         WHERE p.id = ANY($1)",
+        lateral = waiver_lateral("now()")
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project_ids)
+        .fetch_all(pool)
+        .await?)
 }

@@ -152,3 +152,49 @@ async fn projects_come_with_their_roles_in_one_query(pool: PgPool) {
     assert_eq!(listed[0].0.slug, "alpha");
     assert_eq!(listed[0].1, Some(limes_core::role::Role::Admin));
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn fact_events_come_with_the_value_before_and_after(pool: PgPool) {
+    let (alpha, root) = project_with_root(&pool, "alpha").await;
+    let (beta, _) = project_with_root(&pool, "beta").await;
+    for title in ["one", "two", "three"] {
+        let mut connection = pool.acquire().await.unwrap();
+        let value = json!({ "title": title });
+        assets::record_fact(
+            &mut connection,
+            alpha,
+            root,
+            "http",
+            "https:443",
+            &value,
+            "test",
+        )
+        .await
+        .unwrap();
+    }
+    let events: Vec<i64> = briefing::change_events_page(&pool, alpha, None, None, i64::MAX, 10)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|event| event.kind.starts_with("fact_"))
+        .map(|event| event.id)
+        .collect();
+    let mut known = briefing::fact_values(&pool, alpha, &events).await.unwrap();
+    known.sort_by_key(|values| values.event_id);
+    let title = |value: &Option<serde_json::Value>| value.as_ref().map(|v| v["title"].clone());
+    let shown: Vec<_> = known
+        .iter()
+        .map(|values| (title(&values.before), title(&values.after)))
+        .collect();
+    let (one, two, three) = (json!("one"), json!("two"), json!("three"));
+    assert_eq!(
+        shown,
+        [
+            (None, Some(one.clone())),
+            (Some(one), Some(two.clone())),
+            (Some(two), Some(three)),
+        ]
+    );
+    let foreign = briefing::fact_values(&pool, beta, &events).await.unwrap();
+    assert!(foreign.is_empty());
+}
