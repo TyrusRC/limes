@@ -7,8 +7,8 @@ use limes_core::role::Role;
 use limes_db::{
     DbError,
     findings::{
-        self, ActiveWaiver, DefinitionText, FINDING_WAIVED_ACTION, FindingFilter, FindingRow,
-        NewWaiver, WaiverScope,
+        self, ActiveWaiver, DefinitionText, FINDING_WAIVED_ACTION, FindingEvent, FindingFilter,
+        FindingRow, NewWaiver, WaiverScope,
     },
     intel,
     projects::{self, Member},
@@ -89,6 +89,7 @@ struct FindingPage {
     notes: Vec<MessageRow>,
     can_note: bool,
     has_attack_path: bool,
+    timeline: Vec<FindingEvent>,
     errors: Vec<String>,
 }
 
@@ -194,6 +195,7 @@ async fn render_detail(
     )
     .await?
     .is_some();
+    let timeline = findings::finding_timeline(&state.pool, scope.project().id, finding_id).await?;
     let is_unresolved = matches!(finding.effective_status.as_str(), "open" | "regressed");
     Ok(views::render(
         status,
@@ -222,6 +224,7 @@ async fn render_detail(
             notes,
             can_note: can_act,
             has_attack_path,
+            timeline,
             text,
             finding,
             errors,

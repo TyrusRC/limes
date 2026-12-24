@@ -243,6 +243,9 @@ async fn issues_counts_filters_and_reopen_follow_waivers(pool: PgPool) {
 
     // Another project cannot reopen it; the owner can.
     let (other, other_user) = project(&pool, "beta").await;
+    let before_noop = findings::finding_timeline(&pool, project_id, waived)
+        .await
+        .unwrap();
     assert_eq!(
         findings::reopen_finding(&pool, other, waived, other_user)
             .await
@@ -250,10 +253,27 @@ async fn issues_counts_filters_and_reopen_follow_waivers(pool: PgPool) {
         0
     );
     assert_eq!(
+        findings::finding_timeline(&pool, project_id, waived)
+            .await
+            .unwrap()
+            .len(),
+        before_noop.len(),
+        "a no-op reopen (nothing revoked, let alone in the wrong project) writes no event"
+    );
+    assert_eq!(
         findings::reopen_finding(&pool, project_id, waived, user)
             .await
             .unwrap(),
         1
+    );
+    assert_eq!(
+        findings::finding_timeline(&pool, project_id, waived)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|event| event.kind)
+            .collect::<Vec<_>>(),
+        vec!["finding.new", "finding.waived", "finding.reopened"]
     );
     assert_eq!(
         findings::severity_counts(&pool, project_id).await.unwrap(),
