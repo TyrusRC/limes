@@ -31,6 +31,7 @@ mod review;
 mod scan_identity;
 mod scans;
 mod search;
+mod sla;
 mod sso;
 mod support;
 mod targets;
@@ -399,6 +400,16 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/projects/{slug}/scan-identity/override/headers/{header_id}/delete",
             Policy::ProjectRole(Role::Admin),
             scan_identity::delete_override_header,
+        )
+        .get(
+            "/projects/{slug}/sla",
+            Policy::ProjectRole(Role::Admin),
+            sla::page,
+        )
+        .post(
+            "/projects/{slug}/sla",
+            Policy::ProjectRole(Role::Admin),
+            sla::save,
         )
         .get(
             "/projects/{slug}/alert-rules",

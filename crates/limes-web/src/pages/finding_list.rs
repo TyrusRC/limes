@@ -69,6 +69,7 @@ const EXPLOITATION: [Labelled; 4] = [
     ("likely", "EPSS 10% or more"),
     ("cve", "Any CVE"),
 ];
+const OVERDUE: [Labelled; 2] = [("", "Any"), ("yes", "Overdue only")];
 const SORTS: [Labelled; 6] = [
     ("severity", "Severity"),
     ("exploitation", "Exploitation (KEV, EPSS)"),
@@ -87,6 +88,7 @@ pub struct FindingQuery {
     asset: Option<String>,
     age: Option<String>,
     exploitation: Option<String>,
+    overdue: Option<String>,
     definition: Option<String>,
     cve: Option<String>,
     q: Option<String>,
@@ -104,6 +106,7 @@ struct Filters {
     asset: String,
     age: String,
     exploitation: String,
+    overdue: String,
     definition: String,
     cve: String,
     q: String,
@@ -120,6 +123,7 @@ impl Filters {
             ("asset", &self.asset),
             ("age", &self.age),
             ("exploitation", &self.exploitation),
+            ("overdue", &self.overdue),
             ("definition", &self.definition),
             ("cve", &self.cve),
             ("q", &self.q),
@@ -157,6 +161,7 @@ impl Filters {
             min_epss: (self.exploitation == "likely").then_some(LIKELY_EPSS),
             first_seen_within_days: days("last-"),
             older_than_days: days("over-"),
+            overdue_only: self.overdue == "yes",
             ..FindingFilter::default()
         }
     }
@@ -197,6 +202,7 @@ fn parse_filters(query: &FindingQuery) -> Result<Filters, AppError> {
         asset: term(&query.asset, MAX_ASSET_TERM_CHARS)?,
         age: one_of(&query.age, &values(&AGES), "")?,
         exploitation: one_of(&query.exploitation, &values(&EXPLOITATION), "")?,
+        overdue: one_of(&query.overdue, &values(&OVERDUE), "")?,
         definition: term(&query.definition, MAX_DEFINITION_ID_CHARS)?,
         cve,
         q: term(&query.q, MAX_TEXT_CHARS)?,
@@ -253,6 +259,7 @@ fn selects(filters: &Filters) -> Vec<SelectField> {
             EXPLOITATION,
             &filters.exploitation,
         ),
+        select("overdue", "SLA", OVERDUE, &filters.overdue),
         select("sort", "Sort by", SORTS, &filters.sort),
     ]
 }
@@ -272,6 +279,8 @@ struct ListRow {
     status: String,
     first_seen: String,
     last_seen: String,
+    due_at: String,
+    is_overdue: bool,
 }
 
 fn list_row(row: FindingRow, selected: &[i64]) -> ListRow {
@@ -290,6 +299,8 @@ fn list_row(row: FindingRow, selected: &[i64]) -> ListRow {
         status: row.effective_status,
         first_seen: row.first_seen,
         last_seen: row.last_seen,
+        due_at: row.due_at,
+        is_overdue: row.is_overdue,
     }
 }
 
@@ -345,6 +356,7 @@ fn heads(filters: &Filters, has_exploitation: bool) -> Vec<Head> {
         column("Status", None),
         first_seen,
         column("Last seen", Some("last_seen")),
+        column("Due", None),
     ]
 }
 
@@ -440,9 +452,14 @@ async fn render(
         .any(|row| row.kev || row.epss.is_some() || row.cvss.is_some());
     let filter_query = query_string(&filters.pairs());
     let has_more_filters = filters.sort != DEFAULT_SORT
-        || [&filters.source, &filters.age, &filters.exploitation]
-            .iter()
-            .any(|value| !value.is_empty());
+        || [
+            &filters.source,
+            &filters.age,
+            &filters.exploitation,
+            &filters.overdue,
+        ]
+        .iter()
+        .any(|value| !value.is_empty());
     let is_filtered = filters.pairs().iter().any(|(name, value)| match *name {
         "status" => *value != DEFAULT_STATUS,
         "sort" => false,

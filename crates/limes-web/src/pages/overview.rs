@@ -320,6 +320,7 @@ pub async fn show(
     let certificates = inventory::certificate_expiry(pool, project_id).await?;
     let waiting = dashboard::waiting(pool, project_id).await?;
     let exploited = dashboard::known_exploited(pool, project_id).await?;
+    let overdue = dashboard::overdue_findings(pool, project_id).await?;
     let urgent = counts[3] + counts[4];
     let attention = [
         (
@@ -346,6 +347,11 @@ pub async fn show(
             "Certificates expiring within 30 days",
             certificates.within_30_days,
             certificates_link("30_days"),
+        ),
+        (
+            "Findings past their SLA due date",
+            overdue,
+            findings_link("overdue", "yes"),
         ),
         (
             "Overdue remediation requests",
