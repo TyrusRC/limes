@@ -4627,11 +4627,29 @@ async fn a_full_manual_finding_form_fits_and_shows_as_manual(pool: PgPool) {
     )
     .await;
     assert!(search.contains(">Manual</span>"));
+    for page in ["", "/findings/issues"] {
+        let body = text(
+            lab.app
+                .get(&lab.reader, &format!("/projects/alpha{page}"))
+                .await,
+        )
+        .await;
+        assert!(body.contains(">Manual</span>"), "{page}");
+    }
+    let marked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM change_events WHERE finding_id = $1 AND title LIKE 'Manual: %'",
+    )
+    .bind(id)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(marked, 3, "new, fixed and reopened");
     let snapshot = limes_db::reports::build_snapshot(&lab.pool, lab.project, "2026-12")
         .await
         .unwrap();
     assert_eq!(snapshot.manual_open, 1);
     assert!(snapshot.findings.iter().any(|f| f.manual));
+    assert!(snapshot.top_issues.iter().any(|i| i.manual));
     limes_db::reports::store_report(&lab.pool, lab.project, "2026-12", &snapshot, None)
         .await
         .unwrap();

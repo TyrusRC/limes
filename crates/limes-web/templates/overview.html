@@ -90,7 +90,7 @@
     <thead><tr><th scope="col">Severity</th><th scope="col">Issue</th><th scope="col" class="num">Assets</th><th scope="col">If fixed</th></tr></thead>
     <tbody>
       {% for fix in fixes %}
-      <tr><td>{% call ui::severity(fix.severity) %}{% endcall %}</td><th scope="row"><a href="{{ fix.href }}">{{ fix.title }}</a></th><td class="num">{{ fix.assets }}</td><td class="nowrap">{% if fix.gain > 0 %}<strong class="up">+{{ fix.gain }}</strong> rating{% else if fix.asset_gain > 0 %}<span class="muted">+{{ fix.asset_gain }} asset points</span>{% else %}<span class="muted">No points</span>{% endif %}</td></tr>
+      <tr><td>{% call ui::severity(fix.severity) %}{% endcall %}</td><th scope="row"><a href="{{ fix.href }}">{{ fix.title }}</a>{% if fix.manual %} <span class="pill">Manual</span>{% endif %}</th><td class="num">{{ fix.assets }}</td><td class="nowrap">{% if fix.gain > 0 %}<strong class="up">+{{ fix.gain }}</strong> rating{% else if fix.asset_gain > 0 %}<span class="muted">+{{ fix.asset_gain }} asset points</span>{% else %}<span class="muted">No points</span>{% endif %}</td></tr>
       {% endfor %}
     </tbody>
   </table>

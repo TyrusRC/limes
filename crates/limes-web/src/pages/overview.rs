@@ -65,6 +65,7 @@ pub struct FixRow {
     pub gain: u16,
     pub asset_gain: u32,
     pub href: String,
+    pub manual: bool,
 }
 
 pub struct HostRow {
@@ -373,6 +374,7 @@ async fn fix_first(state: &AppState, project_id: i64, base: &str) -> Result<Vec<
                 query_string(&[("definition", &group.definition_id)])
             ),
             title: group.title,
+            manual: group.manual,
         })
         .collect())
 }

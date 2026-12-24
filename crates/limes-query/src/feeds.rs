@@ -200,6 +200,7 @@ pub async fn list_issues(scope: &Scope, params: &ListIssuesParams) -> Result<Val
                 "worst_severity": severity_name(group.worst_severity),
                 "finding_count": group.finding_count, "asset_count": group.asset_count,
                 "informational": group.informational, "provisional": group.provisional,
+                "manual": group.manual,
             })
         })
         .collect();

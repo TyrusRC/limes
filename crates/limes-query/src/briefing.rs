@@ -82,7 +82,7 @@ pub async fn get_project_context(
         top_issues.push(json!({
             "title": group.title, "category": group.category,
             "worst_severity": severity_name(group.worst_severity),
-            "findings": group.finding_count, "assets": group.asset_count,
+            "findings": group.finding_count, "assets": group.asset_count, "manual": group.manual,
             "why_it_matters": text.as_ref().map(|text| text.why_it_matters.as_str()),
             "remediation": text.as_ref().map(|text| text.remediation.as_str()),
         }));

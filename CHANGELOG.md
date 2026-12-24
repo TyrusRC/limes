@@ -23,6 +23,8 @@ First release: attack-surface management for the root domains you own.
 - No scan closes a manual finding; a person resolves it with a note and can reopen it. Reopening keeps the date it was
   first seen.
 - Reports, the score history and the briefing give the number of open manual findings next to the scored counts.
+- The **Manual** mark also shows on issue views (findings by issue, Fix first, the report's top issues), in the list
+  of findings to add to a remediation request, and in the title of alerts and change entries.
 
 #### Targets
 - A Targets page lists each root domain and network with its assets, services, open findings by severity, last and

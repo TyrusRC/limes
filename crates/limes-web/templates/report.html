@@ -27,7 +27,7 @@
   <table>
     <caption class="visually-hidden">Top issues</caption>
     <thead><tr><th scope="col">Issue</th><th scope="col">Category</th><th scope="col">Worst severity</th><th scope="col">Findings</th><th scope="col">Assets</th></tr></thead>
-    <tbody>{% for i in snapshot.top_issues %}<tr><th scope="row">{{ i.title }}</th><td>{{ i.category|label }}</td><td>{{ i.worst_severity|label }}</td><td>{{ i.finding_count }}</td><td>{{ i.asset_count }}</td></tr>{% endfor %}</tbody>
+    <tbody>{% for i in snapshot.top_issues %}<tr><th scope="row">{{ i.title }}{% if i.manual %} <span class="pill">Manual</span>{% endif %}</th><td>{{ i.category|label }}</td><td>{{ i.worst_severity|label }}</td><td>{{ i.finding_count }}</td><td>{{ i.asset_count }}</td></tr>{% endfor %}</tbody>
   </table>{% endif %}
 </section>
 <section>

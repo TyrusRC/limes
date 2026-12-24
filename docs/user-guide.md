@@ -158,6 +158,7 @@ severity, description, remediation, location URL, CVE and CWE ids, references an
 headers and of curl's cookie (`-b`) and user (`-u`) options are removed, any other secret is yours to take out). The finding is marked **Manual** with its author and appears in
 lists, filters (source `manual`), exports, the SLA and remediation like any other. It does not change the score,
 so reports and the score history count open manual findings separately.
+Issue views mark them too, and alert messages and change entries start with `Manual:`.
 No scan closes it or proves it fixed, so there is no fix claim: **Resolve** it with a note. "Reopen" undoes that and keeps the first-seen date, so the SLA clock does not restart.
 
 ## Web hygiene checks
