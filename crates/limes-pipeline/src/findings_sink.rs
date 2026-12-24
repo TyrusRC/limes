@@ -5,7 +5,10 @@ use std::net::IpAddr;
 
 use limes_core::finding::{self, Category, Confidence, CoverageStatus, Severity, Source};
 use limes_db::DbError;
-use limes_db::findings::{self, NewDefinition, Observation as FindingObservation};
+use limes_db::findings::{
+    self, FindingChange, NewDefinition, Observation as FindingObservation, RecordedFinding,
+};
+use limes_db::remediation_rules;
 use limes_scanners::{EngineIdentity, NetworkDetail, Observation, Severity as ScannerSeverity};
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
@@ -150,13 +153,31 @@ struct Incoming<'a> {
     engine: Option<&'a EngineIdentity>,
 }
 
+/// What a batch has recorded so far.
+#[derive(Default)]
+struct Written {
+    /// Fingerprints of the findings this batch saw: they are not closed.
+    seen: Vec<[u8; 32]>,
+    /// Findings that opened or reopened, for the remediation rules.
+    opened: Vec<i64>,
+}
+
+impl Written {
+    fn add(&mut self, recorded: RecordedFinding) {
+        self.seen.push(recorded.fingerprint);
+        if recorded.change != FindingChange::Seen {
+            self.opened.push(recorded.id);
+        }
+    }
+}
+
 /// One transaction: definitions, findings and sightings, then closure and coverage of the covered assets. The tool
 /// that ran (`batch.tool`) decides which findings it may close.
 async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError> {
     let mut transaction = pool.begin().await?;
     let assets =
         assets_by_value(&mut transaction, batch.project_id, &batch.tested_asset_ids).await?;
-    let mut seen: Vec<[u8; 32]> = Vec::new();
+    let mut written = Written::default();
     if batch.tool == VIGIL {
         vigil_findings::adopt_stored(&mut transaction, batch, &assets).await?;
     }
@@ -202,11 +223,11 @@ async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError>
                     &assets,
                     &incoming,
                     source,
-                    &mut seen,
+                    &mut written,
                 )
                 .await?;
             }
-            GROMA => store_groma(&mut transaction, batch, &assets, &incoming, &mut seen).await?,
+            GROMA => store_groma(&mut transaction, batch, &assets, &incoming, &mut written).await?,
             _ => tracing::warn!("dropping a finding from an unknown tool"),
         }
     }
@@ -217,7 +238,7 @@ async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError>
         _ => &[],
     };
     for asset_id in &batch.covered_asset_ids {
-        let mut kept = seen.clone();
+        let mut kept = written.seen.clone();
         if batch.tool == NUCLEI {
             kept.extend(untested_nuclei_findings(&mut transaction, batch, *asset_id).await?);
         }
@@ -260,6 +281,8 @@ async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError>
             }
         }
     }
+    // Last, so that the grouping lock is not held while finding rows are still being locked.
+    remediation_rules::apply_rules(&mut transaction, batch.project_id, &written.opened).await?;
     transaction.commit().await?;
     Ok(())
 }
@@ -333,7 +356,7 @@ async fn store_web(
     assets: &HashMap<String, i64>,
     incoming: &Incoming<'_>,
     source: Source,
-    seen: &mut Vec<[u8; 32]>,
+    written: &mut Written,
 ) -> Result<(), DbError> {
     let tool = if source == Source::Nuclei {
         NUCLEI
@@ -364,7 +387,7 @@ async fn store_web(
             "evidence": incoming.evidence,
             "references": incoming.references,
         });
-        let fingerprint = record_cve_finding(
+        let recorded = record_cve_finding(
             transaction,
             batch,
             CveSighting {
@@ -381,7 +404,7 @@ async fn store_web(
             },
         )
         .await?;
-        seen.push(fingerprint);
+        written.add(recorded);
         return Ok(());
     }
     let slug = class_slug(incoming.class);
@@ -429,7 +452,7 @@ async fn store_web(
     )
     .await?;
     findings::record_sighting(transaction, batch.project_id, recorded.id, batch.run_id).await?;
-    seen.push(recorded.fingerprint);
+    written.add(recorded);
     Ok(())
 }
 
@@ -488,7 +511,7 @@ async fn store_groma(
     batch: &FindingBatch,
     assets: &HashMap<String, i64>,
     incoming: &Incoming<'_>,
-    seen: &mut Vec<[u8; 32]>,
+    written: &mut Written,
 ) -> Result<(), DbError> {
     let Some(detail) = incoming.network else {
         tracing::warn!("dropping a groma finding without a location");
@@ -525,7 +548,7 @@ async fn store_groma(
             "evidence": incoming.evidence,
             "references": incoming.references,
         });
-        let fingerprint = match &detail.cve {
+        let recorded = match &detail.cve {
             Some(cve) => {
                 let confidence = if detail.version_unconfirmed {
                     Confidence::Unverified
@@ -555,7 +578,7 @@ async fn store_groma(
                     .await?
             }
         };
-        seen.push(fingerprint);
+        written.add(recorded);
     }
     if !stored {
         tracing::warn!("dropping a groma finding for an address that was not tested");
@@ -578,7 +601,7 @@ async fn store_groma_weakness(
     incoming: &Incoming<'_>,
     detail: &NetworkDetail,
     evidence: Value,
-) -> Result<[u8; 32], DbError> {
+) -> Result<RecordedFinding, DbError> {
     let slug = class_slug(incoming.class);
     let definition_id = format!("{GROMA}:{slug}");
     let location = match detail.port {
@@ -623,7 +646,7 @@ async fn store_groma_weakness(
     )
     .await?;
     findings::record_sighting(transaction, batch.project_id, recorded.id, batch.run_id).await?;
-    Ok(recorded.fingerprint)
+    Ok(recorded)
 }
 
 /// One tool's report of one CVE on one asset.
@@ -663,7 +686,7 @@ async fn record_cve_finding(
     transaction: &mut PgConnection,
     batch: &FindingBatch,
     sighting: CveSighting<'_>,
-) -> Result<[u8; 32], DbError> {
+) -> Result<RecordedFinding, DbError> {
     let definition_id = format!("cve:{}", sighting.cve);
     let location = match sighting.port {
         Some(port) => format!("{}:{port}", sighting.host),
@@ -733,7 +756,7 @@ async fn record_cve_finding(
         )
         .await?;
     }
-    Ok(recorded.fingerprint)
+    Ok(recorded)
 }
 
 /// The evidence of a CVE finding after `sighting` joined the tools that already reported it, with the worst severity

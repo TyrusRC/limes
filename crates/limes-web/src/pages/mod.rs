@@ -27,6 +27,7 @@ mod notifications;
 mod overview;
 mod projects;
 mod remediation;
+mod remediation_rules;
 mod reports;
 mod review;
 mod scan_identity;
@@ -295,6 +296,21 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             standard,
             remediation::update,
         )
+        .post(
+            "/projects/{slug}/remediation/{request_id}/priority",
+            standard,
+            remediation::set_priority,
+        )
+        .post(
+            "/projects/{slug}/remediation/{request_id}/findings",
+            standard,
+            remediation::add_finding,
+        )
+        .post(
+            "/projects/{slug}/remediation/{request_id}/findings/{finding_id}/remove",
+            standard,
+            remediation::remove_finding,
+        )
         .get(
             "/projects/{slug}/members",
             Policy::ProjectRole(Role::Admin),
@@ -432,6 +448,26 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/projects/{slug}/exclusions/{exclusion_id}/delete",
             Policy::ProjectRole(Role::Admin),
             exclusions::remove,
+        )
+        .get(
+            "/projects/{slug}/remediation-rules",
+            Policy::ProjectRole(Role::Admin),
+            remediation_rules::page,
+        )
+        .post(
+            "/projects/{slug}/remediation-rules",
+            Policy::ProjectRole(Role::Admin),
+            remediation_rules::create,
+        )
+        .post(
+            "/projects/{slug}/remediation-rules/{remediation_rule_id}/toggle",
+            Policy::ProjectRole(Role::Admin),
+            remediation_rules::toggle,
+        )
+        .post(
+            "/projects/{slug}/remediation-rules/{remediation_rule_id}/delete",
+            Policy::ProjectRole(Role::Admin),
+            remediation_rules::delete,
         )
         .get(
             "/projects/{slug}/alert-rules",

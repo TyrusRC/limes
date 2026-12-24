@@ -4,9 +4,12 @@ use limes_core::asset::AssetKind;
 use limes_core::finding::{Category, Confidence, Severity, Source};
 use limes_core::role::Role;
 use limes_db::findings::{self, NewDefinition, Observation};
-use limes_db::remediation::{self, Change, NewRequest, NoteTarget, Owner, RequestStatus};
+use limes_db::remediation::{
+    self, Change, ItemChange, NewRequest, NoteTarget, Owner, Priority, RequestStatus,
+};
+use limes_db::remediation_rules::{self, NewRule};
 use limes_db::users::{self, NewUser};
-use limes_db::{DbError, assets, projects};
+use limes_db::{DbError, assets, projects, tags};
 use sqlx::PgPool;
 
 struct Lab {
@@ -402,4 +405,285 @@ async fn a_note_has_exactly_one_parent_in_its_own_project(pool: PgPool) {
         .await;
         assert!(direct.is_err());
     }
+}
+
+async fn observe(
+    pool: &PgPool,
+    lab: &Lab,
+    definition: &str,
+    severity: Severity,
+    location: &str,
+) -> findings::RecordedFinding {
+    let no_text: &[String] = &[];
+    let mut connection = pool.acquire().await.unwrap();
+    findings::upsert_definition(
+        &mut connection,
+        &NewDefinition {
+            id: definition,
+            source: Source::Vigil,
+            category: Category::Vulnerabilities,
+            labels: no_text,
+            title: definition,
+            description: "",
+            why_it_matters: "",
+            remediation: "",
+            default_severity: severity,
+            scored: true,
+            provisional: false,
+            informational: false,
+            cwe: no_text,
+            cve: no_text,
+            version: 1,
+        },
+    )
+    .await
+    .unwrap();
+    let evidence = serde_json::json!({});
+    let recorded = findings::record_finding(
+        &mut connection,
+        lab.project,
+        &Observation {
+            asset_id: lab.asset,
+            definition_id: definition,
+            location,
+            severity,
+            confidence: Confidence::Likely,
+            evidence: &evidence,
+            run_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    if recorded.change != findings::FindingChange::Seen {
+        remediation_rules::apply_rules(&mut connection, lab.project, &[recorded.id])
+            .await
+            .unwrap();
+    }
+    recorded
+}
+
+fn rule<'a>(name: &'a str, pattern: Option<&'a str>) -> NewRule<'a> {
+    NewRule {
+        name,
+        definition_pattern: pattern,
+        min_severity: None,
+        category: None,
+        tag_id: None,
+        priority: Priority::High,
+    }
+}
+
+/// The findings in each request, oldest request first.
+async fn grouped(pool: &PgPool, project: i64) -> Vec<(String, Vec<i64>)> {
+    sqlx::query_as(
+        "SELECT r.title, array_agg(i.finding_id ORDER BY i.finding_id) FROM remediation_requests r
+         JOIN remediation_items i ON i.request_id = r.id WHERE r.project_id = $1 GROUP BY r.id ORDER BY r.id",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_rule_groups_new_and_reopened_findings_and_never_changes_a_status(pool: PgPool) {
+    let lab = lab(&pool, "alpha").await;
+    let id = remediation_rules::create_rule(
+        &pool,
+        lab.project,
+        lab.user,
+        &rule("TLS", Some("vigil:tls_*")),
+    )
+    .await
+    .unwrap();
+    let first = observe(&pool, &lab, "vigil:tls_old", Severity::Low, "a").await;
+    let second = observe(&pool, &lab, "vigil:tls_weak", Severity::High, "b").await;
+    // `_` is literal, and a seen-again finding is not added twice.
+    observe(&pool, &lab, "vigil:tlsXold", Severity::High, "c").await;
+    observe(&pool, &lab, "vigil:tls_old", Severity::Low, "a").await;
+    assert_eq!(
+        grouped(&pool, lab.project).await,
+        vec![("TLS".to_owned(), vec![first.id, second.id])]
+    );
+    let request = remediation_rules::list_rules(&pool, lab.project)
+        .await
+        .unwrap()[0]
+        .request_id
+        .unwrap();
+    let row = remediation::find_request(&pool, lab.project, request)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (row.status.as_str(), row.priority.as_str()),
+        ("open", "high")
+    );
+
+    // Once a person has closed the request, the next match starts a new one and the old one is left alone.
+    remediation::change_status(
+        &pool,
+        lab.project,
+        request,
+        lab.user,
+        RequestStatus::Resolved,
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE findings SET status = 'fixed', fixed_at = now() WHERE id = $1")
+        .bind(first.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    observe(&pool, &lab, "vigil:tls_old", Severity::Low, "a").await;
+    assert_eq!(
+        grouped(&pool, lab.project).await,
+        vec![
+            ("TLS".to_owned(), vec![first.id, second.id]),
+            ("TLS".to_owned(), vec![first.id]),
+        ]
+    );
+    let row = remediation::find_request(&pool, lab.project, request)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.status, "resolved");
+
+    // A disabled or deleted rule groups nothing; its requests stay.
+    assert!(
+        remediation_rules::toggle_rule(&pool, lab.project, id, lab.user)
+            .await
+            .unwrap()
+    );
+    observe(&pool, &lab, "vigil:tls_new", Severity::High, "d").await;
+    assert_eq!(grouped(&pool, lab.project).await.len(), 2);
+    assert!(
+        remediation_rules::delete_rule(&pool, lab.project, id, lab.user)
+            .await
+            .unwrap()
+    );
+    assert_eq!(grouped(&pool, lab.project).await.len(), 2);
+    let grouped_events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE action = 'remediation_auto_grouped'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(grouped_events, 3);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn every_criterion_of_a_rule_has_to_hold_and_waived_findings_are_left_out(pool: PgPool) {
+    let other = lab(&pool, "beta").await;
+    let lab = lab(&pool, "alpha").await;
+    let tag = tags::create(&pool, lab.project, "prod", None)
+        .await
+        .unwrap()
+        .tag
+        .id;
+    let foreign = tags::create(&pool, other.project, "prod", None)
+        .await
+        .unwrap()
+        .tag
+        .id;
+    let mut new = rule("Prod", None);
+    assert!(matches!(
+        remediation_rules::create_rule(&pool, lab.project, lab.user, &new).await,
+        Err(DbError::Invalid)
+    ));
+    new.tag_id = Some(foreign);
+    assert!(matches!(
+        remediation_rules::create_rule(&pool, lab.project, lab.user, &new).await,
+        Err(DbError::Invalid)
+    ));
+    new.tag_id = Some(tag);
+    new.min_severity = Some(Severity::High);
+    new.category = Some(Category::Vulnerabilities);
+    remediation_rules::create_rule(&pool, lab.project, lab.user, &new)
+        .await
+        .unwrap();
+
+    observe(&pool, &lab, "vigil:untagged", Severity::High, "a").await;
+    tags::assign(&pool, lab.project, lab.asset, tag, Some(lab.user))
+        .await
+        .unwrap();
+    observe(&pool, &lab, "vigil:low", Severity::Medium, "a").await;
+    observe(&pool, &other, "vigil:elsewhere", Severity::High, "a").await;
+    sqlx::query(
+        "INSERT INTO waivers (project_id, kind, scope, definition_id, justification, requested_by, approved_at)
+         VALUES ($1, 'accepted_risk', 'definition_all_assets', 'vigil:xss', 'known', $2, now())",
+    )
+    .bind(lab.project)
+    .bind(lab.user)
+    .execute(&pool)
+    .await
+    .unwrap();
+    observe(&pool, &lab, "vigil:xss", Severity::High, "waived").await;
+    assert!(grouped(&pool, lab.project).await.is_empty());
+
+    let matching = observe(&pool, &lab, "vigil:rce", Severity::Critical, "a").await;
+    assert_eq!(
+        grouped(&pool, lab.project).await,
+        vec![("Prod".to_owned(), vec![matching.id])]
+    );
+    assert!(grouped(&pool, other.project).await.is_empty());
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn findings_are_added_and_removed_by_hand_unless_the_request_is_closed(pool: PgPool) {
+    let other = lab(&pool, "beta").await;
+    let lab = lab(&pool, "alpha").await;
+    let request = remediation::create_request(
+        &pool,
+        lab.project,
+        lab.user,
+        &NewRequest {
+            title: "Manual",
+            owner: Owner::Nobody,
+            due_date: None,
+        },
+        &[lab.finding],
+    )
+    .await
+    .unwrap();
+    let extra = observe(&pool, &lab, "vigil:extra", Severity::Low, "e")
+        .await
+        .id;
+    let set = |finding, is_member| {
+        remediation::set_item(&pool, lab.project, request, finding, lab.user, is_member)
+    };
+    assert_eq!(
+        set(other.finding, true).await.unwrap(),
+        ItemChange::NoSuchFinding
+    );
+    assert_eq!(set(extra, true).await.unwrap(), ItemChange::Done);
+    assert_eq!(set(extra, true).await.unwrap(), ItemChange::AlreadyThere);
+    assert_eq!(set(extra, false).await.unwrap(), ItemChange::Done);
+    assert_eq!(set(extra, false).await.unwrap(), ItemChange::NoSuchFinding);
+    assert_eq!(
+        remediation::set_item(&pool, other.project, request, extra, other.user, true)
+            .await
+            .unwrap(),
+        ItemChange::NotFound
+    );
+    remediation::change_status(
+        &pool,
+        lab.project,
+        request,
+        lab.user,
+        RequestStatus::Resolved,
+    )
+    .await
+    .unwrap();
+    assert_eq!(set(extra, true).await.unwrap(), ItemChange::Closed);
+    assert_eq!(set(lab.finding, false).await.unwrap(), ItemChange::Closed);
+    remediation::change_status(
+        &pool,
+        lab.project,
+        request,
+        lab.user,
+        RequestStatus::WontFix,
+    )
+    .await
+    .unwrap();
+    assert_eq!(set(extra, true).await.unwrap(), ItemChange::Closed);
 }

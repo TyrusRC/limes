@@ -272,7 +272,8 @@ impl Fixture {
                 .replace("{report_id}", &alert_ids.report.to_string())
                 .replace("{schedule_id}", &alert_ids.schedule.to_string())
                 .replace("{header_id}", &alert_ids.identity_header.to_string())
-                .replace("{exclusion_id}", "1");
+                .replace("{exclusion_id}", "1")
+                .replace("{remediation_rule_id}", "1");
             spec(method, template, path, fields)
         };
         vec![
@@ -656,6 +657,41 @@ impl Fixture {
                 "POST",
                 "/projects/{slug}/scan-identity/override/headers/{header_id}/delete",
                 vec![("asset_id", ids.candidate.to_string())],
+            ),
+            alpha("GET", "/projects/{slug}/remediation-rules", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/remediation-rules",
+                vec![
+                    ("name", "matrix grouping".into()),
+                    ("min_severity", "3".into()),
+                    ("priority", "high".into()),
+                ],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/remediation-rules/{remediation_rule_id}/toggle",
+                vec![],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/remediation-rules/{remediation_rule_id}/delete",
+                vec![],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/remediation/{request_id}/priority",
+                vec![("priority", "urgent".into())],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/remediation/{request_id}/findings",
+                vec![("finding_id", ids.finding.to_string())],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/remediation/{request_id}/findings/{finding_id}/remove",
+                vec![],
             ),
             alpha("GET", "/projects/{slug}/sla", vec![]),
             alpha(

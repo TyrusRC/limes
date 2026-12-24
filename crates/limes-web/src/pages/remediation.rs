@@ -9,8 +9,9 @@ use limes_db::{
     DbError,
     projects::{self, Member},
     remediation::{
-        self, Change, ItemRow, MAX_ITEMS_PER_REQUEST, MAX_OWNER_NAME_CHARS, MAX_TITLE_CHARS,
-        MessageRow, NewRequest, NoteTarget, Owner, RequestRow, RequestStatus,
+        self, Change, ItemChange, ItemRow, MAX_ITEMS_PER_REQUEST, MAX_OWNER_NAME_CHARS,
+        MAX_TITLE_CHARS, MessageRow, NewRequest, NoteTarget, Owner, Priority, RequestRow,
+        RequestStatus,
     },
 };
 use serde::Deserialize;
@@ -30,8 +31,9 @@ use crate::{
 };
 
 const MAX_LOCATION_CHARS: usize = 120;
-const SORT_COLUMNS: [SortColumn; 5] = [
+const SORT_COLUMNS: [SortColumn; 6] = [
     ("title", "ascending"),
+    ("priority", "descending"),
     ("status", "ascending"),
     ("owner", "ascending"),
     ("due", "ascending"),
@@ -63,6 +65,16 @@ pub struct OwnerForm {
     owner_name: String,
     #[serde(default)]
     due_date: String,
+}
+
+#[derive(Deserialize)]
+pub struct PriorityForm {
+    priority: String,
+}
+
+#[derive(Deserialize)]
+pub struct FindingForm {
+    finding_id: i64,
 }
 
 struct StatusChoice {
@@ -119,6 +131,10 @@ struct RequestPage {
     request: RequestRow,
     is_ready_to_verify: bool,
     items: Vec<ItemView>,
+    /// Findings a person can add; empty when the request is closed or the viewer may not change it.
+    addable: Vec<ItemView>,
+    can_edit_items: bool,
+    priorities: Vec<&'static str>,
     messages: Vec<MessageRow>,
     notes: Vec<MessageRow>,
     members: Vec<MemberChoice>,
@@ -412,6 +428,16 @@ async fn render_detail(
     let messages = remediation::list_messages(&state.pool, project_id, request_id).await?;
     let notes =
         remediation::list_notes(&state.pool, project_id, NoteTarget::Request(request_id)).await?;
+    let can_edit_items = can_act
+        && !matches!(
+            current,
+            RequestStatus::Resolved | RequestStatus::Verified | RequestStatus::WontFix
+        );
+    let addable = if can_edit_items {
+        remediation::list_addable(&state.pool, project_id, request_id).await?
+    } else {
+        Vec::new()
+    };
     let members = if can_act {
         projects::members(&state.pool, project_id).await?
     } else {
@@ -433,6 +459,9 @@ async fn render_detail(
             is_ready_to_verify: request.is_ready_to_verify(),
             request,
             items: items.into_iter().map(ItemView::from).collect(),
+            addable: addable.into_iter().map(ItemView::from).collect(),
+            can_edit_items,
+            priorities: Priority::ALL.iter().map(|p| p.as_str()).collect(),
             messages,
             notes,
             members,
@@ -617,6 +646,105 @@ pub async fn update(
         Err(DbError::Invalid) => refuse("The owner must be a member of this project.").await,
         Err(error) => Err(error.into()),
     }
+}
+
+pub async fn set_priority(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, request_id)): AppPath<(String, i64)>,
+    AppForm(form): AppForm<PriorityForm>,
+) -> Result<Response, AppError> {
+    let Ok(priority) = form.priority.parse::<Priority>() else {
+        return Err(AppError::BadRequest(StatusCode::BAD_REQUEST));
+    };
+    let changed = remediation::set_priority(
+        &state.pool,
+        scope.project().id,
+        request_id,
+        principal.user_id(),
+        priority,
+    )
+    .await?;
+    finish(
+        &state,
+        &principal,
+        &scope,
+        request_id,
+        changed,
+        Flash::RemediationPrioritySaved,
+    )
+}
+
+pub async fn add_finding(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, request_id)): AppPath<(String, i64)>,
+    AppForm(form): AppForm<FindingForm>,
+) -> Result<Response, AppError> {
+    set_item(
+        &state,
+        &principal,
+        &scope,
+        request_id,
+        form.finding_id,
+        true,
+    )
+    .await
+}
+
+pub async fn remove_finding(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, request_id, finding_id)): AppPath<(String, i64, i64)>,
+) -> Result<Response, AppError> {
+    set_item(&state, &principal, &scope, request_id, finding_id, false).await
+}
+
+async fn set_item(
+    state: &AppState,
+    principal: &Principal,
+    scope: &ProjectScope,
+    request_id: i64,
+    finding_id: i64,
+    is_member: bool,
+) -> Result<Response, AppError> {
+    let changed = remediation::set_item(
+        &state.pool,
+        scope.project().id,
+        request_id,
+        finding_id,
+        principal.user_id(),
+        is_member,
+    )
+    .await?;
+    let problem = match changed {
+        ItemChange::Done => {
+            let notice = if is_member {
+                Flash::FindingAddedToRequest
+            } else {
+                Flash::FindingRemovedFromRequest
+            };
+            return finish(state, principal, scope, request_id, Change::Done, notice);
+        }
+        ItemChange::NotFound => return Ok(views::not_found(principal.page())),
+        ItemChange::Closed => "A resolved, verified or closed request keeps the findings it has.",
+        ItemChange::NoSuchFinding if is_member => "That finding is not in this project.",
+        ItemChange::NoSuchFinding => "That finding is not in this request.",
+        ItemChange::AlreadyThere => "That finding is already in this request.",
+        ItemChange::Full => "A request holds at most 200 findings.",
+    };
+    render_detail(
+        state,
+        principal,
+        scope,
+        request_id,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        vec![problem.to_owned()],
+    )
+    .await
 }
 
 /// The answer after a change: back to the request, or 404 when it is not in this project.

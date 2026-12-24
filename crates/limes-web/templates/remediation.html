@@ -30,11 +30,12 @@
 {% else %}
 <table>
   <caption class="visually-hidden">Remediation requests, newest first</caption>
-  <thead><tr>{% call ui::sort_head("Request", sort.head("title")) %}{% endcall %}{% call ui::sort_head("Status", sort.head("status")) %}{% endcall %}{% call ui::sort_head("Owner", sort.head("owner")) %}{% endcall %}{% call ui::sort_head("Due", sort.head("due")) %}{% endcall %}{% call ui::sort_head("Findings fixed", sort.head("fixed")) %}{% endcall %}</tr></thead>
+  <thead><tr>{% call ui::sort_head("Request", sort.head("title")) %}{% endcall %}{% call ui::sort_head("Priority", sort.head("priority")) %}{% endcall %}{% call ui::sort_head("Status", sort.head("status")) %}{% endcall %}{% call ui::sort_head("Owner", sort.head("owner")) %}{% endcall %}{% call ui::sort_head("Due", sort.head("due")) %}{% endcall %}{% call ui::sort_head("Findings fixed", sort.head("fixed")) %}{% endcall %}</tr></thead>
   <tbody>
     {% for row in rows %}
     <tr{% if row.is_overdue %} class="overdue"{% endif %}>
       <th scope="row"><a href="{{ base }}/remediation/{{ row.id }}">{{ row.title }}</a></th>
+      <td>{{ row.priority|label }}</td>
       <td>{{ row.status|label }}{% if row.is_ready_to_verify() %} <span class="badge">ready to verify</span>{% endif %}</td>
       <td>{% if row.owner.is_empty() %}<span class="muted">Nobody yet</span>{% else %}{{ row.owner }}{% endif %}</td>
       <td class="nowrap">{% if row.due_date.is_empty() %}<span class="muted">No date</span>{% else %}{{ row.due_date }}{% endif %}{% if row.is_overdue %} <span class="badge sev-high">overdue</span>{% endif %}</td>

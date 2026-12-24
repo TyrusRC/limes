@@ -83,9 +83,15 @@ pub enum Flash {
     SlaSaved,
     ExclusionAdded,
     ExclusionRemoved,
+    RemediationPrioritySaved,
+    FindingAddedToRequest,
+    FindingRemovedFromRequest,
+    RemediationRuleSaved,
+    RemediationRuleChanged,
+    RemediationRuleDeleted,
 }
 
-const ALL: [Flash; 54] = [
+const ALL: [Flash; 60] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -140,6 +146,12 @@ const ALL: [Flash; 54] = [
     Flash::SlaSaved,
     Flash::ExclusionAdded,
     Flash::ExclusionRemoved,
+    Flash::RemediationPrioritySaved,
+    Flash::FindingAddedToRequest,
+    Flash::FindingRemovedFromRequest,
+    Flash::RemediationRuleSaved,
+    Flash::RemediationRuleChanged,
+    Flash::RemediationRuleDeleted,
 ];
 
 impl Flash {
@@ -199,6 +211,12 @@ impl Flash {
             Self::SlaSaved => "sla_saved",
             Self::ExclusionAdded => "exclusion_added",
             Self::ExclusionRemoved => "exclusion_removed",
+            Self::RemediationPrioritySaved => "remediation_priority_saved",
+            Self::FindingAddedToRequest => "finding_added_to_request",
+            Self::FindingRemovedFromRequest => "finding_removed_from_request",
+            Self::RemediationRuleSaved => "remediation_rule_saved",
+            Self::RemediationRuleChanged => "remediation_rule_changed",
+            Self::RemediationRuleDeleted => "remediation_rule_deleted",
         }
     }
 
@@ -297,6 +315,12 @@ impl Flash {
                 "The rule was added. Scan steps that start from now on leave it out."
             }
             Self::ExclusionRemoved => "The rule was removed.",
+            Self::RemediationPrioritySaved => "The priority was saved.",
+            Self::FindingAddedToRequest => "The finding was added to the request.",
+            Self::FindingRemovedFromRequest => "The finding was removed from the request.",
+            Self::RemediationRuleSaved => "The remediation rule was saved.",
+            Self::RemediationRuleChanged => "The remediation rule was updated.",
+            Self::RemediationRuleDeleted => "The remediation rule was deleted.",
         }
     }
 

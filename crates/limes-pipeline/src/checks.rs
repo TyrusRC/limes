@@ -5,7 +5,7 @@ use crate::error::PipelineError;
 use limes_checks::{AssetFacts, CheckFinding, Fact, auto_tags, coverage, definition, evaluate};
 use limes_core::finding::{Category, CoverageStatus, Source, normalise_location};
 use limes_db::findings::{self, FindingChange, NewDefinition, Observation};
-use limes_db::tags;
+use limes_db::{remediation_rules, tags};
 use sqlx::{PgConnection, PgPool};
 
 /// Where an evaluation belongs: the run and stage job that triggered it, if any.
@@ -52,8 +52,12 @@ pub async fn evaluate_in_transaction(
     tags::set_auto(connection, project_id, asset_id, &auto_tags(&asset)).await?;
     let mut outcome = CheckOutcome::default();
     let mut seen = Vec::with_capacity(found.len());
+    let mut opened = Vec::new();
     for finding in &found {
         let recorded = record(connection, project_id, asset_id, context, finding).await?;
+        if recorded.change != FindingChange::Seen {
+            opened.push(recorded.id);
+        }
         match recorded.change {
             FindingChange::New => outcome.new += 1,
             FindingChange::Seen => outcome.seen += 1,
@@ -103,6 +107,8 @@ pub async fn evaluate_in_transaction(
         &seen,
     )
     .await?;
+    // Last, so that the grouping lock is not held while finding rows are still being locked.
+    remediation_rules::apply_rules(connection, project_id, &opened).await?;
     Ok(outcome)
 }
 

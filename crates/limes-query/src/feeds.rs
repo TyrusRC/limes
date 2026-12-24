@@ -248,7 +248,8 @@ pub(crate) fn attack_path_json(row: &briefing::AttackPathRow) -> Value {
 
 pub(crate) fn request_json(row: &remediation::RequestRow) -> Value {
     json!({
-        "id": row.id, "title": row.title, "status": row.status, "owner": row.owner,
+        "id": row.id, "title": row.title, "status": row.status, "priority": row.priority,
+        "owner": row.owner,
         "due_date": row.due_date, "is_overdue": row.is_overdue, "findings": row.item_count,
         "findings_fixed": row.fixed_count, "ready_to_verify": row.is_ready_to_verify(),
         "created_at": row.created_at,
