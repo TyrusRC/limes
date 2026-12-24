@@ -12,6 +12,7 @@ mod dns;
 mod evidence;
 mod facts;
 mod http;
+pub mod page;
 mod ports;
 mod surface;
 pub mod takeover;

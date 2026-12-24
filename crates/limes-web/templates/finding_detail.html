@@ -119,7 +119,7 @@
 </div>
 
 <aside class="record-side" aria-label="About this finding">
-  {% if can_waive || can_claim_fix || can_reopen %}
+  {% if can_waive || can_claim_fix || can_reopen || accept_page.is_some() %}
   <section class="panel">
     <h2>Actions</h2>
     <div class="actions">
@@ -132,6 +132,13 @@
       {% if let Some(recheck_asset_id) = recheck_asset_id %}
       <a class="button secondary" href="{{ base }}/scans?asset={{ recheck_asset_id }}&mode=check#start-scan">Re-check this asset</a>
       {% endif %}
+      {% endif %}
+      {% if let Some(seen) = accept_page %}
+      <form method="post" action="{{ base }}/findings/{{ finding.id }}/accept-page">
+        <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+        <input type="hidden" name="seen" value="{{ seen }}">
+        <button type="submit" class="secondary">Accept the new page</button>
+      </form>
       {% endif %}
       {% if can_reopen %}
       <form method="post" action="{{ base }}/findings/{{ finding.id }}/reopen">

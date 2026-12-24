@@ -248,7 +248,7 @@ pub async fn record_keyed_finding(
 /// happened to the stored row (a decision or a proven fix). Mirrors the insert [`record_keyed_finding`] does for
 /// `finding.new` and `finding.regressed`, generalised to a list of ids so bulk transitions write one event each in a
 /// single statement. No-op for an empty list.
-async fn record_finding_events(
+pub(crate) async fn record_finding_events(
     connection: &mut PgConnection,
     project_id: i64,
     kind: &str,
@@ -625,6 +625,7 @@ pub async fn withdraw_attestations(
 /// "Fixed only when proven", per category: closes the open or regressed findings of an asset whose definition is of
 /// `source` and in one of the `assessed_categories`, and whose fingerprint is not in `seen_fingerprints`. A category
 /// the evaluation could not assess closes nothing. The caller records the seen findings in the same transaction.
+/// Page change findings are never closed here: they do not come from the facts (see [`crate::page_watch`]).
 pub async fn mark_fixed_in_categories(
     connection: &mut PgConnection,
     project_id: i64,
@@ -649,7 +650,7 @@ pub async fn mark_fixed_in_categories(
          FROM finding_definitions d
          WHERE f.project_id = $1 AND f.asset_id = $2 AND d.id = f.definition_id
            AND d.source = $3 AND d.category = ANY($4) AND f.status IN ('open', 'regressed')
-           AND NOT (f.fingerprint = ANY($5))
+           AND NOT (f.fingerprint = ANY($5)) AND d.id <> $6
          RETURNING f.id",
     )
     .bind(project_id)
@@ -657,6 +658,7 @@ pub async fn mark_fixed_in_categories(
     .bind(source.as_str())
     .bind(&categories)
     .bind(&seen)
+    .bind(limes_core::finding::PAGE_CHANGED_DEFINITION)
     .fetch_all(&mut *connection)
     .await?;
     let ids: Vec<i64> = fixed.into_iter().map(|(id,)| id).collect();
@@ -756,6 +758,11 @@ pub async fn create_waiver(
                 asset_ids,
             ),
         };
+    // A standing decision would silence every later replacement of the page: it is accepted instead
+    // ([`crate::page_watch::accept`]).
+    if definition_id == limes_core::finding::PAGE_CHANGED_DEFINITION {
+        return Err(DbError::Invalid);
+    }
     let (waiver_id,): (i64,) = sqlx::query_as(
         "INSERT INTO waivers (project_id, kind, scope, definition_id, finding_id, justification, requested_by,
                               approver_id, approved_at, expires_at)

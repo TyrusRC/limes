@@ -131,6 +131,14 @@ pub async fn apply_batch(
                     &mut stats,
                 )
                 .await?;
+                crate::page_watch::observe(
+                    connection,
+                    context.project_id,
+                    asset_id,
+                    &parts,
+                    service,
+                )
+                .await?;
                 if let Some(name) = cdn_of(service) {
                     let value = json!({ "name": name });
                     let key = name.to_ascii_lowercase();
@@ -299,6 +307,7 @@ async fn close_vanished_web_services(
     .await?;
     let has_http = remaining.iter().any(|kind| kind == "http");
     let has_tls = has_http && remaining.iter().any(|kind| kind == "tls");
+    limes_db::page_watch::close_vanished(connection, project_id, asset_id).await?;
     if !has_http {
         findings::upsert_coverage(
             connection,

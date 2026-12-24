@@ -18,6 +18,7 @@ pub mod inventory;
 pub mod monitoring;
 pub mod oidc_identities;
 pub mod overview;
+pub mod page_watch;
 pub mod projects;
 pub mod remediation;
 pub mod reports;

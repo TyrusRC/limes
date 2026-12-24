@@ -70,6 +70,8 @@ fn argv(input: &HttpxInput, redact: bool) -> Vec<OsString> {
             // Probe both schemes. By default httpx reports only one, and the checks would read the other as absent.
             "-no-fallback",
         ])
+        // The body fingerprint the page change watch compares.
+        .flags(&["-hash", "simhash"])
         .option_if_some("-t", input.threads)
         .option_if_some("--http-proxy", input.proxy.as_ref())
         .inline_headers(&input.headers, redact)
@@ -196,6 +198,8 @@ struct Record {
     cdn_name: Option<String>,
     /// `cdn`, `waf` or `cloud`.
     cdn_type: Option<String>,
+    /// `body_simhash` is a decimal number in a string.
+    hash: Option<std::collections::HashMap<String, serde_json::Value>>,
 }
 
 fn label(value: Option<String>, max_chars: usize) -> Option<String> {
@@ -265,6 +269,12 @@ pub fn parse_line(line: &str, scope: &Scope) -> Result<Option<Observation>, Pars
         cdn_type: record
             .cdn_type
             .filter(|kind| ["cdn", "waf", "cloud"].contains(&kind.as_str())),
+        body_simhash: record
+            .hash
+            .as_ref()
+            .and_then(|hashes| hashes.get("body_simhash"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(|text| text.parse().ok()),
     }))))
 }
 
@@ -277,7 +287,7 @@ mod tests {
     use crate::header::Header;
     use crate::scope::tests::example_scope;
 
-    const BASE: [&str; 13] = [
+    const BASE: [&str; 15] = [
         "-cl",
         "-ct",
         "-rt",
@@ -291,6 +301,8 @@ mod tests {
         "-probe",
         "-tls-grab",
         "-no-fallback",
+        "-hash",
+        "simhash",
     ];
     const SECRET: &str = "s3cr3t-token";
 

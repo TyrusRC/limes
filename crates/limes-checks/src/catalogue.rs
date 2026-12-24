@@ -46,6 +46,20 @@ use Severity::{Critical, High, Info, Low, Medium};
 
 pub static DEFINITIONS: &[Definition] = &[
     Definition {
+        id: crate::page::PAGE_CHANGED,
+        category: Category::Website,
+        labels: &[],
+        title: "The page was replaced (possible defacement or compromise)",
+        description: "Both the title and most of the content of this web page differ from the version accepted \
+            earlier. Ordinary edits do not change that much at once.",
+        why_it_matters: "A page replaced without your doing can mean the server, the content system or the DNS \
+            name is in someone else's hands.",
+        remediation: "Look at the page. If the change is yours, accept the new version on this finding. If not, \
+            treat it as an incident: take the page offline, restore it from a clean copy and find how it was \
+            changed.",
+        default_severity: High,
+    },
+    Definition {
         id: "tls.expired_cert",
         category: Category::Encryption,
         labels: &[Label::InvalidCert],

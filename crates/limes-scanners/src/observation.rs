@@ -64,6 +64,8 @@ pub struct HttpService {
     pub cdn_name: Option<String>,
     /// `cdn`, `waf` or `cloud`: what `cdn_name` is, by the provider list httpx uses.
     pub cdn_type: Option<String>,
+    /// The simhash of the response body (of the final response after same-host redirects).
+    pub body_simhash: Option<u64>,
 }
 
 /// What a scanner learned about the service behind an open port. Every field is optional: a scanner that could not

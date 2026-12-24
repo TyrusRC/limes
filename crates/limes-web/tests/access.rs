@@ -518,6 +518,11 @@ impl Fixture {
                 "/projects/{slug}/findings/{finding_id}/claim-fix",
                 vec![("note", "patched and redeployed".into())],
             ),
+            alpha(
+                "POST",
+                "/projects/{slug}/findings/{finding_id}/accept-page",
+                vec![("seen", "1".into())],
+            ),
             alpha("GET", "/projects/{slug}/monitoring", vec![]),
             spec(
                 "POST",
