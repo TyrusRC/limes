@@ -141,6 +141,14 @@ them in the list ("Waive the selected findings": all of them or none), or a whol
 **By issue**. A waived finding stops counting toward the score until the waiver expires; "Reopen" on the finding page
 revokes a waiver that names that finding alone. Waivers are audited.
 
+### Manual findings
+A member with write access can record what a person found: **Add a finding** on the asset's page takes a name,
+severity, description, remediation, location URL, CVE and CWE ids, references and the request and response as text
+(8000 bytes each; the values of `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and `X-Api-Key` lines
+are removed, any other secret is yours to take out). The finding is marked **Manual** with its author and appears in
+lists, filters (source `manual`), exports, the SLA and remediation like any other. It does not change the score.
+No scan closes it or proves it fixed, so there is no fix claim: **Resolve** it with a note. "Reopen" undoes that.
+
 ## Web hygiene checks
 Besides missing HTTPS, redirects and security headers, a scan reports settings that are present but weak: an HSTS
 lifetime under 180 days or without a valid `max-age`, a Content-Security-Policy that leaves scripts unrestricted, and

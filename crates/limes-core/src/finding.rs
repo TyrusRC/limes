@@ -94,7 +94,7 @@ text_enum!(
     /// Who produced a definition. Coverage of a stage is expressed per source.
     Source, "source", {
         Check => "check", Nuclei => "nuclei", Vigil => "vigil", Nmap => "nmap", Graph => "graph",
-        Groma => "groma",
+        Groma => "groma", Manual => "manual",
     }
 );
 
@@ -134,7 +134,9 @@ pub fn normalise_location(
 ) -> Result<String, FindingError> {
     match source {
         Source::Vigil | Source::Nuclei => web_location(raw, parameter),
-        Source::Check | Source::Nmap | Source::Graph | Source::Groma => simple_location(raw),
+        Source::Check | Source::Nmap | Source::Graph | Source::Groma | Source::Manual => {
+            simple_location(raw)
+        }
     }
 }
 

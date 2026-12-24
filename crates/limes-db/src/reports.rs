@@ -845,6 +845,8 @@ async fn findings_table(pool: &PgPool, project_id: i64) -> Result<Table, DbError
         "location",
         "first_seen",
         "last_seen",
+        "source",
+        "added_by",
     ];
     let mut rows = Vec::new();
     let mut cursor = None;
@@ -871,6 +873,8 @@ async fn findings_table(pool: &PgPool, project_id: i64) -> Result<Table, DbError
                 f.location.clone(),
                 f.first_seen.clone(),
                 f.last_seen.clone(),
+                f.source.clone(),
+                f.author.clone().unwrap_or_default(),
             ]);
         }
         if (page.len() as i64) < EXPORT_PAGE {

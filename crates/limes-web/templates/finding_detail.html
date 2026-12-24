@@ -7,7 +7,7 @@
   <div>
     <nav class="crumbs" aria-label="Breadcrumb"><a href="{{ base }}/findings">Findings</a></nav>
     <h1>{{ finding.definition_title }}</h1>
-    <p class="lede">{% call ui::severity(severity) %}{% endcall %} on <a href="{{ base }}/assets/{{ finding.asset_id }}">{{ finding.asset_value }}</a>{% if finding.kev %} <span class="tag-exploited">Actively exploited</span>{% endif %}</p>
+    <p class="lede">{% call ui::severity(severity) %}{% endcall %} on <a href="{{ base }}/assets/{{ finding.asset_id }}">{{ finding.asset_value }}</a>{% if finding.kev %} <span class="tag-exploited">Actively exploited</span>{% endif %}{% if let Some(author) = finding.author.as_ref() %} <span class="pill">Manual</span> <span class="muted">added by {{ author }}</span>{% endif %}</p>
   </div>
 </header>
 {% include "_errors.html" %}
@@ -30,6 +30,19 @@
   <input type="hidden" name="finding_id" value="{{ finding.id }}">
   {% let request_title = request_title.as_str() %}{% include "_request_fields.html" %}
   <button type="submit">Create request</button>
+</form>
+{% endcall %}
+{% endif %}
+{% if can_resolve %}
+{% call ui::drawer("resolve", "Resolve this finding", is_open) %}
+<p class="muted">Marks the finding fixed. No scan does this for a manual finding, so say how you know.</p>
+<form method="post" action="{{ base }}/findings/{{ finding.id }}/resolve">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="resolve-note">Note</label>
+    <textarea id="resolve-note" name="note" rows="3" required maxlength="4000"></textarea>
+  </div>
+  <button type="submit">Resolve</button>
 </form>
 {% endcall %}
 {% endif %}
@@ -58,6 +71,20 @@
 {% if !text.remediation.is_empty() %}<h2>How to fix it</h2><p>{{ text.remediation }}</p>{% endif %}
 </section>
 {% endif %}
+{% endif %}
+{% if let Some(manual) = manual.as_ref() %}
+{% if !manual.reference_urls.is_empty() %}
+<h2>References</h2>
+<ul>
+  {% for url in manual.reference_urls.iter() %}<li><a href="{{ url }}" rel="noopener noreferrer nofollow" target="_blank">{{ url }}</a></li>{% endfor %}
+</ul>
+{% endif %}
+{% endif %}
+{% if !resolutions.is_empty() %}
+<h2>Resolution notes</h2>
+<ul class="notes">
+  {% for entry in resolutions %}<li><strong>{{ entry.author }}</strong> <span class="muted">{{ entry.created_at|when }}</span><br>{{ entry.body }}</li>{% endfor %}
+</ul>
 {% endif %}
 {% if !cves.is_empty() %}
 <h2>Known vulnerabilities</h2>
@@ -119,13 +146,16 @@
 </div>
 
 <aside class="record-side" aria-label="About this finding">
-  {% if can_waive || can_claim_fix || can_reopen || accept_page.is_some() %}
+  {% if can_waive || can_claim_fix || can_resolve || can_reopen || accept_page.is_some() %}
   <section class="panel">
     <h2>Actions</h2>
     <div class="actions">
       {% if can_waive %}
       {% call ui::opener("request-fix", "Request a fix", "wrench", "", false) %}{% endcall %}
       {% call ui::opener("waive-form", "Accept risk or false positive", "shield-check", "secondary", is_open) %}{% endcall %}
+      {% endif %}
+      {% if can_resolve %}
+      {% call ui::opener("resolve", "Resolve", "check", "secondary", is_open) %}{% endcall %}
       {% endif %}
       {% if can_claim_fix %}
       {% call ui::opener("claim-fix", "Claim this is fixed", "check", "secondary", is_open) %}{% endcall %}
@@ -154,11 +184,13 @@
     <dl>
       <dt>Status</dt><dd>{{ finding.effective_status|label }}{% if finding.reopened_count > 0 %} (reopened {{ finding.reopened_count }} time{% if finding.reopened_count != 1 %}s{% endif %}){% endif %}</dd>
       <dt>Category</dt><dd>{{ finding.category|label }}</dd>
+      {% if let Some(manual) = manual.as_ref() %}<dt>Added</dt><dd>{% call ui::when(manual.added_at) %}{% endcall %}</dd>{% endif %}
+      {% if let Some(text) = text_cwe.as_ref() %}<dt>CWE</dt><dd>{{ text }}</dd>{% endif %}
       <dt>Confidence</dt><dd>{{ finding.confidence|label }}</dd>
       <dt>Asset</dt><dd><a href="{{ base }}/assets/{{ finding.asset_id }}">{{ finding.asset_value }}</a></dd>
       <dt>Location</dt><dd><code>{{ finding.location }}</code></dd>
       <dt>First seen</dt><dd>{% call ui::when(finding.first_seen) %}{% endcall %}</dd>
-      <dt>Last seen</dt><dd>{% call ui::when(finding.last_seen) %}{% endcall %}</dd>
+      {% if manual.is_none() %}<dt>Last seen</dt><dd>{% call ui::when(finding.last_seen) %}{% endcall %}</dd>{% endif %}
       {% if !issues.is_empty() %}<dt>Issues</dt>{% for url in issues %}<dd><a href="{{ url }}" rel="noopener noreferrer">{{ url }}</a></dd>{% endfor %}{% endif %}
     </dl>
     <p class="hint"><a href="{{ base }}/findings?definition={{ finding.definition_id|urlencode }}">Other assets with this issue</a></p>

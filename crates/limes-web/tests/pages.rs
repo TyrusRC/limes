@@ -4308,3 +4308,182 @@ async fn the_run_history_is_filtered(pool: PgPool) {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
     }
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_manual_finding_is_resolved_only_by_a_person_and_never_scored(pool: PgPool) {
+    let lab = lab(pool).await;
+    let add = format!("/projects/alpha/assets/{}/findings", lab.ids.root);
+    let now = 2_000_000_000;
+    let scored = |pool: PgPool, project: i64| async move {
+        let mut connection = pool.acquire().await.unwrap();
+        let input = limes_db::findings::load_scoring_input(&mut connection, project, now)
+            .await
+            .unwrap();
+        input
+            .input
+            .assets
+            .iter()
+            .map(|a| a.findings.len())
+            .sum::<usize>()
+    };
+    let scored_before = scored(lab.pool.clone(), lab.project).await;
+    let fields = |name: &'static str, location: &'static str| {
+        vec![
+            ("name", name),
+            ("severity", "critical"),
+            ("description", HOSTILE),
+            ("remediation", "Check the owner of the record."),
+            ("location", location),
+            ("cve", "CVE-2024-12345"),
+            ("cwe", "cwe-639"),
+            ("references", "https://example.org/advisory"),
+            ("request", "GET /a HTTP/1.1\nCookie: session=topsecret"),
+            ("response", HOSTILE_IMG),
+        ]
+    };
+
+    let refused = lab
+        .app
+        .post(&lab.standard, &add, &fields("IDOR", "javascript:alert(1)"))
+        .await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let foreign = format!("/projects/alpha/assets/{}/findings", lab.other.root);
+    let response = lab
+        .app
+        .post(&lab.standard, &foreign, &fields("IDOR", ""))
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let response = lab
+        .app
+        .post(&lab.standard, &add, &fields("IDOR on invoices", ""))
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let (id,): (i64,) = sqlx::query_as(
+        "SELECT f.id FROM findings f JOIN finding_definitions d ON d.id = f.definition_id
+         WHERE d.source = 'manual'",
+    )
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let path = format!("/projects/alpha/findings/{id}");
+    let detail = text(lab.app.get(&lab.standard, &path).await).await;
+    assert!(detail.contains("Manual") && detail.contains("added by standard"));
+    assert!(detail.contains("CWE-639") && detail.contains("https://example.org/advisory"));
+    assert!(!detail.contains("topsecret"));
+    assert!(!detail.contains(HOSTILE) && !detail.contains(HOSTILE_IMG));
+    assert!(!detail.contains("Claim this is fixed"));
+    let list = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/findings?source=manual")
+            .await,
+    )
+    .await;
+    assert!(list.contains("IDOR on invoices"));
+    let csv = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/reports/findings.csv")
+            .await,
+    )
+    .await;
+    assert!(csv.contains("manual") && csv.contains("standard"));
+    assert_eq!(scored(lab.pool.clone(), lab.project).await, scored_before);
+
+    // Whatever a scan covers, it leaves the finding alone.
+    let mut connection = lab.pool.acquire().await.unwrap();
+    limes_db::findings::mark_fixed_if_covered(
+        &mut connection,
+        lab.project,
+        lab.ids.root,
+        limes_core::finding::Source::ALL,
+        lab.ids.run,
+        &[],
+    )
+    .await
+    .unwrap();
+    limes_db::findings::mark_fixed_in_categories(
+        &mut connection,
+        lab.project,
+        lab.ids.root,
+        limes_core::finding::Source::Manual,
+        limes_core::finding::Category::ALL,
+        &[],
+    )
+    .await
+    .unwrap();
+    drop(connection);
+    let claim = lab
+        .app
+        .post(
+            &lab.standard,
+            &format!("{path}/claim-fix"),
+            &[("note", "x")],
+        )
+        .await;
+    assert_eq!(claim.status(), StatusCode::CONFLICT);
+    let status = || async {
+        sqlx::query_scalar::<_, String>("SELECT status FROM findings WHERE id = $1")
+            .bind(id)
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(status().await, "open");
+
+    let resolve = format!("{path}/resolve");
+    let empty = lab
+        .app
+        .post(&lab.standard, &resolve, &[("note", " ")])
+        .await;
+    assert_eq!(empty.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let response = lab
+        .app
+        .post(&lab.standard, &resolve, &[("note", "retested by hand")])
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(status().await, "fixed");
+    assert!(
+        text(lab.app.get(&lab.reader, &path).await)
+            .await
+            .contains("retested by hand")
+    );
+    let again = lab
+        .app
+        .post(&lab.standard, &resolve, &[("note", "again")])
+        .await;
+    assert_eq!(again.status(), StatusCode::CONFLICT);
+    let scanned = format!("/projects/alpha/findings/{}/resolve", lab.ids.finding);
+    let refused = lab
+        .app
+        .post(&lab.standard, &scanned, &[("note", "no")])
+        .await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+
+    let response = lab
+        .app
+        .post(&lab.standard, &format!("{path}/reopen"), &[])
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(status().await, "regressed");
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action LIKE 'manual_finding_%'"
+        )
+        .await,
+        3
+    );
+    sqlx::query("DELETE FROM projects WHERE id = $1")
+        .bind(lab.project)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM finding_definitions WHERE source = 'manual'"
+        )
+        .await,
+        0
+    );
+}
