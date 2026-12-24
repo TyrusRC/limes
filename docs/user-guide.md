@@ -125,8 +125,7 @@ page shows only that it is set, and the last four characters when the value is 3
 header with an existing name replaces it; remove one with its Remove button. The identity applies to the HTTP probe,
 crawl and vulnerability stages of every scan of the project. Headers that carry a credential (`Authorization`, `Cookie`, names with token, key, secret or auth in them) can only be
 saved as secrets. "Per-asset overrides" at the bottom of the page replaces a header, by name, for one domain or host.
-When a host has a non-User-Agent header, vigil's cloud, subdomain-takeover and dependency-confusion checks are skipped
-for it, because they would send the header to third parties. Needs the instance secret key (`LIMES_SECRET_KEY_FILE`),
+Needs the instance secret key (`LIMES_SECRET_KEY_FILE`),
 also on the worker.
 
 ## API tokens and MCP

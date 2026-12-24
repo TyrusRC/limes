@@ -268,12 +268,6 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                     profile: VigilProfile::Normal,
                     config_file,
                     disabled_detectors: Vec::new(),
-                    // A host outside the owned roots is tested alone: nothing at third parties is probed for it.
-                    skips_third_parties: input.targets.web_only
-                        || group
-                            .headers
-                            .iter()
-                            .any(|header| !header.name.eq_ignore_ascii_case("user-agent")),
                 });
                 invocations.push(Invocation {
                     // vigil keeps its history under HOME and its work files under TMPDIR; both can quote the headers.

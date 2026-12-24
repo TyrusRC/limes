@@ -256,15 +256,15 @@ async fn the_database_sink_stores_findings_closes_only_covered_ones_and_scores_t
     assert_eq!(
         stored,
         [(
-            "vigil:sql-injection".to_owned(),
-            "https://www.example.com/a?id".to_owned(),
+            "vigil:cross-site-scripting".to_owned(),
+            "https://www.example.com/search?q#param=q".to_owned(),
             "open".to_owned(),
             3,
             1
         )]
     );
     let category: String = sqlx::query_scalar(
-        "SELECT category FROM finding_definitions WHERE id = 'vigil:sql-injection'",
+        "SELECT category FROM finding_definitions WHERE id = 'vigil:cross-site-scripting'",
     )
     .fetch_one(&lab.pool)
     .await
@@ -293,7 +293,7 @@ async fn the_database_sink_stores_findings_closes_only_covered_ones_and_scores_t
     assert!(scored >= 1);
 
     // The next full run finds nothing: the covered finding is closed and the score follows.
-    lab.tool("vigil", "echo '{\"scan_result\":{\"findings\":[]}}'");
+    lab.vigil_tool("");
     let second = lab.start(RunMode::Full).await;
     lab.drain(&worker).await;
     assert_eq!(lab.run_status(second).await, "succeeded");
@@ -311,6 +311,233 @@ async fn the_database_sink_stores_findings_closes_only_covered_ones_and_scores_t
             .unwrap();
     // Only the expired certificate from the checks stage is still open.
     assert_eq!(open, 1);
+}
+
+const SERVICE: &str = "https://www.example.com";
+
+fn vigil_finding(class: &str, label: &str, fingerprint: &str, path: &str, extra: &str) -> String {
+    format!(
+        r#"{{"id":"x","class":"{class}","type":"{label}","title":"{label}","fingerprint":"{fingerprint}0123456789abcdef","severity":"medium","url":"{SERVICE}{path}"{extra}}}"#
+    )
+}
+
+/// (definition, location, status) of every finding that is vigil's own, in the order they were first stored.
+async fn vigil_rows(lab: &Lab) -> Vec<(i64, String, String, String)> {
+    sqlx::query_as(
+        "SELECT id, definition_id, location, status FROM findings WHERE definition_id LIKE 'vigil:%' ORDER BY id",
+    )
+    .fetch_all(&lab.pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_incomplete_vigil_scan_stores_but_closes_nothing(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let worker = lab.worker_with(
+        lab.config(),
+        FakeResolver::public(),
+        Arc::new(NoIdentity),
+        Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+    );
+    let scan = async |expected: &str| {
+        let run = lab.start(RunMode::Full).await;
+        lab.drain(&worker).await;
+        assert_eq!(lab.run_status(run).await, "succeeded");
+        let rows = vigil_rows(&lab).await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].3, expected);
+    };
+    let https = vigil_finding("missing-https", "Missing HTTPS", "aa", "/", "");
+    lab.vigil_tool_with_status(&https, "incomplete");
+    scan("open").await;
+    let assessed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM asset_category_coverage WHERE category IN ('vulnerabilities', 'leakage')",
+    )
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(assessed, 0, "a scan that was cut short assesses nothing");
+    for status in ["incomplete", "not_scanned"] {
+        lab.vigil_tool_with_status("", status);
+        scan("open").await;
+    }
+    // A report that does not say what was tested proves nothing either.
+    lab.tool("vigil", r#"echo '{"scan_result":{"findings":[]}}'"#);
+    scan("open").await;
+    lab.vigil_tool("");
+    scan("fixed").await;
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_finding_whose_detector_no_longer_runs_stays_open(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let worker = lab.worker_with(
+        lab.config(),
+        FakeResolver::public(),
+        Arc::new(NoIdentity),
+        Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+    );
+    lab.vigil_tool(&format!(
+        r#"{{"id":"a","type":"DOM-Based Cross-Site Scripting (XSS)","severity":"high","url":"{SERVICE}/"}},
+           {{"id":"b","type":"Vulnerable JS Dependency (CVE-2020-11022)","severity":"high","url":"{SERVICE}/","references":["https://nvd.nist.gov/vuln/detail/CVE-2020-11022"]}}"#
+    ));
+    lab.start(RunMode::Full).await;
+    lab.drain(&worker).await;
+    lab.vigil_tool("");
+    lab.start(RunMode::Full).await;
+    lab.drain(&worker).await;
+    let open: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM findings WHERE status = 'open'
+         AND (definition_id LIKE 'vigil:dom-based%' OR definition_id = 'cve:CVE-2020-11022')",
+    )
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(open, 2);
+}
+
+/// Findings stored by vigil 0.0.7 (no class, no fingerprint) keep their row when 0.1.0 reports them.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn findings_of_an_older_vigil_are_carried_over_once(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let worker = lab.worker_with(
+        lab.config(),
+        FakeResolver::public(),
+        Arc::new(NoIdentity),
+        Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+    );
+    let scan = async || {
+        let run = lab.start(RunMode::Full).await;
+        lab.drain(&worker).await;
+        assert_eq!(lab.run_status(run).await, "succeeded");
+    };
+    let old = |label: &str, path: &str| {
+        format!(
+            r#"{{"id":"x","type":"{label}","title":"{label}","severity":"medium","url":"{SERVICE}{path}"}}"#
+        )
+    };
+    lab.vigil_tool(
+        &[
+            old("SQL Injection (Error-Based)", "/item?id=1"),
+            old("Missing Security Header", "/"),
+            old("Missing Security Header", "/item?id=1"),
+            old("Open Redirect", "/go?to=1"),
+            old("Missing Security Header", "/search?q=1"),
+        ]
+        .join(","),
+    );
+    scan().await;
+    let before = vigil_rows(&lab).await;
+    assert_eq!(before.len(), 5);
+    assert_eq!(before[0].1, "vigil:sql_injection__error-based_");
+    let user: i64 =
+        sqlx::query_scalar("INSERT INTO users (username) VALUES ('waiver') RETURNING id")
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+    limes_db::findings::create_waiver(
+        &lab.pool,
+        lab.project,
+        &limes_db::findings::NewWaiver {
+            kind: limes_core::finding::WaiverKind::AcceptedRisk,
+            scope: limes_db::findings::WaiverScope::DefinitionAllAssets(before[0].1.clone()),
+            justification: "accepted",
+            actor_id: user,
+            expires_at: 4_000_000_000,
+        },
+    )
+    .await
+    .unwrap();
+
+    // The same bugs as 0.1.0 names them, on a scan that was cut short: only the carry-over may change anything.
+    let new = [
+        vigil_finding(
+            "sql-injection",
+            "SQL Injection (UNION-based)",
+            "a1",
+            "/item?id=1",
+            r#","parameter":"id""#,
+        ),
+        vigil_finding(
+            "missing-security-header",
+            "Missing Security Header",
+            "b1",
+            "/",
+            r#","parameter":"X-Frame-Options""#,
+        ),
+        vigil_finding(
+            "missing-security-header",
+            "Missing Security Header",
+            "b2",
+            "/",
+            r#","parameter":"Referrer-Policy""#,
+        ),
+    ]
+    .join(",");
+    lab.vigil_tool_with_status(&new, "incomplete");
+    scan().await;
+    let after = vigil_rows(&lab).await;
+    let summary: Vec<(&str, &str, &str)> = after
+        .iter()
+        .map(|(_, definition, location, status)| {
+            (definition.as_str(), location.as_str(), status.as_str())
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (
+                "vigil:sql-injection",
+                "https://www.example.com/item?id#param=id",
+                "open"
+            ),
+            (
+                "vigil:missing-security-header",
+                "https://www.example.com/#param=X-Frame-Options",
+                "open"
+            ),
+            (
+                "vigil:missing-security-header",
+                "https://www.example.com/#param=Referrer-Policy",
+                "open"
+            ),
+            (
+                "vigil:open_redirect",
+                "https://www.example.com/go?to",
+                "open"
+            ),
+        ]
+    );
+    assert!(
+        after.iter().zip(&before).all(|(new, old)| new.0 == old.0),
+        "the rows, and so their history, are the old ones"
+    );
+    let waived: Vec<(String, String)> =
+        sqlx::query_as("SELECT scope, definition_id FROM waivers WHERE finding_id = $1")
+            .bind(before[0].0)
+            .fetch_all(&lab.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        waived,
+        [("finding".to_owned(), "vigil:sql-injection".to_owned())]
+    );
+
+    // Again, and complete: nothing new, and only what is really gone is closed.
+    lab.vigil_tool(&new);
+    scan().await;
+    let last = vigil_rows(&lab).await;
+    assert_eq!(last[..3], after[..3]);
+    assert_eq!((last.len(), last[3].3.as_str()), (4, "fixed"));
+    let waivers: i64 = sqlx::query_scalar("SELECT count(*) FROM waivers")
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(waivers, 2);
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
@@ -1043,7 +1270,7 @@ async fn a_host_outside_the_roots_is_tested_as_a_web_site_only(pool: PgPool) {
         );
     }
     let argv = std::fs::read_to_string(lab.dir.path().join("vigil.argv")).unwrap();
-    assert!(argv.contains("cloud,subdomain-takeover,dep-confusion"));
+    assert!(argv.lines().any(|line| line == "--safe"));
     // The crawler named a host below it and the platform: neither entered the inventory.
     assert_eq!(lab.asset_tier("x.demo.vercel.app").await, None);
     assert_eq!(lab.asset_tier("vercel.app").await, None);

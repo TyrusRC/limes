@@ -213,12 +213,8 @@ async fn identity_headers_reach_only_the_tools_that_may_have_them_and_leave_no_t
     // vigil takes its documented --config file: headers as "Name: value" strings, the User-Agent as its own key.
     let vigil_argv = read(&record.join("vigil.argv"));
     assert!(!vigil_argv.contains(SECRET), "{vigil_argv}");
-    // With headers present the detectors that reach third-party hosts are off, so the headers cannot leak there.
-    for expected in [
-        "--skip",
-        "cloud,subdomain-takeover,dep-confusion",
-        "--no-oob",
-    ] {
+    // The checks that reach third-party hosts are off, so the headers cannot leak there.
+    for expected in ["--safe", "--no-oob"] {
         assert!(
             vigil_argv.lines().any(|line| line == expected),
             "{vigil_argv}"

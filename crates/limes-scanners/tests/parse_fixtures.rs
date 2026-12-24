@@ -1,7 +1,8 @@
 //! Parser tests over captured tool output.
 //!
 //! Real samples, copied from the legacy test fixtures: `dnsx.jsonl`, `subdomains_plain.txt` (host names, read
-//! as bare subfinder lines) and `vigil_report.json`.
+//! as bare subfinder lines). `vigil_report*.json` are vigil 0.1.0 scans of a local test server, cut down to a few
+//! findings and moved to t.test.
 //! `groma_0_2_0.json` is the report of a groma v0.2.0 run (format 1.1.0) against test listeners on loopback, with the
 //! address replaced.
 //! `nuclei.jsonl` and `nuclei_errors.jsonl` are lines of a nuclei 3.11.1 run against a local test server.
@@ -223,13 +224,48 @@ fn nmap_xml_yields_only_open_in_scope_ports() {
 fn vigil_report_sample_yields_one_high_finding() {
     let document = include_str!("fixtures/vigil_report.json");
     // The captured sample targets t.test, which is outside the example scope.
-    assert!(parse_vigil_report(document, &scope()).unwrap().is_empty());
+    let outside = parse_vigil_report(document, &scope()).unwrap();
+    assert!(outside.findings.is_empty() && outside.targets.is_empty());
     let test_scope = Scope::new(vec![Hostname::parse("t.test").unwrap()], Vec::new());
-    let observations = parse_vigil_report(document, &test_scope).unwrap();
+    let report = parse_vigil_report(document, &test_scope).unwrap();
     assert!(
-        matches!(&observations[..], [Observation::Finding { id, severity: Severity::High, url, .. }]
-        if id == "f1" && url == "https://t.test/a?id=1")
+        matches!(&report.findings[..], [Observation::Finding { class, severity: Severity::High, url, engine: Some(engine), .. }]
+        if class == "cross-site-scripting" && url == "https://t.test/search?q=a" && engine.parameter.as_deref() == Some("q"))
     );
+    assert!(matches!(&report.targets[..], [target] if target.is_complete));
+}
+
+#[test]
+fn an_incomplete_vigil_report_says_which_target_was_not_tested() {
+    let document = include_str!("fixtures/vigil_report_incomplete.json");
+    let test_scope = Scope::new(vec![Hostname::parse("t.test").unwrap()], Vec::new());
+    let report = parse_vigil_report(document, &test_scope).unwrap();
+    let states: Vec<(&str, bool)> = report
+        .targets
+        .iter()
+        .map(|target| (target.url.as_str(), target.is_complete))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("https://t.test/item?id=1", true),
+            ("https://down.t.test/", false)
+        ]
+    );
+    let mut fingerprints: Vec<&str> = report
+        .findings
+        .iter()
+        .map(|observation| match observation {
+            Observation::Finding {
+                engine: Some(engine),
+                ..
+            } => engine.fingerprint.as_str(),
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    fingerprints.sort_unstable();
+    fingerprints.dedup();
+    assert_eq!(fingerprints.len(), report.findings.len());
 }
 
 #[test]

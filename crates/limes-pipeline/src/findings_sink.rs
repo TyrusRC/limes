@@ -6,11 +6,12 @@ use std::net::IpAddr;
 use limes_core::finding::{self, Category, Confidence, CoverageStatus, Severity, Source};
 use limes_db::DbError;
 use limes_db::findings::{self, NewDefinition, Observation as FindingObservation};
-use limes_scanners::{NetworkDetail, Observation, Severity as ScannerSeverity};
+use limes_scanners::{EngineIdentity, NetworkDetail, Observation, Severity as ScannerSeverity};
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
 
 use crate::sink::{BoxFuture, FindingBatch, FindingSink, SinkError};
+use crate::vigil_findings;
 
 /// What a successful vigil stage establishes for an asset: it looked for these categories.
 const VIGIL_COVERED_CATEGORIES: [Category; 2] = [Category::Vulnerabilities, Category::Leakage];
@@ -70,7 +71,7 @@ impl FindingSink for DatabaseFindingSink {
 }
 
 /// Lower-cases a vigil class and keeps `[a-z0-9._-]`, so it is safe inside a definition id.
-fn class_slug(class: &str) -> String {
+pub(crate) fn class_slug(class: &str) -> String {
     let slug: String = class
         .trim()
         .chars()
@@ -91,7 +92,7 @@ fn class_slug(class: &str) -> String {
     }
 }
 
-fn category_of(slug: &str) -> Category {
+pub(crate) fn category_of(slug: &str) -> Category {
     if EXPOSURE_CLASS_MARKERS
         .iter()
         .any(|marker| slug.contains(marker))
@@ -102,7 +103,7 @@ fn category_of(slug: &str) -> Category {
     }
 }
 
-fn title_of(slug: &str) -> String {
+pub(crate) fn title_of(slug: &str) -> String {
     let mut title = slug.replace(['-', '_', '.'], " ");
     if let Some(first) = title.get_mut(0..1) {
         first.make_ascii_uppercase();
@@ -110,7 +111,7 @@ fn title_of(slug: &str) -> String {
     title
 }
 
-fn severity_of(severity: ScannerSeverity) -> Severity {
+pub(crate) fn severity_of(severity: ScannerSeverity) -> Severity {
     match severity {
         ScannerSeverity::Unknown | ScannerSeverity::Info => Severity::Info,
         ScannerSeverity::Low => Severity::Low,
@@ -146,6 +147,7 @@ struct Incoming<'a> {
     references: &'a [String],
     cves: &'a [String],
     network: Option<&'a NetworkDetail>,
+    engine: Option<&'a EngineIdentity>,
 }
 
 /// One transaction: definitions, findings and sightings, then closure and coverage of the covered assets. The tool
@@ -155,6 +157,9 @@ async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError>
     let assets =
         assets_by_value(&mut transaction, batch.project_id, &batch.tested_asset_ids).await?;
     let mut seen: Vec<[u8; 32]> = Vec::new();
+    if batch.tool == VIGIL {
+        vigil_findings::adopt_stored(&mut transaction, batch, &assets).await?;
+    }
     for observation in &batch.observations {
         let Observation::Finding {
             tool,
@@ -167,6 +172,7 @@ async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError>
             references,
             cves,
             network,
+            engine,
         } = observation
         else {
             continue;
@@ -181,6 +187,7 @@ async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError>
             references,
             cves,
             network: network.as_deref(),
+            engine: engine.as_deref(),
         };
         match *tool {
             VIGIL | NUCLEI => {
@@ -214,6 +221,9 @@ async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError>
         if batch.tool == NUCLEI {
             kept.extend(untested_nuclei_findings(&mut transaction, batch, *asset_id).await?);
         }
+        if batch.tool == VIGIL {
+            kept.extend(vigil_findings::unproven(&mut transaction, batch, *asset_id).await?);
+        }
         if batch.tool == GROMA {
             kept.extend(unchecked_groma_findings(&mut transaction, batch, *asset_id).await?);
         }
@@ -236,7 +246,7 @@ async fn store_batch(pool: &PgPool, batch: &FindingBatch) -> Result<(), DbError>
         .await?;
         // The network category is assessed by the port stage itself; groma and nuclei look for known CVEs only and
         // claim no vulnerability coverage.
-        if batch.tool == VIGIL {
+        if batch.tool == VIGIL && vigil_findings::is_fully_tested(batch, &assets, *asset_id) {
             for category in VIGIL_COVERED_CATEGORIES {
                 findings::upsert_coverage(
                     &mut transaction,
@@ -319,7 +329,10 @@ async fn store_web(
     } else {
         VIGIL
     };
-    let Ok(location) = finding::normalise_location(source, incoming.url, None) else {
+    let parameter = incoming
+        .engine
+        .and_then(|engine| engine.parameter.as_deref());
+    let Some(location) = located(source, incoming.url, parameter) else {
         tracing::warn!("dropping a web finding with an unusable URL");
         return Ok(());
     };
@@ -332,15 +345,7 @@ async fn store_web(
         return Ok(());
     };
     // A nuclei template for a CVE is the same finding as groma's version match of that CVE on the same port.
-    let classified = || incoming.cves.iter().find_map(|text| cve_identifier(text));
-    let named = || cve_identifier(incoming.id).or_else(|| cve_identifier(incoming.class));
-    let cve = if source == Source::Nuclei {
-        // The template's classification is what its author states; the id is only a name.
-        classified().or_else(named)
-    } else {
-        named().or_else(classified)
-    };
-    if let Some(cve) = cve {
+    if let Some(cve) = web_cve(source, incoming.id, incoming.class, incoming.cves) {
         let evidence = json!({
             "id": incoming.id,
             "title": incoming.title,
@@ -375,28 +380,16 @@ async fn store_web(
     } else {
         title_of(&slug)
     };
-    findings::upsert_definition(
+    upsert_web_definition(
         transaction,
-        &NewDefinition {
-            id: &definition_id,
-            source,
-            category: category_of(&slug),
-            labels: &[],
-            title: &definition_title,
-            description: "",
-            why_it_matters: "",
-            remediation: "",
-            default_severity: incoming.severity,
-            scored: true,
-            provisional: false,
-            informational: false,
-            cwe: &[],
-            cve: &[],
-            version: DEFINITION_VERSION,
-        },
+        &definition_id,
+        source,
+        category_of(&slug),
+        &definition_title,
+        incoming.severity,
     )
     .await?;
-    let evidence = json!({
+    let mut evidence = json!({
         "tool": tool,
         "id": incoming.id,
         "title": incoming.title,
@@ -404,7 +397,12 @@ async fn store_web(
         "evidence": incoming.evidence,
         "references": incoming.references,
     });
-    let recorded = findings::record_finding(
+    let mut key = location.clone();
+    if let Some(engine) = incoming.engine {
+        evidence["fingerprint"] = json!(engine.fingerprint);
+        key = vigil_findings::key_of(engine);
+    }
+    let recorded = findings::record_keyed_finding(
         transaction,
         batch.project_id,
         &FindingObservation {
@@ -416,11 +414,62 @@ async fn store_web(
             evidence: &evidence,
             run_id: Some(batch.run_id),
         },
+        &key,
     )
     .await?;
     findings::record_sighting(transaction, batch.project_id, recorded.id, batch.run_id).await?;
     seen.push(recorded.fingerprint);
     Ok(())
+}
+
+/// The normalised location of a web finding. A parameter name the location cannot hold is left out.
+pub(crate) fn located(source: Source, url: &str, parameter: Option<&str>) -> Option<String> {
+    finding::normalise_location(source, url, parameter)
+        .or_else(|_| finding::normalise_location(source, url, None))
+        .ok()
+}
+
+/// The CVE a web finding is about, if any.
+pub(crate) fn web_cve(source: Source, id: &str, class: &str, cves: &[String]) -> Option<String> {
+    let classified = || cves.iter().find_map(|text| cve_identifier(text));
+    let named = || cve_identifier(id).or_else(|| cve_identifier(class));
+    if source == Source::Nuclei {
+        // The template's classification is what its author states; the id is only a name.
+        classified().or_else(named)
+    } else {
+        named().or_else(classified)
+    }
+}
+
+pub(crate) async fn upsert_web_definition(
+    transaction: &mut PgConnection,
+    id: &str,
+    source: Source,
+    category: Category,
+    title: &str,
+    severity: Severity,
+) -> Result<(), DbError> {
+    findings::upsert_definition(
+        transaction,
+        &NewDefinition {
+            id,
+            source,
+            category,
+            labels: &[],
+            title,
+            description: "",
+            why_it_matters: "",
+            remediation: "",
+            default_severity: severity,
+            scored: true,
+            provisional: false,
+            informational: false,
+            cwe: &[],
+            cve: &[],
+            version: DEFINITION_VERSION,
+        },
+    )
+    .await
 }
 
 async fn store_groma(
@@ -751,7 +800,7 @@ fn cve_identifier(text: &str) -> Option<String> {
 
 /// The host and effective port of a normalised `scheme://host[:port]/...` location (default ports were dropped by
 /// the normaliser, so they come back from the scheme).
-fn host_and_port_of_location(location: &str) -> Option<(&str, u16)> {
+pub(crate) fn host_and_port_of_location(location: &str) -> Option<(&str, u16)> {
     let (scheme, rest) = location.split_once("://")?;
     let authority = rest.split(['/', '?']).next()?;
     let default_port = if scheme == "https" {

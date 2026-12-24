@@ -34,6 +34,7 @@ pub mod scope;
 mod sink;
 mod stage;
 mod stream;
+mod vigil_findings;
 mod worker;
 
 pub use checks::{
@@ -53,7 +54,7 @@ pub use scheduler::{
 };
 pub use sink::{
     BoxFuture, FindingBatch, FindingSink, IdentityError, IdentityHeader, IdentityProvider,
-    LoggingFindingSink, NoIdentity, NucleiCoverage, SinkError,
+    LoggingFindingSink, NoIdentity, NucleiCoverage, SinkError, VigilCoverage,
 };
 pub use stage::{
     OptionalStages, Stage, first_stage, first_stage_for, next_stage, next_stage_after,

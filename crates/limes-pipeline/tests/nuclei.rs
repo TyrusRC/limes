@@ -192,7 +192,7 @@ async fn one_cve_from_three_tools_is_one_finding_closed_when_none_reports_it(poo
     );
 
     lab.groma_report(&support::answering_on_443());
-    lab.tool("vigil", "echo '{\"scan_result\":{\"findings\":[]}}'");
+    lab.vigil_tool("");
     scan_ok(&lab, &worker, RunMode::Full).await;
     let found = findings(&lab, &format!("cve:{CVE}")).await;
     assert_eq!(found[0].1, "open");

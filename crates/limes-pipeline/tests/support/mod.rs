@@ -234,6 +234,20 @@ impl Lab {
         );
     }
 
+    /// A fake vigil that reports `findings` (JSON objects, comma separated) and calls every URL it was given complete.
+    pub fn vigil_tool(&self, findings: &str) {
+        self.vigil_tool_with_status(findings, "complete");
+    }
+
+    pub fn vigil_tool_with_status(&self, findings: &str, status: &str) {
+        self.tool(
+            "vigil",
+            &format!(
+                "while [ $# -gt 0 ]; do if [ \"$1\" = -l ]; then list=\"$2\"; fi; shift; done\nprintf '{{\"schema_version\":\"1.1\",\"targets\":['\nsed 's/.*/{{\"url\":\"&\",\"status\":\"{status}\"}}/; $!s/$/,/' \"$list\"\ncat <<'LIMES_EOF'\n],\"scan_result\":{{\"findings\":[{findings}]}}}}\nLIMES_EOF"
+            ),
+        );
+    }
+
     /// Installs a template bundle with these templates only.
     pub fn nuclei_templates(&self, ids: &[&str]) {
         let bundle = self.tools_dir().join("nuclei-templates");

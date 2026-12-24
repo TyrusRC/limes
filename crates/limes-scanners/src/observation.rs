@@ -153,5 +153,18 @@ pub enum Observation {
         cves: Vec<String>,
         /// Set by network scanners; `None` for web findings, whose location is the URL.
         network: Option<Box<NetworkDetail>>,
+        /// Set by vigil, whose own identity of a finding stays the same from run to run.
+        engine: Option<Box<EngineIdentity>>,
     },
+}
+
+/// How a scanner that tracks its findings itself names one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineIdentity {
+    /// Lowercase hex; the same bug has the same value in every run.
+    pub fingerprint: String,
+    /// The display text of the finding type. Earlier releases of the scanner had no class and only this text.
+    pub label: String,
+    /// The input, header or cookie the finding is about.
+    pub parameter: Option<String>,
 }

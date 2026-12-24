@@ -21,7 +21,9 @@ mod vigil;
 pub use argv::{Headers, PortList};
 pub use error::{ParseError, TargetError};
 pub use header::{Header, InlineHeaders};
-pub use observation::{HttpService, NetworkDetail, Observation, PortService, Protocol, Severity};
+pub use observation::{
+    EngineIdentity, HttpService, NetworkDetail, Observation, PortService, Protocol, Severity,
+};
 pub use scope::Scope;
 pub use target::{FilePath, Host, Hostname, IpAddress, Url};
 
@@ -50,5 +52,6 @@ pub use subfinder::{
 };
 pub use vigil::{
     DetectorName, FORBIDDEN_FLAGS as VIGIL_FORBIDDEN_FLAGS, Profile as VigilProfile, VigilInput,
-    build_argv as build_vigil_argv, parse_report as parse_vigil_report,
+    VigilReport, VigilTarget, build_argv as build_vigil_argv,
+    is_untested_type as is_untested_vigil_type, parse_report as parse_vigil_report,
 };
