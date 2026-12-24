@@ -1,6 +1,7 @@
 //! SIEM export: posts batches from the outbox to a Splunk HTTP Event Collector style endpoint, or to Microsoft
-//! Sentinel through the Azure Monitor Logs Ingestion API. Delivery is at least once: rows are removed only after
-//! a 2xx reply, so a receiver may see an `event_id` again.
+//! Sentinel through the Azure Monitor Logs Ingestion API. Delivery is at least once: a receiver may see an
+//! `event_id` again. Rows leave the queue after a 2xx reply, or counted: refused alone with 400 or 413, or over
+//! the queue's limits.
 
 use crate::channels::{status_result, vetted_https_url};
 use crate::{Deps, NotifyError, SendError};
@@ -12,6 +13,9 @@ pub const SIEM_SECRET_CONTEXT: &str = "siem_export.secret";
 /// Events per request. With titles and targets capped at 300 characters this stays far below the Logs
 /// Ingestion API's 1 MB per call.
 pub const SIEM_BATCH: i64 = 200;
+/// The most events kept waiting, and for how long.
+const MAX_QUEUED_ROWS: i64 = 100_000;
+const MAX_QUEUED_SECONDS: i32 = 7 * 24 * 60 * 60;
 const MAX_SECRET_CHARS: usize = 1000;
 const MAX_BACKOFF_SECONDS: i32 = 30 * 60;
 const SENTINEL_HOST_SUFFIX: &str = ".ingest.monitor.azure.com";
@@ -121,7 +125,7 @@ async fn post(
     deps: &Deps,
     export: &Export,
     secret: &str,
-    events: Vec<Value>,
+    events: Vec<(Value, f64)>,
 ) -> Result<(), SendError> {
     // Checked again at send time, so a row edited by hand cannot point the secret elsewhere.
     let config = validate_siem_config(&export.kind, &export.config)
@@ -130,8 +134,9 @@ async fn post(
     let (url, authorization, body) = if export.kind == "hec" {
         let body: Vec<String> = events
             .into_iter()
-            .map(|event| {
-                json!({ "source": "limes", "sourcetype": "_json", "event": event }).to_string()
+            .map(|(event, time)| {
+                json!({ "time": time, "source": "limes", "sourcetype": "_json", "event": event })
+                    .to_string()
             })
             .collect();
         (
@@ -143,7 +148,7 @@ async fn post(
         let token = sentinel_token(deps, &config, secret).await?;
         let rows: Vec<Value> = events
             .into_iter()
-            .map(|mut event| {
+            .map(|(mut event, _)| {
                 event["TimeGenerated"] = event["time"].clone();
                 event
             })
@@ -164,7 +169,12 @@ async fn post(
         ("content-type", "application/json"),
         ("authorization", authorization.as_str()),
     ];
-    status_result(deps.http.post(&url, &headers, body.as_bytes()).await?)
+    match deps.http.post(&url, &headers, body.as_bytes()).await? {
+        // The two replies that are about what was sent.
+        400 => Err(SendError::permanent("http_400")),
+        413 => Err(SendError::permanent("http_413")),
+        status => status_result(status),
+    }
 }
 
 fn backoff(failures: i32) -> i32 {
@@ -173,19 +183,35 @@ fn backoff(failures: i32) -> i32 {
         .min(MAX_BACKOFF_SECONDS)
 }
 
-/// Sends at most one batch. True when a full batch went out, so there is probably more.
+/// Sends at most one batch. True when there is probably more to send at once.
 pub async fn siem_tick(deps: &Deps) -> Result<bool, NotifyError> {
+    let mut transaction = deps.pool.begin().await?;
+    let dropped = siem::trim(&mut transaction, MAX_QUEUED_ROWS, MAX_QUEUED_SECONDS).await?;
+    transaction
+        .commit()
+        .await
+        .map_err(limes_db::DbError::from)?;
+    if dropped > 0 {
+        tracing::warn!(dropped, "SIEM export queue over its limit, events dropped");
+    }
     // The destination stays locked during the send, so two workers never post the same batch.
     let mut transaction = deps.pool.begin().await?;
     let Some(export) = siem::lock_due(&mut transaction).await? else {
         return Ok(false);
     };
-    let batch = siem::next_batch(&mut transaction, SIEM_BATCH).await?;
-    if batch.is_empty() {
+    let limit = i64::from(export.batch_size);
+    let batch = siem::next_batch(&mut transaction, limit).await?;
+    let Some(&(first_id, ..)) = batch.first() else {
         return Ok(false);
+    };
+    let length = batch.len();
+    let is_full = i64::try_from(length).is_ok_and(|length| length == limit);
+    let mut ids = Vec::with_capacity(length);
+    let mut events = Vec::with_capacity(length);
+    for (id, event, time) in batch {
+        ids.push(id);
+        events.push((event, time));
     }
-    let is_full = i64::try_from(batch.len()).is_ok_and(|length| length == SIEM_BATCH);
-    let (ids, events): (Vec<i64>, Vec<Value>) = batch.into_iter().unzip();
     let secret = std::str::from_utf8(&export.secret)
         .ok()
         .and_then(|sealed| deps.secrets.decrypt(sealed, SIEM_SECRET_CONTEXT).ok())
@@ -194,17 +220,37 @@ pub async fn siem_tick(deps: &Deps) -> Result<bool, NotifyError> {
         None => Err(SendError::permanent("secret_unreadable")),
         Some(secret) => post(deps, &export, &secret, events).await,
     };
-    let is_sent = sent.is_ok();
-    match sent {
-        Ok(()) => siem::mark_sent(&mut transaction, &ids).await?,
-        // Nothing is ever given up on: the events wait until the destination accepts them or is removed.
-        Err(error) => {
-            siem::mark_failed(&mut transaction, error.code, backoff(export.failures)).await?;
+    let more = match sent {
+        Ok(()) => {
+            siem::mark_sent(&mut transaction, &ids).await?;
+            is_full
         }
-    }
+        Err(error) => {
+            let code = error.code;
+            tracing::warn!(code, events = length, "SIEM export send failed");
+            let delay = backoff(export.failures);
+            match code {
+                "http_400" | "http_413" if length > 1 => {
+                    let half = i32::try_from(length / 2).unwrap_or(1);
+                    siem::mark_split(&mut transaction, code, half).await?;
+                    true
+                }
+                "http_400" | "http_413" => {
+                    tracing::warn!(code, outbox_id = first_id, "SIEM export set an event aside");
+                    siem::mark_rejected(&mut transaction, first_id, code, delay).await?;
+                    false
+                }
+                // Anything else is about the destination: the events wait.
+                _ => {
+                    siem::mark_failed(&mut transaction, code, delay).await?;
+                    false
+                }
+            }
+        }
+    };
     transaction
         .commit()
         .await
         .map_err(limes_db::DbError::from)?;
-    Ok(is_sent && is_full)
+    Ok(more)
 }

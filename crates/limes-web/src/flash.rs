@@ -108,7 +108,7 @@ pub enum Flash {
     ManualFindingResolved,
 }
 
-const ALL: [Flash; 75] = [
+const ALL: [Flash; 77] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,

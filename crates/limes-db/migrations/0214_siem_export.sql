@@ -8,16 +8,24 @@ CREATE TABLE siem_export (
     failures        integer     NOT NULL DEFAULT 0 CHECK (failures >= 0),
     next_attempt_at timestamptz NOT NULL DEFAULT now(),
     last_sent_at    timestamptz,
-    last_error_code text        CHECK (last_error_code ~ '^[a-z0-9_]{1,60}$')
+    last_error_code text        CHECK (last_error_code ~ '^[a-z0-9_]{1,60}$'),
+    -- Rows per request: halved while the receiver answers 400 or 413, to find the row it will not take.
+    batch_size      integer     NOT NULL DEFAULT 200 CHECK (batch_size BETWEEN 1 AND 200),
+    -- Events given up on: refused by the receiver, or over the queue's row or age limit.
+    rejected        bigint      NOT NULL DEFAULT 0 CHECK (rejected >= 0),
+    dropped         bigint      NOT NULL DEFAULT 0 CHECK (dropped >= 0)
 );
 
 -- What still has to be sent. A queue, not a cursor over the source ids: a transaction that commits late adds its
 -- rows late and nothing is skipped. The event is rendered when it is queued, so it survives the deletion of its
--- source and a retry sends the same bytes. A row is removed only after the receiver accepted it.
+-- source and a retry sends the same bytes. A row is removed when the receiver accepted it, or counted in
+-- `siem_export` as rejected or dropped.
 CREATE TABLE siem_outbox (
-    id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    event jsonb  NOT NULL
+    id        bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    event     jsonb       NOT NULL,
+    queued_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX siem_outbox_queued_at ON siem_outbox (queued_at);
 
 -- The JSON of an audit event. `event_id` never changes for a row. `detail` is not read, and the name typed in a
 -- failed sign-in is only shown when it is a user's, because people type passwords there.

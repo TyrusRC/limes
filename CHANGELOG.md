@@ -25,7 +25,8 @@ First release: attack-surface management for the root domains you own.
 
 #### SIEM export
 - A global admin can send audit events and finding lifecycle events to Microsoft Sentinel (Logs Ingestion API) or an
-  HTTPS collector in Splunk HEC format. Off by default.
+  HTTPS collector in Splunk HEC format. Off by default. Events the collector refuses, or over the queue limit, are
+  counted on the settings page.
 - The audit log can be pulled as NDJSON from a cursor: `/admin/audit.ndjson` or `limes admin export-audit`.
 
 #### Web hygiene checks

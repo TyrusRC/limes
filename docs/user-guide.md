@@ -269,8 +269,10 @@ moment on, audit events and finding lifecycle events (new, fixed, regressed, wai
 be running. The destination must have a public https address.
 
 Events carry ids, the action, the time, the project, the user name, and for findings the asset, definition, severity,
-title and the status at that moment. Finding evidence and locations are never sent. Delivery is at least once: a failed request is
-retried (up to every 30 minutes) until it succeeds, so de-duplicate on `event_id`. Turning the export off drops what
+title and the status at that moment. Finding evidence and locations are never sent. Delivery is at least once, so de-duplicate on
+`event_id`. A failed request is retried (up to every 30 minutes). On HTTP 400 or 413 the batch is halved until the
+event the collector refuses is alone; that event is removed and counted. The queue keeps at most 100,000 events for at
+most 7 days; older ones are dropped and counted. Both counts and the last error are shown on the page. Turning the export off drops what
 is waiting, and the old destination is told of neither that nor a change of destination: watch for silence in the
 SIEM (the audit log here records both).
 
@@ -285,7 +287,7 @@ SIEM (the audit log here records both).
 **Pull instead**: `limes admin export-audit --after 0 --limit 1000` on the server, or `/admin/audit.ndjson?after=0` as
 a signed-in global admin, print audit events as one JSON object per line (at most 10,000). Pass the last line's `id` as
 the next `after`. This works whether or not the export is on. Each call pauses audit writes for a moment, so poll
-every minute rather than continuously.
+every minute rather than continuously. If writes are busy the call answers 503: try again.
 
 ## Exclusions
 Project admins list, under Settings, "Exclusions", what scans must never test, even under a root domain you own: a

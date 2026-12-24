@@ -9,7 +9,7 @@
 </header>
 {% include "_errors.html" %}
 {% if is_saved %}
-<p class="notice">On. Waiting: {{ pending }}.{% if !last_sent_at.is_empty() %} Last sent {{ last_sent_at }} UTC.{% endif %}{% if !last_error.is_empty() %} Last error: <code>{{ last_error }}</code>.{% endif %}</p>
+<p class="notice">On. Waiting: {{ pending }}. Refused by the collector: {{ rejected }}. Dropped over the queue limit: {{ dropped }}.{% if !last_sent_at.is_empty() %} Last sent {{ last_sent_at }} UTC.{% endif %}{% if !last_error.is_empty() %} Last error: <code>{{ last_error }}</code>.{% endif %}</p>
 {% else %}
 <p class="notice">Off. Only events from the moment it is turned on are sent.</p>
 {% endif %}

@@ -45,6 +45,8 @@ struct SiemPage {
     pending: i64,
     last_sent_at: String,
     last_error: String,
+    rejected: i64,
+    dropped: i64,
     errors: Vec<String>,
 }
 
@@ -90,6 +92,8 @@ async fn render(
                 .as_ref()
                 .and_then(|export| export.last_sent_at.clone())
                 .unwrap_or_default(),
+            rejected: saved.as_ref().map_or(0, |export| export.rejected),
+            dropped: saved.as_ref().map_or(0, |export| export.dropped),
             last_error: saved
                 .and_then(|export| export.last_error_code)
                 .unwrap_or_default(),

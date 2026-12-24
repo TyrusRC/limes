@@ -140,6 +140,7 @@ async fn nothing_is_queued_while_off_and_a_failed_batch_is_sent_again(pool: PgPo
     assert_eq!(requests[1].1, "Splunk the-secret");
     let body: Value = serde_json::from_str(&requests[1].2).unwrap();
     assert_eq!(body["event"]["action"], "after");
+    assert!(body["time"].as_f64().unwrap() > 1_700_000_000.0);
     assert!(
         body["event"]["event_id"]
             .as_str()
@@ -227,6 +228,67 @@ async fn the_ndjson_cursor_resumes_after_the_last_id(pool: PgPool) {
     assert_eq!(rest.len(), 2);
     assert_eq!(rest[0]["action"], "two");
     assert_eq!(rest[1]["target"], "(not a known user)");
+}
+
+async fn tick_now(deps: &Deps) -> bool {
+    sqlx::query("UPDATE siem_export SET next_attempt_at = now()")
+        .execute(&deps.pool)
+        .await
+        .unwrap();
+    siem_tick(deps).await.unwrap()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_refused_row_is_isolated_set_aside_and_counted(pool: PgPool) {
+    let http = Arc::new(Recorder::default());
+    let deps = deps(&pool, http.clone());
+    turn_on(
+        &deps,
+        "hec",
+        json!({ "url": "https://siem.example.com/hec" }),
+    )
+    .await;
+    for action in ["bad", "b", "c", "d"] {
+        audit(&pool, action).await;
+    }
+    // Popped from the end: 4 rows refused, 2 refused, the first alone refused, the rest accepted.
+    *http.statuses.lock().unwrap() = vec![200, 413, 400, 400];
+    assert!(siem_tick(&deps).await.unwrap());
+    assert!(siem_tick(&deps).await.unwrap());
+    assert!(!siem_tick(&deps).await.unwrap());
+    let export = siem::get(&pool).await.unwrap().unwrap();
+    assert_eq!((export.rejected, export.batch_size), (1, 200));
+    assert_eq!(export.last_error_code.as_deref(), Some("http_413"));
+    assert_eq!(siem::pending(&pool).await.unwrap(), 3);
+    tick_now(&deps).await;
+    assert_eq!(siem::pending(&pool).await.unwrap(), 0);
+    let requests = http.requests.lock().unwrap();
+    assert!(!requests[3].2.contains(r#""action":"bad""#));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_queue_is_capped_by_rows_and_age_and_counts_what_it_drops(pool: PgPool) {
+    let http = Arc::new(Recorder::default());
+    let deps = deps(&pool, http.clone());
+    turn_on(
+        &deps,
+        "hec",
+        json!({ "url": "https://siem.example.com/hec" }),
+    )
+    .await;
+    for action in ["a", "b", "c", "d"] {
+        audit(&pool, action).await;
+    }
+    let mut connection = pool.acquire().await.unwrap();
+    assert_eq!(siem::trim(&mut connection, 3, 3600).await.unwrap(), 1);
+    sqlx::query("UPDATE siem_outbox SET queued_at = now() - interval '8 days'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    siem_tick(&deps).await.unwrap();
+    assert_eq!(siem::get(&pool).await.unwrap().unwrap().dropped, 4);
+    assert_eq!(siem::pending(&pool).await.unwrap(), 0);
+    assert!(http.requests.lock().unwrap().is_empty());
 }
 
 #[test]
