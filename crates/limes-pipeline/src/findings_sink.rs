@@ -293,8 +293,9 @@ async fn untested_nuclei_findings(
         .collect())
 }
 
-/// Open findings of an asset that groma reported on a port that is still open but whose service it did not identify or
-/// probe this time: no check ran there, so they stay as they are.
+/// Open findings of an asset that this groma run proves nothing about, so they stay as they are: a port that is still
+/// open but whose service it did not identify or probe, a port it did not scan (UDP included), and, unless every port
+/// was scanned, a finding that names no port.
 async fn unchecked_groma_findings(
     transaction: &mut PgConnection,
     batch: &FindingBatch,
@@ -304,12 +305,22 @@ async fn unchecked_groma_findings(
     Ok(open
         .into_iter()
         .filter(|found| {
+            let Some(scanned) = &batch.scanned_ports else {
+                return true;
+            };
             // `<host>:<port>` for a CVE, `<protocol>:<port>` for the rest.
-            found
+            let port = found
                 .location
                 .rsplit_once(':')
-                .and_then(|(_, port)| port.parse().ok())
-                .is_some_and(|port| batch.unchecked_ports.contains(&(asset_id, port)))
+                .and_then(|(before, port)| Some((before, port.parse().ok()?)));
+            match port {
+                Some((before, port)) => {
+                    before == "udp"
+                        || !scanned.contains(port)
+                        || batch.unchecked_ports.contains(&(asset_id, port))
+                }
+                None => !scanned.covers_all(),
+            }
         })
         .map(|found| found.fingerprint)
         .collect())

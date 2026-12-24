@@ -3,9 +3,11 @@
 
 mod support;
 
+use limes_crypto::{Key, SecretBox};
 use limes_db::assets;
+use limes_db::scan_identity::{self, StoredValue, seal_context};
 use limes_db::scans::RunMode;
-use limes_pipeline::{DatabaseFindingSink, NoIdentity};
+use limes_pipeline::{DatabaseFindingSink, DatabaseIdentity, NoIdentity};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -731,4 +733,298 @@ async fn a_silent_address_is_scanned_again(pool: PgPool) {
     lab.drain(&worker).await;
     let ports = ports_of(&lab, lab.root).await;
     assert!(format!("{ports:?}").contains("tcp:443"), "{ports:?}");
+}
+
+/// A run over fewer ports proves nothing about the others: their facts stay and their findings stay open. A later run
+/// that does scan them removes and closes them.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_narrower_port_list_removes_and_closes_nothing_outside_it(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.tool("httpx", "true");
+    let finding = |class: &str, port: u16, protocol: &str| {
+        format!(
+            r#"{{"type":"{class}","severity":"medium","host":"{PUBLIC_IP}","port":{port},"protocol":"{protocol}"}}"#
+        )
+    };
+    let report = |findings: &[String]| format!(r#"{{"findings":[{}]}}"#, findings.join(","));
+    lab.groma_report(&report(&[
+        finding("open_port", 80, "tcp"),
+        finding("open_port", 443, "tcp"),
+        finding("open_port", 9999, "tcp"),
+        finding("low-weak", 80, "tcp"),
+        finding("high-weak", 9999, "tcp"),
+        finding("CVE-2021-23017", 9999, "tcp"),
+        finding("udp-weak", 53, "udp"),
+        format!(
+            r#"{{"type":"os-detected","severity":"info","host":"{PUBLIC_IP}","title":"OS guess: Linux (confidence 85/100)"}}"#
+        ),
+    ]));
+    let scan = async |ports: &str| {
+        let mut config = lab.config();
+        config.groma_ports = limes_scanners::PortSpec::parse(ports).unwrap();
+        let worker = lab.worker_with(
+            config,
+            FakeResolver::public(),
+            Arc::new(NoIdentity),
+            Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+        );
+        let run = lab.start(RunMode::Asm).await;
+        lab.drain(&worker).await;
+        assert_eq!(lab.run_status(run).await, "succeeded");
+    };
+    let keys = async || -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT key FROM asset_facts WHERE asset_id = $1 AND kind IN ('ports', 'tech') ORDER BY key",
+        )
+        .bind(lab.root)
+        .fetch_all(&lab.pool)
+        .await
+        .unwrap()
+    };
+    let findings = async || -> Vec<(String, String)> {
+        sqlx::query_as(
+            "SELECT definition_id, status FROM findings WHERE asset_id = $1
+             AND (definition_id LIKE 'groma:%' OR definition_id LIKE 'cve:%') ORDER BY definition_id",
+        )
+        .bind(lab.root)
+        .fetch_all(&lab.pool)
+        .await
+        .unwrap()
+    };
+    let expected = |statuses: [&str; 4]| -> Vec<(String, String)> {
+        [
+            "cve:CVE-2021-23017",
+            "groma:high-weak",
+            "groma:low-weak",
+            "groma:udp-weak",
+        ]
+        .into_iter()
+        .zip(statuses)
+        .map(|(id, status)| (id.to_owned(), status.to_owned()))
+        .collect()
+    };
+    scan("1-65535").await;
+    assert_eq!(keys().await, ["linux", "tcp:443", "tcp:80", "tcp:9999"]);
+    assert_eq!(findings().await, expected(["open"; 4]));
+
+    lab.groma_report(&report(&[finding("open_port", 443, "tcp")]));
+    scan("1-1024").await;
+    // Port 80 was scanned and is gone; 9999, UDP and the OS guess were not looked at.
+    assert_eq!(keys().await, ["linux", "tcp:443", "tcp:9999"]);
+    assert_eq!(
+        findings().await,
+        expected(["open", "open", "fixed", "open"])
+    );
+
+    scan("1-65535").await;
+    assert_eq!(keys().await, ["tcp:443"]);
+    assert_eq!(
+        findings().await,
+        expected(["fixed", "fixed", "fixed", "open"])
+    );
+}
+
+/// Open ports besides 80 and 443 reach httpx as `name:port`, so a web service there is seen. Ports that cannot be
+/// web services, or must not be probed, do not.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn open_web_ports_are_handed_to_the_probe(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let port = |port: u16, extra: &str| {
+        format!(
+            r#"{{"type":"open_port","severity":"info","host":"{PUBLIC_IP}","port":{port},"protocol":"tcp"{extra}}}"#
+        )
+    };
+    lab.groma_report(&format!(
+        r#"{{"findings":[{},{},{},{},{}]}}"#,
+        port(22, r#","service":"ssh","service_source":"probe""#),
+        port(443, ""),
+        port(3000, ""),
+        port(8443, r#","service":"https","service_source":"probe""#),
+        port(9100, r#","not_probed":true"#),
+    ));
+    let targets = lab.tools_dir().join("httpx.targets");
+    lab.tool(
+        "httpx",
+        &format!(
+            "while [ $# -gt 0 ]; do if [ \"$1\" = -l ]; then cat \"$2\" >> '{}'; fi; shift; done\n\
+             echo '{{\"url\":\"https://app.example.com:8443\",\"status_code\":200,\"host_ip\":\"{PUBLIC_IP}\"}}'",
+            targets.display()
+        ),
+    );
+    let worker = lab.worker(FakeResolver::public());
+    let run = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+
+    let listed = std::fs::read_to_string(&targets).unwrap();
+    let of_app: Vec<&str> = listed
+        .lines()
+        .filter(|line| line.split(':').next() == Some("app.example.com"))
+        .collect();
+    assert_eq!(
+        of_app,
+        [
+            "app.example.com",
+            "app.example.com:8443",
+            "app.example.com:3000"
+        ]
+    );
+    // Only vetted names are listed.
+    assert!(!listed.contains("evil-example.com") && !listed.contains(PUBLIC_IP));
+    let found: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM asset_facts WHERE kind = 'http' AND key = 'https:8443'",
+    )
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(found, 1);
+}
+
+/// A group with a secret header must stay on the default web ports: an open port the network stage found is not
+/// vetted to receive it, so it is dropped from the probe's target list entirely rather than probed bare.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_secret_header_s_group_is_not_probed_on_extra_open_ports(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let port = |port: u16, extra: &str| {
+        format!(
+            r#"{{"type":"open_port","severity":"info","host":"{PUBLIC_IP}","port":{port},"protocol":"tcp"{extra}}}"#
+        )
+    };
+    lab.groma_report(&format!(
+        r#"{{"findings":[{}]}}"#,
+        port(8443, r#","service":"https","service_source":"probe""#),
+    ));
+    let targets = lab.tools_dir().join("httpx.targets");
+    lab.tool(
+        "httpx",
+        &format!(
+            "while [ $# -gt 0 ]; do if [ \"$1\" = -l ]; then cat \"$2\" >> '{}'; fi; shift; done\n\
+             echo '{{\"url\":\"https://app.example.com:8443\",\"status_code\":200,\"host_ip\":\"{PUBLIC_IP}\"}}'",
+            targets.display()
+        ),
+    );
+
+    let secrets = Arc::new(SecretBox::new(vec![Key::new(1, &[7u8; 32]).unwrap()]).unwrap());
+    let mut connection = lab.pool.acquire().await.unwrap();
+    let id = scan_identity::reserve_header_id(&mut *connection)
+        .await
+        .unwrap();
+    let value = "s3cr3t-value-0123456789";
+    let sealed = secrets
+        .encrypt(value.as_bytes(), &seal_context(lab.project, id))
+        .unwrap();
+    scan_identity::put_header(
+        &mut connection,
+        lab.project,
+        None,
+        id,
+        "X-Api-Key",
+        StoredValue::Sealed {
+            ciphertext: sealed.as_bytes(),
+            last4: scan_identity::tail_of(value).as_deref(),
+        },
+        lab.user,
+    )
+    .await
+    .unwrap();
+    drop(connection);
+
+    let worker = lab.worker_with(
+        lab.config(),
+        FakeResolver::public(),
+        Arc::new(DatabaseIdentity::new(lab.pool.clone(), Some(secrets))),
+        Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+    );
+    let run = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+
+    let listed = std::fs::read_to_string(&targets).unwrap();
+    let of_app: Vec<&str> = listed
+        .lines()
+        .filter(|line| line.split(':').next() == Some("app.example.com"))
+        .collect();
+    assert_eq!(
+        of_app,
+        ["app.example.com"],
+        "the secret-bearing group must not be probed on :8443: {listed}"
+    );
+}
+
+/// A host's port, once recorded as an http/https fact, must keep being probed even after the host moves to another
+/// address: a stale DNS answer at plan time must never quietly drop it and let it be marked fixed.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_stored_service_s_port_is_probed_again_after_the_host_s_address_changes(pool: PgPool) {
+    const OLD_IP: &str = PUBLIC_IP;
+    const NEW_IP: &str = "203.0.114.9";
+
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let marker = lab.dir.path().join("groma-ran-once");
+    lab.tool(
+        "groma",
+        &format!(
+            "while [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then out=\"$2\"; fi; shift; done\n\
+             if [ -f '{marker}' ]; then\n\
+             printf '{{\"findings\":[]}}' > \"$out\"\n\
+             else\n\
+             touch '{marker}'\n\
+             printf '{{\"findings\":[{{\"type\":\"open_port\",\"severity\":\"info\",\"host\":\"{OLD_IP}\",\"port\":8443,\"protocol\":\"tcp\",\"service\":\"https\",\"service_source\":\"probe\"}}]}}' > \"$out\"\n\
+             fi",
+            marker = marker.display()
+        ),
+    );
+    let targets = lab.tools_dir().join("httpx.targets");
+    lab.tool(
+        "httpx",
+        &format!(
+            "while [ $# -gt 0 ]; do if [ \"$1\" = -l ]; then cat \"$2\" >> '{}'; fi; shift; done\n\
+             echo '{{\"url\":\"https://app.example.com:8443\",\"status_code\":200,\"host_ip\":\"{OLD_IP}\"}}'",
+            targets.display()
+        ),
+    );
+
+    // Round 1: the host resolves to its original address, groma finds :8443 open and httpx records the service.
+    let worker = lab.worker(FakeResolver::public());
+    let run = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(
+        lab.run_status(run).await,
+        "succeeded",
+        "{:?}",
+        lab.job_states(run).await
+    );
+    let found: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM asset_facts WHERE kind = 'http' AND key = 'https:8443'",
+    )
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(found, 1, "the first round must have recorded the service");
+    std::fs::remove_file(&targets).unwrap();
+
+    // Round 2: the host now resolves elsewhere and groma reports nothing open there, but :8443 was proven once and
+    // must still be probed.
+    let worker = lab.worker(FakeResolver::public().with("app.example.com", &[NEW_IP]));
+    let run = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(
+        lab.run_status(run).await,
+        "succeeded",
+        "{:?}",
+        lab.job_states(run).await
+    );
+
+    let listed = std::fs::read_to_string(&targets).unwrap();
+    let of_app: Vec<&str> = listed
+        .lines()
+        .filter(|line| line.split(':').next() == Some("app.example.com"))
+        .collect();
+    assert!(
+        of_app.contains(&"app.example.com:8443"),
+        "a known service's port must survive a DNS change, not be dropped and marked fixed: {listed}"
+    );
 }

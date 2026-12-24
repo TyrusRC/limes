@@ -1,6 +1,6 @@
 //! Collaborators the worker is handed rather than owns, so later branches can plug in without touching the runtime.
 
-use limes_scanners::Observation;
+use limes_scanners::{Observation, PortSpec};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::future::Future;
@@ -32,6 +32,8 @@ pub struct FindingBatch {
     /// Set by the network stage: (asset id, port) pairs that are open but whose service groma did not identify or
     /// probe. No check ran against that service, so findings there stay as they are.
     pub unchecked_ports: BTreeSet<(i64, u16)>,
+    /// Set by the network stage: the TCP ports it scanned. Findings on any other port stay as they are.
+    pub scanned_ports: Option<PortSpec>,
 }
 
 /// What a finished nuclei stage looked for, and where. Services are `host:port`.

@@ -117,7 +117,30 @@ impl FindingSink for CollectingSink {
     }
 }
 
-pub struct StaticIdentity(pub Vec<(String, String)>);
+pub struct StaticIdentity {
+    headers: Vec<(String, String)>,
+    secret: bool,
+}
+
+impl StaticIdentity {
+    /// Headers sealed like a project's real secret identity: inline values are redacted and a secret-bearing group
+    /// only reaches the default web ports.
+    pub fn secret(headers: Vec<(String, String)>) -> Self {
+        Self {
+            headers,
+            secret: true,
+        }
+    }
+
+    /// Headers that are not a secret: still carried only through the documented mechanisms, but not confined to
+    /// 80 and 443.
+    pub fn plain(headers: Vec<(String, String)>) -> Self {
+        Self {
+            headers,
+            secret: false,
+        }
+    }
+}
 
 impl IdentityProvider for StaticIdentity {
     fn headers<'a>(
@@ -127,12 +150,12 @@ impl IdentityProvider for StaticIdentity {
     ) -> limes_pipeline::BoxFuture<'a, Result<Vec<IdentityHeader>, IdentityError>> {
         Box::pin(async move {
             Ok(self
-                .0
+                .headers
                 .iter()
                 .map(|(name, value)| IdentityHeader {
                     name: name.clone(),
                     value: value.clone(),
-                    is_secret: true,
+                    is_secret: self.secret,
                 })
                 .collect())
         })

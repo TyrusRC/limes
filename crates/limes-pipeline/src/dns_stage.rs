@@ -497,6 +497,7 @@ mod tests {
         let removal = crate::ingest::Removal {
             asset_ids: vec![asset],
             started_epoch: later,
+            scanned_ports: limes_scanners::PortSpec::parse("1-65535").unwrap(),
         };
         crate::ingest::remove_unreported(
             &mut connection,

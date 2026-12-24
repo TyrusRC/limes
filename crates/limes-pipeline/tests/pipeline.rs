@@ -993,7 +993,7 @@ async fn secret_headers_never_reach_command_logs_or_stored_output(pool: PgPool) 
             support::FIXTURES
         ),
     );
-    let identity = Arc::new(StaticIdentity(vec![(
+    let identity = Arc::new(StaticIdentity::secret(vec![(
         "X-Api-Key".to_owned(),
         secret.to_owned(),
     )]));

@@ -44,7 +44,9 @@ What is built, and how it is protected.
   same secrets directory. groma, nmap,
   subfinder, dnsx and gau never receive an identity. Hosts with a per-asset override are scanned in their own tool
   invocation, so a header meant for one host is not sent to another; redirects stay on the same host (`-fhr`, `-dr`,
-  vigil's default scope). The redactor is seeded with every secret value and its URL-encoded, JSON-escaped and base64
+  vigil's default scope). A group with a secret header is confined to ports 80 and 443: a port the network stage
+  opened for it is not vetted to receive the secret, so such a group's probe gets no extra ports at all and its
+  crawl, CVE scan and web vulnerability scan target lists drop any URL on another port. The redactor is seeded with every secret value and its URL-encoded, JSON-escaped and base64
   forms, so a tool that echoes a header has it removed from stored output. Without the instance secret key a project
   that has secret headers does not scan. vigil always runs with `--safe --no-oob`
   (a test asserts the argv): no check that stores data, locks accounts, loads the target or contacts a third party

@@ -3,7 +3,7 @@
 
 use crate::error::PipelineError;
 use limes_db::{assets, findings};
-use limes_scanners::{HttpService, Observation, PortService, Protocol};
+use limes_scanners::{HttpService, Observation, PortService, PortSpec, Protocol};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
@@ -188,6 +188,8 @@ pub async fn apply_batch(
 pub struct Removal {
     pub asset_ids: Vec<i64>,
     pub started_epoch: f64,
+    /// The ports a network stage scanned: nothing is known about the others.
+    pub scanned_ports: PortSpec,
 }
 
 /// "Gone only when proven": after a stage succeeded, the facts it is responsible for that it did not report this
@@ -217,6 +219,9 @@ pub(crate) async fn remove_unreported(
         // The dns stage also records `cdn` facts (from the CNAME), and owns them: see `dns_stage::store`.
         (stage == Stage::Probe).then_some(PROBE_SOURCE),
         removal.started_epoch,
+        (stage == Stage::Network)
+            .then(|| removal.scanned_ports.ranges())
+            .as_deref(),
     )
     .await?;
     if stage == Stage::Network {

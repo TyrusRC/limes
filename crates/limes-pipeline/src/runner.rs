@@ -20,7 +20,7 @@ use limes_scanners::{
     parse_nuclei_errors, parse_nuclei_report, parse_vigil_report,
 };
 use sqlx::PgPool;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::net::IpAddr;
 use std::os::unix::fs::DirBuilderExt;
@@ -38,6 +38,9 @@ use crate::nuclei_stage;
 const JOB_DIR_MODE: u32 = 0o700;
 /// Largest report file read back from a tool (the same bound as a streamed document).
 const MAX_REPORT_BYTES: u64 = 16 * 1024 * 1024;
+/// Largest groma report file read back: a wide port selection over several addresses can produce a much longer
+/// document than other tools' reports, so it gets its own, higher bound.
+const MAX_GROMA_REPORT_BYTES: u64 = 64 * 1024 * 1024;
 const TOOL_PATH_SYSTEM_DIRS: &str = "/usr/bin:/bin";
 
 /// Why a running job was told to stop.
@@ -358,6 +361,7 @@ where
     let secrets = SecretFiles::new(&job_dir)?;
     let (service_urls, crawled_urls) = load_urls(env, info, &targets).await?;
     let unidentified_ports = load_unidentified_ports(env, info, &targets).await?;
+    let web_ports = load_web_ports(env, info, &targets).await?;
     let nuclei_templates_dir = env.tools.nuclei_templates_dir();
     let plan_input = PlanInput {
         stage: info.stage,
@@ -372,6 +376,7 @@ where
         nuclei_templates_dir: &nuclei_templates_dir,
         nuclei_rate: env.config.nuclei_rate,
         unidentified_ports: &unidentified_ports,
+        web_ports: &web_ports,
     };
     let invocations = plan::build(&plan_input)?;
     let nuclei_templates = if info.stage == Stage::Nuclei && !invocations.is_empty() {
@@ -430,7 +435,7 @@ where
     let mut queue: VecDeque<_> = invocations.into_iter().zip(programs).collect();
     let mut retried = false;
     loop {
-        let Some((invocation, program)) = queue.pop_front() else {
+        let Some((mut invocation, program)) = queue.pop_front() else {
             // Addresses that answered on no port are scanned once more: a block on the scanner often lifts.
             if info.stage != Stage::Network || retried {
                 break;
@@ -456,6 +461,66 @@ where
             }
             continue;
         };
+        if invocation.parser == plan::Parser::GromaReport && !invocation.addresses.is_empty() {
+            // The stage runs for a while: what was vetted when the batch was planned may not hold any more.
+            let names: HashSet<String> = invocation
+                .addresses
+                .iter()
+                .flat_map(|address| {
+                    pending
+                        .address_hosts
+                        .get(address)
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .collect();
+            let vetted = scope::reauthorise(
+                &env.pool,
+                &env.resolver,
+                info.project_id,
+                info.asset_id,
+                &names,
+            )
+            .await;
+            let vetted_addresses: HashSet<IpAddr> = match vetted {
+                Ok(hosts) => hosts
+                    .iter()
+                    .flat_map(|host| host.addresses.iter().copied())
+                    .collect(),
+                Err(refusal) => {
+                    tracing::warn!(run_id = info.run_id, %refusal, "groma batch refused by the scope gate");
+                    HashSet::new()
+                }
+            };
+            let allowed: Vec<IpAddr> = invocation
+                .addresses
+                .iter()
+                .copied()
+                .filter(|address| vetted_addresses.contains(address))
+                .collect();
+            if allowed.len() != invocation.addresses.len() {
+                incomplete_hosts.extend(
+                    invocation
+                        .addresses
+                        .iter()
+                        .copied()
+                        .filter(|address| !vetted_addresses.contains(address)),
+                );
+                if allowed.is_empty() {
+                    continue;
+                }
+                let report_path = invocation
+                    .report_file
+                    .clone()
+                    .ok_or(PipelineError::InvalidTarget)?;
+                invocation = plan::groma_invocation_for_addresses(
+                    &plan_input,
+                    &allowed,
+                    &invocation.scope,
+                    &report_path,
+                )?;
+            }
+        }
         let invocation = &invocation;
         if !pending.observations.is_empty() {
             apply_pending(env, info, &mut pending).await?;
@@ -563,6 +628,17 @@ where
                             tracing::warn!(run_id = info.run_id, error, "nuclei batch failed");
                             untested_services.extend(nuclei_stage::service_keys(&batch.services));
                             batch_failure = Some(Finish::failed(error, FailureKind::Permanent));
+                            continue;
+                        }
+                        if invocation.parser == plan::Parser::GromaReport {
+                            // An oversized or unreadable report of one batch does not sink the others: its
+                            // addresses were not assessed, so nothing is removed or closed on them.
+                            tracing::warn!(
+                                run_id = info.run_id,
+                                error,
+                                "groma report could not be read"
+                            );
+                            incomplete_hosts.extend(invocation.addresses.iter().copied());
                             continue;
                         }
                         return Ok(Finish::Failed {
@@ -764,7 +840,7 @@ async fn read_tool_report(
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                         NucleiErrors::default()
                     }
-                    _ => read_report_file(&path).map_or_else(
+                    _ => read_report_file(&path, MAX_REPORT_BYTES).map_or_else(
                         |()| NucleiErrors {
                             unattributed: true,
                             ..NucleiErrors::default()
@@ -784,9 +860,11 @@ async fn read_tool_report(
             if !path.starts_with(job_dir) {
                 return Err(());
             }
-            let document = tokio::task::spawn_blocking(move || read_report_file(&path))
-                .await
-                .map_err(|_| ())??;
+            let document = tokio::task::spawn_blocking(move || {
+                read_report_file(&path, MAX_GROMA_REPORT_BYTES)
+            })
+            .await
+            .map_err(|_| ())??;
             parse_groma_report(&document, scope)
                 .map(Report::Groma)
                 .map_err(|_| ())
@@ -795,17 +873,17 @@ async fn read_tool_report(
     }
 }
 
-/// A regular file (not a link) no larger than [`MAX_REPORT_BYTES`], read as UTF-8.
-fn read_report_file(path: &std::path::Path) -> Result<String, ()> {
+/// A regular file (not a link) no larger than `max_bytes`, read as UTF-8.
+fn read_report_file(path: &std::path::Path, max_bytes: u64) -> Result<String, ()> {
     use std::io::Read;
     let metadata = std::fs::symlink_metadata(path).map_err(|_| ())?;
-    if !metadata.is_file() || metadata.len() > MAX_REPORT_BYTES {
+    if !metadata.is_file() || metadata.len() > max_bytes {
         return Err(());
     }
     let mut text = String::new();
     std::fs::File::open(path)
         .map_err(|_| ())?
-        .take(MAX_REPORT_BYTES)
+        .take(max_bytes)
         .read_to_string(&mut text)
         .map_err(|_| ())?;
     Ok(text)
@@ -1143,6 +1221,117 @@ async fn load_unidentified_ports<R>(
         .collect())
 }
 
+/// Services groma identifies that never speak HTTP. Anything else, unidentified ports included, is worth a probe.
+const NON_HTTP_SERVICES: &[&str] = &[
+    "amqp",
+    "domain",
+    "ftp",
+    "imap",
+    "imaps",
+    "ldap",
+    "ldaps",
+    "memcached",
+    "microsoft-ds",
+    "mongodb",
+    "mssql",
+    "mysql",
+    "netbios-ssn",
+    "pop3",
+    "pop3s",
+    "postgres",
+    "rdp",
+    "redis",
+    "smtp",
+    "smtps",
+    "snmp",
+    "ssh",
+    "telnet",
+    "vnc",
+    "zookeeper",
+];
+/// Ports of one host handed to httpx besides 80 and 443. A host that answers on every port must not turn one probe
+/// into 65535; identified HTTP services come first, then the lowest ports.
+const MAX_WEB_PORTS_PER_HOST: usize = 100;
+
+/// The open TCP ports, for the probe stage, of each vetted host: without them a web service on 8080 or 8443 is never
+/// seen. A port recorded on an address the host no longer resolves to is left out of the port-scan candidates, as is
+/// one groma must not probe; the port of a web service already recorded for the host is always re-probed regardless,
+/// ahead of the cap, whatever the host resolves to now. A web-only target gets none, since its ports may not be
+/// scanned.
+async fn load_web_ports<R>(
+    env: &Env<R>,
+    info: &JobInfo,
+    targets: &VettedTargets,
+) -> Result<BTreeMap<String, Vec<u16>>, PipelineError> {
+    if info.stage != Stage::Probe || targets.web_only {
+        return Ok(BTreeMap::new());
+    }
+    let asset_ids: Vec<i64> = targets.hosts.iter().map(|host| host.asset_id).collect();
+    let rows: Vec<(i64, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT asset_id, key, value ->> 'address', value ->> 'service' FROM asset_facts
+         WHERE project_id = $1 AND asset_id = ANY($2) AND kind = 'ports' AND key LIKE 'tcp:%'
+           AND value ->> 'not_probed' IS DISTINCT FROM 'true'",
+    )
+    .bind(info.project_id)
+    .bind(&asset_ids)
+    .fetch_all(&env.pool)
+    .await?;
+    // A web service httpx already found for the host: re-probed whatever the host resolves to now, so changing DNS
+    // answer never silently drops it and marks it fixed.
+    let http_rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT asset_id, key FROM asset_facts
+         WHERE project_id = $1 AND asset_id = ANY($2) AND kind = 'http'
+           AND (key LIKE 'http:%' OR key LIKE 'https:%')",
+    )
+    .bind(info.project_id)
+    .bind(&asset_ids)
+    .fetch_all(&env.pool)
+    .await?;
+    let mut known_ports: BTreeMap<i64, BTreeSet<u16>> = BTreeMap::new();
+    for (asset_id, key) in &http_rows {
+        if let Some(port) = key
+            .split_once(':')
+            .and_then(|(_, port)| port.parse::<u16>().ok())
+            && !matches!(port, 80 | 443)
+        {
+            known_ports.entry(*asset_id).or_default().insert(port);
+        }
+    }
+    let mut web_ports = BTreeMap::new();
+    for host in &targets.hosts {
+        let known = known_ports.get(&host.asset_id);
+        let mut candidates: Vec<(bool, u16)> = rows
+            .iter()
+            .filter(|(asset_id, _, address, _)| {
+                *asset_id == host.asset_id
+                    && address
+                        .as_deref()
+                        .and_then(|text| text.parse().ok())
+                        .is_some_and(|address| host.addresses.contains(&address))
+            })
+            .filter_map(|(_, key, _, service)| {
+                let port: u16 = key.strip_prefix("tcp:")?.parse().ok()?;
+                let service = service.as_deref().unwrap_or_default();
+                (!matches!(port, 80 | 443)
+                    && !NON_HTTP_SERVICES.contains(&service)
+                    && !known.is_some_and(|known| known.contains(&port)))
+                .then_some((!service.starts_with("http"), port))
+            })
+            .collect();
+        candidates.sort_unstable();
+        let budget = MAX_WEB_PORTS_PER_HOST.saturating_sub(known.map_or(0, BTreeSet::len));
+        candidates.truncate(budget);
+        // A port of a stored http/https fact is always kept, ahead of the cap and whatever the host resolves to
+        // now: it is not a port-scan candidate, so it never competes with them for the budget.
+        let mut ports: Vec<u16> = known.into_iter().flatten().copied().collect();
+        ports.extend(candidates.into_iter().map(|(_, port)| port));
+        if !ports.is_empty() {
+            web_ports.insert(host.name.to_string(), ports);
+        }
+    }
+    Ok(web_ports)
+}
+
 /// Probed service URLs and crawled URLs of the vetted hosts, for the stages that take URLs.
 async fn load_urls<R>(
     env: &Env<R>,
@@ -1195,6 +1384,7 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
             let removal = Removal {
                 asset_ids: covered_asset_ids.clone(),
                 started_epoch,
+                scanned_ports: env.config.groma_ports.clone(),
             };
             let finding_tool = match info.stage {
                 Stage::Dast => Some("vigil"),
@@ -1215,6 +1405,7 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
                     nuclei,
                     vigil: vigil.map(|coverage| *coverage),
                     unchecked_ports,
+                    scanned_ports: (tool == "groma").then(|| env.config.groma_ports.clone()),
                 };
                 if env.findings.submit(batch).await.is_err() {
                     let end = End::Failed {

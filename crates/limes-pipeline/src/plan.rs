@@ -35,6 +35,11 @@ const NMAP_MAX_PORTS_PER_HOST: usize = 256;
 /// Addresses handed to one groma run. A long list scanned at once makes large providers drop the probes: in one
 /// measurement of 74 addresses 38 answered in a single run and 57 in batches of this size.
 const GROMA_BATCH_ADDRESSES: usize = 8;
+/// The same for a wide port selection. groma's hosts share one budget of 1000 connections and each has its own time
+/// limit: eight silent hosts over 65535 ports need about 26 minutes for one pass, two need under 7.
+const GROMA_WIDE_BATCH_ADDRESSES: usize = 2;
+/// Above this many ports per address a selection is wide.
+const GROMA_WIDE_PORTS: u32 = 8192;
 const HTTPX_THREADS: u32 = 25;
 const CRAWL_DEPTH: u8 = 2;
 const KATANA_HEADERS_FILE: &str = "katana-headers";
@@ -93,6 +98,9 @@ pub struct Invocation {
     pub scratch_dirs: Vec<PathBuf>,
     /// Only for nuclei.
     pub batch: Option<ServiceBatch>,
+    /// Only for groma: the addresses of this batch, so an unreadable or oversized report can mark just them
+    /// incomplete instead of failing the whole stage.
+    pub addresses: Vec<IpAddr>,
 }
 
 /// The services of one nuclei run. The runner vets their hosts again and writes the list just before the run.
@@ -118,6 +126,8 @@ pub struct PlanInput<'a> {
     pub nuclei_rate: u32,
     /// Open TCP ports of the vetted hosts that no scanner has identified yet, for the nmap fallback.
     pub unidentified_ports: &'a [UnidentifiedPort],
+    /// Open ports of the vetted hosts that the probe stage asks besides 80 and 443.
+    pub web_ports: &'a BTreeMap<String, Vec<u16>>,
 }
 
 /// Hosts that share one effective identity. A group without headers is a plain run.
@@ -180,10 +190,18 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                 if group.host_names.is_empty() && index > 0 {
                     continue;
                 }
+                // A secret identity header must only reach the default web ports: an extra port this scan opened
+                // is not vetted to receive it, so the group gets no extra ports at all.
+                let empty_web_ports: BTreeMap<String, Vec<u16>> = BTreeMap::new();
+                let web_ports = if has_secret(&group.headers) {
+                    &empty_web_ports
+                } else {
+                    input.web_ports
+                };
                 let hosts_file = write_list(
                     input.job_dir,
                     &indexed("hosts", "txt", index),
-                    group.host_names.iter().map(ToString::to_string),
+                    probe_targets(&group.host_names, web_ports),
                 )?;
                 let httpx = HttpxInput {
                     targets: HttpxTargets::List(hosts_file),
@@ -201,6 +219,7 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                     report_file: None,
                     scratch_dirs: Vec::new(),
                     batch: None,
+                    addresses: Vec::new(),
                 });
             }
             Ok(invocations)
@@ -210,7 +229,10 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
         Stage::Crawl => {
             let mut invocations = Vec::new();
             for (index, group) in input.identity_groups.iter().enumerate() {
-                let urls = vetted_urls(&group.host_names, input.service_urls);
+                let urls = default_port_urls_if_secret(
+                    vetted_urls(&group.host_names, input.service_urls),
+                    &group.headers,
+                );
                 if urls.is_empty() {
                     continue;
                 }
@@ -253,7 +275,10 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                 .collect();
             let mut invocations = Vec::new();
             for (index, group) in input.identity_groups.iter().enumerate() {
-                let urls = vetted_urls(&group.host_names, &all);
+                let urls = default_port_urls_if_secret(
+                    vetted_urls(&group.host_names, &all),
+                    &group.headers,
+                );
                 if urls.is_empty() {
                     continue;
                 }
@@ -283,6 +308,22 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
     }
 }
 
+/// Each host by name, which httpx probes on 80 and 443, then `name:port` for its other open ports. Only the vetted
+/// names appear, so a target stays in scope whatever the stored ports say.
+fn probe_targets<'a>(
+    names: &'a [Hostname],
+    web_ports: &'a BTreeMap<String, Vec<u16>>,
+) -> impl Iterator<Item = String> + 'a {
+    let others = names.iter().flat_map(|name| {
+        web_ports
+            .get(name.as_str())
+            .into_iter()
+            .flatten()
+            .map(move |port| format!("{name}:{port}"))
+    });
+    names.iter().map(ToString::to_string).chain(others)
+}
+
 /// `base.ext` for the first group and `base-N.ext` for the others, so one file name never serves two identities.
 fn indexed(base: &str, extension: &str, index: usize) -> String {
     let stem = if index == 0 {
@@ -307,6 +348,7 @@ fn plain(tool: Tool, args: Vec<OsString>, parser: Parser, scope: Scope) -> Invoc
         report_file: None,
         scratch_dirs: Vec::new(),
         batch: None,
+        addresses: Vec::new(),
     }
 }
 
@@ -317,8 +359,13 @@ pub(crate) fn groma_invocations(
     target_scope: &Scope,
     round: usize,
 ) -> Result<Vec<Invocation>, PipelineError> {
+    let batch_addresses = if input.groma_ports.count() > GROMA_WIDE_PORTS {
+        GROMA_WIDE_BATCH_ADDRESSES
+    } else {
+        GROMA_BATCH_ADDRESSES
+    };
     addresses
-        .chunks(GROMA_BATCH_ADDRESSES)
+        .chunks(batch_addresses)
         .enumerate()
         .map(|(batch, chunk)| {
             let targets = chunk
@@ -340,10 +387,43 @@ pub(crate) fn groma_invocations(
             .map_err(invalid)?;
             Ok(Invocation {
                 report_file: Some(report_path),
+                addresses: chunk.to_vec(),
                 ..plain(Tool::Groma, argv, Parser::GromaReport, target_scope.clone())
             })
         })
         .collect()
+}
+
+/// Rebuilds one groma invocation for a narrower address list, keeping its report file: the runner calls this just
+/// before the run when some of the batch's addresses no longer pass the scope gate, the same way a nuclei batch's
+/// URL file is rewritten with only the services that are still allowed.
+pub(crate) fn groma_invocation_for_addresses(
+    input: &PlanInput<'_>,
+    addresses: &[IpAddr],
+    target_scope: &Scope,
+    report_path: &Path,
+) -> Result<Invocation, PipelineError> {
+    let targets = addresses
+        .iter()
+        .map(|address| IpAddress::parse(&address.to_string()).map(Host::Address))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(invalid)?;
+    let argv = build_groma_argv(&GromaInput {
+        output_file: FilePath::parse(report_path).map_err(invalid)?,
+        ports: input.groma_ports.clone(),
+        intel_cache_dir: input
+            .groma_cache_dir
+            .map(FilePath::parse)
+            .transpose()
+            .map_err(invalid)?,
+        targets,
+    })
+    .map_err(invalid)?;
+    Ok(Invocation {
+        report_file: Some(report_path.to_path_buf()),
+        addresses: addresses.to_vec(),
+        ..plain(Tool::Groma, argv, Parser::GromaReport, target_scope.clone())
+    })
 }
 
 /// One nuclei run per identity and batch of services.
@@ -361,7 +441,10 @@ fn nuclei_invocations(
     };
     let mut invocations = Vec::new();
     for (index, group) in input.identity_groups.iter().enumerate() {
-        let urls = service_urls_of(&group.host_names, input.service_urls);
+        let urls = default_port_urls_if_secret(
+            service_urls_of(&group.host_names, input.service_urls),
+            &group.headers,
+        );
         if urls.is_empty() {
             continue;
         }
@@ -528,6 +611,26 @@ fn secret_file_path(reference: &OsString) -> Result<FilePath, PipelineError> {
 }
 
 /// URLs that parse and whose host is one of the vetted names, once each.
+fn has_secret(headers: &[IdentityHeader]) -> bool {
+    headers.iter().any(|header| header.is_secret)
+}
+
+/// Drops every URL outside the default web ports when the group's identity carries a secret header: an extra port
+/// this scan opened was never vetted to receive it, so a secret-bearing group stays confined to 80 and 443.
+fn default_port_urls_if_secret(urls: Vec<Url>, headers: &[IdentityHeader]) -> Vec<Url> {
+    if !has_secret(headers) {
+        return urls;
+    }
+    urls.into_iter()
+        .filter(|url| {
+            matches!(
+                UrlParts::parse(url.as_str()),
+                Some(parts) if parts.port == 80 || parts.port == 443
+            )
+        })
+        .collect()
+}
+
 fn vetted_urls(names: &[Hostname], urls: &[StageUrl]) -> Vec<Url> {
     let allowed: HashSet<&str> = names.iter().map(Hostname::as_str).collect();
     let mut seen = HashSet::new();
