@@ -5,7 +5,7 @@ use crate::{SendError, SmtpConfig};
 use lettre::message::{Mailbox, header::ContentType};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message as Mail, Tokio1Executor};
-use limes_net::{FetchLimits, NetError};
+use limes_net::{FetchLimits, Fetched, NetError};
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
@@ -27,13 +27,13 @@ pub trait HttpTransport: Send + Sync {
         body: &'a [u8],
     ) -> BoxFuture<'a, Result<u16, SendError>>;
 
-    /// A GET, or a POST when there is a body, that returns the status and the reply. Only issue trackers need it.
+    /// A GET, or a POST when there is a body, that returns the reply. Only issue trackers need it.
     fn exchange<'a>(
         &'a self,
         _url: &'a str,
         _headers: &'a [(&'a str, &'a str)],
         _body: Option<&'a [u8]>,
-    ) -> BoxFuture<'a, Result<(u16, Vec<u8>), SendError>> {
+    ) -> BoxFuture<'a, Result<Fetched, SendError>> {
         Box::pin(async { Err(SendError::permanent("not_supported")) })
     }
 }
@@ -86,7 +86,7 @@ impl HttpTransport for GuardedHttp {
         url: &'a str,
         headers: &'a [(&'a str, &'a str)],
         body: Option<&'a [u8]>,
-    ) -> BoxFuture<'a, Result<(u16, Vec<u8>), SendError>> {
+    ) -> BoxFuture<'a, Result<Fetched, SendError>> {
         Box::pin(async move {
             let limits = FetchLimits {
                 deadline: HTTP_DEADLINE,
@@ -96,9 +96,7 @@ impl HttpTransport for GuardedHttp {
                 Some(body) => limes_net::pinned_post(url, &limits, headers, body).await,
                 None => limes_net::pinned_get(url, &limits, headers).await,
             };
-            fetched
-                .map(|fetched| (fetched.status, fetched.body))
-                .map_err(|error| net_error_code(&error))
+            fetched.map_err(|error| net_error_code(&error))
         })
     }
 }

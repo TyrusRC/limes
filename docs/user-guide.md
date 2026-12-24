@@ -220,6 +220,8 @@ is set) and a `limes-ref` line that stops a retry from opening a second issue. U
 - **Send test** reads the repository with the token. It opens no issue, so it does not prove the token may write.
 
 At most 60 issues an hour are opened per integration; the rest wait, and any still waiting after a day are dropped.
+At most 1440 can wait per integration; findings beyond that get no issue. When GitHub or GitLab limits the rate,
+Limes waits as long as it asks. A plain "403 Forbidden" is final: check the token's permissions.
 A finding whose issue could not be opened is not tried again.
 
 ## Audit log

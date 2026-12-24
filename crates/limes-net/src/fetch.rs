@@ -32,6 +32,9 @@ pub struct Fetched {
     pub location: Option<String>,
     /// The `Retry-After` header in seconds, when it was a plain number (an HTTP date is ignored).
     pub retry_after_seconds: Option<u64>,
+    /// `x-ratelimit-remaining` and `x-ratelimit-reset` (seconds since 1970), when plain numbers.
+    pub rate_limit_remaining: Option<u64>,
+    pub rate_limit_reset: Option<u64>,
     pub body: Vec<u8>,
 }
 
@@ -223,6 +226,15 @@ pub(crate) async fn fetch_pinned(
             .get(RETRY_AFTER)
             .and_then(|value| value.to_str().ok())
             .and_then(parse_retry_after);
+        let number = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .and_then(parse_retry_after)
+        };
+        let rate_limit_remaining = number("x-ratelimit-remaining");
+        let rate_limit_reset = number("x-ratelimit-reset");
         let mut body = Vec::new();
         while let Some(chunk) = response
             .chunk()
@@ -240,6 +252,8 @@ pub(crate) async fn fetch_pinned(
             status,
             location,
             retry_after_seconds,
+            rate_limit_remaining,
+            rate_limit_reset,
             body,
         })
     };

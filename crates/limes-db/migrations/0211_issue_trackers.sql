@@ -21,8 +21,12 @@ CREATE TABLE finding_issues (
 );
 CREATE INDEX finding_issues_finding ON finding_issues (project_id, finding_id);
 
+-- Waiting deliveries per integration: counted for the cap below and for spacing out deferred sends.
+CREATE INDEX deliveries_backlog ON deliveries (integration_id, id) WHERE status IN ('pending', 'retrying');
+
 -- As in 0051, with two differences for issue trackers: they only get new findings, and the hourly caps do not
--- collapse them into a digest (a digest opens no issue; the worker's cap per integration still paces them).
+-- collapse them into a digest (a digest opens no issue; the worker's cap per integration still paces them). A tracker
+-- holds at most 1440 waiting deliveries, a day's worth at 60 an hour; findings beyond that get no issue.
 CREATE OR REPLACE FUNCTION enqueue_alert_deliveries() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -52,6 +56,11 @@ BEGIN
         WHERE i.id = matched.integration_id;
         IF is_tracker THEN
             IF NEW.kind <> 'finding.new' OR NEW.finding_id IS NULL THEN
+                CONTINUE;
+            END IF;
+            IF (SELECT count(*) FROM (SELECT 1 FROM deliveries d
+                    WHERE d.integration_id = matched.integration_id AND d.status IN ('pending', 'retrying')
+                    LIMIT 1440) AS waiting) >= 1440 THEN
                 CONTINUE;
             END IF;
         ELSIF project_recent >= alert_project_hourly_cap()

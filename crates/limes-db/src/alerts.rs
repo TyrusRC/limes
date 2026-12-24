@@ -218,13 +218,14 @@ pub async fn update_integration(
 }
 
 /// Records that an issue is about to be opened; does nothing if this tracker already has a row for the finding.
+/// `true` when the row is new, so that no request can have been made for it yet.
 pub async fn claim_finding_issue(
     pool: &PgPool,
     project_id: i64,
     integration_id: i64,
     finding_id: i64,
-) -> Result<(), DbError> {
-    sqlx::query(
+) -> Result<bool, DbError> {
+    let result = sqlx::query(
         "INSERT INTO finding_issues (project_id, integration_id, finding_id) VALUES ($1, $2, $3)
          ON CONFLICT (integration_id, finding_id) DO NOTHING",
     )
@@ -233,7 +234,7 @@ pub async fn claim_finding_issue(
     .bind(finding_id)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() == 1)
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -685,18 +686,22 @@ pub async fn mark_delivery_failed(
     Ok(())
 }
 
-/// Postpones a delivery (the per-integration send cap was reached); the postponement counts as an attempt.
+/// Postpones a delivery because of a rate limit. Our own send cap counts the postponement as an attempt; a limit
+/// set by the receiver does not.
 pub async fn defer_delivery(
     connection: &mut PgConnection,
     delivery_id: i64,
     delay_seconds: i32,
+    counts_as_attempt: bool,
 ) -> Result<(), DbError> {
     sqlx::query(
-        "UPDATE deliveries SET status = 'retrying', last_error_code = 'rate_limited', attempts = attempts + 1,
+        "UPDATE deliveries SET status = 'retrying', last_error_code = 'rate_limited',
+             attempts = attempts + $3::boolean::int,
              next_attempt_at = now() + make_interval(secs => $2) WHERE id = $1",
     )
     .bind(delivery_id)
     .bind(f64::from(delay_seconds))
+    .bind(counts_as_attempt)
     .execute(connection)
     .await?;
     Ok(())
@@ -710,6 +715,39 @@ pub async fn sent_in_last_hour(pool: &PgPool, integration_id: i64) -> Result<i64
     )
     .bind(integration_id)
     .fetch_one(pool)
+    .await?)
+}
+
+/// How many deliveries of this integration are still waiting ahead of this one.
+pub async fn backlog_position(
+    pool: &PgPool,
+    integration_id: i64,
+    delivery_id: i64,
+) -> Result<i64, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM deliveries
+         WHERE integration_id = $1 AND id < $2 AND status IN ('pending', 'retrying')",
+    )
+    .bind(integration_id)
+    .bind(delivery_id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Seconds until the send that is `offset` places after the oldest of the last hour leaves the hourly window.
+pub async fn seconds_until_send_slot(
+    pool: &PgPool,
+    integration_id: i64,
+    offset: i64,
+) -> Result<Option<i64>, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT ceil(extract(epoch FROM sent_at + interval '1 hour' - now()))::bigint FROM deliveries
+         WHERE integration_id = $1 AND status = 'sent' AND sent_at > now() - interval '1 hour'
+         ORDER BY sent_at OFFSET $2 LIMIT 1",
+    )
+    .bind(integration_id)
+    .bind(offset)
+    .fetch_optional(pool)
     .await?)
 }
 

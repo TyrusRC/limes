@@ -3,6 +3,8 @@
 pub struct SendError {
     pub code: &'static str,
     pub is_retryable: bool,
+    /// Set when the receiver asked us to wait: the delivery is postponed, not counted as an attempt.
+    pub defer_seconds: Option<u32>,
 }
 
 impl SendError {
@@ -10,6 +12,7 @@ impl SendError {
         Self {
             code,
             is_retryable: false,
+            defer_seconds: None,
         }
     }
 
@@ -17,6 +20,15 @@ impl SendError {
         Self {
             code,
             is_retryable: true,
+            defer_seconds: None,
+        }
+    }
+
+    pub const fn rate_limited(seconds: u32) -> Self {
+        Self {
+            code: "http_429",
+            is_retryable: true,
+            defer_seconds: Some(seconds),
         }
     }
 }

@@ -3,7 +3,7 @@
 
 use crate::{HttpTransport, SendError};
 use limes_db::alerts::IntegrationKind;
-use limes_net::vet_url;
+use limes_net::{Fetched, vet_url};
 use serde_json::{Value, json};
 
 const GITHUB_WEB: &str = "https://github.com";
@@ -14,9 +14,13 @@ const MAX_REPOSITORY_CHARS: usize = 200;
 /// GitLab groups may be nested; this is far more than anyone uses.
 const MAX_SEGMENTS: usize = 10;
 const MAX_TITLE_CHARS: usize = 250;
-/// How many pages of recently updated GitHub issues are searched for the reference before giving up.
-const LOOKUP_PAGES: usize = 3;
-const PAGE_SIZE: usize = 100;
+/// How many pages of recently created GitHub issues are searched for the reference before giving up.
+const LOOKUP_PAGES: usize = 10;
+const PAGE_SIZE: usize = 30;
+/// Waits after a rate limit that names no time, and the shortest and longest waits obeyed.
+const DEFAULT_LIMIT_SECONDS: u64 = 5 * 60;
+const MIN_LIMIT_SECONDS: u64 = 30;
+const MAX_LIMIT_SECONDS: u64 = 24 * 60 * 60;
 
 /// The non-secret settings, normalised. An empty base address means the public service. A self-hosted address
 /// must be a public https address: requests only go through the guarded client.
@@ -28,11 +32,20 @@ pub(crate) fn validate(kind: IntegrationKind, config: &Value) -> Result<Value, &
         .filter(|v| !v.is_empty())
         .unwrap_or(public)
         .trim_end_matches('/');
-    let base = if base == GITHUB_API { GITHUB_WEB } else { base };
     let url = vet_url(base).map_err(|_| "That is not an acceptable public URL.")?;
     if url.scheme() != "https" || url.query().is_some() || url.fragment().is_some() {
         return Err("The server address must be a plain https URL.");
     }
+    // `www.`, `api.` and capital letters all mean the public service, which has one API address.
+    let is_public_github = matches!(
+        url.host_str().map(|host| host.trim_end_matches('.')),
+        Some("github.com" | "www.github.com" | "api.github.com")
+    );
+    let base = if is_github && is_public_github && url.port().is_none() {
+        GITHUB_WEB
+    } else {
+        base
+    };
     if base.len() > MAX_BASE_CHARS {
         return Err("The URL is too long.");
     }
@@ -119,14 +132,16 @@ impl<'a> Tracker<'a> {
         url: &str,
         body: Option<&[u8]>,
     ) -> Result<Value, SendError> {
-        let (status, reply) = http.exchange(url, &self.headers(), body).await?;
-        match status {
+        let reply = http.exchange(url, &self.headers(), body).await?;
+        if let Some(seconds) = rate_limit_wait(&reply) {
+            return Err(SendError::rate_limited(seconds));
+        }
+        match reply.status {
             200..=299 => {
-                serde_json::from_slice(&reply).map_err(|_| SendError::transient("bad_reply"))
+                serde_json::from_slice(&reply.body).map_err(|_| SendError::transient("bad_reply"))
             }
             300..=399 => Err(SendError::permanent("redirect_refused")),
-            // GitHub answers 403 when it limits how fast content is created.
-            403 | 429 => Err(SendError::transient("http_429")),
+            403 => Err(SendError::permanent("http_403")),
             500..=599 => Err(SendError::transient("http_5xx")),
             _ => Err(SendError::permanent("http_4xx")),
         }
@@ -160,7 +175,7 @@ impl<'a> Tracker<'a> {
         for page in 1..=pages {
             let url = if self.kind == IntegrationKind::Github {
                 format!(
-                    "{}/issues?state=all&since={since}&per_page={PAGE_SIZE}&page={page}",
+                    "{}/issues?state=all&sort=created&direction=desc&since={since}&per_page={PAGE_SIZE}&page={page}",
                     self.api()
                 )
             } else {
@@ -181,13 +196,46 @@ impl<'a> Tracker<'a> {
             if let Some(issue) = found {
                 return self.issue_url(issue).map(Some);
             }
-            if self.kind != IntegrationKind::Github || issues.len() < PAGE_SIZE {
+            // Newest first: once an issue is older than the claim, the rest are too.
+            let is_past_claim = issues.iter().any(|issue| {
+                issue
+                    .get("created_at")
+                    .and_then(Value::as_str)
+                    .is_some_and(|created| created < since)
+            });
+            if self.kind != IntegrationKind::Github || issues.len() < PAGE_SIZE || is_past_claim {
                 return Ok(None);
             }
         }
         // Too many issues to be sure that there is none: better no issue than two.
         Err(SendError::transient("lookup_incomplete"))
     }
+}
+
+/// How long to wait, when the reply is a rate limit. GitHub also uses 403, which without rate-limit headers is a
+/// refusal that no retry will change.
+fn rate_limit_wait(reply: &Fetched) -> Option<u32> {
+    let is_exhausted = reply.rate_limit_remaining == Some(0);
+    let is_limit = reply.status == 429
+        || (reply.status == 403 && (reply.retry_after_seconds.is_some() || is_exhausted));
+    if !is_limit {
+        return None;
+    }
+    let until_reset = || {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        reply
+            .rate_limit_reset
+            .filter(|_| is_exhausted)
+            .map(|reset| reset.saturating_sub(now))
+    };
+    let seconds = reply
+        .retry_after_seconds
+        .or_else(until_reset)
+        .unwrap_or(DEFAULT_LIMIT_SECONDS)
+        .clamp(MIN_LIMIT_SECONDS, MAX_LIMIT_SECONDS);
+    u32::try_from(seconds).ok()
 }
 
 pub(crate) struct NewIssue<'a> {
@@ -198,6 +246,8 @@ pub(crate) struct NewIssue<'a> {
     pub reference: &'a str,
     /// No issue with this reference can have been opened before this time (UTC, RFC 3339).
     pub since: &'a str,
+    /// Nothing was ever sent for this reference, so there is nothing to look up.
+    pub is_first_attempt: bool,
 }
 
 /// Returns the address of the issue with this reference, opening it first if the tracker has none.
@@ -210,7 +260,9 @@ pub(crate) async fn open_issue(
 ) -> Result<String, SendError> {
     let tracker = Tracker::new(kind, config, token)?;
     let marker = format!("limes-ref:{}", issue.reference);
-    if let Some(url) = tracker.find(http, &marker, issue.since).await? {
+    if !issue.is_first_attempt
+        && let Some(url) = tracker.find(http, &marker, issue.since).await?
+    {
         return Ok(url);
     }
     let title: String = format!(

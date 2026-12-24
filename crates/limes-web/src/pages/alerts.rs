@@ -448,6 +448,8 @@ fn destination(config: &Value) -> [Option<&Value>; 3] {
 struct Change {
     config: Value,
     secret: Option<(String, Option<String>)>,
+    /// Messages go somewhere else from now on.
+    is_moved: bool,
 }
 
 fn plan_change(
@@ -460,6 +462,7 @@ fn plan_change(
     let keep = Change {
         config: stored.config.clone(),
         secret: None,
+        is_moved: false,
     };
     if kind == IntegrationKind::Webhook {
         let url = Some(form.url.trim()).filter(|u| !u.is_empty());
@@ -476,8 +479,14 @@ fn plan_change(
         let url = url
             .or_else(|| old("url"))
             .ok_or("Enter the endpoint URL.")?;
-        if secret.is_none() && old("url") != Some(url) {
-            return Err("Enter the signing secret again: the endpoint changes.");
+        let is_moved = old("url") != Some(url);
+        if secret.is_none() {
+            // The same URL typed again changes nothing.
+            return if is_moved {
+                Err("Enter the signing secret again: the endpoint changes.")
+            } else {
+                Ok(keep)
+            };
         }
         let signing = secret
             .or_else(|| old("signing_secret"))
@@ -488,9 +497,12 @@ fn plan_change(
         return Ok(Change {
             config,
             secret: Some((sealed, Some(signing.to_owned()))),
+            is_moved,
         });
     }
     let config = limes_notify::validate_config(kind, &raw_config(kind, form))?;
+    let is_moved = destination(&config) != destination(&stored.config)
+        || config.get("recipients") != stored.config.get("recipients");
     if secret.is_none() {
         if destination(&config) != destination(&stored.config) {
             return Err("Enter the secret again: the destination changes.");
@@ -498,12 +510,14 @@ fn plan_change(
         return Ok(Change {
             config,
             secret: None,
+            is_moved,
         });
     }
     limes_notify::validate_secret(kind, secret)?;
     Ok(Change {
         config,
         secret: secret.map(|text| (text.to_owned(), None)),
+        is_moved,
     })
 }
 
@@ -602,6 +616,8 @@ pub async fn update_integration(
         )
         .await?;
     }
+    // What changed, never the address or the secret themselves.
+    let moved = if change.is_moved { ":destination" } else { "" };
     let changed = if change.secret.is_some() {
         ":secret"
     } else {
@@ -612,7 +628,7 @@ pub async fn update_integration(
         Some(principal.user_id()),
         Some(project_id),
         "alert_integration_updated",
-        &format!("{integration_id}:{}{changed}", kind.as_str()),
+        &format!("{integration_id}:{}{moved}{changed}", kind.as_str()),
     )
     .await?;
     transaction.commit().await.map_err(DbError::from)?;

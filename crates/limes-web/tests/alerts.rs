@@ -587,6 +587,23 @@ async fn an_edit_keeps_the_secret_until_the_destination_changes(pool: PgPool) {
     ];
     let response = s.app.post(&s.admin, &edit, &moved).await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let new_server = [
+        ("kind", "github"),
+        ("name", "renamed"),
+        ("url", "https://git.example.com"),
+        ("repository", "acme/security"),
+    ];
+    let response = s.app.post(&s.admin, &edit, &new_server).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    // Another spelling of github.com is the same destination.
+    let alias = [
+        ("kind", "github"),
+        ("name", "renamed"),
+        ("url", "https://WWW.GitHub.com/"),
+        ("repository", "acme/security"),
+    ];
+    let response = s.app.post(&s.admin, &edit, &alias).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let elsewhere = [
         ("kind", "github"),
         ("name", "renamed"),
@@ -607,7 +624,22 @@ async fn an_edit_keeps_the_secret_until_the_destination_changes(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(audited, 1);
+    assert_eq!(audited, 2);
+    let relocated = [
+        ("kind", "github"),
+        ("name", "renamed"),
+        ("repository", "acme/private"),
+        ("secret", "ghp_third"),
+    ];
+    let response = s.app.post(&s.admin, &edit, &relocated).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let target: String = sqlx::query_scalar(
+        "SELECT target FROM audit_events WHERE action = 'alert_integration_updated' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(target, format!("{id}:github:destination:secret"));
 
     let response = s.app.get(&s.reader, &edit).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -643,4 +675,12 @@ async fn a_webhook_edit_needs_the_signing_secret_for_a_new_endpoint(pool: PgPool
         let response = s.app.post(&s.admin, &edit, &fields).await;
         assert_eq!(response.status(), expected, "{url}");
     }
+    // Typing the same URL again neither re-seals the secret nor counts as a move.
+    let targets: Vec<String> = sqlx::query_scalar(
+        "SELECT target FROM audit_events WHERE action = 'alert_integration_updated' ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(targets, vec![format!("{id}:webhook"); 2]);
 }
