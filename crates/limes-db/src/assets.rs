@@ -20,6 +20,8 @@ pub struct Asset {
     pub scope_tier: String,
     pub state: String,
     pub cadence_tier: String,
+    pub scheduled_mode: String,
+    pub next_scan_at: Option<String>,
     pub first_seen: String,
     pub last_seen: String,
 }
@@ -244,7 +246,7 @@ async fn insert_asset(
         "INSERT INTO assets (project_id, kind, value, scope_tier, active_authorized, added_by)
          VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (project_id, kind, value) DO NOTHING
-         RETURNING id, kind, value, scope_tier, state, cadence_tier, first_seen::text AS first_seen, last_seen::text AS last_seen",
+         RETURNING id, kind, value, scope_tier, state, cadence_tier, scheduled_mode, next_scan_at::text AS next_scan_at, first_seen::text AS first_seen, last_seen::text AS last_seen",
     )
     .bind(project_id)
     .bind(kind.as_str())
@@ -258,7 +260,7 @@ async fn insert_asset(
         return Ok((asset, true));
     }
     let existing = sqlx::query_as(
-        "SELECT id, kind, value, scope_tier, state, cadence_tier, first_seen::text AS first_seen, last_seen::text AS last_seen
+        "SELECT id, kind, value, scope_tier, state, cadence_tier, scheduled_mode, next_scan_at::text AS next_scan_at, first_seen::text AS first_seen, last_seen::text AS last_seen
          FROM assets WHERE project_id = $1 AND kind = $2 AND value = $3",
     )
     .bind(project_id)
@@ -432,7 +434,7 @@ pub async fn list(
     limit: i64,
 ) -> Result<Vec<Asset>, DbError> {
     Ok(sqlx::query_as(
-        "SELECT id, kind, value, scope_tier, state, cadence_tier, first_seen::text AS first_seen, last_seen::text AS last_seen
+        "SELECT id, kind, value, scope_tier, state, cadence_tier, scheduled_mode, next_scan_at::text AS next_scan_at, first_seen::text AS first_seen, last_seen::text AS last_seen
          FROM assets WHERE project_id = $1 AND id > $2 ORDER BY id LIMIT $3",
     )
     .bind(project_id)
@@ -475,7 +477,7 @@ pub async fn list_filtered(
     limit: i64,
 ) -> Result<Vec<Asset>, DbError> {
     let sql = format!(
-        "SELECT id, kind, value, scope_tier, state, cadence_tier, first_seen::text AS first_seen, last_seen::text AS last_seen
+        "SELECT id, kind, value, scope_tier, state, cadence_tier, scheduled_mode, next_scan_at::text AS next_scan_at, first_seen::text AS first_seen, last_seen::text AS last_seen
          {FILTERED} AND id > $7 ORDER BY id LIMIT $8"
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -561,7 +563,7 @@ pub async fn decide_candidate(
 /// `None` when the asset does not exist in this project, whatever project it may belong to.
 pub async fn find(pool: &PgPool, project_id: i64, asset_id: i64) -> Result<Option<Asset>, DbError> {
     Ok(sqlx::query_as(
-        "SELECT id, kind, value, scope_tier, state, cadence_tier, first_seen::text AS first_seen, last_seen::text AS last_seen
+        "SELECT id, kind, value, scope_tier, state, cadence_tier, scheduled_mode, next_scan_at::text AS next_scan_at, first_seen::text AS first_seen, last_seen::text AS last_seen
          FROM assets WHERE project_id = $1 AND id = $2",
     )
     .bind(project_id)
@@ -970,6 +972,30 @@ pub async fn set_cadence_tier(
     .bind(tier)
     .execute(pool)
     .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// The run modes a root's own cadence scans may use; matches `scan_runs.mode`.
+pub const SCHEDULED_MODES: [&str; 3] = ["asm", "full", "check"];
+
+/// Sets the run mode an asset's own cadence scans use. An unknown mode is `DbError::Invalid`; `false` when the
+/// asset is not in this project. Manual and event-triggered runs choose their own mode and are unaffected.
+pub async fn set_scheduled_mode(
+    pool: &PgPool,
+    project_id: i64,
+    asset_id: i64,
+    mode: &str,
+) -> Result<bool, DbError> {
+    if !SCHEDULED_MODES.contains(&mode) {
+        return Err(DbError::Invalid);
+    }
+    let result =
+        sqlx::query("UPDATE assets SET scheduled_mode = $3 WHERE project_id = $1 AND id = $2")
+            .bind(project_id)
+            .bind(asset_id)
+            .bind(mode)
+            .execute(pool)
+            .await?;
     Ok(result.rows_affected() == 1)
 }
 

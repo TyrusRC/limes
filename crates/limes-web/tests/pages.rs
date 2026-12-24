@@ -931,17 +931,44 @@ async fn active_testing_and_cadence_are_confirmed_audited_and_project_scoped(poo
     let cadence = format!("{path}/cadence");
     assert_eq!(
         lab.app
-            .post(&lab.standard, &cadence, &[("tier", "hourly")])
+            .post(
+                &lab.standard,
+                &cadence,
+                &[("tier", "hourly"), ("mode", "asm")],
+            )
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        lab.app
+            .post(
+                &lab.standard,
+                &cadence,
+                &[("tier", "crown_jewel"), ("mode", "nightly")],
+            )
             .await
             .status(),
         StatusCode::BAD_REQUEST
     );
     let saved = lab
         .app
-        .post(&lab.standard, &cadence, &[("tier", "crown_jewel")])
+        .post(
+            &lab.standard,
+            &cadence,
+            &[("tier", "crown_jewel"), ("mode", "full")],
+        )
         .await;
     assert_eq!(saved.status(), StatusCode::SEE_OTHER);
     assert_eq!(asset_state(&lab.pool, candidate).await.2, "crown_jewel");
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT scheduled_mode FROM assets WHERE id = $1")
+            .bind(candidate)
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap(),
+        "full"
+    );
     assert_eq!(
         count(
             &lab.pool,
@@ -958,7 +985,7 @@ async fn active_testing_and_cadence_are_confirmed_audited_and_project_scoped(poo
             "active-testing",
             vec![("action", "authorise"), ("confirm", "yes")],
         ),
-        ("cadence", vec![("tier", "off")]),
+        ("cadence", vec![("tier", "off"), ("mode", "asm")]),
     ] {
         let response = lab
             .app

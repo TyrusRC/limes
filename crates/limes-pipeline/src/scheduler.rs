@@ -72,10 +72,13 @@ struct DueRoot {
     project_id: i64,
     id: i64,
     cadence_tier: String,
+    scheduled_mode: String,
     in_flight: i64,
 }
 
-/// Creates an `asm` run for every owned root, and every host outside the owned roots that may be tested, whose `next_scan_at` has passed (or was never set), oldest first,
+/// Creates a run, in the root's own `scheduled_mode` (`asm` unless a root opted into `full` or `check`), for every
+/// owned root, and every host outside the owned roots that may be tested, whose `next_scan_at` has passed (or was
+/// never set), oldest first,
 /// skipping roots with a run in flight and projects at their in-flight cap, and moves `next_scan_at` forward by
 /// the cadence tier. "Due" is measured from the start of the run, as in the old scheduler. Cadence runs use the
 /// lowest priority, so people and events go first. A project offers at most as many targets as it may have runs in
@@ -91,7 +94,7 @@ pub async fn enqueue_due_scans(
     let now_seconds = epoch_seconds(now);
     let mut transaction = pool.begin().await?;
     let due: Vec<DueRoot> = sqlx::query_as(
-        "SELECT a.project_id, a.id, a.cadence_tier,
+        "SELECT a.project_id, a.id, a.cadence_tier, a.scheduled_mode,
                 (SELECT count(*) FROM scan_runs r
                  WHERE r.project_id = a.project_id AND r.status IN ('queued', 'running', 'cancelling')) AS in_flight
          FROM assets a
@@ -135,7 +138,7 @@ pub async fn enqueue_due_scans(
             &mut transaction,
             root.project_id,
             root.id,
-            RunMode::Asm,
+            RunMode::parse(&root.scheduled_mode).unwrap_or(RunMode::Asm),
             RunTrigger::Cadence,
             None,
         )
@@ -280,5 +283,18 @@ mod tests {
         assert_eq!(interval_seconds("standard", 7), Some(7 * 86_400));
         assert_eq!(interval_seconds("inactive", 7), Some(30 * 86_400));
         assert_eq!(interval_seconds("off", 7), None);
+    }
+
+    #[test]
+    fn an_unrecognised_scheduled_mode_falls_back_to_asm() {
+        assert_eq!(RunMode::parse("asm").unwrap_or(RunMode::Asm), RunMode::Asm);
+        assert_eq!(
+            RunMode::parse("full").unwrap_or(RunMode::Asm),
+            RunMode::Full
+        );
+        assert_eq!(
+            RunMode::parse("bogus").unwrap_or(RunMode::Asm),
+            RunMode::Asm
+        );
     }
 }

@@ -135,6 +135,7 @@ pub struct NoteForm {
 #[derive(Deserialize)]
 pub struct CadenceForm {
     tier: String,
+    mode: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -251,6 +252,7 @@ struct AssetPage {
     /// A host outside the owned roots, which scans only test as a web site.
     is_web_only: bool,
     cadence_tiers: &'static [&'static str],
+    scheduled_modes: &'static [&'static str],
     notes: Vec<MessageRow>,
     tags: Vec<Tag>,
     addable_tags: Vec<Tag>,
@@ -667,6 +669,7 @@ async fn render_detail(
             is_active_authorized,
             is_web_only,
             cadence_tiers: &assets::CADENCE_TIERS,
+            scheduled_modes: &assets::SCHEDULED_MODES,
             can_decide: asset.scope_tier == "candidate"
                 && scope.role().allows(limes_core::role::Role::Standard),
             glance: glance(&facts),
@@ -897,7 +900,12 @@ pub async fn cadence(
     let project_id = scope.project().id;
     let tier = choice(Some(form.tier.as_str()), &assets::CADENCE_TIERS)?
         .ok_or(AppError::BadRequest(StatusCode::BAD_REQUEST))?;
+    let mode = choice(Some(form.mode.as_str()), &assets::SCHEDULED_MODES)?
+        .ok_or(AppError::BadRequest(StatusCode::BAD_REQUEST))?;
     if !assets::set_cadence_tier(&state.pool, project_id, asset_id, tier).await? {
+        return Ok(views::not_found(principal.page()));
+    }
+    if !assets::set_scheduled_mode(&state.pool, project_id, asset_id, mode).await? {
         return Ok(views::not_found(principal.page()));
     }
     record_audit_event(
@@ -905,7 +913,7 @@ pub async fn cadence(
         Some(principal.user_id()),
         Some(project_id),
         CADENCE_CHANGED_ACTION,
-        &format!("{asset_id}:{tier}"),
+        &format!("{asset_id}:{tier}:{mode}"),
     )
     .await?;
     Ok(flash::redirect(

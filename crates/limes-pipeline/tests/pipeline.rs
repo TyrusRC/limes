@@ -1184,6 +1184,35 @@ async fn due_scans_respect_cadence_in_flight_runs_and_caps(pool: PgPool) {
         .unwrap();
 }
 
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_root_s_scheduled_mode_chooses_its_cadence_run(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    sqlx::query("UPDATE assets SET scheduled_mode = 'full' WHERE id = $1")
+        .bind(lab.root)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let options = SchedulerOptions {
+        max_new_runs: 10,
+        per_project_runs_in_flight: 10,
+        continuous_scans: true,
+        ..SchedulerOptions::default()
+    };
+    let started = limes_pipeline::enqueue_due_scans(&lab.pool, SystemTime::now(), &options)
+        .await
+        .unwrap();
+    assert_eq!(started.len(), 1);
+    let mode: String = sqlx::query_scalar("SELECT mode FROM scan_runs WHERE id = $1")
+        .bind(started[0])
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        mode, "full",
+        "the root's own scheduled_mode, not the asm default"
+    );
+}
+
 /// A host outside the owned roots that a person may test, added as the web form does.
 async fn authorised_host(lab: &Lab, value: &str) -> i64 {
     assets::add_target(
