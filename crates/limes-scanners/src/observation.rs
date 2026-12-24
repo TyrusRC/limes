@@ -143,6 +143,12 @@ pub enum Observation {
         url: String,
         source: &'static str,
     },
+    /// A technology nuclei's `http/technologies` templates fingerprinted at a URL: inventory, merged into the
+    /// service's `technologies`, never a finding.
+    Technology {
+        url: String,
+        name: String,
+    },
     Finding {
         tool: &'static str,
         id: String,

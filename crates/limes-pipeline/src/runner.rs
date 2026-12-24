@@ -576,7 +576,15 @@ where
                     Ok(Report::Nuclei(mut found, errors)) => {
                         has_finished_batch = true;
                         crate::observation_redaction::redact_observations(&redactor, &mut found);
-                        findings.extend(found);
+                        for observation in found {
+                            if matches!(observation, Observation::Finding { .. }) {
+                                findings.push(observation);
+                            } else {
+                                // A `http/technologies` match: inventory, merged into the service's `technologies`
+                                // fact on ingest, not a finding.
+                                pending.observations.push(observation);
+                            }
+                        }
                         nuclei_errors.given_up.extend(errors.given_up);
                         nuclei_errors.failed.extend(errors.failed);
                         // Failed requests that cannot be placed could be any of this batch's.

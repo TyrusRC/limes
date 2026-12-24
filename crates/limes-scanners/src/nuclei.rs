@@ -1,5 +1,5 @@
-//! nuclei: signed templates for known CVEs against probed web services. Findings are JSON lines on stdout; the error log
-//! says which templates and hosts were not tested to the end.
+//! nuclei: signed templates for known CVEs, exposed files and technology fingerprints against probed web services.
+//! Findings are JSON lines on stdout; the error log says which templates and hosts were not tested to the end.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -20,7 +20,9 @@ use crate::target::{FilePath, url_host};
 
 pub const TOOL_NAME: &str = "nuclei";
 /// The part of the template bundle that runs.
-pub const TEMPLATE_SUBDIRECTORIES: [&str; 2] = ["http/cves", "http/exposures"];
+pub const TEMPLATE_SUBDIRECTORIES: [&str; 3] = ["http/cves", "http/exposures", "http/technologies"];
+/// The subdirectory whose matches are inventory (a technology fingerprint), not a finding.
+const TECHNOLOGIES_SUBDIRECTORY: &str = "http/technologies/";
 /// Templates with one of these tags never run.
 pub const EXCLUDED_TAGS: [&str; 4] = ["dos", "fuzz", "intrusive", "bruteforce"];
 const CONCURRENCY: u32 = 10;
@@ -76,12 +78,13 @@ pub struct NucleiInput {
 }
 
 pub fn build_argv(input: &NucleiInput) -> Vec<OsString> {
-    let [cves, exposures] =
+    let [cves, exposures, technologies] =
         TEMPLATE_SUBDIRECTORIES.map(|part| format!("{}/{part}", input.templates_dir));
     Argv::new()
         .option("-l", &input.urls_file)
         .option("-t", cves)
         .option("-t", exposures)
+        .option("-t", technologies)
         .option("-ud", &input.templates_dir)
         .flag("-duc")
         .flag("-ni")
@@ -138,6 +141,9 @@ fn is_template_id(id: &str) -> bool {
 struct RawFinding {
     #[serde(rename = "template-id")]
     template_id: String,
+    /// The template's path inside the bundle, for example `http/technologies/wordpress-detect.yaml`: which
+    /// subdirectory a match came from, the only thing that tells a technology fingerprint from a CVE or exposure.
+    template: String,
     #[serde(rename = "matched-at")]
     matched_at: String,
     #[serde(rename = "matcher-name")]
@@ -154,6 +160,14 @@ struct RawInfo {
     /// A string or a list.
     reference: Option<Value>,
     classification: Option<RawClassification>,
+    metadata: Option<RawMetadata>,
+}
+
+#[derive(Deserialize)]
+struct RawMetadata {
+    /// The template's own, short, lower-case name of the technology (its `cpe`/`shodan-query` vendor-product
+    /// label). Only about four in ten `http/technologies` templates carry it.
+    product: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -182,6 +196,22 @@ pub fn parse_report(document: &str, scope: &Scope) -> Result<Vec<Observation>, P
 
 fn observation_of(finding: RawFinding, scope: &Scope) -> Option<Observation> {
     let url = scope.admit_url(&finding.matched_at)?;
+    if finding.template.starts_with(TECHNOLOGIES_SUBDIRECTORY) {
+        // The templates' own `product` metadata is the closest to a clean, canonical name, but fewer than half
+        // carry it; the template id is the one field every template has, and this codebase already treats it as a
+        // stable identifier (see the title fallback below). Neither is guaranteed to match the Wappalyzer-style
+        // names httpx reports, so the merge on ingest only dedups what happens to agree, case-insensitively.
+        let name = finding
+            .info
+            .metadata
+            .and_then(|metadata| metadata.product)
+            .filter(|product| !product.trim().is_empty())
+            .unwrap_or(finding.template_id);
+        return Some(Observation::Technology {
+            url,
+            name: clean_text(&name, MAX_LABEL_CHARS),
+        });
+    }
     let title = match clean_text(
         finding.info.name.as_deref().unwrap_or_default(),
         MAX_TITLE_CHARS,
@@ -338,6 +368,8 @@ mod tests {
             "/opt/templates/http/cves",
             "-t",
             "/opt/templates/http/exposures",
+            "-t",
+            "/opt/templates/http/technologies",
             "-ud",
             "/opt/templates",
             "-duc",
@@ -374,7 +406,7 @@ mod tests {
             headers_file: None,
             ..input()
         };
-        assert_eq!(argv_strings(&build_argv(&plain)), expected[..31]);
+        assert_eq!(argv_strings(&build_argv(&plain)), expected[..33]);
     }
 
     #[test]
@@ -420,7 +452,7 @@ mod tests {
 
     fn line(template: &str, url: &str, classification: &str) -> String {
         format!(
-            r#"{{"template-id":"{template}","info":{{"name":"N\u202eame","severity":"critical","reference":["https://nvd.nist.gov/vuln/detail/CVE-1999-0001"],"classification":{classification}}},"matcher-name":"m","extracted-results":["1.2"],"matched-at":"{url}","curl-command":"curl -H 'X: secret'"}}"#
+            r#"{{"template-id":"{template}","template":"http/cves/{template}.yaml","info":{{"name":"N\u202eame","severity":"critical","reference":["https://nvd.nist.gov/vuln/detail/CVE-1999-0001"],"classification":{classification}}},"matcher-name":"m","extracted-results":["1.2"],"matched-at":"{url}","curl-command":"curl -H 'X: secret'"}}"#
         )
     }
 
@@ -549,8 +581,15 @@ mod tests {
         let scope = example_scope();
         let line = |id: &str| {
             format!(
-                r#"{{"template-id":"{id}","info":{{"name":"n","severity":"high"}},"matcher-name":"m","extracted-results":["s3cr3t"],"matched-at":"https://a.example.com/config"}}"#
+                r#"{{"template-id":"{id}","template":"http/exposures/{id}.yaml","info":{{"name":"n","severity":"high"}},"matcher-name":"m","extracted-results":["s3cr3t"],"matched-at":"https://a.example.com/config"}}"#
             )
+        };
+        let line = |id: &str| {
+            if id.starts_with("CVE-") {
+                line(id).replace("http/exposures", "http/cves/2021")
+            } else {
+                line(id)
+            }
         };
         let evidence = |id: &str| match parse_report(&line(id), &scope).unwrap().pop() {
             Some(Observation::Finding { evidence, .. }) => evidence,
@@ -558,5 +597,37 @@ mod tests {
         };
         assert_eq!(evidence("generic-config"), "m");
         assert_eq!(evidence("CVE-2021-1000"), "m; s3cr3t");
+    }
+
+    #[test]
+    fn a_technology_match_is_inventory_not_a_finding() {
+        let scope = example_scope();
+        let line = |id: &str, product: Option<&str>| {
+            let metadata = match product {
+                Some(product) => format!(r#","metadata":{{"product":"{product}"}}"#),
+                None => String::new(),
+            };
+            format!(
+                r#"{{"template-id":"{id}","template":"http/technologies/{id}.yaml","info":{{"name":"Some Thing Detect","severity":"info"{metadata}}},"matcher-name":"m","extracted-results":["6.4"],"matched-at":"https://a.example.com/"}}"#
+            )
+        };
+        let technology = |document: &str| match parse_report(document, &scope).unwrap().pop() {
+            Some(Observation::Technology { url, name }) => (url, name),
+            other => panic!("{other:?}"),
+        };
+        // The template's own product metadata is used when it has it...
+        assert_eq!(
+            technology(&line("wordpress-detect", Some("wordpress"))),
+            ("https://a.example.com/".to_owned(), "wordpress".to_owned())
+        );
+        // ...and the template id otherwise: never the free-text, inconsistently worded `info.name`, and never what
+        // was extracted from the response.
+        assert_eq!(
+            technology(&line("abyss-web-server", None)),
+            (
+                "https://a.example.com/".to_owned(),
+                "abyss-web-server".to_owned()
+            )
+        );
     }
 }

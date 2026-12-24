@@ -162,6 +162,41 @@ pub async fn apply_batch(
                     .await?;
                 }
             }
+            Observation::Technology { url, name } => {
+                let Some(parts) = UrlParts::parse(url) else {
+                    continue;
+                };
+                if parts.host_is_address {
+                    continue;
+                }
+                let asset_id = host_asset(connection, context, &parts.host, &mut stats).await?;
+                let key = format!("{}:{}", parts.scheme, parts.port);
+                if let Some(mut value) =
+                    existing_fact_value(connection, context.project_id, asset_id, "http", &key)
+                        .await?
+                {
+                    merge_technology(&mut value, name);
+                    // Not the generic `fact()` helper: it would stamp this stage's own source (`nuclei`) on a fact
+                    // that httpx wrote the rest of, misattributing it until the next probe. The merge keeps the
+                    // fact's current source.
+                    let change = assets::merge_fact_value(
+                        connection,
+                        context.project_id,
+                        asset_id,
+                        "http",
+                        &key,
+                        &value,
+                    )
+                    .await?;
+                    match change {
+                        assets::FactChange::New => stats.facts_new += 1,
+                        assets::FactChange::Changed => stats.facts_changed += 1,
+                        assets::FactChange::Unchanged => stats.facts_unchanged += 1,
+                    }
+                }
+                // Without an existing `http` fact for this service (the probe stage never ran, or found nothing
+                // there), there is nothing honest to merge the technology into, so it is dropped.
+            }
             Observation::DiscoveredUrl { url, source } => {
                 let Some(parts) = UrlParts::parse(url) else {
                     continue;
@@ -412,6 +447,52 @@ async fn fact(
     Ok(())
 }
 
+/// The current value of one fact, if any. Read with the same row lock `record_fact` takes, so a concurrent writer of
+/// the same fact cannot be missed.
+async fn existing_fact_value(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+    kind: &str,
+    key: &str,
+) -> Result<Option<Value>, PipelineError> {
+    Ok(sqlx::query_scalar::<_, Value>(
+        "SELECT value FROM asset_facts WHERE project_id = $1 AND asset_id = $2 AND kind = $3 AND key = $4 FOR UPDATE",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(kind)
+    .bind(key)
+    .fetch_optional(&mut *connection)
+    .await?)
+}
+
+/// Adds a technology to an `http` fact's list, unless one already there is the same name case-insensitively (a
+/// nuclei template id or product name next to an httpx Wappalyzer name, for instance).
+fn merge_technology(value: &mut Value, name: &str) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    let mut technologies: Vec<String> = object
+        .get("technologies")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !technologies
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(name))
+    {
+        technologies.push(name.to_owned());
+        technologies.sort();
+        object.insert("technologies".to_owned(), json!(technologies));
+    }
+}
+
 fn sorted_unique(values: impl Iterator<Item = String>) -> Vec<String> {
     values.collect::<BTreeSet<_>>().into_iter().collect()
 }
@@ -608,6 +689,27 @@ mod tests {
             Some("linux-5.x--ubuntu")
         );
         assert_eq!(os_key(" -- "), None);
+    }
+
+    #[test]
+    fn technologies_merge_case_insensitively() {
+        let mut value = json!({
+            "url": "https://a.example.com/",
+            "technologies": ["Nginx", "React"],
+        });
+        merge_technology(&mut value, "wordpress");
+        assert_eq!(
+            value["technologies"],
+            json!(["Nginx", "React", "wordpress"])
+        );
+        // Already there, differently cased: not added again, and the existing casing is kept.
+        merge_technology(&mut value, "NGINX");
+        assert_eq!(
+            value["technologies"],
+            json!(["Nginx", "React", "wordpress"])
+        );
+        // Fields the merge is not about are untouched.
+        assert_eq!(value["url"], json!("https://a.example.com/"));
     }
 
     #[test]

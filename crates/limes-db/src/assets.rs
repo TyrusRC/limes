@@ -654,6 +654,74 @@ pub async fn record_fact(
     }
 }
 
+/// Like [`record_fact`], but keeps the fact's current `source`: for a value another observer merges into a fact it
+/// does not otherwise own (nuclei adding a technology to httpx's `http` fact, say), so the fact stays attributed to
+/// whichever tool reported the rest of it. Never inserts: a fact that does not exist yet has nothing to merge into.
+pub async fn merge_fact_value(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+    kind: &str,
+    key: &str,
+    value: &Value,
+) -> Result<FactChange, DbError> {
+    let existing: Option<(Value, bool)> = sqlx::query_as(
+        "SELECT value, value_hash = sha256(convert_to($4::jsonb::text, 'UTF8'))
+         FROM asset_facts WHERE asset_id = $1 AND project_id = $2 AND kind = $3 AND key = $5
+         FOR UPDATE",
+    )
+    .bind(asset_id)
+    .bind(project_id)
+    .bind(kind)
+    .bind(value)
+    .bind(key)
+    .fetch_optional(&mut *connection)
+    .await?;
+    match existing {
+        None => Ok(FactChange::Unchanged),
+        Some((_, true)) => {
+            sqlx::query(
+                "UPDATE asset_facts SET last_seen = now()
+                 WHERE asset_id = $1 AND project_id = $2 AND kind = $3 AND key = $4",
+            )
+            .bind(asset_id)
+            .bind(project_id)
+            .bind(kind)
+            .bind(key)
+            .execute(connection)
+            .await?;
+            Ok(FactChange::Unchanged)
+        }
+        Some((_, false)) => {
+            sqlx::query(
+                "INSERT INTO asset_fact_history (project_id, asset_id, kind, key, value, valid_from, source)
+                 SELECT project_id, asset_id, kind, key, value, last_seen, source FROM asset_facts
+                 WHERE asset_id = $1 AND project_id = $2 AND kind = $3 AND key = $4",
+            )
+            .bind(asset_id)
+            .bind(project_id)
+            .bind(kind)
+            .bind(key)
+            .execute(&mut *connection)
+            .await?;
+            sqlx::query(
+                "UPDATE asset_facts SET value = $5, value_hash = sha256(convert_to($5::jsonb::text, 'UTF8')),
+                        last_seen = now()
+                 WHERE asset_id = $1 AND project_id = $2 AND kind = $3 AND key = $4",
+            )
+            .bind(asset_id)
+            .bind(project_id)
+            .bind(kind)
+            .bind(key)
+            .bind(value)
+            .execute(&mut *connection)
+            .await?;
+            write_event(connection, project_id, asset_id, "fact_changed", kind, key).await?;
+            Ok(FactChange::Changed)
+        }
+    }
+}
+
 async fn write_event(
     connection: &mut PgConnection,
     project_id: i64,
