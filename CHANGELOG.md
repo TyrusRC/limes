@@ -10,6 +10,12 @@ First release: attack-surface management for the root domains you own.
 
 ### Added
 
+#### Workers and scan tools
+- A Workers page shows each worker's version, queues, slots, last report, stale or offline state, running jobs and the
+  jobs that failed on it in the last 7 days.
+- A Scan tools page lists the pinned scanners and template bundle of the build with versions, checksums, stages and
+  scan levels. Both pages are read-only, for global administrators and auditors.
+
 #### Manual findings
 - A member with write access can record a finding on an asset (name, severity, description, remediation, location URL,
   CVE and CWE ids, references, request and response text). It is marked manual with its author, appears in lists,

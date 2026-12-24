@@ -256,6 +256,18 @@ At most 1440 can wait per integration; findings beyond that get no issue. When G
 Limes waits as long as it asks. A plain "403 Forbidden" is final: check the token's permissions.
 A finding whose issue could not be opened is not tried again.
 
+## Workers and scan tools
+Global administrators and auditors see **Workers** and **Scan tools** in the sidebar outside a project. Both only read.
+
+**Workers** lists every worker with its version, queues, slots, last report, running jobs and failures of the last 7
+days. A worker reports every 15 seconds; it is shown as stale after 30 seconds of silence and offline after 60. Open
+a worker for its jobs. A failure is counted for the worker that last took the job; jobs that ended before the upgrade
+to this version are counted for none. An auditor sees the project name of a job only for projects they are a member of.
+
+**Scan tools** lists the scanners and the template bundle pinned in the build of the server: version, checksum of the
+download, the stage and kinds of run that use each, and which parts of the templates each scan level runs. Nothing can
+be installed or uploaded. A worker image built with other build arguments is not reflected.
+
 ## Audit log
 Project admins find it under Settings: who did what in the project, newest first, with filters for the dates (UTC), the
 user name and the action, and a CSV download of the filtered entries (the newest 20,000 at most). Global admins also

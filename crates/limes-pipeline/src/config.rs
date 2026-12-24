@@ -404,6 +404,32 @@ pub enum Tool {
 }
 
 impl Tool {
+    pub const ALL: [Self; 9] = [
+        Self::Subfinder,
+        Self::Dnsx,
+        Self::Groma,
+        Self::Nmap,
+        Self::Httpx,
+        Self::Katana,
+        Self::Gau,
+        Self::Vigil,
+        Self::Nuclei,
+    ];
+
+    /// The one stage that runs this tool.
+    pub fn stage(self) -> Stage {
+        match self {
+            Self::Subfinder => Stage::Discovery,
+            Self::Dnsx => Stage::Resolve,
+            Self::Groma => Stage::Network,
+            Self::Nmap => Stage::NmapFallback,
+            Self::Httpx => Stage::Probe,
+            Self::Katana | Self::Gau => Stage::Crawl,
+            Self::Vigil => Stage::Dast,
+            Self::Nuclei => Stage::Nuclei,
+        }
+    }
+
     pub fn binary_name(self) -> &'static str {
         match self {
             Self::Subfinder => "subfinder",

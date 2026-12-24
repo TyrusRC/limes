@@ -142,7 +142,7 @@ pub async fn claim_kinds(
              ORDER BY j.priority DESC, j.run_at, j.id
              LIMIT $3
              FOR UPDATE OF j SKIP LOCKED)
-         UPDATE jobs SET status = 'running', worker_id = $4, attempts = attempts + 1,
+         UPDATE jobs SET status = 'running', worker_id = $4, claimed_by = $4, attempts = attempts + 1,
                          lease_until = now() + make_interval(secs => $5)
          FROM picked WHERE jobs.id = picked.id
          RETURNING jobs.id, jobs.queue, jobs.kind, jobs.payload, jobs.project_id, jobs.run_id, jobs.attempts, jobs.max_attempts",

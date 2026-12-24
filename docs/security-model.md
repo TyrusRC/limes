@@ -112,6 +112,9 @@ What is built, and how it is protected.
   login throttling per address, username and network. Session ids are stored hashed; idle timeout 12 h, absolute
   7 days; a password reset ends the user's sessions. CSRF tokens on state-changing requests, Host allow-list, CSP
   and other hardening headers, `__Host-` Secure cookie off loopback.
+- **Instance pages for auditors.** Workers and Scan tools are read-only and open to global admins and to the global
+  `auditor` role. Job payloads are never shown, and a job's project and run are named to an auditor only when they are a
+  member of it, so these pages do not reveal other projects. The System, Users, sign-on and audit pages stay global-admin only.
 - **User administration.** A global admin creates local accounts, disables and enables them and sets the global role under
   Users. No admin chooses or sees a password: creating or resetting an account gives a one-time link (72 hours for an
   invitation, 24 for a reset) whose 256-bit code is shown once and stored as a SHA-256. The code is in the URL fragment,

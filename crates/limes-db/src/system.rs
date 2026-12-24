@@ -7,6 +7,11 @@ use crate::{DbError, scans::RETRY_MAX_AGE_DAYS};
 
 /// A worker heartbeats every 15 seconds; after this long without one it is shown as offline.
 const OFFLINE_AFTER_SECONDS: i32 = 60;
+/// Two missed heartbeats: still counted as online elsewhere, but worth a look.
+const STALE_AFTER_SECONDS: i32 = 30;
+/// How far back a worker's failures are listed and counted.
+pub const WORKER_FAILURE_DAYS: i32 = 7;
+const WORKER_JOBS_SHOWN: i64 = 50;
 const FAILED_JOBS_SHOWN: i64 = 50;
 const ERROR_SHOWN_CHARS: i32 = 300;
 
@@ -68,6 +73,106 @@ pub async fn workers(pool: &PgPool) -> Result<Vec<Worker>, DbError> {
          FROM workers WHERE revoked_at IS NULL ORDER BY name",
     )
     .bind(f64::from(OFFLINE_AFTER_SECONDS))
+    .fetch_all(pool)
+    .await?)
+}
+
+/// A worker with what it is doing now and what failed on it lately.
+#[derive(Debug, sqlx::FromRow)]
+pub struct WorkerStatus {
+    pub id: i64,
+    pub name: String,
+    pub version: String,
+    pub queues: String,
+    pub slots: i32,
+    /// `online`, `stale` or `offline`.
+    pub state: String,
+    pub last_heartbeat: String,
+    pub registered_at: String,
+    pub running: i64,
+    pub failed: i64,
+}
+
+/// A job a worker runs or failed. No payload. `project` and `run_id` are empty unless the viewer may see the project.
+#[derive(Debug, sqlx::FromRow)]
+pub struct WorkerJob {
+    pub id: i64,
+    pub kind: String,
+    pub status: String,
+    pub project: String,
+    pub run_id: Option<i64>,
+    pub attempts: i32,
+    pub error: String,
+    pub at: String,
+}
+
+/// All workers, or only the one with `id`.
+pub async fn worker_statuses(pool: &PgPool, id: Option<i64>) -> Result<Vec<WorkerStatus>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT w.id, w.name, w.version, array_to_string(w.queues, ', ') AS queues, w.slots,
+                CASE WHEN w.last_heartbeat_at > now() - make_interval(secs => $1) THEN 'online'
+                     WHEN w.last_heartbeat_at > now() - make_interval(secs => $2) THEN 'stale'
+                     ELSE 'offline' END AS state,
+                to_char(w.last_heartbeat_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS \"UTC\"') AS last_heartbeat,
+                to_char(w.registered_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"') AS registered_at,
+                (SELECT count(*) FROM jobs j WHERE j.status = 'running' AND j.worker_id = w.name) AS running,
+                (SELECT count(*) FROM jobs j WHERE j.status IN ('failed', 'dead') AND j.claimed_by = w.name
+                    AND j.finished_at > now() - make_interval(days => $3)) AS failed
+         FROM workers w WHERE w.revoked_at IS NULL AND ($4::bigint IS NULL OR w.id = $4) ORDER BY w.name",
+    )
+    .bind(f64::from(STALE_AFTER_SECONDS))
+    .bind(f64::from(OFFLINE_AFTER_SECONDS))
+    .bind(WORKER_FAILURE_DAYS)
+    .bind(id)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The jobs the worker holds now. `member` limits the projects named to those of that user; `None` names all.
+pub async fn worker_running_jobs(
+    pool: &PgPool,
+    worker: &str,
+    member: Option<i64>,
+) -> Result<Vec<WorkerJob>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT j.id, j.kind, j.status, COALESCE(p.slug, '') AS project,
+                CASE WHEN p.id IS NULL THEN NULL ELSE j.run_id END AS run_id, j.attempts, '' AS error,
+                to_char(j.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"') AS at
+         FROM jobs j
+         LEFT JOIN projects p ON p.id = j.project_id AND ($2::bigint IS NULL OR EXISTS (
+             SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $2))
+         WHERE j.status = 'running' AND j.worker_id = $1 ORDER BY j.id LIMIT $3",
+    )
+    .bind(worker)
+    .bind(member)
+    .bind(WORKER_JOBS_SHOWN)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The jobs last claimed by the worker that ended in an error in the last [`WORKER_FAILURE_DAYS`] days, newest first.
+pub async fn worker_failed_jobs(
+    pool: &PgPool,
+    worker: &str,
+    member: Option<i64>,
+) -> Result<Vec<WorkerJob>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT j.id, j.kind, j.status, COALESCE(p.slug, '') AS project,
+                CASE WHEN p.id IS NULL THEN NULL ELSE j.run_id END AS run_id, j.attempts,
+                left(COALESCE(j.last_error, ''), $5) AS error,
+                to_char(j.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"') AS at
+         FROM jobs j
+         LEFT JOIN projects p ON p.id = j.project_id AND ($2::bigint IS NULL OR EXISTS (
+             SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $2))
+         WHERE j.status IN ('failed', 'dead') AND j.claimed_by = $1
+           AND j.finished_at > now() - make_interval(days => $4)
+         ORDER BY j.finished_at DESC, j.id DESC LIMIT $3",
+    )
+    .bind(worker)
+    .bind(member)
+    .bind(WORKER_JOBS_SHOWN)
+    .bind(WORKER_FAILURE_DAYS)
+    .bind(ERROR_SHOWN_CHARS)
     .fetch_all(pool)
     .await?)
 }

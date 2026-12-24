@@ -25,16 +25,19 @@ enum Actor {
     Standard,
     Admin,
     GlobalAdmin,
+    /// The global auditor role, member of no project.
+    Auditor,
     /// Admin of another project, member of nothing in `alpha`.
     OtherProjectAdmin,
 }
 
-const ACTORS: [Actor; 6] = [
+const ACTORS: [Actor; 7] = [
     Actor::Anonymous,
     Actor::ReadOnly,
     Actor::Standard,
     Actor::Admin,
     Actor::GlobalAdmin,
+    Actor::Auditor,
     Actor::OtherProjectAdmin,
 ];
 
@@ -44,7 +47,9 @@ impl Actor {
             Actor::ReadOnly => Some(Role::ReadOnly),
             Actor::Standard => Some(Role::Standard),
             Actor::Admin => Some(Role::Admin),
-            Actor::Anonymous | Actor::GlobalAdmin | Actor::OtherProjectAdmin => None,
+            Actor::Anonymous | Actor::GlobalAdmin | Actor::Auditor | Actor::OtherProjectAdmin => {
+                None
+            }
         }
     }
 
@@ -71,6 +76,10 @@ fn expected(policy: Policy, actor: Actor, method: &str) -> Outcome {
         Policy::Authenticated => Outcome::Allowed,
         Policy::GlobalAdmin if actor.is_global_admin() => Outcome::Allowed,
         Policy::GlobalAdmin => Outcome::Forbidden,
+        Policy::InstanceRead if actor.is_global_admin() || matches!(actor, Actor::Auditor) => {
+            Outcome::Allowed
+        }
+        Policy::InstanceRead => Outcome::Forbidden,
         Policy::ProjectRole(_) if actor.is_global_admin() => Outcome::Allowed,
         Policy::ProjectRole(required) => match actor.role_in_alpha() {
             Some(role) if role.allows(required) => Outcome::Allowed,
@@ -108,8 +117,9 @@ struct Fixture {
     app: TestApp,
     /// One browser that opened the login page; the page is rate limited per address, so the matrix reuses it.
     anonymous: Client,
-    users: [i64; 5],
+    users: [i64; 6],
     target_id: i64,
+    worker_id: i64,
     ids: ProjectIds,
 }
 
@@ -121,6 +131,15 @@ async fn fixture(pool: PgPool) -> Fixture {
     let other = user_without_password(&pool, "other", false).await;
     let target = user_without_password(&pool, "target", false).await;
     user_without_password(&pool, "newbie", false).await;
+    let auditor = user_without_password(&pool, "auditor", false).await;
+    sqlx::query("UPDATE users SET global_role = 'auditor' WHERE id = $1")
+        .bind(auditor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let worker = limes_db::scans::register_worker(&pool, "w1", &["scan".into()], 1, "0.1.0")
+        .await
+        .unwrap();
     let alpha = project(&pool, "alpha", "Alpha", admin).await;
     member(&pool, alpha, reader, Role::ReadOnly).await;
     member(&pool, alpha, standard, Role::Standard).await;
@@ -137,7 +156,8 @@ async fn fixture(pool: PgPool) -> Fixture {
         alerts,
         app,
         anonymous,
-        users: [reader, standard, admin, global, other],
+        users: [reader, standard, admin, global, other, auditor],
+        worker_id: worker,
         target_id: target,
         ids,
     }
@@ -239,6 +259,7 @@ impl Fixture {
             Actor::Admin => self.app.signed_in(self.users[2]).await,
             Actor::GlobalAdmin => self.app.signed_in(self.users[3]).await,
             Actor::OtherProjectAdmin => self.app.signed_in(self.users[4]).await,
+            Actor::Auditor => self.app.signed_in(self.users[5]).await,
         }
     }
 
@@ -395,6 +416,14 @@ impl Fixture {
             alpha("POST", "/admin/users/{user_id}/sessions/end", vec![]),
             alpha("POST", "/admin/users/{user_id}/totp/reset", vec![]),
             plain("GET", "/admin/system"),
+            plain("GET", "/admin/workers"),
+            spec(
+                "GET",
+                "/admin/workers/{worker_id}",
+                format!("/admin/workers/{}", self.worker_id),
+                vec![],
+            ),
+            plain("GET", "/admin/tools"),
             plain("GET", "/admin/sso"),
             plain("POST", "/admin/sso"),
             plain("POST", "/admin/sso/discover"),
