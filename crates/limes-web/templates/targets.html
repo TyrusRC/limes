@@ -25,7 +25,7 @@
 {% else if is_first_page %}
 {% call ui::empty("globe", "No targets yet", "A target is a root domain or a network you own. Scans start from your root domains.") %}{% if can_act %}<a class="button" href="{{ base }}/assets#add-asset">Add your first domain</a>{% endif %}{% endcall %}
 {% else %}
-{% call ui::empty("search", "No more targets", "This page is past the last target.") %}<a class="button secondary" href="{{ base }}/targets">First page</a>{% endcall %}
+{% call ui::empty("search", "No more targets", "This page is past the last target.") %}<a class="button secondary" href="{{ base }}/targets{% if let Some(unit) = subsidiary %}?subsidiary={{ unit }}{% endif %}">First page</a>{% endcall %}
 {% endif %}
 {% else %}
 <table>
@@ -48,7 +48,7 @@
 {% endif %}
 {% if !is_first_page || next_query.is_some() %}
 <nav class="pager" aria-label="Pages">
-  {% if !is_first_page %}<a class="button secondary" href="{{ base }}/targets">First page</a>{% endif %}
+  {% if !is_first_page %}<a class="button secondary" href="{{ base }}/targets{% if let Some(unit) = subsidiary %}?subsidiary={{ unit }}{% endif %}">First page</a>{% endif %}
   {% if let Some(next) = next_query %}<a class="button secondary" href="{{ base }}/targets?{{ next }}">Next page</a>{% endif %}
 </nav>
 {% endif %}

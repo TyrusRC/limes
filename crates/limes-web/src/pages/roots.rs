@@ -315,7 +315,12 @@ pub async fn show(
     let attention = attention(&state, project_id, &target, &base).await?;
     let subsidiaries = subsidiaries::list(pool, project_id).await?;
     let assigned = subsidiaries::assigned(pool, project_id, target.id).await?;
-    let unit = subsidiaries::of_asset(pool, project_id, target.id).await?;
+    // Membership expands the whole project, so only ask when the project has units.
+    let unit = if subsidiaries.is_empty() {
+        None
+    } else {
+        subsidiaries::of_asset(pool, project_id, target.id).await?
+    };
     Ok(views::render(
         StatusCode::OK,
         &TargetPage {

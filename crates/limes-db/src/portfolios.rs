@@ -177,7 +177,7 @@ pub async fn add_project(
     change_member(
         pool,
         "INSERT INTO portfolio_projects (portfolio_id, project_id)
-         SELECT f.id, p.id FROM portfolios f, projects p WHERE f.id = $1 AND p.id = $2
+         SELECT f.id, p.id FROM portfolios f, projects p WHERE f.id = $1 AND p.id = $2 AND p.archived_at IS NULL
          ON CONFLICT DO NOTHING",
         "portfolio_project_added",
         id,
