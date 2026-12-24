@@ -7,7 +7,7 @@ use crate::DbError;
 use limes_core::scan_level::{ScanProfile, ScanProtocol};
 use limes_core::shared_hosting;
 use limes_jobs::JobsError;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 
 /// Largest page of runs a caller may ask for.
 pub const MAX_RUN_PAGE_SIZE: i64 = 200;
@@ -37,6 +37,9 @@ pub enum ScanError {
     RunInFlight,
     #[error("the project is archived, so it starts no scan")]
     ProjectArchived,
+    /// The run has no failed step, or a newer run of its target made it stale.
+    #[error("this run has no failed step that can be retried")]
+    NotRetryable,
     #[error(transparent)]
     Db(#[from] DbError),
     #[error(transparent)]
@@ -362,7 +365,7 @@ pub async fn set_run_profile(
 }
 
 pub async fn run_profile(
-    pool: &PgPool,
+    executor: impl PgExecutor<'_>,
     project_id: i64,
     run_id: i64,
 ) -> Result<ScanProfile, ScanError> {
@@ -373,7 +376,7 @@ pub async fn run_profile(
     )
     .bind(project_id)
     .bind(run_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?
     .ok_or(ScanError::NotFound)?;
     Ok(row.profile()?)
@@ -451,11 +454,23 @@ pub async fn list_runs(
     .await?)
 }
 
-/// Like [`list_runs`], in the order of `sort`; anything unknown is the default, newest first. `cursor` is the last
-/// run of the page before (`i64::MAX` for the first page), and the next page starts after that run's place.
+/// What the run history is narrowed to; an unset field matches every run. The values are bound, never spliced.
+#[derive(Debug, Clone, Default)]
+pub struct RunFilter {
+    pub mode: Option<String>,
+    pub status: Option<String>,
+    /// First and last day (`YYYY-MM-DD`, UTC, both included) a run was created on.
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+/// Like [`list_runs`], narrowed by `filter` and in the order of `sort`; anything unknown is the default, newest
+/// first. `cursor` is the last run of the page before (`i64::MAX` for the first page), and the next page starts
+/// after that run's place among all runs, so a run that stopped matching the filter does not reset the pages.
 pub async fn list_runs_sorted(
     pool: &PgPool,
     project_id: i64,
+    filter: &RunFilter,
     sort: &str,
     cursor: i64,
     limit: i64,
@@ -466,7 +481,7 @@ pub async fn list_runs_sorted(
         "mode" => "r.mode, r.id DESC",
         "status" => "r.status, r.id DESC",
         "finished" => "r.finished_at DESC NULLS LAST, r.id DESC",
-        _ => return list_runs(pool, project_id, cursor, limit).await,
+        _ => "r.id DESC",
     };
     let sql = format!(
         "WITH ranked AS (
@@ -476,6 +491,10 @@ pub async fn list_runs_sorted(
          )
          SELECT {columns} FROM scan_runs JOIN ranked ON ranked_id = id
          WHERE project_id = $1 AND place > COALESCE((SELECT place FROM ranked WHERE ranked_id = $2), 0)
+           AND ($4::text IS NULL OR mode = $4)
+           AND ($5::text IS NULL OR status = $5)
+           AND ($6::text IS NULL OR scan_runs.created_at >= $6::date::timestamp AT TIME ZONE 'UTC')
+           AND ($7::text IS NULL OR scan_runs.created_at < ($7::date + 1)::timestamp AT TIME ZONE 'UTC')
          ORDER BY place LIMIT $3",
         columns = run_columns!()
     );
@@ -483,8 +502,46 @@ pub async fn list_runs_sorted(
         .bind(project_id)
         .bind(cursor)
         .bind(limit.clamp(1, MAX_RUN_PAGE_SIZE))
+        .bind(&filter.mode)
+        .bind(&filter.status)
+        .bind(&filter.from)
+        .bind(&filter.to)
         .fetch_all(pool)
         .await?)
+}
+
+/// A run or job that ended longer ago than this cannot be retried.
+pub(crate) const RETRY_MAX_AGE_DAYS: i32 = 7;
+
+/// The failed step of a finished run that can be run again, by stage name.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct FailedStep {
+    pub root_asset_id: i64,
+    pub mode: String,
+    pub stage: String,
+}
+
+/// The step to retry of `run_id`: the run ended `failed` or `partial`, still has its target, has a failed step, ended
+/// at most 7 days ago, and no later run of the same target exists (that one has replaced it).
+pub async fn failed_step(
+    connection: &mut PgConnection,
+    project_id: i64,
+    run_id: i64,
+) -> Result<Option<FailedStep>, ScanError> {
+    Ok(sqlx::query_as(
+        "SELECT r.root_asset_id, r.mode, j.stage
+         FROM scan_runs r JOIN scan_jobs j ON j.project_id = r.project_id AND j.run_id = r.id AND j.status = 'failed'
+         WHERE r.project_id = $1 AND r.id = $2 AND r.status IN ('failed', 'partial') AND r.root_asset_id IS NOT NULL
+           AND r.finished_at > now() - make_interval(days => $3)
+           AND NOT EXISTS (SELECT 1 FROM scan_runs n WHERE n.project_id = r.project_id
+                           AND n.root_asset_id = r.root_asset_id AND n.id > r.id)
+         ORDER BY j.id LIMIT 1",
+    )
+    .bind(project_id)
+    .bind(run_id)
+    .bind(RETRY_MAX_AGE_DAYS)
+    .fetch_optional(connection)
+    .await?)
 }
 
 /// Moves a run to `next`, refusing a transition the table does not allow. Sets `started_at` on the first

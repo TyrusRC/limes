@@ -199,8 +199,26 @@ pub fn next_stage_for(
     next
 }
 
+/// How many steps a run has in all: the `planned` ones so far and those that follow `last`. A step is planned only
+/// when the one before it ends, and the optional ones depend on the worker, so the total can grow by them.
+pub fn total_steps(mode: RunMode, web_only: bool, planned: usize, last: Stage) -> usize {
+    let following = std::iter::successors(Some(last), |stage| {
+        next_stage_for(mode, *stage, OptionalStages::default(), web_only)
+    });
+    planned + following.skip(1).count()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_total_counts_planned_and_following_steps() {
+        assert_eq!(total_steps(RunMode::Asm, false, 1, Stage::Discovery), 6);
+        assert_eq!(total_steps(RunMode::Asm, true, 1, Stage::Resolve), 4);
+        // A retry that starts late, and the optional last step.
+        assert_eq!(total_steps(RunMode::Full, false, 1, Stage::Crawl), 2);
+        assert_eq!(total_steps(RunMode::Asm, false, 7, Stage::Nuclei), 7);
+    }
+
     use super::*;
 
     #[test]

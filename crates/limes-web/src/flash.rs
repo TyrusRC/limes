@@ -96,9 +96,15 @@ pub enum Flash {
     ReportDeleted,
     SsoSaved,
     SsoRemoved,
+    StepRetried,
+    RetryNotPossible,
+    RetryNotApproved,
+    RetryInFlight,
+    JobRequeued,
+    JobNotRetried,
 }
 
-const ALL: [Flash; 67] = [
+const ALL: [Flash; 73] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -166,6 +172,12 @@ const ALL: [Flash; 67] = [
     Flash::ReportDeleted,
     Flash::SsoSaved,
     Flash::SsoRemoved,
+    Flash::StepRetried,
+    Flash::RetryNotPossible,
+    Flash::RetryNotApproved,
+    Flash::RetryInFlight,
+    Flash::JobRequeued,
+    Flash::JobNotRetried,
 ];
 
 impl Flash {
@@ -238,6 +250,12 @@ impl Flash {
             Self::ReportDeleted => "report_deleted",
             Self::SsoSaved => "sso_saved",
             Self::SsoRemoved => "sso_removed",
+            Self::StepRetried => "step_retried",
+            Self::RetryNotPossible => "retry_not_possible",
+            Self::RetryNotApproved => "retry_not_approved",
+            Self::RetryInFlight => "retry_in_flight",
+            Self::JobRequeued => "job_requeued",
+            Self::JobNotRetried => "job_not_retried",
         }
     }
 
@@ -248,7 +266,11 @@ impl Flash {
             | Self::NothingToReopen
             | Self::NotCoBrand
             | Self::TestRateLimited
-            | Self::TagNotApplied => FlashKind::Problem,
+            | Self::TagNotApplied
+            | Self::RetryNotPossible
+            | Self::RetryNotApproved
+            | Self::RetryInFlight
+            | Self::JobNotRetried => FlashKind::Problem,
             _ => FlashKind::Success,
         }
     }
@@ -349,6 +371,18 @@ impl Flash {
             Self::ReportDeleted => "The report was deleted.",
             Self::SsoSaved => "The single sign-on settings were saved.",
             Self::SsoRemoved => "The saved single sign-on settings were removed.",
+            Self::StepRetried => "The failed step was queued again as a new scan.",
+            Self::RetryNotPossible => {
+                "Nothing was retried: there is no failed step from the last 7 days, or a newer scan of this target exists."
+            }
+            Self::RetryNotApproved => "Nothing was retried: this target may no longer be scanned.",
+            Self::RetryInFlight => {
+                "Nothing was retried: a scan of this target is already queued or running."
+            }
+            Self::JobRequeued => "The job was queued again.",
+            Self::JobNotRetried => {
+                "The job was not retried: it is too old, already queued, no longer wanted, or cannot be repeated."
+            }
         }
     }
 

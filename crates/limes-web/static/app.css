@@ -138,6 +138,7 @@ td select { min-width: 9rem; min-height: 1.9rem; padding: 0.15rem 0.4rem; }
 fieldset.choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: 0.4rem 1rem; max-width: 40rem; margin: 0 0 1rem; padding: 0.5rem 0.9rem 0.8rem; border: 1px solid var(--line-strong); border-radius: var(--radius-small); }
 .choices legend { padding: 0 0.3rem; font-weight: 550; font-size: 0.8125rem; }
 .choices label { display: flex; gap: 0.5rem; }
+.run-progress progress { display: block; width: min(100%, 24rem); height: 0.6rem; accent-color: var(--accent); }
 .filter-bar { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: flex-end; margin: 0 0 1rem; }
 .filter-bar .field { margin-bottom: 0; }
 .filter-bar .field > label:not(.check) { color: var(--muted); font-weight: 500; font-size: 0.75rem; margin-bottom: 0.2rem; }

@@ -10,6 +10,19 @@
       <dt>Finished</dt><dd>{% if finished_at.is_empty() %}not yet{% else %}{{ finished_at|when }}{% endif %}</dd>
       {% if !error.is_empty() %}<dt>Problem</dt><dd>{{ error|problem }}</dd>{% endif %}
     </dl>
+    {% if let Some(progress) = progress %}
+    <div class="run-progress">
+      <label for="run-progress">{{ progress.done }} of {{ progress.total }} steps finished</label>
+      <progress id="run-progress" max="{{ progress.total }}" value="{{ progress.done }}"></progress>
+    </div>
+    {% endif %}
+    {% if !retry_stage.is_empty() %}
+    <form method="post" action="{{ base }}/scans/{{ run_id }}/retry">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <p class="muted">Retrying starts a new scan at the step "{{ retry_stage|label }}", after the same checks as any new scan.</p>
+      <button type="submit">Retry failed step</button>
+    </form>
+    {% endif %}
   </section>
   <h2>Steps</h2>
   {% if jobs.is_empty() %}
