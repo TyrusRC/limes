@@ -30,6 +30,7 @@ pub mod scan_identity;
 pub mod scans;
 pub mod scope_rules;
 pub mod sessions;
+pub mod siem;
 pub mod sla;
 pub mod system;
 pub mod tags;

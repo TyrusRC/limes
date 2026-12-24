@@ -9,6 +9,7 @@ use limes_config::Config;
 use secrecy::ExposeSecret;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+use std::io::Write as _;
 use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
 
@@ -60,6 +61,14 @@ enum AdminCommand {
     ResetPassword {
         #[arg(long)]
         username: String,
+    },
+    /// Print audit events of every project as NDJSON, oldest first. The `id` of the last line is the next
+    /// `--after`.
+    ExportAudit {
+        #[arg(long, default_value_t = 0)]
+        after: i64,
+        #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(i64).range(1..=10_000))]
+        limit: i64,
     },
     /// Turn two-step sign-in off for an account whose owner lost the device and the recovery codes.
     ResetTotp {
@@ -195,6 +204,17 @@ async fn run_admin(command: AdminCommand) -> Result<(), String> {
         println!("two-step sign-in is off for {username}; existing sessions were ended");
         return Ok(());
     }
+    if let AdminCommand::ExportAudit { after, limit } = command {
+        let pool = connect().await?;
+        let events = limes_db::siem::audit_events_after(&pool, after, limit)
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut stdout = std::io::stdout().lock();
+        for event in events {
+            writeln!(stdout, "{event}").map_err(|error| error.to_string())?;
+        }
+        return Ok(());
+    }
     // Read the password first so a typo fails before any connection is made.
     let password = admin::read_password().map_err(|error| error.to_string())?;
     let pool = connect().await?;
@@ -216,7 +236,7 @@ async fn run_admin(command: AdminCommand) -> Result<(), String> {
                 "password reset for {username}; existing sessions were ended and API tokens revoked"
             );
         }
-        AdminCommand::ResetTotp { .. } => {}
+        AdminCommand::ResetTotp { .. } | AdminCommand::ExportAudit { .. } => {}
     }
     Ok(())
 }

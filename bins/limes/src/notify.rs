@@ -9,8 +9,9 @@ use std::future::Future;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
-/// Connections for the delivery worker: one claim at a time plus the listener and the digest tick.
-const NOTIFY_POOL_CONNECTIONS: u32 = 4;
+/// Connections for the delivery worker: one claim at a time plus the listener, the digest tick and the SIEM
+/// export.
+const NOTIFY_POOL_CONNECTIONS: u32 = 5;
 /// What the worker says when no usable relay is configured; every email delivery then fails with this code.
 struct NoMail;
 

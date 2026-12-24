@@ -4,7 +4,11 @@
 use std::collections::HashMap;
 
 use askama::Template;
-use axum::{extract::State, http::StatusCode, response::Response};
+use axum::{
+    extract::State,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
 use limes_db::{
     assets,
     audit::{self, AuditFilter, AuditRow, AuditScope},
@@ -303,4 +307,29 @@ pub async fn instance_csv(
     AppQuery(query): AppQuery<AuditQuery>,
 ) -> Result<Response, AppError> {
     export(&state, AuditScope::Instance, &query).await
+}
+
+#[derive(Deserialize, Default)]
+pub struct NdjsonQuery {
+    after: Option<i64>,
+    limit: Option<i64>,
+}
+
+/// Every audit event after a cursor, one JSON object per line, for a SIEM that pulls.
+pub async fn instance_ndjson(
+    State(state): State<AppState>,
+    AppQuery(query): AppQuery<NdjsonQuery>,
+) -> Result<Response, AppError> {
+    let limit = query.limit.unwrap_or(1000).clamp(1, 10_000);
+    let events =
+        limes_db::siem::audit_events_after(&state.pool, query.after.unwrap_or(0), limit).await?;
+    let body: String = events.iter().map(|event| format!("{event}\n")).collect();
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/x-ndjson"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
+    )
+        .into_response())
 }

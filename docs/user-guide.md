@@ -262,6 +262,31 @@ user name and the action, and a CSV download of the filtered entries (the newest
 have an instance log, linked from the Projects page, with sign-ins, tokens and all projects. The name typed in a failed
 sign-in is only shown when it belongs to a user, because people sometimes type a password there.
 
+## SIEM export
+
+A global admin turns it on under **SIEM export**. It is off by default, covers every project and sends, from that
+moment on, audit events and finding lifecycle events (new, fixed, regressed, waived, reopened). The Limes worker must
+be running. The destination must have a public https address.
+
+Events carry ids, the action, the time, the project, the user name, and for findings the asset, definition, severity,
+title and the status at that moment. Finding evidence and locations are never sent. Delivery is at least once: a failed request is
+retried (up to every 30 minutes) until it succeeds, so de-duplicate on `event_id`. Turning the export off drops what
+is waiting, and the old destination is told of neither that nor a change of destination: watch for silence in the
+SIEM (the audit log here records both).
+
+- **HTTPS collector**: the full URL (for Splunk, `.../services/collector/event`) and a token, sent as
+  `Authorization: Splunk <token>`.
+- **Microsoft Sentinel** (public cloud): create a custom table and a data collection rule (kind `Direct`), register an
+  Entra application with a client secret and give it **Monitoring Metrics Publisher** on the rule. Enter the rule's
+  logs ingestion endpoint, immutable ID and stream name. Declare these columns in the stream: `TimeGenerated`
+  (datetime), `time` (datetime), `event_id`, `event_type`, `action`, `project`, `actor`, `target`, `asset`,
+  `definition_id`, `finding_title`, `status`, `severity` (string), `actor_user_id`, `finding_id`, `asset_id` (long).
+
+**Pull instead**: `limes admin export-audit --after 0 --limit 1000` on the server, or `/admin/audit.ndjson?after=0` as
+a signed-in global admin, print audit events as one JSON object per line (at most 10,000). Pass the last line's `id` as
+the next `after`. This works whether or not the export is on. Each call pauses audit writes for a moment, so poll
+every minute rather than continuously.
+
 ## Exclusions
 Project admins list, under Settings, "Exclusions", what scans must never test, even under a root domain you own: a
 hostname (`admin.example.com`), every name below one (`*.internal.example.com`, which does not include

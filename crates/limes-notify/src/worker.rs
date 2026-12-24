@@ -538,8 +538,30 @@ pub async fn digest_tick(pool: &PgPool) -> Result<usize, NotifyError> {
     Ok(made)
 }
 
-/// Runs until `shutdown`: delivers jobs as they arrive and ticks the digests once a minute.
+/// Runs until `shutdown`: alert delivery and, beside it, the SIEM export.
 pub async fn run(deps: Deps, worker_id: String, shutdown: CancellationToken) {
+    tokio::join!(
+        run_deliveries(&deps, worker_id, &shutdown),
+        run_siem(&deps, &shutdown),
+    );
+}
+
+async fn run_siem(deps: &Deps, shutdown: &CancellationToken) {
+    while !shutdown.is_cancelled() {
+        match crate::siem_tick(deps).await {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(error) => tracing::error!(%error, "SIEM export failed"),
+        }
+        tokio::select! {
+            () = shutdown.cancelled() => break,
+            () = tokio::time::sleep(POLL_INTERVAL) => {}
+        }
+    }
+}
+
+/// Delivers jobs as they arrive and ticks the digests once a minute.
+async fn run_deliveries(deps: &Deps, worker_id: String, shutdown: &CancellationToken) {
     let mut listener = limes_jobs::listen(&deps.pool).await.ok();
     let mut last_tick = tokio::time::Instant::now() - TICK_INTERVAL;
     while !shutdown.is_cancelled() {
@@ -559,7 +581,7 @@ pub async fn run(deps: Deps, worker_id: String, shutdown: CancellationToken) {
         {
             Ok(jobs) => {
                 for job in &jobs {
-                    if let Err(error) = process_job(&deps, job, &worker_id).await {
+                    if let Err(error) = process_job(deps, job, &worker_id).await {
                         tracing::error!(job_id = job.id, %error, "alert job failed");
                     }
                 }
