@@ -35,6 +35,7 @@ const GROMA: &str = "groma";
 const NUCLEI: &str = "nuclei";
 const HTTPS_PORT: u16 = 443;
 const HTTP_PORT: u16 = 80;
+const DNS_PORT: u16 = 53;
 
 /// Stores findings in the database and recomputes asset and project scores after a run.
 pub struct DatabaseFindingSink {
@@ -299,21 +300,28 @@ async fn untested_nuclei_findings(
     Ok(open
         .into_iter()
         .filter(|found| {
-            let service = match host_and_port_of_location(&found.location) {
-                Some((host, port)) => format!("{host}:{port}"),
-                // A CVE is located at `host:port` already.
-                None => found.location.clone(),
-            };
+            let (host, port) = target_of_location(&found.location);
             let was_tested = found.report_id.as_deref().is_some_and(|template| {
                 batch
                     .nuclei
                     .as_ref()
-                    .is_some_and(|coverage| coverage.tested(&service, template))
+                    .is_some_and(|coverage| coverage.tested(host, port, template))
             });
             !was_tested
         })
         .map(|found| found.fingerprint)
         .collect())
+}
+
+/// The host and port of a nuclei finding's location: a URL, or the `host:port` or bare host of a CVE.
+fn target_of_location(location: &str) -> (&str, Option<u16>) {
+    if let Some((host, port)) = host_and_port_of_location(location) {
+        return (host, (!location.starts_with("dns://")).then_some(port));
+    }
+    location
+        .rsplit_once(':')
+        .and_then(|(host, port)| Some((host, Some(port.parse().ok()?))))
+        .unwrap_or((location, None))
 }
 
 /// Open findings of an asset that this groma run proves nothing about, so they stay as they are: a port that is still
@@ -393,7 +401,8 @@ async fn store_web(
             CveSighting {
                 asset_id: *asset_id,
                 host,
-                port: Some(port),
+                // A record of a name has no port.
+                port: (!location.starts_with("dns://")).then_some(port),
                 cve: &cve,
                 tool,
                 severity: incoming.severity,
@@ -837,10 +846,10 @@ fn cve_identifier(text: &str) -> Option<String> {
 pub(crate) fn host_and_port_of_location(location: &str) -> Option<(&str, u16)> {
     let (scheme, rest) = location.split_once("://")?;
     let authority = rest.split(['/', '?']).next()?;
-    let default_port = if scheme == "https" {
-        HTTPS_PORT
-    } else {
-        HTTP_PORT
+    let default_port = match scheme {
+        "https" => HTTPS_PORT,
+        "dns" => DNS_PORT,
+        _ => HTTP_PORT,
     };
     let (host, port) = match authority.strip_prefix('[') {
         Some(bracketed) => {
@@ -891,6 +900,15 @@ mod tests {
             Some(("2001:db8::1", 8443))
         );
         assert_eq!(host_and_port_of_location("nonsense"), None);
+        for (location, target) in [
+            ("dns://a.example.com/", ("a.example.com", None)),
+            ("ssl://a.example.com:443/", ("a.example.com", Some(443))),
+            ("https://a.example.com/", ("a.example.com", Some(443))),
+            ("a.example.com:8443", ("a.example.com", Some(8443))),
+            ("a.example.com", ("a.example.com", None)),
+        ] {
+            assert_eq!(target_of_location(location), target, "{location}");
+        }
     }
 
     #[test]

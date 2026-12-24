@@ -38,6 +38,9 @@ First release: attack-surface management for the root domains you own.
   any new scan. Global administrators can retry failed jobs on the System page. Both are audited.
 
 #### Scan levels
+- Maximum, and Custom unless narrowed, also run the vetted nuclei `dns` templates on each host name and `ssl` templates
+  on the ports where TLS was seen. Custom can pick web, DNS and TLS separately (also through MCP). Raw network and
+  javascript templates are not run.
 - Light, standard, maximum and custom levels for a scan and for each root's scheduled scans; a level only closes what it
   looked for itself.
 - Destructive nuclei templates (those that change or run something on the target, or try default logins) are excluded by

@@ -28,3 +28,5 @@ metadata-service-gcp
 metadata-service-hetzner
 metadata-service-openstack
 metadata-service-oracle
+# Its answer needs the revocation list that the target's certificate names; limes blocks that request.
+revoked-ssl-certificate

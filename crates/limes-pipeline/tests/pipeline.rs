@@ -1188,7 +1188,14 @@ async fn due_scans_respect_cadence_in_flight_runs_and_caps(pool: PgPool) {
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn a_root_s_scheduled_mode_chooses_its_cadence_run(pool: PgPool) {
     let lab = Lab::new(pool).await;
-    let profile = ScanProfile::parse("custom", &[], &["wordpress"], &["high"], Some(8)).unwrap();
+    let profile = ScanProfile::parse(
+        "custom",
+        &["dns", "ssl"],
+        &["wordpress"],
+        &["high"],
+        Some(8),
+    )
+    .unwrap();
     assets::set_scheduled_profile(&lab.pool, lab.project, lab.root, &profile)
         .await
         .unwrap();

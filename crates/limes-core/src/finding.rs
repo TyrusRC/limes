@@ -138,6 +138,8 @@ pub fn normalise_location(
     }
 }
 
+/// nuclei's `dns` and `ssl` matches are `dns://host/` and `ssl://host:port/`.
+///
 /// `scheme://host[:port]/path[?key&key][#param=name]`: lowercase scheme and host, default port, credentials and
 /// fragment dropped, query keys sorted and deduplicated with their values dropped. Normalising the result again
 /// changes nothing.

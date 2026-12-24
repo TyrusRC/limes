@@ -8,7 +8,7 @@ use crate::nuclei_stage::template_directories;
 use crate::scope::VettedTargets;
 use crate::sink::IdentityHeader;
 use crate::stage::Stage;
-use limes_core::scan_level::ScanProfile;
+use limes_core::scan_level::{ScanProfile, ScanProtocol};
 use limes_db::scans::StageUrl;
 use limes_exec::SecretFiles;
 use limes_scanners::CrawlDepth;
@@ -30,6 +30,13 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 const FILE_MODE: u32 = 0o600;
+/// nuclei's `ssl` requests also fetch the revocation list and issuer that the target's certificate names, with a client
+/// that ignores `-lna`: a certificate could send the worker to any address. A proxy that cannot exist stops those
+/// fetches; the TLS connections themselves do not use it. Go never proxies loopback, so that stays reachable.
+const SSL_ENVIRONMENT: &[(&str, &str)] = &[
+    ("HTTP_PROXY", "http://127.0.0.1:0"),
+    ("HTTPS_PROXY", "http://127.0.0.1:0"),
+];
 const SUBFINDER_TIMEOUT_SECONDS: u32 = 30;
 const NMAP_MAX_RATE: u32 = 100;
 /// Ports handed to one nmap run; the rest wait for the next run.
@@ -100,16 +107,20 @@ pub struct Invocation {
     pub scratch_dirs: Vec<PathBuf>,
     /// Only for nuclei.
     pub batch: Option<ServiceBatch>,
+    /// Variables this tool gets besides the job's.
+    pub environment: &'static [(&'static str, &'static str)],
     /// Only for groma: the addresses of this batch, so an unreadable or oversized report can mark just them
     /// incomplete instead of failing the whole stage.
     pub addresses: Vec<IpAddr>,
 }
 
-/// The services of one nuclei run. The runner vets their hosts again and writes the list just before the run.
+/// The targets of one nuclei run. The runner vets their hosts again and writes the list just before the run.
 #[derive(Debug, Clone)]
 pub struct ServiceBatch {
     pub urls_file: PathBuf,
-    pub services: Vec<Url>,
+    pub protocol: ScanProtocol,
+    /// The lines of the list: service URLs (`http`), host names (`dns`) or `host:port` (`ssl`).
+    pub services: Vec<String>,
 }
 
 pub struct PlanInput<'a> {
@@ -132,6 +143,8 @@ pub struct PlanInput<'a> {
     pub unidentified_ports: &'a [UnidentifiedPort],
     /// Open ports of the vetted hosts that the probe stage asks besides 80 and 443.
     pub web_ports: &'a BTreeMap<String, Vec<u16>>,
+    /// Ports of the vetted hosts on which TLS was seen, for nuclei's `ssl` templates.
+    pub tls_ports: &'a BTreeMap<String, Vec<u16>>,
 }
 
 /// Hosts that share one effective identity. A group without headers is a plain run.
@@ -223,6 +236,7 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                     report_file: None,
                     scratch_dirs: Vec::new(),
                     batch: None,
+                    environment: &[],
                     addresses: Vec::new(),
                 });
             }
@@ -352,6 +366,7 @@ fn plain(tool: Tool, args: Vec<OsString>, parser: Parser, scope: Scope) -> Invoc
         report_file: None,
         scratch_dirs: Vec::new(),
         batch: None,
+        environment: &[],
         addresses: Vec::new(),
     }
 }
@@ -443,8 +458,12 @@ fn nuclei_invocations(
         let lines = resolvers.iter().map(ToString::to_string);
         Some(write_list(input.job_dir, "resolvers.txt", lines)?)
     };
-    let mut invocations = Vec::new();
+    let protocols = input.scan_profile.run_protocols();
+    let mut runs = Vec::new();
     for (index, group) in input.identity_groups.iter().enumerate() {
+        if !protocols.contains(&ScanProtocol::Http) {
+            break;
+        }
         let urls = default_port_urls_if_secret(
             service_urls_of(&group.host_names, input.service_urls),
             &group.headers,
@@ -461,15 +480,47 @@ fn nuclei_invocations(
             )?;
             Some(secret_file_path(&reference)?)
         };
-        for (batch, chunk) in urls.chunks(NUCLEI_BATCH_SERVICES).enumerate() {
+        let lines = urls.iter().map(ToString::to_string).collect();
+        runs.push((ScanProtocol::Http, index, lines, headers_file));
+    }
+    // A host outside the owned roots is tested as a web site only. The others send no identity, so they need no
+    // grouping.
+    if !input.targets.web_only {
+        let names = input.targets.names();
+        if protocols.contains(&ScanProtocol::Dns) {
+            let lines: Vec<String> = names.iter().map(ToString::to_string).collect();
+            runs.push((ScanProtocol::Dns, 0, lines, None));
+        }
+        if protocols.contains(&ScanProtocol::Ssl) {
+            let lines: Vec<String> = names
+                .iter()
+                .flat_map(|name| {
+                    let ports = input.tls_ports.get(name.as_str());
+                    ports
+                        .into_iter()
+                        .flatten()
+                        .map(move |port| format!("{name}:{port}"))
+                })
+                .collect();
+            runs.push((ScanProtocol::Ssl, 0, lines, None));
+        }
+    }
+
+    let mut invocations = Vec::new();
+    for (protocol, index, lines, headers_file) in runs {
+        let name = protocol.as_str();
+        for (batch, chunk) in lines.chunks(NUCLEI_BATCH_SERVICES).enumerate() {
             let error_log = input
                 .job_dir
-                .join(format!("nuclei-errors-{index}-{batch}.jsonl"));
-            let urls_file = input.job_dir.join(format!("urls-{index}-{batch}.txt"));
+                .join(format!("nuclei-errors-{name}-{index}-{batch}.jsonl"));
+            let urls_file = input
+                .job_dir
+                .join(format!("urls-{name}-{index}-{batch}.txt"));
             let argv = build_nuclei_argv(&NucleiInput {
+                protocol: name,
                 urls_file: FilePath::parse(&urls_file).map_err(invalid)?,
                 templates_dir: templates_dir.clone(),
-                directories: template_directories(input.scan_profile.level).to_vec(),
+                directories: template_directories(input.scan_profile.level, protocol).to_vec(),
                 severities: input.scan_profile.severities.iter().cloned().collect(),
                 tags: input.scan_profile.tags.iter().cloned().collect(),
                 error_log: FilePath::parse(&error_log).map_err(invalid)?,
@@ -481,8 +532,14 @@ fn nuclei_invocations(
                 report_file: Some(error_log),
                 batch: Some(ServiceBatch {
                     urls_file,
+                    protocol,
                     services: chunk.to_vec(),
                 }),
+                environment: if protocol == ScanProtocol::Ssl {
+                    SSL_ENVIRONMENT
+                } else {
+                    &[]
+                },
                 ..plain(
                     Tool::Nuclei,
                     argv,

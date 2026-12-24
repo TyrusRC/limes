@@ -70,7 +70,7 @@ install -m 0755 "${work}/vigil-linux-amd64" "${DESTINATION}/vigil"
 fetch groma "${github}/TyrusRC/groma/releases/download/v${GROMA_VERSION}/groma_linux_amd64" "groma_linux_amd64"
 install -m 0755 "${work}/groma_linux_amd64" "${DESTINATION}/groma"
 
-# The web templates of nuclei and the payload lists they read. Only templates
+# The web, dns and ssl templates of nuclei and the payload lists they read. Only web templates
 # whose every request goes to the probed service are kept (unsafe-templates.awk names the others): they could contact
 # another port or, with the scan identity attached, another host. Templates their own project marks as weak
 # (.nuclei-ignore) go too. The files are not edited, so their signatures stay valid.
@@ -82,21 +82,37 @@ tar -xzf "${work}/${asset}" -C "${work}"
 parts=(http/{cnvd,cves,exposed-panels,exposures,iot,miscellaneous,misconfiguration,takeovers,technologies,vulnerabilities})
 find "${parts[@]/#/${templates}/}" -type f -name '*.yaml' -print0 \
   | LC_ALL=C xargs -0 awk -f "$(dirname "$0")/unsafe-templates.awk" >"${work}/dropped-templates"
+# dns and ssl templates that could ask about anything but their target (protocol-templates.awk). Raw network and
+# javascript templates are not shipped.
+protocols=(dns ssl)
+for protocol in "${protocols[@]}"; do
+  find "${templates}/${protocol}" -type f -name '*.yaml' -print0 \
+    | LC_ALL=C xargs -0 awk -v protocol="${protocol}" -f "$(dirname "$0")/protocol-templates.awk" \
+      >>"${work}/dropped-templates"
+done
+parts+=("${protocols[@]}")
 # Whatever changes or runs something on a target never ships.
 find "${parts[@]/#/${templates}/}" -type f -name '*.yaml' -print0 \
   | LC_ALL=C xargs -0 awk -v ids="$(dirname "$0")/denied-templates.txt" -f "$(dirname "$0")/intrusive-templates.awk" \
     >>"${work}/dropped-templates"
-sed -n "s#^ *- *\(http/[a-z-]*/[A-Za-z0-9/_.-]*\.yaml\) *\$#${templates}/\1#p" "${templates}/.nuclei-ignore" >>"${work}/dropped-templates"
+sed -nE "s#^ *- *((http|dns|ssl)/[A-Za-z0-9/_.-]*\.yaml) *\$#${templates}/\1#p" "${templates}/.nuclei-ignore" >>"${work}/dropped-templates"
 xargs -r rm -f -- <"${work}/dropped-templates"
 bundle="${DESTINATION}/nuclei-templates"
 mkdir -p "${bundle}/http"
-cp -r "${parts[@]/#/${templates}/}" "${bundle}/http/"
+for part in "${parts[@]}"; do
+  cp -r "${templates}/${part}" "${bundle}/$(dirname "${part}")/"
+done
+# A finding names only its template's id, so one id must not mean checks of two protocols.
+duplicate="$(for protocol in http "${protocols[@]}"; do
+  find "${bundle}/${protocol}" -type f -name '*.yaml' -exec sed -n 's/^id: *//p' {} + | tr 'A-Z' 'a-z' | sort -u
+done | sort | uniq -d)"
+if [[ -n "${duplicate}" ]]; then echo "error: template ids used by two protocols: ${duplicate}" >&2; exit 1; fi
 cp "${templates}/LICENSE.md" "${bundle}/"
-grep -rhoE 'helpers/(payloads|wordlists)/[A-Za-z0-9_.-]+' "${bundle}/http" | sort -u | while read -r helper; do
+grep -rhoE 'helpers/(payloads|wordlists)/[A-Za-z0-9_.-]+' "${bundle}" | sort -u | while read -r helper; do
   if [[ -f "${templates}/${helper}" ]]; then install -D -m 0644 "${templates}/${helper}" "${bundle}/${helper}"; fi
 done
 chmod -R u=rwX,go=rX "${bundle}"
-echo "nuclei templates: $(find "${bundle}/http" -name '*.yaml' | wc -l) kept, $(sort -u "${work}/dropped-templates" | wc -l) dropped"
+echo "nuclei templates: $(find "${bundle}" -name '*.yaml' | wc -l) kept, $(sort -u "${work}/dropped-templates" | wc -l) dropped"
 
 for tool in "${TOOLS[@]}"; do
   chmod 0755 "${DESTINATION}/${tool}"

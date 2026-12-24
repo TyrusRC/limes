@@ -42,7 +42,10 @@ For an installation that runs a released image instead of building from source, 
   release replaces that version; nmap's own library dependencies are not pinned.
 - nuclei templates: `NUCLEI_TEMPLATES_VERSION` and `NUCLEI_TEMPLATES_SHA256`, the `.tar.gz` line of the release's checksums
   file. The build prints how many templates it kept (4,749 of 4,809 for 10.5.4); a much lower number means that the
-  templates use YAML that `scripts/unsafe-templates.awk` does not know and drops. After a bump of nuclei, compare `nuclei -h` with the flags in
+  templates use YAML that `scripts/unsafe-templates.awk` does not know and drops. The `dns` and `ssl` templates go through
+  `scripts/protocol-templates.awk` (for 10.5.4 it drops `fortimanager-certificate` and `deprecated-tls`, which dial a
+  fixed port). After a bump of nuclei, also check that an `ssl` run with the dead proxy still fetches no URL from a
+  certificate (`docs/security-model.md`). After a bump of nuclei, compare `nuclei -h` with the flags in
   `crates/limes-scanners/src/nuclei.rs`.
 - Rust: `rust-toolchain.toml` and the `rust:` tag in `Dockerfile` must match.
 

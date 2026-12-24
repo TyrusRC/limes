@@ -110,6 +110,18 @@ web service (30 services an hour), so it dominates the length of a scan of many 
 there before it ends. `LIMES_NUCLEI_RATE` changes its speed and `LIMES_NUCLEI=false` leaves it out. A finished scan updates
 findings and the project score.
 
+A scan also has a level, set when you start it and, per target, for its scheduled scans:
+- `light`: exposed files and technologies of web services.
+- `standard` (the default): also known CVEs.
+- `maximum`: every vetted web check, DNS checks of each host name (records, e-mail records, signs of takeover) and TLS
+  checks of each port where TLS was seen (certificates, protocol versions, weak ciphers). It takes much longer.
+- `custom`: `maximum` narrowed by protocol (HTTP, DNS, SSL), severity and tag.
+
+Raw network and javascript templates of nuclei are not run at any level. A host outside your root domains gets the web
+checks only. A scan closes only what it asked again: a `standard` scan leaves DNS and TLS findings as they are, a port
+that was closed or no longer speaks TLS keeps its findings open, and so does a DNS check for a name that did not answer
+(a deleted record included: close such a finding yourself).
+
 ## Findings and waivers
 **Findings** lists the unresolved findings, most severe first. Filter by asset, severity, status, category, source,
 when it was first seen, and exploitation (in the CISA KEV catalogue, EPSS of 10% or more, or any CVE), and sort by

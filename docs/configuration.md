@@ -93,10 +93,15 @@ service (`scripts/unsafe-templates.awk`).
 
 - **Level.** Chosen when a scan is started and, per root, for its scheduled scans. `light` runs exposures and
   technologies; `standard` (the default) adds CVEs; `maximum` runs every vetted web part of the bundle (also CNVD,
-  exposed panels, IoT, misconfigurations, takeovers and other vulnerabilities); `custom` narrows `maximum` by severity
-  and tag. A level only ever closes findings of templates it ran itself, so a standard scan leaves what a maximum scan
+  exposed panels, IoT, misconfigurations, takeovers and other vulnerabilities) and the `dns` and `ssl` templates;
+  `custom` narrows `maximum` by protocol, severity and tag. A level only ever closes findings of templates it ran itself, so a standard scan leaves what a maximum scan
   found open. A maximum or custom batch has a limit of six hours, or the hours set on the run or schedule (1 to 24).
 
+- **DNS and TLS.** `dns` templates get each vetted host name, `ssl` templates `host:port` of up to 16 ports per host on
+  which TLS was seen (by the web probe or the network scan), in batches of five like web services. A finding is at
+  `dns://host/` or `ssl://host:port/`. It closes only when a run asked that protocol on that name or port again and the
+  template had no failed request there; for DNS a name that does not exist counts as a failed request. Raw network and
+  javascript templates are not shipped. A host outside the owned roots gets neither.
 - **Duration.** About 6,000 requests per service. At 50 per second that is two minutes: 30 services an hour, 100 services
   in 3.3 hours. At 10 it is ten minutes per service, at 200 half a minute if the services answer that fast. The run stays
   `running` and keeps its scan slot until the stage ends, but every other stage has finished by then.
