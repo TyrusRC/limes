@@ -249,3 +249,90 @@ fn other_ways_to_another_host_are_dropped() {
         assert!(dropped(&body), "{body}");
     }
 }
+
+/// Whether `scripts/protocol-templates.awk` drops a `protocol` template with these lines under the protocol key.
+fn protocol_dropped(protocol: &str, body: &str) -> bool {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let name = format!("protocol-{}.yaml", NEXT.fetch_add(1, Ordering::Relaxed));
+    let template = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let head = "id: x\n\ninfo:\n  name: x\n  description: |\n    trace: me\n  tags: x\n";
+    std::fs::write(&template, format!("{head}\n{protocol}:\n{body}")).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/protocol-templates.awk");
+    let output = Command::new("awk")
+        .env("LC_ALL", "C")
+        .arg("-v")
+        .arg(format!("protocol={protocol}"))
+        .arg("-f")
+        .arg(script)
+        .arg(&template)
+        .output()
+        .unwrap();
+    std::fs::remove_file(&template).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    !output.stdout.is_empty()
+}
+
+#[test]
+fn dns_and_ssl_templates_that_stay_on_the_target_are_kept() {
+    for (protocol, body) in [
+        (
+            "dns",
+            "  - name: \"{{FQDN}}\"\n    type: TXT\n    matchers:\n      - type: word\n        name: \"a: b\"\n        words:\n          - \"v=spf1\"\n",
+        ),
+        ("dns", "  - name: \"_dmarc.{{FQDN}}\"\n    type: TXT\n"),
+        (
+            "dns",
+            "  - name: \"{{selector}}._domainkey.{{FQDN}}\"\n    type: TXT\n    payloads:\n      selector:\n        - default\n",
+        ),
+        (
+            "ssl",
+            "  - address: \"{{Host}}:{{Port}}\"\n    min_version: tls10\n    matchers:\n      - type: dsl\n        dsl:\n          - \"expired == true\"\n\n  - address: '{{Host}}:{{Port}}'\n",
+        ),
+    ] {
+        assert!(!protocol_dropped(protocol, body), "{body}");
+    }
+}
+
+#[test]
+fn dns_and_ssl_templates_that_could_go_elsewhere_are_dropped() {
+    let dns = "  - name: \"{{FQDN}}\"\n";
+    let ssl = "  - address: \"{{Host}}:{{Port}}\"\n";
+    for (protocol, body) in [
+        ("dns", "  - name: \"evil.example\"\n".to_owned()),
+        ("dns", "  - name: \"{{FQDN}}.evil.example\"\n".to_owned()),
+        ("dns", "  - name: \"{{RDN}}\"\n".to_owned()),
+        ("dns", "  - type: A\n".to_owned()),
+        ("dns", format!("{dns}    resolvers:\n      - 203.0.113.1\n")),
+        ("dns", format!("{dns}    trace: true\n")),
+        ("dns", format!("{dns}    \"resolvers\": [203.0.113.1]\n")),
+        ("dns", format!("{dns}  - name: evil.example\n")),
+        ("dns", format!("{dns}    name: evil.example\n")),
+        (
+            "dns",
+            format!("{dns}    payloads:\n      FQDN:\n        - evil.example\n"),
+        ),
+        (
+            "dns",
+            format!(
+                "{dns}    matchers:\n      - type: dsl\n        dsl:\n          - 'resolve(\"evil.example\")'\n"
+            ),
+        ),
+        (
+            "dns",
+            format!("{dns}tcp:\n  - host:\n      - evil.example:80\n"),
+        ),
+        ("dns", format!("{dns}flow: dns(1)\n")),
+        ("dns", "  - {name: evil.example}\n".to_owned()),
+        ("ssl", "  - address: \"{{Host}}:541\"\n".to_owned()),
+        ("ssl", "  - address: \"evil.example:{{Port}}\"\n".to_owned()),
+        ("ssl", format!("{ssl}  - address: \"{{{{Host}}}}:22\"\n")),
+        (
+            "ssl",
+            format!("{ssl}    matchers:\n      - address: evil.example:443\n"),
+        ),
+        ("ssl", format!("{ssl}    matchers: [{{type: word}}]\n")),
+        ("ssl", dns.to_owned()),
+    ] {
+        assert!(protocol_dropped(protocol, &body), "{body}");
+    }
+}

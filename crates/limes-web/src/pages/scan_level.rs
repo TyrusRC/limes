@@ -1,6 +1,6 @@
 //! The scan level fields shared by the form that starts a scan and the form that sets a schedule.
 
-use limes_core::scan_level::{ProfileError, SEVERITIES, ScanLevel, ScanProfile};
+use limes_core::scan_level::{ProfileError, SEVERITIES, ScanLevel, ScanProfile, ScanProtocol};
 use serde::Deserialize;
 
 /// What the fields post. All are optional: without them a scan is standard.
@@ -11,6 +11,12 @@ pub(super) struct LevelFields {
     /// Comma or space separated.
     #[serde(default)]
     tags: String,
+    #[serde(default)]
+    protocol_http: Option<String>,
+    #[serde(default)]
+    protocol_dns: Option<String>,
+    #[serde(default)]
+    protocol_ssl: Option<String>,
     #[serde(default)]
     severity_critical: Option<String>,
     #[serde(default)]
@@ -28,6 +34,14 @@ pub(super) struct LevelFields {
 }
 
 impl LevelFields {
+    /// In the order of [`ScanProtocol::ALL`].
+    fn protocols(&self) -> impl Iterator<Item = (&'static str, bool)> {
+        ScanProtocol::ALL
+            .map(ScanProtocol::as_str)
+            .into_iter()
+            .zip([&self.protocol_http, &self.protocol_dns, &self.protocol_ssl].map(Option::is_some))
+    }
+
     pub fn profile(&self) -> Result<ScanProfile, ProfileError> {
         let level = match self.level.as_str() {
             "" => ScanLevel::default().as_str(),
@@ -58,7 +72,11 @@ impl LevelFields {
             text if text.is_empty() || !takes_timeout => None,
             text => Some(text.parse().map_err(|_| ProfileError::Timeout)?),
         };
-        ScanProfile::parse(level, &[], &tags, &severities, timeout)
+        let protocols: Vec<&str> = self
+            .protocols()
+            .filter_map(|(name, is_ticked)| is_ticked.then_some(name))
+            .collect();
+        ScanProfile::parse(level, &protocols, &tags, &severities, timeout)
     }
 
     /// The fields as posted, to show a refused form again.
@@ -74,6 +92,7 @@ impl LevelFields {
         LevelView {
             selected: ScanLevel::parse(&self.level).unwrap_or_default().as_str(),
             tags: self.tags.clone(),
+            protocols: self.protocols().collect(),
             severities: SEVERITIES
                 .into_iter()
                 .zip(ticked)
@@ -90,6 +109,7 @@ pub(super) struct LevelView {
     pub levels: [&'static str; 4],
     pub selected: &'static str,
     pub tags: String,
+    pub protocols: Vec<(&'static str, bool)>,
     pub severities: Vec<(&'static str, bool)>,
     pub timeout_hours: String,
 }
@@ -105,6 +125,10 @@ impl LevelView {
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join(", "),
+            protocols: ScanProtocol::ALL
+                .into_iter()
+                .map(|protocol| (protocol.as_str(), profile.protocols.contains(&protocol)))
+                .collect(),
             severities: SEVERITIES
                 .into_iter()
                 .map(|name| (name, profile.severities.contains(name)))
@@ -130,12 +154,14 @@ mod tests {
         let fields = LevelFields {
             level: "custom".into(),
             tags: "wordpress, apache".into(),
+            protocol_ssl: Some("on".into()),
             severity_high: Some("on".into()),
             timeout_hours: "8".into(),
             ..LevelFields::default()
         };
         let profile = fields.profile().unwrap();
         assert_eq!(profile.tags.len(), 2);
+        assert_eq!(profile.run_protocols(), [ScanProtocol::Ssl]);
         assert_eq!(profile.severities.iter().collect::<Vec<_>>(), ["high"]);
         assert_eq!(profile.timeout_hours, Some(8));
         let standard = LevelFields {

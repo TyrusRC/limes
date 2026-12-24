@@ -49,14 +49,18 @@ impl ScanLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ScanProtocol {
     Http,
+    Dns,
+    Ssl,
 }
 
 impl ScanProtocol {
-    pub const ALL: [Self; 1] = [Self::Http];
+    pub const ALL: [Self; 3] = [Self::Http, Self::Dns, Self::Ssl];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Http => "http",
+            Self::Dns => "dns",
+            Self::Ssl => "ssl",
         }
     }
 
@@ -148,6 +152,18 @@ impl ScanProfile {
         Ok(profile)
     }
 
+    /// The protocols whose templates a run of this profile uses: light and standard are web only, maximum is all of
+    /// them, custom is what was chosen (none chosen means all). Raw network and javascript templates are never run.
+    pub fn run_protocols(&self) -> Vec<ScanProtocol> {
+        match self.level {
+            ScanLevel::Light | ScanLevel::Standard => vec![ScanProtocol::Http],
+            ScanLevel::Custom if !self.protocols.is_empty() => {
+                self.protocols.iter().copied().collect()
+            }
+            ScanLevel::Maximum | ScanLevel::Custom => ScanProtocol::ALL.to_vec(),
+        }
+    }
+
     pub fn of_level(level: ScanLevel) -> Self {
         Self {
             level,
@@ -179,6 +195,28 @@ mod tests {
         let custom = parse("custom", &[" WordPress ", ""], Some(5)).unwrap();
         assert_eq!(custom.tags, BTreeSet::from(["wordpress".to_owned()]));
         assert_eq!(custom.timeout_hours, Some(5));
+    }
+
+    #[test]
+    fn only_maximum_and_custom_leave_the_web() {
+        use ScanProtocol::{Dns, Http, Ssl};
+        for level in [ScanLevel::Light, ScanLevel::Standard] {
+            assert_eq!(ScanProfile::of_level(level).run_protocols(), [Http]);
+        }
+        for level in [ScanLevel::Maximum, ScanLevel::Custom] {
+            assert_eq!(
+                ScanProfile::of_level(level).run_protocols(),
+                [Http, Dns, Ssl]
+            );
+        }
+        let custom = ScanProfile::parse("custom", &["ssl"], &[], &[], None).unwrap();
+        assert_eq!(custom.run_protocols(), [Ssl]);
+        for refused in ["tcp", "network", "javascript"] {
+            assert_eq!(
+                ScanProfile::parse("custom", &[refused], &[], &[], None),
+                Err(ProfileError::Protocol)
+            );
+        }
     }
 
     #[test]

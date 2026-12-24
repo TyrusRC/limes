@@ -1,4 +1,5 @@
-//! nuclei: signed templates for known CVEs, exposed files and technology fingerprints against probed web services.
+//! nuclei: signed templates for known CVEs, exposed files and technology fingerprints against probed web services, and
+//! signed `dns` and `ssl` templates against the names and TLS services of the target. One run is one protocol.
 //! Findings are JSON lines on stdout; the error log says which templates and hosts were not tested to the end.
 
 use std::collections::BTreeSet;
@@ -87,7 +88,9 @@ pub const FORBIDDEN_FLAGS: [&str; 26] = [
 
 #[derive(Debug, Clone)]
 pub struct NucleiInput {
-    /// One service URL per line.
+    /// `http`, `dns` or `ssl`.
+    pub protocol: &'static str,
+    /// One target per line: a service URL (`http`), a host name (`dns`) or a `host:port` (`ssl`).
     pub urls_file: FilePath,
     /// The read-only template bundle. nuclei also resolves payload files against it.
     pub templates_dir: FilePath,
@@ -131,7 +134,7 @@ pub fn build_argv(input: &NucleiInput) -> Vec<OsString> {
         // Without clustering every failed request in the error log names the template it belongs to.
         .flag("-dc")
         .flag("-lna")
-        .option("-pt", "http")
+        .option("-pt", input.protocol)
         .option("-etags", EXCLUDED_TAGS.join(","))
         .option("-eid", denied_ids().collect::<Vec<_>>().join(","))
         .option("-rl", input.rate)
@@ -156,12 +159,29 @@ pub struct TemplateInfo {
     pub severity: String,
     /// Lower case.
     pub tags: Vec<String>,
+    /// It asks for a TLS version or cipher suite, which a server may rightly refuse.
+    pub constrains_handshake: bool,
 }
+
+/// The top-level keys under which a template makes requests.
+const PROTOCOL_KEYS: [&str; 11] = [
+    "http",
+    "requests",
+    "dns",
+    "ssl",
+    "tcp",
+    "network",
+    "code",
+    "javascript",
+    "headless",
+    "file",
+    "websocket",
+];
 
 /// A template that nuclei really runs when selected, or `None` when it skips it (excluded tag or id, no signature) or it
 /// can never match (it waits for an out-of-band callback, which `-ni` switches off). When in doubt it is `None`:
 /// the ids are used to prove that something was looked for.
-pub fn runnable_template(template: &str) -> Option<TemplateInfo> {
+pub fn runnable_template(template: &str, protocol: &str) -> Option<TemplateInfo> {
     let value_of = |prefix: &str| {
         template
             .lines()
@@ -177,16 +197,27 @@ pub fn runnable_template(template: &str) -> Option<TemplateInfo> {
         .map(|tag| tag.trim().to_ascii_lowercase())
         .collect();
     let has_excluded_tag = tags.iter().any(|tag| EXCLUDED_TAGS.contains(&tag.as_str()));
-    let is_signed_http = template.lines().any(|line| line.starts_with("http:"))
+    // A template that also speaks another protocol is not one of this protocol's.
+    let mut spoken = template
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(key, _)| key)
+        .filter(|key| PROTOCOL_KEYS.contains(key));
+    let is_signed = spoken.clone().any(|key| key == protocol)
+        && spoken.all(|key| key == protocol)
         && template.lines().any(|line| line.starts_with("# digest:"));
-    (is_signed_http && !has_excluded_tag && !template.contains("interactsh")).then(|| {
-        TemplateInfo {
-            id: id.to_owned(),
-            severity: value_of("  severity:")
-                .unwrap_or("unknown")
-                .to_ascii_lowercase(),
-            tags,
-        }
+    (is_signed && !has_excluded_tag && !template.contains("interactsh")).then(|| TemplateInfo {
+        id: id.to_owned(),
+        severity: value_of("  severity:")
+            .unwrap_or("unknown")
+            .to_ascii_lowercase(),
+        tags,
+        constrains_handshake: template.lines().any(|line| {
+            let line = line.trim_start().trim_start_matches("- ");
+            ["min_version:", "max_version:", "cipher_suites:"]
+                .iter()
+                .any(|key| line.starts_with(key))
+        }),
     })
 }
 
@@ -200,6 +231,12 @@ fn is_template_id(id: &str) -> bool {
 
 #[derive(Deserialize)]
 struct RawFinding {
+    /// The protocol of the request that matched; absent means `http`.
+    #[serde(rename = "type", default)]
+    protocol: Option<String>,
+    /// For `dns`, the name nuclei was given: `matched-at` is the name it asked, which can be one below it.
+    #[serde(default)]
+    host: Option<String>,
     #[serde(rename = "template-id")]
     template_id: String,
     /// The template's path inside the bundle, for example `http/technologies/wordpress-detect.yaml`: which
@@ -255,8 +292,23 @@ pub fn parse_report(document: &str, scope: &Scope) -> Result<Vec<Observation>, P
     Ok(findings)
 }
 
+/// Where a match is, as a URL: `http(s)://...`, `dns://host` or `ssl://host:port`. `None` when the host is not in
+/// scope.
+fn location_of(finding: &RawFinding, scope: &Scope) -> Option<String> {
+    let in_scope = |host: &str| scope.admit_host(host).ok().flatten();
+    match finding.protocol.as_deref() {
+        Some("dns") => Some(format!("dns://{}", in_scope(finding.host.as_deref()?)?)),
+        Some("ssl") => {
+            let (host, port) = finding.matched_at.rsplit_once(':')?;
+            let port: u16 = port.parse().ok().filter(|port| *port != 0)?;
+            Some(format!("ssl://{}:{port}", in_scope(host)?))
+        }
+        _ => scope.admit_url(&finding.matched_at),
+    }
+}
+
 fn observation_of(finding: RawFinding, scope: &Scope) -> Option<Observation> {
-    let url = scope.admit_url(&finding.matched_at)?;
+    let url = location_of(&finding, scope)?;
     if finding.template.starts_with(TECHNOLOGIES_SUBDIRECTORY) {
         // The templates' own `product` metadata is the closest to a clean, canonical name, but fewer than half
         // carry it; the template id is the one field every template has, and this codebase already treats it as a
@@ -320,7 +372,7 @@ fn strings_of(value: Option<Value>) -> Vec<String> {
     }
 }
 
-/// What a finished run did not test to the end. Services are `host:port`.
+/// What a finished run did not test to the end. Services are `host:port` (`http`), `dns://host` or `ssl://host:port`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NucleiErrors {
     /// Services nuclei may have stopped testing: later templates were skipped without a trace.
@@ -333,6 +385,8 @@ pub struct NucleiErrors {
 
 #[derive(Deserialize)]
 struct RawError {
+    #[serde(rename = "type")]
+    protocol: Option<String>,
     template: Option<String>,
     input: Option<String>,
     address: Option<String>,
@@ -352,19 +406,14 @@ pub fn parse_errors(log: &str) -> NucleiErrors {
                 continue;
             }
         };
-        // The request can go to another port than the dialled address says, so both are blamed.
-        let services: BTreeSet<String> = entry
-            .input
-            .as_deref()
-            .and_then(service_of)
-            .into_iter()
-            .chain(entry.address.map(|address| address.to_ascii_lowercase()))
-            .filter(|service| !service.is_empty())
-            .collect();
+        let protocol = entry.protocol.as_deref();
+        let services = services_of(protocol, entry.input.as_deref(), entry.address.as_deref());
+        // The path of the template, or for some protocols only its id.
         let template = entry
             .template
             .as_deref()
-            .and_then(|path| Path::new(path).file_stem()?.to_str())
+            .and_then(|path| Path::new(path).file_name()?.to_str())
+            .map(|name| name.strip_suffix(".yaml").unwrap_or(name))
             .filter(|id| is_template_id(id));
         let (Some(template), false) = (template, services.is_empty()) else {
             errors.unattributed = true;
@@ -373,13 +422,57 @@ pub fn parse_errors(log: &str) -> NucleiErrors {
         for service in services {
             let count = counts.entry(service.clone()).or_default();
             *count += 1;
-            if *count >= MAX_HOST_ERRORS || entry.kind.as_deref() == Some(PERMANENT_ERROR) {
+            // nuclei only drops web hosts. A name that does not exist is an error for every dns query of it, and a
+            // server that refuses old TLS versions is one for every probe of them.
+            if (*count >= MAX_HOST_ERRORS && !matches!(protocol, Some("dns" | "ssl")))
+                || entry.kind.as_deref() == Some(PERMANENT_ERROR)
+            {
                 errors.given_up.insert(service.clone());
             }
             errors.failed.insert((service, template.to_owned()));
         }
     }
     errors
+}
+
+/// The services an error entry is about; empty when it cannot be told.
+fn services_of(
+    protocol: Option<&str>,
+    input: Option<&str>,
+    address: Option<&str>,
+) -> BTreeSet<String> {
+    let input = input.map(str::to_ascii_lowercase);
+    let address = address.map(str::to_ascii_lowercase);
+    let is_host_port = |text: &String| {
+        !text.contains('/')
+            && text
+                .rsplit_once(':')
+                .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok())
+    };
+    match protocol {
+        Some("dns") => input
+            .filter(|name| !name.is_empty() && !name.contains([':', '/']))
+            .map(|name| format!("dns://{name}"))
+            .into_iter()
+            .collect(),
+        Some("ssl") => {
+            let Some(input) = input.filter(is_host_port) else {
+                return BTreeSet::new();
+            };
+            std::iter::once(input)
+                .chain(address.filter(is_host_port))
+                .map(|service| format!("ssl://{service}"))
+                .collect()
+        }
+        // The request can go to another port than the dialled address says, so both are blamed.
+        _ => input
+            .as_deref()
+            .and_then(service_of)
+            .into_iter()
+            .chain(address)
+            .filter(|service| !service.is_empty())
+            .collect(),
+    }
 }
 
 /// `host:port` of an `http(s)` URL, lower case, with the scheme's default port filled in.
@@ -411,6 +504,7 @@ mod tests {
 
     fn input() -> NucleiInput {
         NucleiInput {
+            protocol: "http",
             urls_file: path("/work/urls.txt"),
             templates_dir: path("/opt/templates"),
             directories: TEMPLATE_SUBDIRECTORIES.to_vec(),
@@ -492,7 +586,7 @@ mod tests {
     }
 
     fn id_of(template: &str) -> Option<String> {
-        runnable_template(template).map(|found| found.id)
+        runnable_template(template, "http").map(|found| found.id)
     }
 
     #[test]
@@ -541,6 +635,89 @@ mod tests {
             let changed = TEMPLATE.replace(from, to);
             assert_ne!(changed, TEMPLATE);
             assert_eq!(id_of(&changed), None, "{to}");
+        }
+    }
+
+    #[test]
+    fn a_template_counts_only_for_its_own_protocol() {
+        for protocol in ["dns", "ssl"] {
+            let template = TEMPLATE.replace("http:", &format!("{protocol}:"));
+            assert!(runnable_template(&template, protocol).is_some());
+            assert!(runnable_template(&template, "http").is_none());
+            assert!(runnable_template(TEMPLATE, protocol).is_none());
+            let mixed = template.replace("# digest", "tcp:\n  - host:\n# digest");
+            assert!(runnable_template(&mixed, protocol).is_none());
+        }
+    }
+
+    #[test]
+    fn dns_and_ssl_matches_are_located_on_their_target() {
+        let scope = example_scope();
+        let line = |protocol: &str, host: &str, matched_at: &str| {
+            format!(
+                r#"{{"template-id":"t","template":"{protocol}/t.yaml","type":"{protocol}","host":"{host}","info":{{"name":"n","severity":"info"}},"matched-at":"{matched_at}"}}"#
+            )
+        };
+        let url = |line: String| match parse_report(&line, &scope).unwrap().pop() {
+            Some(Observation::Finding { url, .. }) => Some(url),
+            _ => None,
+        };
+        assert_eq!(
+            url(line("dns", "a.example.com", "_dmarc.a.example.com")).as_deref(),
+            Some("dns://a.example.com")
+        );
+        assert_eq!(
+            url(line("ssl", "a.example.com", "a.example.com:8443")).as_deref(),
+            Some("ssl://a.example.com:8443")
+        );
+        for outside in [
+            line("dns", "evil-example.com", "a.example.com"),
+            line("ssl", "a.example.com", "evil-example.com:443"),
+            line("ssl", "a.example.com", "a.example.com"),
+            line("ssl", "a.example.com", "a.example.com:0"),
+        ] {
+            assert_eq!(url(outside.clone()), None, "{outside}");
+        }
+    }
+
+    #[test]
+    fn dns_and_ssl_errors_name_their_own_services() {
+        let entry = |protocol: &str, template: &str, input: &str, address: &str| {
+            format!(
+                r#"{{"template":"{template}","type":"{protocol}","input":"{input}","address":"{address}","error":"e","kind":"unknown-error"}}"#
+            )
+        };
+        let dns = entry(
+            "dns",
+            "/t/dns/dmarc-detect.yaml",
+            "a.example.com",
+            "a.example.com:",
+        );
+        let errors = parse_errors(&vec![dns; MAX_HOST_ERRORS * 2].join("\n"));
+        assert_eq!(
+            errors.failed.iter().cloned().collect::<Vec<_>>(),
+            [("dns://a.example.com".to_owned(), "dmarc-detect".to_owned())]
+        );
+        assert!(errors.given_up.is_empty() && !errors.unattributed);
+        let ssl = entry(
+            "ssl",
+            "expired-ssl",
+            "a.example.com:443",
+            "a.example.com:443",
+        );
+        let errors = parse_errors(&ssl);
+        assert_eq!(
+            errors.failed.iter().cloned().collect::<Vec<_>>(),
+            [(
+                "ssl://a.example.com:443".to_owned(),
+                "expired-ssl".to_owned()
+            )]
+        );
+        for bad in [
+            entry("dns", "x", "", ""),
+            entry("ssl", "x", "a.example.com", ""),
+        ] {
+            assert!(parse_errors(&bad).unattributed, "{bad}");
         }
     }
 

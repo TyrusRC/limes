@@ -583,3 +583,188 @@ async fn a_standard_scan_never_closes_what_only_a_maximum_scan_looks_for(pool: P
     scan_level(&lab, &worker, ScanLevel::Maximum).await;
     assert_eq!(panel_findings().await, panel("fixed"));
 }
+
+/// A bundle with one template of each protocol.
+fn protocol_bundle(lab: &Lab) {
+    let bundle = lab.tools_dir().join("nuclei-templates");
+    for protocol in ["dns", "ssl"] {
+        let directory = bundle.join(protocol);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join(format!("{protocol}-check.yaml")),
+            format!("id: {protocol}-check\ninfo:\n  tags: x\n{protocol}:\n  - x:\n# digest: 00\n"),
+        )
+        .unwrap();
+    }
+}
+
+/// A fake nuclei that keeps each protocol's target list and the proxy it was given, and prints what
+/// `nuclei.<protocol>.out` and `nuclei.<protocol>.errors` hold.
+fn protocol_nuclei(lab: &Lab) {
+    lab.tool(
+        "nuclei",
+        &format!(
+            "while [ $# -gt 0 ]; do case \"$1\" in -l) list=\"$2\";; -elog) log=\"$2\";; -pt) pt=\"$2\";; esac; shift; done\n\
+             cd '{}'\necho \"$PATH\" > nuclei.$pt.path\nPATH=\"$PATH:/usr/bin:/bin\"\ncat \"$list\" >> nuclei.$pt.list\necho \"$HTTPS_PROXY\" > nuclei.$pt.proxy\n\
+             if [ -f nuclei.$pt.errors ]; then cp nuclei.$pt.errors \"$log\"; fi\n\
+             if [ -f nuclei.$pt.out ]; then cat nuclei.$pt.out; fi",
+            lab.tools_dir().display()
+        ),
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn maximum_also_asks_dns_and_tls_and_closes_only_what_it_asked_again(pool: PgPool) {
+    let lab = lab(pool).await;
+    protocol_bundle(&lab);
+    lab.tool(
+        "httpx",
+        &format!(
+            "echo '{{\"url\":\"https://app.example.com:8443\",\"input\":\"app.example.com\",\"scheme\":\"https\",\"status_code\":200,\"host_ip\":\"{PUBLIC_IP}\",\"tls\":{{\"subject_cn\":\"app.example.com\"}}}}'"
+        ),
+    );
+    protocol_nuclei(&lab);
+    let tools = lab.tools_dir();
+    let write = |name: &str, text: &str| std::fs::write(tools.join(name), text).unwrap();
+    let read = |name: &str| std::fs::read_to_string(tools.join(name)).unwrap_or_default();
+    let found = |protocol: &str, matched_at: &str| {
+        format!(
+            r#"{{"template-id":"{protocol}-check","template":"{protocol}/{protocol}-check.yaml","type":"{protocol}","host":"app.example.com","info":{{"name":"n","severity":"low"}},"matched-at":"{matched_at}"}}"#
+        )
+    };
+    write("nuclei.dns.out", &found("dns", "app.example.com"));
+    write("nuclei.ssl.out", &found("ssl", "app.example.com:8443"));
+    let worker = worker(&lab);
+    let stored = async || {
+        let mut rows = Vec::new();
+        for protocol in ["dns", "ssl"] {
+            let definition = format!("nuclei:{protocol}-check");
+            rows.extend(
+                findings(&lab, &definition)
+                    .await
+                    .into_iter()
+                    .map(|(location, status, _)| (location, status)),
+            );
+        }
+        rows
+    };
+    let expected = |dns: &str, ssl: &str| {
+        vec![
+            ("dns://app.example.com/".to_owned(), dns.to_owned()),
+            ("ssl://app.example.com:8443/".to_owned(), ssl.to_owned()),
+        ]
+    };
+
+    scan_level(&lab, &worker, ScanLevel::Maximum).await;
+    assert!(
+        read("nuclei.dns.list")
+            .lines()
+            .any(|line| line == "app.example.com")
+    );
+    // The port the web probe read a certificate on, and those the network scan named `https`.
+    let tls_targets = read("nuclei.ssl.list");
+    for target in ["app.example.com:8443", "app.example.com:443"] {
+        assert!(
+            tls_targets.lines().any(|line| line == target),
+            "{tls_targets}"
+        );
+    }
+    // Only the TLS run may not follow the URLs a certificate names.
+    assert_eq!(read("nuclei.ssl.proxy").trim(), "http://127.0.0.1:0");
+    assert_eq!(read("nuclei.dns.proxy").trim(), "");
+    // Nor may it find an `openssl` to fall back to.
+    assert_eq!(read("nuclei.ssl.path").trim(), tools.to_str().unwrap());
+    assert!(read("nuclei.dns.path").contains("/usr/bin"));
+    assert_eq!(stored().await, expected("open", "open"));
+
+    for name in ["nuclei.dns.out", "nuclei.ssl.out", "nuclei.ssl.list"] {
+        std::fs::remove_file(tools.join(name)).unwrap();
+    }
+    scan_level(&lab, &worker, ScanLevel::Standard).await;
+    assert!(read("nuclei.ssl.list").is_empty());
+    assert_eq!(stored().await, expected("open", "open"));
+
+    // A failed request proves nothing about its template.
+    write(
+        "nuclei.ssl.errors",
+        r#"{"template":"ssl-check","type":"ssl","input":"app.example.com:8443","address":"app.example.com:8443","error":"e","kind":"unknown-error"}"#,
+    );
+    scan_level(&lab, &worker, ScanLevel::Maximum).await;
+    assert_eq!(stored().await, expected("fixed", "open"));
+    std::fs::remove_file(tools.join("nuclei.ssl.errors")).unwrap();
+    scan_level(&lab, &worker, ScanLevel::Maximum).await;
+    assert_eq!(stored().await, expected("fixed", "fixed"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_host_outside_the_roots_gets_no_dns_or_tls_templates(pool: PgPool) {
+    let lab = lab(pool).await;
+    protocol_bundle(&lab);
+    protocol_nuclei(&lab);
+    let host = limes_db::assets::add_target(
+        &lab.pool,
+        lab.project,
+        limes_core::asset::AssetKind::Hostname,
+        "demo.partner.test",
+        lab.user,
+        true,
+    )
+    .await
+    .unwrap()
+    .asset
+    .id;
+    lab.tool(
+        "httpx",
+        &format!(
+            "echo '{{\"url\":\"https://demo.partner.test\",\"input\":\"demo.partner.test\",\"scheme\":\"https\",\"status_code\":200,\"host_ip\":\"{PUBLIC_IP}\",\"tls\":{{\"subject_cn\":\"demo.partner.test\"}}}}'"
+        ),
+    );
+    let worker = worker(&lab);
+    let run = lab.start_on(host, RunMode::Asm).await;
+    sqlx::query("UPDATE scan_runs SET scan_level = 'maximum' WHERE id = $1")
+        .bind(run)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+    let read = |name: &str| std::fs::read_to_string(lab.tools_dir().join(name)).unwrap_or_default();
+    assert_eq!(read("nuclei.http.list"), "https://demo.partner.test\n");
+    assert_eq!(read("nuclei.dns.list"), "");
+    assert_eq!(read("nuclei.ssl.list"), "");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_name_without_an_address_gets_the_dns_templates_only(pool: PgPool) {
+    let lab = lab(pool).await;
+    protocol_bundle(&lab);
+    protocol_nuclei(&lab);
+    limes_db::assets::add_target(
+        &lab.pool,
+        lab.project,
+        limes_core::asset::AssetKind::Hostname,
+        "mail.example.com",
+        lab.user,
+        true,
+    )
+    .await
+    .unwrap();
+    let mut config = lab.config();
+    config.nuclei = true;
+    let worker = lab.worker_with(
+        config,
+        FakeResolver::public().with("mail.example.com", &[]),
+        Arc::new(NoIdentity),
+        Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+    );
+    scan_level(&lab, &worker, ScanLevel::Maximum).await;
+    let read = |name: &str| std::fs::read_to_string(lab.tools_dir().join(name)).unwrap_or_default();
+    assert!(
+        read("nuclei.dns.list")
+            .lines()
+            .any(|line| line == "mail.example.com")
+    );
+    for list in ["nuclei.http.list", "nuclei.ssl.list"] {
+        assert!(!read(list).contains("mail.example.com"), "{list}");
+    }
+}

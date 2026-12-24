@@ -1,5 +1,6 @@
 //! Collaborators the worker is handed rather than owns, so later branches can plug in without touching the runtime.
 
+use limes_core::scan_level::ScanProtocol;
 use limes_scanners::{Observation, PortSpec};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -36,25 +37,39 @@ pub struct FindingBatch {
     pub scanned_ports: Option<PortSpec>,
 }
 
-/// What a finished nuclei stage looked for, and where. Services are `host:port`.
+/// What a finished nuclei stage looked for, and where. Services are `host:port` (`http`), `dns://host` or
+/// `ssl://host:port`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NucleiCoverage {
-    /// The probed services of the covered hosts.
+    /// The targets of the covered hosts that were asked to the end.
     pub services: BTreeSet<String>,
-    /// Ids of the templates that ran.
-    pub templates: BTreeSet<String>,
+    /// The templates that ran, each with its protocol.
+    pub templates: BTreeSet<(ScanProtocol, String)>,
     /// (service, template id) pairs with a failed request: the template proved nothing there.
     pub failed: BTreeSet<(String, String)>,
 }
 
 impl NucleiCoverage {
-    /// Whether `template` ran to the end against `service`, so not reporting a finding means it is gone.
-    pub fn tested(&self, service: &str, template: &str) -> bool {
-        self.services.contains(service)
-            && self.templates.contains(template)
-            && !self
-                .failed
-                .contains(&(service.to_owned(), template.to_owned()))
+    /// Whether `template` ran to the end against this target of its own protocol, so not reporting a finding means it
+    /// is gone. A finding without a port can only be a `dns` one.
+    pub fn tested(&self, host: &str, port: Option<u16>, template: &str) -> bool {
+        ScanProtocol::ALL.into_iter().any(|protocol| {
+            let Some(service) = service_key(protocol, host, port) else {
+                return false;
+            };
+            self.templates.contains(&(protocol, template.to_owned()))
+                && self.services.contains(&service)
+                && !self.failed.contains(&(service, template.to_owned()))
+        })
+    }
+}
+
+/// How coverage and the error log name a target.
+pub(crate) fn service_key(protocol: ScanProtocol, host: &str, port: Option<u16>) -> Option<String> {
+    match protocol {
+        ScanProtocol::Http => port.map(|port| format!("{host}:{port}")),
+        ScanProtocol::Dns => Some(format!("dns://{host}")),
+        ScanProtocol::Ssl => port.map(|port| format!("ssl://{host}:{port}")),
     }
 }
 
