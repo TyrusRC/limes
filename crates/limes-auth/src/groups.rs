@@ -4,10 +4,11 @@
 //! stay as they are, and so does a demotion or removal by hand. A sign-in with a password takes the rights back too
 //! ([`withdraw_all`]), because it says nothing about the groups. The last global admin and the last admin of a project always keep their role.
 
+use serde_json::json;
 use std::collections::BTreeMap;
 
 use limes_core::role::Role;
-use limes_db::{DbError, account_links, projects, record_audit_event, users};
+use limes_db::{DbError, account_links, projects, record_audit_event_with_detail, users};
 use sqlx::{Acquire, PgConnection, PgPool};
 
 const ADMIN_GRANTED_ACTION: &str = "sso_global_admin_granted";
@@ -111,7 +112,15 @@ async fn apply_global_admin(
         }
     };
     if let Some(action) = action {
-        record_audit_event(connection, Some(user.id), None, action, &user.username).await?;
+        record_audit_event_with_detail(
+            connection,
+            Some(user.id),
+            None,
+            action,
+            &user.username,
+            &json!({"user_id": user.id, "source": "sso_groups"}),
+        )
+        .await?;
     }
     Ok(())
 }
@@ -135,12 +144,13 @@ async fn apply_projects(
             savepoint.rollback().await?;
             KEPT_ACTION
         };
-        record_audit_event(
+        record_audit_event_with_detail(
             &mut *connection,
             Some(user.id),
             Some(project_id),
             action,
             &user.username,
+            &json!({"user_id": user.id, "source": "sso_groups"}),
         )
         .await?;
     }
@@ -166,12 +176,13 @@ async fn apply_projects(
                 (KEPT_ACTION, user.username.clone())
             }
         };
-        record_audit_event(
+        record_audit_event_with_detail(
             &mut *connection,
             Some(user.id),
             Some(project.id),
             action,
             &target,
+            &json!({"user_id": user.id, "role": role.as_str(), "source": "sso_groups"}),
         )
         .await?;
     }

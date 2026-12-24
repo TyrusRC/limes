@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Audit entry - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>{{ event.action|label }}</h1>
+    <p class="lede"><a href="{{ list_path }}">Audit log</a>, entry {{ event.id }}</p>
+  </div>
+</header>
+<table>
+  <caption class="visually-hidden">The entry</caption>
+  <tbody>
+    <tr><th scope="row">When (UTC)</th><td>{{ event.at }}</td></tr>
+    <tr><th scope="row">User</th><td>{% if event.actor.is_empty() %}<span class="muted">None</span>{% else %}{{ event.actor }}{% endif %}</td></tr>
+    <tr><th scope="row">Project</th><td>{% if event.project.is_empty() %}<span class="muted">None</span>{% else %}{{ event.project }}{% endif %}</td></tr>
+    <tr><th scope="row">Action</th><td><code>{{ event.action }}</code></td></tr>
+    <tr><th scope="row">Target</th><td class="scan-text"><code>{{ event.target }}</code></td></tr>
+    <tr><th scope="row">Client address</th><td>{% if event.client_ip.is_empty() %}<span class="muted">Not recorded</span>{% else %}<code>{{ event.client_ip }}</code>{% endif %}</td></tr>
+    <tr><th scope="row">User agent (as sent)</th><td class="scan-text">{% if event.user_agent.is_empty() %}<span class="muted">Not recorded</span>{% else %}{{ event.user_agent }}{% endif %}</td></tr>
+  </tbody>
+</table>
+{% if !changes.is_empty() %}
+<h2>Detail</h2>
+<table>
+  <caption class="visually-hidden">What changed</caption>
+  <tbody>
+    {% for (name, value) in changes %}
+    <tr><th scope="row">{{ name|label }}</th><td class="scan-text">{{ value }}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

@@ -10,7 +10,7 @@ use axum::{
 use limes_db::{
     DbError,
     alerts::{self, EVENT_KINDS, IntegrationKind, NewRule},
-    record_audit_event,
+    record_audit_event, record_audit_event_with_detail,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -374,12 +374,13 @@ pub async fn create_integration(
             .await?;
     }
     transaction.commit().await.map_err(DbError::from)?;
-    record_audit_event(
+    record_audit_event_with_detail(
         &state.pool,
         Some(principal.user_id()),
         Some(project_id),
         "alert_integration_created",
         &format!("{id}:{}", kind.as_str()),
+        &json!({"name": name, "kind": kind.as_str()}),
     )
     .await?;
     Ok(flash::redirect(
@@ -623,12 +624,18 @@ pub async fn update_integration(
     } else {
         ""
     };
-    record_audit_event(
+    record_audit_event_with_detail(
         &mut *transaction,
         Some(principal.user_id()),
         Some(project_id),
         "alert_integration_updated",
         &format!("{integration_id}:{}{moved}{changed}", kind.as_str()),
+        &json!({
+            "kind": kind.as_str(),
+            "name": {"from": stored.name, "to": name},
+            "destination_changed": change.is_moved,
+            "secret_changed": change.secret.is_some(),
+        }),
     )
     .await?;
     transaction.commit().await.map_err(DbError::from)?;

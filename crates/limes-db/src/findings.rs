@@ -4,7 +4,7 @@
 //! Functions that take a `&mut PgConnection` are meant to run inside the caller's transaction (ingestion writes
 //! findings, sightings, closures and coverage together).
 
-use crate::{DbError, briefing::escape_like, record_audit_event, remediation_rules};
+use crate::{DbError, briefing::escape_like, record_audit_event_with_detail, remediation_rules};
 use limes_core::finding::{
     self, Category, Confidence, CoverageStatus, Severity, Source, Status, WaiverKind,
 };
@@ -1024,12 +1024,14 @@ pub async fn waive_findings(
         return Ok(BulkOutcome::NotOpen(ids.len() - waived));
     }
     for id in &ids {
-        record_audit_event(
+        record_audit_event_with_detail(
             &mut *transaction,
             Some(waiver.actor_id),
             Some(project_id),
             FINDING_WAIVED_ACTION,
             &format!("{id}:{}", waiver.kind.as_str()),
+            &serde_json::json!({"kind": waiver.kind.as_str(), "justification": justification,
+                                "expires_at_unix": waiver.expires_at}),
         )
         .await?;
     }

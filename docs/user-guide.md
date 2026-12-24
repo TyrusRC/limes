@@ -279,6 +279,15 @@ user name and the action, and a CSV download of the filtered entries (the newest
 have an instance log, linked from the Projects page, with sign-ins, tokens and all projects. The name typed in a failed
 sign-in is only shown when it belongs to a user, because people sometimes type a password there.
 
+The time of an entry opens it. It shows the address and the `User-Agent` of the request, and, for changes to roles,
+members, single sign-on settings, integrations, exclusions and waivers, what changed. The CSV download has the same in
+the `client_ip`, `user_agent` and `detail` columns. Entries written by scheduled work or the command line, and entries
+from before an upgrade, have no address. The `User-Agent` is whatever the client chose to send.
+
+Behind a reverse proxy, set `LIMES_TRUSTED_PROXIES`, or every entry shows the proxy's address. Addresses are personal
+data and entries cannot be edited or removed (except API and MCP call records, deleted after 90 days): say so in your
+privacy notice.
+
 ## SIEM export
 
 A global admin turns it on under **SIEM export**. It is off by default, covers every project and sends, from that

@@ -4,6 +4,7 @@
 //! proxy and browser logs. A malformed token is refused before any database work, every refusal is the same 401,
 //! and websocket upgrades are refused.
 
+use limes_auth::client_ip::{RequestOrigin, with_origin};
 use std::{net::SocketAddr, sync::Arc};
 
 use axum::{
@@ -15,7 +16,7 @@ use axum::{
 };
 use limes_auth::{
     api_tokens::{VerifyError, burn_if_leaked},
-    client_ip::{Cidr, client_ip},
+    client_ip::{Cidr, client_ip, request_origin},
     request_guard,
 };
 use limes_crypto::find_api_token;
@@ -123,7 +124,37 @@ fn admit_address(guard: &Guard, request: &Request) -> bool {
     guard.context.address_limiter().allow(&address.to_string())
 }
 
-async fn authenticate(State(guard): State<Guard>, mut request: Request, next: Next) -> Response {
+/// The request's address and `User-Agent` for the audit trail; `None` without a peer address.
+fn origin_of(guard: &Guard, request: &Request) -> Option<RequestOrigin> {
+    let ConnectInfo(peer) = request.extensions().get::<ConnectInfo<SocketAddr>>()?;
+    let text = |name| request.headers().get(name)?.to_str().ok();
+    Some(request_origin(
+        peer.ip(),
+        text(X_REAL_IP),
+        text(header::USER_AGENT.as_str()),
+        &guard.trusted_proxies,
+    ))
+}
+
+async fn authenticate(State(guard): State<Guard>, request: Request, next: Next) -> Response {
+    match origin_of(&guard, &request) {
+        Some(origin) => {
+            with_origin(
+                origin.clone(),
+                check_token(guard, Some(origin), request, next),
+            )
+            .await
+        }
+        None => check_token(guard, None, request, next).await,
+    }
+}
+
+async fn check_token(
+    guard: Guard,
+    origin: Option<RequestOrigin>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     if !admit_address(&guard, &request) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
@@ -146,7 +177,8 @@ async fn authenticate(State(guard): State<Guard>, mut request: Request, next: Ne
         .verify(guard.context.pool(), token)
         .await
     {
-        Ok(caller) => {
+        Ok(mut caller) => {
+            caller.origin = origin;
             request.extensions_mut().insert(caller);
             next.run(request).await
         }

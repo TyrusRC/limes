@@ -25,6 +25,7 @@ pub mod projects;
 pub mod remediation;
 pub mod remediation_rules;
 pub mod reports;
+pub mod request_origin;
 pub mod retention;
 pub mod scan_identity;
 pub mod scans;
@@ -38,7 +39,7 @@ pub mod targets;
 pub mod totp;
 pub mod users;
 
-pub use audit::record_audit_event;
+pub use audit::{record_audit_event, record_audit_event_with_detail};
 pub use error::DbError;
 
 /// Every migration of the application. One set for the whole database, because sqlx tracks versions in one table.

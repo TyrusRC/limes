@@ -854,6 +854,11 @@ async fn add_assets_over_rest_needs_the_four_keys_and_answers_per_item(pool: PgP
             .await
             .unwrap();
     assert!(!authorised);
+    let unnamed: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action IN ('api.add_assets', 'asset_added') AND client_ip IS NULL")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(unnamed, 0);
     let audited: Vec<String> = sqlx::query_scalar("SELECT action FROM audit_events WHERE action IN ('api.add_assets', 'asset_added') ORDER BY id")
         .fetch_all(&pool)
         .await

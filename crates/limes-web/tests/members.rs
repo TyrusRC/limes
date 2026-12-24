@@ -2,7 +2,7 @@
 
 mod support;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use limes_core::role::Role;
 use limes_db::projects;
 use sqlx::PgPool;
@@ -157,6 +157,71 @@ async fn an_admin_adds_changes_and_removes_members(pool: PgPool) {
     ] {
         assert_eq!(audit_count(&pool, action).await, 1, "{action}");
     }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_audit_entry_says_where_from_and_what_changed(pool: PgPool) {
+    let (app, client, _, bob) = setup(pool.clone()).await;
+    // No proxy is trusted, so the forwarded address is ignored.
+    let mut add = request(
+        Method::POST,
+        "/projects/alpha/members",
+        &client,
+        Some(form_body(&[
+            ("csrf_token", client.csrf.as_deref().unwrap()),
+            ("username", "bob"),
+            ("role", "read_only"),
+        ])),
+    );
+    add.headers_mut()
+        .insert("user-agent", "=cmd() <b>".parse().unwrap());
+    add.headers_mut()
+        .insert("x-real-ip", "203.0.113.9".parse().unwrap());
+    assert_eq!(app.send(add).await.status(), StatusCode::SEE_OTHER);
+
+    let (id, ip, agent, detail): (i64, String, String, String) = sqlx::query_as(
+        "SELECT id, host(client_ip), user_agent, detail::text FROM audit_events
+         WHERE action = 'project_member_added'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((ip.as_str(), agent.as_str()), ("192.0.2.10", "=cmd() <b>"));
+    let detail: serde_json::Value = serde_json::from_str(&detail).unwrap();
+    assert_eq!(
+        detail,
+        serde_json::json!({"user_id": bob, "from": null, "to": "read_only"})
+    );
+
+    let page = text(
+        app.get(&client, &format!("/projects/alpha/audit/{id}"))
+            .await,
+    )
+    .await;
+    assert!(page.contains("192.0.2.10") && page.contains("read_only"));
+    assert!(!page.contains("<b>"));
+    let csv = text(app.get(&client, "/projects/alpha/audit.csv").await).await;
+    assert!(
+        csv.contains("client_ip") && csv.contains("'=cmd()"),
+        "{csv}"
+    );
+
+    // An event of no project is not part of this project's log.
+    let outside: i64 = sqlx::query_scalar(
+        "INSERT INTO audit_events (action) VALUES ('login_success') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let hidden = app
+        .get(&client, &format!("/projects/alpha/audit/{outside}"))
+        .await;
+    assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+
+    let rewritten = sqlx::query("UPDATE audit_events SET client_ip = NULL, actor_user_id = NULL")
+        .execute(&pool)
+        .await;
+    assert!(rewritten.is_err());
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]

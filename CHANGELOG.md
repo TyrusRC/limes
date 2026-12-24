@@ -23,6 +23,11 @@ First release: attack-surface management for the root domains you own.
 - The official Laravel, CodeIgniter and generic dotenv exposure templates now run. The template filter used to drop
   them; they are allowed by name and content.
 
+#### Audit detail
+- Audit events record the client address and `User-Agent` of web, API and MCP requests, and changes to roles,
+  members, single sign-on settings, integrations, exclusions and waivers record what changed.
+- Each audit entry has its own page, and the CSV export has `client_ip`, `user_agent` and `detail` columns.
+
 #### Manual findings
 - A member with write access can record a finding on an asset (name, severity, description, remediation, location URL,
   CVE and CWE ids, references, request and response text). It is marked manual with its author, appears in lists,

@@ -15,6 +15,7 @@ use limes_db::{
     reports,
 };
 use serde::Deserialize;
+use serde_json::Value;
 
 use super::{
     remediation::parse_due_date,
@@ -24,7 +25,7 @@ use super::{
 use crate::{
     AppState,
     error::AppError,
-    extract::AppQuery,
+    extract::{AppPath, AppQuery},
     filters,
     policy::{Principal, ProjectScope},
     views::{self, Page, Section},
@@ -249,6 +250,86 @@ async fn render(
             next_query,
         },
     ))
+}
+
+#[derive(Template)]
+#[template(path = "audit_event.html")]
+struct AuditEventPage {
+    page: Page,
+    /// The list this event belongs to.
+    list_path: String,
+    event: AuditRow,
+    /// The detail, one member to a row.
+    changes: Vec<(String, String)>,
+}
+
+/// The members of a detail object as text: strings as they are, anything else as JSON.
+fn changes(detail: &str) -> Vec<(String, String)> {
+    let Ok(Value::Object(members)) = serde_json::from_str(detail) else {
+        return Vec::new();
+    };
+    members
+        .into_iter()
+        .map(|(name, value)| {
+            let text = match value {
+                Value::String(text) => text,
+                other => other.to_string(),
+            };
+            (name, text)
+        })
+        .collect()
+}
+
+async fn show(
+    state: &AppState,
+    page: Page,
+    list_path: String,
+    scope: AuditScope,
+    id: i64,
+) -> Result<Response, AppError> {
+    let Some(event) = audit::find_event(&state.pool, scope, id).await? else {
+        return Ok(views::not_found(page));
+    };
+    Ok(views::render(
+        StatusCode::OK,
+        &AuditEventPage {
+            page,
+            list_path,
+            changes: changes(&event.detail),
+            event,
+        },
+    ))
+}
+
+pub async fn project_event(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, event_id)): AppPath<(String, i64)>,
+) -> Result<Response, AppError> {
+    show(
+        &state,
+        principal.page_in(&scope, Section::Audit),
+        format!("{}/audit", base_url(&scope)),
+        AuditScope::Project(scope.project().id),
+        event_id,
+    )
+    .await
+}
+
+pub async fn instance_event(
+    State(state): State<AppState>,
+    principal: Principal,
+    AppPath(event_id): AppPath<i64>,
+) -> Result<Response, AppError> {
+    show(
+        &state,
+        principal.page().at("audit"),
+        "/admin/audit".to_owned(),
+        AuditScope::Instance,
+        event_id,
+    )
+    .await
 }
 
 async fn export(

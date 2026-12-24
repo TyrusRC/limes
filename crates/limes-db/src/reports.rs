@@ -843,7 +843,17 @@ pub async fn audit_csv(
     let events = audit::list_events(pool, scope, filter, i64::MAX, MAX_EXPORT_ROWS as i64).await?;
     let table = Table {
         name: "Audit log",
-        header: &["id", "at_utc", "actor", "project", "action", "target"],
+        header: &[
+            "id",
+            "at_utc",
+            "actor",
+            "project",
+            "action",
+            "target",
+            "client_ip",
+            "user_agent",
+            "detail",
+        ],
         rows: events
             .into_iter()
             .map(|e| {
@@ -854,6 +864,9 @@ pub async fn audit_csv(
                     e.project,
                     e.action,
                     e.target,
+                    e.client_ip,
+                    e.user_agent,
+                    e.detail,
                 ]
             })
             .collect(),

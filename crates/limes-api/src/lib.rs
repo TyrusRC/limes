@@ -14,6 +14,7 @@ mod error;
 mod openapi;
 pub mod routes;
 
+use limes_auth::client_ip::{RequestOrigin, with_origin};
 use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 
 use axum::{
@@ -27,7 +28,7 @@ use axum::{
 };
 use limes_auth::{
     api_tokens::{VerifyError, burn_if_leaked},
-    client_ip::{Cidr, client_ip},
+    client_ip::{Cidr, client_ip, request_origin},
     request_guard,
 };
 use limes_crypto::find_api_token;
@@ -121,6 +122,7 @@ pub fn router(
         // Any other path below /api/ is a JSON 404, after authentication.
         .route("/api/{*rest}", any(|| async { ApiError::not_found() }))
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
+        .layer(middleware::from_fn_with_state(state.clone(), audit_origin))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             check_host_and_origin,
@@ -156,6 +158,26 @@ async fn finish_response(request: Request, next: Next) -> Response {
         HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
     );
     response
+}
+
+/// The request's address and `User-Agent` for the audit trail; `None` without a peer address.
+fn origin_of(state: &ApiState, request: &Request) -> Option<RequestOrigin> {
+    let ConnectInfo(peer) = request.extensions().get::<ConnectInfo<SocketAddr>>()?;
+    let text = |name| request.headers().get(name)?.to_str().ok();
+    Some(request_origin(
+        peer.ip(),
+        text(X_REAL_IP),
+        text(header::USER_AGENT.as_str()),
+        &state.trusted_proxies,
+    ))
+}
+
+/// Names the request's address and `User-Agent` in the audit events it records.
+async fn audit_origin(State(state): State<ApiState>, request: Request, next: Next) -> Response {
+    match origin_of(&state, &request) {
+        Some(origin) => with_origin(origin, next.run(request)).await,
+        None => next.run(request).await,
+    }
 }
 
 async fn check_host_and_origin(

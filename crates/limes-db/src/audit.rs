@@ -1,9 +1,11 @@
 //! The audit trail: appending events and reading them back for administrators.
 
-use crate::DbError;
+use crate::{DbError, request_origin};
+use serde_json::Value;
 use sqlx::{PgExecutor, PgPool};
 
-/// Appends a security-relevant event. `detail` must not contain secrets or personal data beyond ids.
+/// Appends a security-relevant event, with the address and `User-Agent` of the current request when there is one
+/// ([`request_origin`]). `target` must not contain secrets or personal data beyond ids and user names.
 pub async fn record_audit_event(
     executor: impl PgExecutor<'_>,
     actor_user_id: Option<i64>,
@@ -11,13 +13,35 @@ pub async fn record_audit_event(
     action: &str,
     target: &str,
 ) -> Result<(), DbError> {
-    sqlx::query("INSERT INTO audit_events (actor_user_id, project_id, action, target) VALUES ($1, $2, $3, $4)")
-        .bind(actor_user_id)
-        .bind(project_id)
-        .bind(action)
-        .bind(target)
-        .execute(executor)
-        .await?;
+    let empty = Value::Object(serde_json::Map::new());
+    record_audit_event_with_detail(executor, actor_user_id, project_id, action, target, &empty)
+        .await
+}
+
+/// [`record_audit_event`] that also says what changed. `detail` must be an object and, because the event cannot be
+/// removed, must never hold a secret, a stored address with a token in it, or an e-mail address.
+pub async fn record_audit_event_with_detail(
+    executor: impl PgExecutor<'_>,
+    actor_user_id: Option<i64>,
+    project_id: Option<i64>,
+    action: &str,
+    target: &str,
+    detail: &Value,
+) -> Result<(), DbError> {
+    let origin = request_origin::current();
+    sqlx::query(
+        "INSERT INTO audit_events (actor_user_id, project_id, action, target, detail, client_ip, user_agent)
+         VALUES ($1, $2, $3, $4, $5, $6::inet, $7)",
+    )
+    .bind(actor_user_id)
+    .bind(project_id)
+    .bind(action)
+    .bind(target)
+    .bind(detail)
+    .bind(origin.as_ref().map(|origin| origin.client_ip().to_string()))
+    .bind(origin.as_ref().and_then(|origin| origin.user_agent()))
+    .execute(executor)
+    .await?;
     Ok(())
 }
 
@@ -60,7 +84,17 @@ pub struct AuditRow {
     pub project: String,
     pub action: String,
     pub target: String,
+    /// Empty for events written outside a request and for those recorded before these columns existed.
+    pub client_ip: String,
+    pub user_agent: String,
+    /// What changed, as a JSON object; empty when the event has none.
+    pub detail: String,
 }
+
+/// The columns of an [`AuditRow`] beside the target.
+const ORIGIN_AND_DETAIL: &str = "COALESCE(host(e.client_ip), '') AS client_ip,
+    COALESCE(e.user_agent, '') AS user_agent,
+    CASE WHEN e.detail = '{}' THEN '' ELSE e.detail::text END AS detail";
 
 /// A failed sign-in stores the name that was typed, and people type passwords into that field, so it is only shown
 /// (and only sorted by) when it is the name of a user.
@@ -81,7 +115,7 @@ fn audit_order(sort: &str) -> Option<String> {
     Some(format!("{column}, e.id DESC"))
 }
 
-/// The events of `scope`, newest first, with an id below `before`, at most `limit`. `detail` is not read at all.
+/// The events of `scope`, newest first, with an id below `before`, at most `limit`.
 pub async fn list_events(
     pool: &PgPool,
     scope: AuditScope,
@@ -123,7 +157,7 @@ pub async fn list_events_sorted(
         "{ranked}
          SELECT e.id, to_char(e.at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS at,
                 COALESCE(u.username::text, '') AS actor, COALESCE(p.slug, '') AS project, e.action,
-                {SHOWN_TARGET} AS target
+                {SHOWN_TARGET} AS target, {ORIGIN_AND_DETAIL}
          FROM audit_events e
          {join}
          LEFT JOIN users u ON u.id = e.actor_user_id
@@ -144,6 +178,28 @@ pub async fn list_events_sorted(
         .bind(filter.to.as_deref())
         .bind(limit)
         .fetch_all(pool)
+        .await?)
+}
+
+/// One event of `scope`; `None` when there is no such event there.
+pub async fn find_event(
+    pool: &PgPool,
+    scope: AuditScope,
+    id: i64,
+) -> Result<Option<AuditRow>, DbError> {
+    let sql = format!(
+        "SELECT e.id, to_char(e.at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS at,
+                COALESCE(u.username::text, '') AS actor, COALESCE(p.slug, '') AS project, e.action,
+                {SHOWN_TARGET} AS target, {ORIGIN_AND_DETAIL}
+         FROM audit_events e
+         LEFT JOIN users u ON u.id = e.actor_user_id
+         LEFT JOIN projects p ON p.id = e.project_id
+         WHERE ($1::bigint IS NULL OR e.project_id = $1) AND e.id = $2"
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(scope.project_id())
+        .bind(id)
+        .fetch_optional(pool)
         .await?)
 }
 

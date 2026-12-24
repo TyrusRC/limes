@@ -1270,6 +1270,20 @@ async fn every_call_is_audited_with_its_outcome(pool: PgPool) {
         audit(&pool, "mcp.list_assets").await,
         [format!("{public_id} invalid")]
     );
+    // Tool calls run on another task than the request; the event still names the address.
+    let addresses: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT host(client_ip) FROM audit_events WHERE action = 'mcp.start_scan'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(!addresses.is_empty());
+    assert!(
+        addresses
+            .iter()
+            .all(|ip| ip.as_deref() == Some("127.0.0.1")),
+        "{addresses:?}"
+    );
     let project_id: Option<i64> =
         sqlx::query_scalar("SELECT project_id FROM audit_events WHERE action = 'mcp.start_scan'")
             .fetch_one(&pool)
