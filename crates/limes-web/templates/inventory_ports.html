@@ -33,7 +33,13 @@
 <p class="result-count">{{ links.range }}</p>
 <table>
   <caption class="visually-hidden">Open ports, on the most hosts first</caption>
-  <thead><tr><th scope="col">Port</th><th scope="col">Protocol</th><th scope="col">Hosts</th><th scope="col">Identified as</th><th scope="col">Last seen</th></tr></thead>
+  <thead><tr>
+    <th scope="col"{% if let Some(order) = heads.port.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.port.href }}">Port<span class="sort-mark"></span></a></th>
+    <th scope="col"{% if let Some(order) = heads.protocol.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.protocol.href }}">Protocol<span class="sort-mark"></span></a></th>
+    <th scope="col"{% if let Some(order) = heads.hosts.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.hosts.href }}">Hosts<span class="sort-mark"></span></a></th>
+    <th scope="col">Identified as</th>
+    <th scope="col"{% if let Some(order) = heads.last_seen.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.last_seen.href }}">Last seen<span class="sort-mark"></span></a></th>
+  </tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>

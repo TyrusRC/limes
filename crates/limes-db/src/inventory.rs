@@ -53,10 +53,13 @@ const OBSERVED: &str = r"
         FROM facts WHERE kind = 'ports' AND port IS NOT NULL
     ), dated AS (
         SELECT asset_id, host, port, value ->> 'subject_cn' AS subject, value ->> 'issuer_cn' AS issuer,
-               value -> 'self_signed' = 'true' AS self_signed, last_seen,
+               value -> 'self_signed' = 'true' AS self_signed, value ->> 'protocol' AS tls_version, last_seen,
                CASE WHEN value ->> 'not_after' ~* '^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$'
                          AND pg_input_is_valid(value ->> 'not_after', 'timestamptz')
-                    THEN (value ->> 'not_after')::timestamptz END AS ends
+                    THEN (value ->> 'not_after')::timestamptz END AS ends,
+               CASE WHEN value ->> 'not_before' ~* '^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$'
+                         AND pg_input_is_valid(value ->> 'not_before', 'timestamptz')
+                    THEN (value ->> 'not_before')::timestamptz END AS starts
         FROM facts WHERE kind = 'tls' AND port IS NOT NULL
     ), certs AS (
         SELECT *, floor(extract(epoch FROM ends - now()) / 86400)::bigint AS days_left,
@@ -187,6 +190,21 @@ pub struct ServiceFilter {
     pub technology: Option<String>,
     /// One of the certificate states: `expired`, `30_days`, `90_days`, `later`, `unknown`.
     pub certificate: Option<String>,
+    /// A column to sort by; anything not recognised here keeps the default order.
+    pub sort: Option<String>,
+}
+
+/// The services view's order, from a sort key; anything else is the default, by host.
+fn services_order(sort: Option<&str>) -> &'static str {
+    match sort {
+        Some("port") => "s.port, s.protocol, s.host, s.asset_id",
+        Some("service") => "s.service, s.host, s.port, s.asset_id",
+        Some("status") => "s.status, s.host, s.port, s.asset_id",
+        Some("title") => "s.title, s.host, s.port, s.asset_id",
+        Some("certificate") => "s.days_left ASC NULLS LAST, s.host, s.port, s.asset_id",
+        Some("last_seen") => "s.last_seen DESC, s.host, s.port, s.asset_id",
+        _ => "s.host, s.port, s.protocol, s.service, s.asset_id",
+    }
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -214,6 +232,7 @@ pub async fn services(
     filter: &ServiceFilter,
     slice: Slice,
 ) -> Result<Vec<Service>, DbError> {
+    let order = services_order(filter.sort.as_deref());
     let sql = format!(
         "WITH {FACTS}, {OBSERVED}, {SERVICES}
          SELECT s.asset_id, s.host, s.port, s.protocol, s.service, s.status, s.title,
@@ -238,7 +257,7 @@ pub async fn services(
                                   WHERE h.kind IN ('tech', 'cdn')
                                     AND lower(btrim(COALESCE(h.value ->> 'name', h.key))) = lower($6)))
            AND ($7::text IS NULL OR s.state = $7)
-         ORDER BY s.host, s.port, s.protocol, s.service, s.asset_id
+         ORDER BY {order}
          LIMIT $8 OFFSET $9"
     );
     Ok(sqlx::query_as(AssertSqlSafe(sql))
@@ -304,6 +323,18 @@ pub struct PortFilter {
     pub search: Option<String>,
     pub port: Option<i32>,
     pub protocol: Option<String>,
+    /// A column to sort by; anything not recognised here keeps the default order.
+    pub sort: Option<String>,
+}
+
+/// The ports view's order, from a sort key; anything else is the default, by host count.
+fn ports_order(sort: Option<&str>) -> &'static str {
+    match sort {
+        Some("port") => "port, protocol",
+        Some("protocol") => "protocol, port",
+        Some("last_seen") => "max(last_seen) DESC, port, protocol",
+        _ => "count(DISTINCT asset_id) DESC, port, protocol",
+    }
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -324,6 +355,7 @@ pub async fn ports(
     filter: &PortFilter,
     slice: Slice,
 ) -> Result<Vec<Port>, DbError> {
+    let order = ports_order(filter.sort.as_deref());
     let sql = format!(
         "WITH {FACTS}, {OBSERVED}, {SERVICES}
          SELECT port, protocol,
@@ -335,7 +367,7 @@ pub async fn ports(
          WHERE ($2::integer IS NULL OR port = $2) AND ($3::text IS NULL OR protocol = $3)
          GROUP BY port, protocol
          HAVING $4::text IS NULL OR bool_or(strpos(lower(concat_ws(E'\\n', service, product)), lower($4)) > 0)
-         ORDER BY count(DISTINCT asset_id) DESC, port, protocol
+         ORDER BY {order}
          LIMIT $6 OFFSET $7"
     );
     Ok(sqlx::query_as(AssertSqlSafe(sql))
@@ -383,6 +415,17 @@ pub struct TechnologyFilter {
     pub search: Option<String>,
     /// Where it was seen: `web`, `service`, `os` or `cdn`.
     pub source: Option<String>,
+    /// A column to sort by; anything not recognised here keeps the default order.
+    pub sort: Option<String>,
+}
+
+/// The technologies view's order, from a sort key; anything else is the default, by host count.
+fn technologies_order(sort: Option<&str>) -> &'static str {
+    match sort {
+        Some("name") => "lower(name)",
+        Some("last_seen") => "max(last_seen) DESC, lower(name)",
+        _ => "count(DISTINCT asset_id) DESC, lower(name)",
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -423,6 +466,7 @@ async fn technologies_with(
     slice: Slice,
     hosts_shown: i32,
 ) -> Result<Vec<Technology>, DbError> {
+    let order = technologies_order(filter.sort.as_deref());
     let sql = format!(
         "WITH {FACTS}, {OBSERVED}, seen AS (
              SELECT w.asset_id, btrim(split_part(t.name, ':', 1)) AS name,
@@ -445,7 +489,7 @@ async fn technologies_with(
          WHERE name <> '' AND ($2::text IS NULL OR strpos(lower(name), lower($2)) > 0)
            AND ($3::text IS NULL OR source = $3)
          GROUP BY lower(name)
-         ORDER BY count(DISTINCT asset_id) DESC, lower(name)
+         ORDER BY {order}
          LIMIT $6 OFFSET $7"
     );
     let rows: Vec<TechnologyRow> = sqlx::query_as(AssertSqlSafe(sql))
@@ -542,6 +586,22 @@ pub struct CertificateFilter {
     /// One of the certificate states, see [`ServiceFilter::certificate`].
     pub state: Option<String>,
     pub self_signed_only: bool,
+    /// A column to sort by; anything not recognised here keeps the default order.
+    pub sort: Option<String>,
+}
+
+/// The certificates view's order, from a sort key; anything else is the default, by expiry.
+fn certificates_order(sort: Option<&str>) -> &'static str {
+    match sort {
+        Some("host") => "host, port, asset_id",
+        Some("port") => "port, host, asset_id",
+        Some("subject") => "subject, host, port, asset_id",
+        Some("issuer") => "issuer, host, port, asset_id",
+        Some("tls_version") => "tls_version, host, port, asset_id",
+        Some("starts") => "certs.starts DESC NULLS LAST, host, port, asset_id",
+        Some("last_seen") => "certs.last_seen DESC, host, port, asset_id",
+        _ => "certs.ends ASC NULLS LAST, host, port, asset_id",
+    }
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -552,6 +612,10 @@ pub struct Certificate {
     pub subject: Option<String>,
     pub issuer: Option<String>,
     pub self_signed: bool,
+    /// As the scanner reported it, such as `tls12`; shapes vary by tool, so this is shown as given.
+    pub tls_version: Option<String>,
+    /// `YYYY-MM-DD`; `None` when the scanner reported no readable date.
+    pub starts: Option<String>,
     /// `YYYY-MM-DD`; `None` when the scanner reported no readable date.
     pub ends: Option<String>,
     pub days_left: Option<i64>,
@@ -566,16 +630,18 @@ pub async fn certificates(
     filter: &CertificateFilter,
     slice: Slice,
 ) -> Result<Vec<Certificate>, DbError> {
+    let order = certificates_order(filter.sort.as_deref());
     let sql = format!(
         "WITH {FACTS}, {OBSERVED}
-         SELECT asset_id, host, port, subject, issuer, COALESCE(self_signed, false) AS self_signed,
+         SELECT asset_id, host, port, subject, issuer, COALESCE(self_signed, false) AS self_signed, tls_version,
+                to_char(certs.starts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS starts,
                 to_char(certs.ends AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS ends, days_left, state,
                 to_char(certs.last_seen AT TIME ZONE 'UTC', {SEEN_FORMAT}) AS last_seen
          FROM certs
          WHERE ($2::text IS NULL OR strpos(lower(concat_ws(E'\\n', host, subject, issuer)), lower($2)) > 0)
            AND ($3::text IS NULL OR state = $3)
            AND (NOT $4 OR self_signed)
-         ORDER BY certs.ends ASC NULLS LAST, host, port, asset_id
+         ORDER BY {order}
          LIMIT $5 OFFSET $6"
     );
     Ok(sqlx::query_as(AssertSqlSafe(sql))
@@ -603,6 +669,8 @@ pub async fn certificates_csv(
             "subject",
             "issuer",
             "self_signed",
+            "tls_version",
+            "valid_from",
             "expires",
             "state",
             "last_seen",
@@ -616,6 +684,8 @@ pub async fn certificates_csv(
                     row.subject.unwrap_or_default(),
                     row.issuer.unwrap_or_default(),
                     row.self_signed.to_string(),
+                    row.tls_version.unwrap_or_default(),
+                    row.starts.unwrap_or_default(),
                     row.ends.unwrap_or_default(),
                     row.state,
                     row.last_seen,
@@ -637,6 +707,19 @@ pub struct AddressFilter {
     pub port: Option<i32>,
     /// Only these addresses, as [`address_list`] writes them.
     pub among: Option<Vec<String>>,
+    /// A column to sort by; anything not recognised here keeps the default order. Country and network are not
+    /// here: they come from a local lookup over the page already fetched, not from this query, so sorting by them
+    /// would only reorder a single page rather than the whole list.
+    pub sort: Option<String>,
+}
+
+/// The addresses view's order, from a sort key; anything else is the default, by address.
+fn addresses_order(sort: Option<&str>) -> &'static str {
+    match sort {
+        Some("hosts") => "count(DISTINCT asset_id) DESC, ip",
+        Some("last_seen") => "max(last_seen) DESC, ip",
+        _ => "ip",
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -725,6 +808,7 @@ async fn addresses_with(
     slice: Slice,
     hosts_shown: i32,
 ) -> Result<Vec<Address>, DbError> {
+    let order = addresses_order(filter.sort.as_deref());
     let sql = format!(
         "{named}
          SELECT host(ip) AS address, count(DISTINCT asset_id) AS host_count,
@@ -733,7 +817,7 @@ async fn addresses_with(
                 to_char(max(last_seen) AT TIME ZONE 'UTC', {SEEN_FORMAT}) AS last_seen
          {ADDRESS_GROUPS}
             AND ($8::text[] IS NULL OR host(ip) = ANY($8))
-         ORDER BY ip
+         ORDER BY {order}
          LIMIT $6 OFFSET $7",
         named = named_addresses()
     );

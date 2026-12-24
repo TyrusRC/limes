@@ -2507,7 +2507,10 @@ async fn inventory_views_escape_scan_data_and_export_without_formulas(pool: PgPo
             (
                 "tls",
                 "443",
-                serde_json::json!({ "subject_cn": marker, "issuer_cn": "+cmd", "not_after": "2001-01-01T00:00:00Z" }),
+                serde_json::json!({
+                    "subject_cn": marker, "issuer_cn": "+cmd", "protocol": marker,
+                    "not_before": "2000-01-01T00:00:00Z", "not_after": "2001-01-01T00:00:00Z",
+                }),
             ),
             (
                 "ports",
@@ -2563,6 +2566,29 @@ async fn inventory_views_escape_scan_data_and_export_without_formulas(pool: PgPo
     )
     .await;
     assert!(services.contains("Expired") && services.contains("&#60;script&#62;"));
+
+    let certificates = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/assets/certificates")
+            .await,
+    )
+    .await;
+    assert!(
+        certificates.contains(">TLS version<")
+            && certificates.contains(">Valid from<")
+            && certificates.contains("2000-01-01"),
+        "{certificates}"
+    );
+    let certificates_csv = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/assets/certificates.csv")
+            .await,
+    )
+    .await;
+    assert!(
+        certificates_csv.contains("tls_version") && certificates_csv.contains("valid_from"),
+        "{certificates_csv}"
+    );
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
@@ -2732,6 +2758,7 @@ async fn inventory_views_filter_page_and_refuse_bad_values(pool: PgPool) {
             "q=%00",
             "family=5",
             "expiry=%27",
+            "sort=%27",
         ] {
             for suffix in ["", ".csv"] {
                 let uri = format!("{base}/{view}{suffix}?{bad}");
@@ -2742,6 +2769,49 @@ async fn inventory_views_filter_page_and_refuse_bad_values(pool: PgPool) {
     }
     let list = text(lab.app.get(&lab.reader, base).await).await;
     assert!(list.contains("href=\"/projects/alpha/assets\" aria-current=\"page\""));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn inventory_pivots_are_sortable_and_the_sort_keeps_other_filters(pool: PgPool) {
+    let lab = lab(pool).await;
+    for port in ["tcp:443", "tcp:80", "tcp:22"] {
+        store_fact(
+            &lab.pool,
+            lab.project,
+            lab.ids.root,
+            "ports",
+            port,
+            serde_json::json!({ "address": "198.51.100.7" }),
+        )
+        .await;
+    }
+    let base = "/projects/alpha/assets";
+    let get = async |path: &str| text(lab.app.get(&lab.reader, path).await).await;
+
+    // Unsorted: no column claims the current order, and each sortable header offers its own query.
+    let plain = get(&format!("{base}/ports")).await;
+    assert!(!plain.contains("aria-sort"));
+    assert!(plain.contains("ports?sort=port\">Port"), "{plain}");
+    assert!(
+        !plain.contains("sort=port\">Identified as"),
+        "a column of pills is not made sortable"
+    );
+
+    // Sorted by port, with a filter in place: the active column is marked, and every other header's link keeps
+    // that filter (the query is project-scoped exactly as before -- sorting changes only the order, not the
+    // `project_id` every pivot query already binds).
+    let sorted = get(&format!("{base}/ports?sort=port&port=443")).await;
+    assert!(sorted.contains("aria-sort=\"ascending\""), "{sorted}");
+    assert!(
+        sorted.contains("ports?port=443&#38;sort=last_seen\">Last seen"),
+        "{sorted}"
+    );
+
+    let bad = lab
+        .app
+        .get(&lab.reader, &format!("{base}/ports?sort=bogus"))
+        .await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]

@@ -341,12 +341,150 @@ async fn certificates_are_sorted_by_expiry_and_bad_dates_are_unknown(pool: PgPoo
         state: Some("expired".to_owned()),
         self_signed_only: true,
         search: Some("446".to_owned()),
+        ..CertificateFilter::default()
     };
     let rows = inventory::certificates(&lab.pool, lab.alpha, &filter, ALL)
         .await
         .unwrap();
     assert_eq!(rows.len(), 1);
     assert!(rows[0].self_signed && rows[0].days_left < Some(0));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn certificates_show_the_tls_version_and_the_start_of_validity(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    let a = lab.host(lab.alpha, "a.example.com").await;
+    let starts = lab.date(-30).await;
+    let ends = lab.date(200).await;
+    lab.fact(
+        lab.alpha,
+        a,
+        "tls",
+        "443",
+        json!({ "protocol": "tls12", "not_before": starts, "not_after": ends }),
+    )
+    .await;
+    // A date that does not parse must leave the field unknown rather than fail the query.
+    lab.fact(
+        lab.alpha,
+        a,
+        "tls",
+        "444",
+        json!({ "protocol": "tls10", "not_before": "not a date", "not_after": ends }),
+    )
+    .await;
+    let rows = inventory::certificates(&lab.pool, lab.alpha, &CertificateFilter::default(), ALL)
+        .await
+        .unwrap();
+    let by_port: std::collections::HashMap<i32, _> =
+        rows.into_iter().map(|row| (row.port, row)).collect();
+    assert_eq!(by_port[&443].tls_version.as_deref(), Some("tls12"));
+    assert_eq!(by_port[&443].starts.as_deref(), Some(&starts[..10]));
+    assert_eq!(by_port[&444].tls_version.as_deref(), Some("tls10"));
+    assert_eq!(by_port[&444].starts, None);
+
+    let by_tls_version = CertificateFilter {
+        sort: Some("tls_version".to_owned()),
+        ..CertificateFilter::default()
+    };
+    let rows = inventory::certificates(&lab.pool, lab.alpha, &by_tls_version, ALL)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row.port).collect::<Vec<_>>(),
+        [444, 443],
+        "tls10 sorts before tls12"
+    );
+    let by_starts = CertificateFilter {
+        sort: Some("starts".to_owned()),
+        ..CertificateFilter::default()
+    };
+    let rows = inventory::certificates(&lab.pool, lab.alpha, &by_starts, ALL)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row.port).collect::<Vec<_>>(),
+        [443, 444],
+        "a known start date sorts before an unreadable one, whichever direction"
+    );
+    // A key no column of this view offers is ignored, not an error: the default order still applies.
+    let foreign = CertificateFilter {
+        sort: Some("hosts".to_owned()),
+        ..CertificateFilter::default()
+    };
+    assert_eq!(
+        inventory::certificates(&lab.pool, lab.alpha, &foreign, ALL)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn ports_and_technologies_sort_by_the_chosen_column(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    let a = lab.host(lab.alpha, "a.example.com").await;
+    let b = lab.host(lab.alpha, "b.example.com").await;
+    for (asset, key) in [(a, "tcp:443"), (a, "tcp:80"), (b, "tcp:443")] {
+        lab.fact(
+            lab.alpha,
+            asset,
+            "ports",
+            key,
+            json!({ "address": "198.51.100.7" }),
+        )
+        .await;
+    }
+    let default = inventory::ports(&lab.pool, lab.alpha, &PortFilter::default(), ALL)
+        .await
+        .unwrap();
+    assert_eq!(
+        default.iter().map(|row| row.port).collect::<Vec<_>>(),
+        [443, 80],
+        "busiest port first by default"
+    );
+    let by_port = PortFilter {
+        sort: Some("port".to_owned()),
+        ..PortFilter::default()
+    };
+    let sorted = inventory::ports(&lab.pool, lab.alpha, &by_port, ALL)
+        .await
+        .unwrap();
+    assert_eq!(
+        sorted.iter().map(|row| row.port).collect::<Vec<_>>(),
+        [80, 443],
+        "lowest port first when sorted by port"
+    );
+    // A key that belongs to another pivot is ignored, not an error.
+    let foreign = PortFilter {
+        sort: Some("host".to_owned()),
+        ..PortFilter::default()
+    };
+    assert_eq!(
+        inventory::ports(&lab.pool, lab.alpha, &foreign, ALL)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    lab.fact(lab.alpha, a, "tech", "apache", json!({ "name": "Apache" }))
+        .await;
+    lab.fact(lab.alpha, b, "tech", "nginx", json!({ "name": "Nginx" }))
+        .await;
+    let by_name = TechnologyFilter {
+        sort: Some("name".to_owned()),
+        ..TechnologyFilter::default()
+    };
+    let rows = inventory::technologies(&lab.pool, lab.alpha, &by_name, ALL)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
+        ["Apache", "Nginx"],
+        "alphabetical, not by host count, when sorted by name"
+    );
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
@@ -427,6 +565,20 @@ async fn addresses_gather_hosts_and_ports_in_every_spelling(pool: PgPool) {
         let found: Vec<_> = rows.iter().map(|row| row.address.as_str()).collect();
         assert_eq!(found, expected, "{filter:?}");
     }
+
+    let by_hosts = AddressFilter {
+        sort: Some("hosts".to_owned()),
+        ..AddressFilter::default()
+    };
+    let rows = inventory::addresses(&lab.pool, lab.alpha, &by_hosts, ALL)
+        .await
+        .unwrap();
+    let found: Vec<_> = rows.iter().map(|row| row.address.as_str()).collect();
+    assert_eq!(
+        found,
+        ["198.51.100.7", "9.9.9.9", "2001:db8::1"],
+        "the busiest address first, by-address order breaking the tie"
+    );
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]

@@ -33,7 +33,16 @@
 <p class="result-count">{{ links.range }}</p>
 <table>
   <caption class="visually-hidden">Certificates, the first to expire first</caption>
-  <thead><tr><th scope="col">Host</th><th scope="col">Port</th><th scope="col">Subject</th><th scope="col">Issuer</th><th scope="col">Expires</th><th scope="col">Last seen</th></tr></thead>
+  <thead><tr>
+    <th scope="col"{% if let Some(order) = heads.host.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.host.href }}">Host<span class="sort-mark"></span></a></th>
+    <th scope="col"{% if let Some(order) = heads.port.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.port.href }}">Port<span class="sort-mark"></span></a></th>
+    <th scope="col"{% if let Some(order) = heads.subject.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.subject.href }}">Subject<span class="sort-mark"></span></a></th>
+    <th scope="col"{% if let Some(order) = heads.issuer.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.issuer.href }}">Issuer<span class="sort-mark"></span></a></th>
+    <th scope="col"{% if let Some(order) = heads.tls_version.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.tls_version.href }}">TLS version<span class="sort-mark"></span></a></th>
+    <th scope="col"{% if let Some(order) = heads.starts.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.starts.href }}">Valid from<span class="sort-mark"></span></a></th>
+    <th scope="col"{% if let Some(order) = heads.ends.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.ends.href }}">Expires<span class="sort-mark"></span></a></th>
+    <th scope="col"{% if let Some(order) = heads.last_seen.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.last_seen.href }}">Last seen<span class="sort-mark"></span></a></th>
+  </tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>
@@ -41,6 +50,8 @@
       <td>{{ row.certificate.port }}</td>
       <td class="scan-text">{% if let Some(subject) = row.certificate.subject %}{{ subject }}{% endif %}</td>
       <td class="scan-text">{% if let Some(issuer) = row.certificate.issuer %}{{ issuer }}{% endif %}{% if row.certificate.self_signed %} <span class="badge nowrap">Self-signed</span>{% endif %}</td>
+      <td class="nowrap">{% if let Some(version) = row.certificate.tls_version %}{{ version }}{% endif %}</td>
+      <td class="nowrap">{% if let Some(starts) = row.certificate.starts %}{{ starts }}{% endif %}</td>
       <td>{% if !row.expiry.class.is_empty() %}<span class="{{ row.expiry.class }}">{{ row.expiry.text }}</span>{% else %}{{ row.expiry.text }}{% endif %}{% if let Some(ends) = &row.certificate.ends %} <span class="muted nowrap">{{ ends }}</span>{% endif %}</td>
       <td>{% call ui::when(row.certificate.last_seen) %}{% endcall %}</td>
     </tr>

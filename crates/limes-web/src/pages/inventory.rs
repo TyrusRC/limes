@@ -58,6 +58,25 @@ const VERDICTS: [Choice; 4] = [
 ];
 const TRUST: [Choice; 1] = [("self_signed", "Self-signed")];
 const FAMILIES: [Choice; 2] = [("4", "IPv4"), ("6", "IPv6")];
+/// Every column any pivot view can be sorted by; a view ignores a key none of its columns offer.
+const SORT_KEYS: [&str; 16] = [
+    "host",
+    "port",
+    "service",
+    "status",
+    "title",
+    "certificate",
+    "last_seen",
+    "protocol",
+    "hosts",
+    "name",
+    "subject",
+    "issuer",
+    "tls_version",
+    "starts",
+    "ends",
+    "address",
+];
 
 /// The filters of all views; each view reads its own. Everything is text, because a form sends empty fields too.
 #[derive(Deserialize, Default)]
@@ -74,6 +93,7 @@ pub struct InventoryQuery {
     verdict: Option<String>,
     country: Option<String>,
     page: Option<String>,
+    sort: Option<String>,
 }
 
 /// The checked filters, as the form shows them again; empty means "any".
@@ -91,6 +111,7 @@ struct Filters {
     /// A two-letter country code, or empty.
     country: String,
     page: i64,
+    sort: &'static str,
 }
 
 fn bad_request() -> AppError {
@@ -102,6 +123,19 @@ fn chosen(value: Option<&str>, choices: &'static [Choice]) -> Result<&'static st
     let found = choice(value, &values)?;
     Ok(values
         .into_iter()
+        .find(|value| Some(*value) == found)
+        .unwrap_or_default())
+}
+
+/// A column to sort by, from a flat list rather than [`Choice`] pairs: sort keys have no separate wording.
+fn sort_key(
+    value: Option<&str>,
+    choices: &'static [&'static str],
+) -> Result<&'static str, AppError> {
+    let found = choice(value, choices)?;
+    Ok(choices
+        .iter()
+        .copied()
         .find(|value| Some(*value) == found)
         .unwrap_or_default())
 }
@@ -156,6 +190,7 @@ impl Filters {
             verdict: chosen(query.verdict.as_deref(), &VERDICTS)?,
             country: country_code(query.country.as_deref())?,
             page: number(query.page.as_deref(), MAX_PAGE)?.unwrap_or(1),
+            sort: sort_key(query.sort.as_deref(), &SORT_KEYS)?,
         })
     }
 
@@ -189,7 +224,31 @@ impl Filters {
             ("family", self.family),
             ("verdict", self.verdict),
             ("country", &self.country),
+            ("sort", self.sort),
             ("page", &page),
+        ]);
+        if query.is_empty() {
+            path.to_owned()
+        } else {
+            format!("{path}?{query}")
+        }
+    }
+
+    /// `path`, with every current filter kept, sorted by `key` instead, starting again at the first page.
+    fn sort_href(&self, path: &str, key: &'static str) -> String {
+        let query = query_string(&[
+            ("q", &self.q),
+            ("port", &self.port),
+            ("protocol", self.protocol),
+            ("kind", self.kind),
+            ("technology", &self.technology),
+            ("expiry", self.expiry),
+            ("trust", self.trust),
+            ("source", self.source),
+            ("family", self.family),
+            ("verdict", self.verdict),
+            ("country", &self.country),
+            ("sort", key),
         ]);
         if query.is_empty() {
             path.to_owned()
@@ -206,6 +265,7 @@ impl Filters {
             is_web: (!self.kind.is_empty()).then_some(self.kind == "web"),
             technology: some_text(&self.technology),
             certificate: some_text(self.expiry),
+            sort: some_text(self.sort),
         }
     }
 
@@ -214,6 +274,7 @@ impl Filters {
             search: some_text(&self.q),
             port: self.port(),
             protocol: some_text(self.protocol),
+            sort: some_text(self.sort),
         }
     }
 
@@ -221,6 +282,7 @@ impl Filters {
         TechnologyFilter {
             search: some_text(&self.q),
             source: some_text(self.source),
+            sort: some_text(self.sort),
         }
     }
 
@@ -229,6 +291,7 @@ impl Filters {
             search: some_text(&self.q),
             state: some_text(self.expiry),
             self_signed_only: !self.trust.is_empty(),
+            sort: some_text(self.sort),
         }
     }
 
@@ -249,6 +312,7 @@ impl Filters {
             family: self.family.parse().ok(),
             port: self.port(),
             among: None,
+            sort: some_text(self.sort),
         }
     }
 }
@@ -329,6 +393,46 @@ fn services_href(base: &str, pairs: &[(&str, &str)]) -> String {
     format!("{base}/assets/services?{}", query_string(pairs))
 }
 
+/// A sortable column heading: its link, and the `aria-sort` to show when the list is ordered by it (matching the
+/// fixed direction each sort key queries in, the same way `findings.html`'s columns each sort one way).
+struct Head {
+    href: String,
+    order: Option<&'static str>,
+}
+
+fn head(filters: &Filters, path: &str, key: &'static str, direction: &'static str) -> Head {
+    Head {
+        href: filters.sort_href(path, key),
+        order: (filters.sort == key).then_some(direction),
+    }
+}
+
+/// The sortable columns of the services view; "Technologies" is left out, since it is a list of pills with no
+/// single value to order a row by.
+struct ServiceHeads {
+    host: Head,
+    port: Head,
+    service: Head,
+    status: Head,
+    title: Head,
+    certificate: Head,
+    last_seen: Head,
+}
+
+impl ServiceHeads {
+    fn new(filters: &Filters, path: &str) -> Self {
+        Self {
+            host: head(filters, path, "host", "ascending"),
+            port: head(filters, path, "port", "ascending"),
+            service: head(filters, path, "service", "ascending"),
+            status: head(filters, path, "status", "ascending"),
+            title: head(filters, path, "title", "ascending"),
+            certificate: head(filters, path, "certificate", "ascending"),
+            last_seen: head(filters, path, "last_seen", "descending"),
+        }
+    }
+}
+
 struct ServiceRow {
     service: Service,
     expiry: Option<Expiry>,
@@ -342,6 +446,7 @@ struct ServicesPage {
     rows: Vec<ServiceRow>,
     filters: Filters,
     links: Links,
+    heads: ServiceHeads,
     /// One of the filters behind "More filters" is set.
     has_more_filters: bool,
     kinds: &'static [Choice],
@@ -364,6 +469,7 @@ pub async fn services(
     )
     .await?;
     let base = base_url(&scope);
+    let heads = ServiceHeads::new(&filters, &format!("{base}/assets/services"));
     Ok(views::render(
         StatusCode::OK,
         &ServicesPage {
@@ -384,6 +490,7 @@ pub async fn services(
                 || !filters.technology.is_empty()
                 || !filters.expiry.is_empty(),
             filters,
+            heads,
             kinds: &SERVICE_KINDS,
             protocols: &PROTOCOLS,
             expiries: &EXPIRY_STATES,
@@ -408,6 +515,26 @@ struct PortRow {
     href: String,
 }
 
+/// The sortable columns of the ports view; "Identified as" is left out, since it is a list of pills with no single
+/// value to order a row by.
+struct PortHeads {
+    port: Head,
+    protocol: Head,
+    hosts: Head,
+    last_seen: Head,
+}
+
+impl PortHeads {
+    fn new(filters: &Filters, path: &str) -> Self {
+        Self {
+            port: head(filters, path, "port", "ascending"),
+            protocol: head(filters, path, "protocol", "ascending"),
+            hosts: head(filters, path, "hosts", "descending"),
+            last_seen: head(filters, path, "last_seen", "descending"),
+        }
+    }
+}
+
 #[derive(Template)]
 #[template(path = "inventory_ports.html")]
 struct PortsPage {
@@ -416,6 +543,7 @@ struct PortsPage {
     rows: Vec<PortRow>,
     filters: Filters,
     links: Links,
+    heads: PortHeads,
     protocols: &'static [Choice],
 }
 
@@ -434,6 +562,7 @@ pub async fn ports(
     )
     .await?;
     let base = base_url(&scope);
+    let heads = PortHeads::new(&filters, &format!("{base}/assets/ports"));
     Ok(views::render(
         StatusCode::OK,
         &PortsPage {
@@ -454,6 +583,7 @@ pub async fn ports(
                 .collect(),
             base,
             filters,
+            heads,
             protocols: &PROTOCOLS,
         },
     ))
@@ -478,6 +608,24 @@ struct TechnologyRow {
     unnamed_hosts: i64,
 }
 
+/// The sortable columns of the technologies view; "Versions" and "Seen in" are left out, since each is a list of
+/// pills with no single value to order a row by.
+struct TechnologyHeads {
+    name: Head,
+    hosts: Head,
+    last_seen: Head,
+}
+
+impl TechnologyHeads {
+    fn new(filters: &Filters, path: &str) -> Self {
+        Self {
+            name: head(filters, path, "name", "ascending"),
+            hosts: head(filters, path, "hosts", "descending"),
+            last_seen: head(filters, path, "last_seen", "descending"),
+        }
+    }
+}
+
 #[derive(Template)]
 #[template(path = "inventory_technologies.html")]
 struct TechnologiesPage {
@@ -486,6 +634,7 @@ struct TechnologiesPage {
     rows: Vec<TechnologyRow>,
     filters: Filters,
     links: Links,
+    heads: TechnologyHeads,
     sources: &'static [Choice],
 }
 
@@ -504,6 +653,7 @@ pub async fn technologies(
     )
     .await?;
     let base = base_url(&scope);
+    let heads = TechnologyHeads::new(&filters, &format!("{base}/assets/technologies"));
     Ok(views::render(
         StatusCode::OK,
         &TechnologiesPage {
@@ -524,6 +674,7 @@ pub async fn technologies(
                 .collect(),
             base,
             filters,
+            heads,
             sources: &SOURCES,
         },
     ))
@@ -546,6 +697,33 @@ struct CertificateRow {
     expiry: Expiry,
 }
 
+/// The sortable columns of the certificates view; every column is a plain value, so none are left out.
+struct CertificateHeads {
+    host: Head,
+    port: Head,
+    subject: Head,
+    issuer: Head,
+    tls_version: Head,
+    starts: Head,
+    ends: Head,
+    last_seen: Head,
+}
+
+impl CertificateHeads {
+    fn new(filters: &Filters, path: &str) -> Self {
+        Self {
+            host: head(filters, path, "host", "ascending"),
+            port: head(filters, path, "port", "ascending"),
+            subject: head(filters, path, "subject", "ascending"),
+            issuer: head(filters, path, "issuer", "ascending"),
+            tls_version: head(filters, path, "tls_version", "ascending"),
+            starts: head(filters, path, "starts", "descending"),
+            ends: head(filters, path, "ends", "ascending"),
+            last_seen: head(filters, path, "last_seen", "descending"),
+        }
+    }
+}
+
 #[derive(Template)]
 #[template(path = "inventory_certificates.html")]
 struct CertificatesPage {
@@ -554,6 +732,7 @@ struct CertificatesPage {
     rows: Vec<CertificateRow>,
     filters: Filters,
     links: Links,
+    heads: CertificateHeads,
     expiries: &'static [Choice],
     trusts: &'static [Choice],
 }
@@ -573,6 +752,7 @@ pub async fn certificates(
     )
     .await?;
     let base = base_url(&scope);
+    let heads = CertificateHeads::new(&filters, &format!("{base}/assets/certificates"));
     Ok(views::render(
         StatusCode::OK,
         &CertificatesPage {
@@ -587,6 +767,7 @@ pub async fn certificates(
                 .collect(),
             base,
             filters,
+            heads,
             expiries: &EXPIRY_STATES,
             trusts: &TRUST,
         },
@@ -728,6 +909,26 @@ fn address_rows(state: &AppState, addresses: Vec<Address>) -> Vec<AddressRow> {
         .collect()
 }
 
+/// The sortable columns of the IPs view. Country and network are left out: they come from a local lookup made over
+/// the page already fetched, not from the query itself, so sorting by them would only reorder a single page rather
+/// than the whole list. Open ports is left out too, since it is a list of pills with no single value to order a
+/// row by.
+struct AddressHeads {
+    address: Head,
+    hosts: Head,
+    last_seen: Head,
+}
+
+impl AddressHeads {
+    fn new(filters: &Filters, path: &str) -> Self {
+        Self {
+            address: head(filters, path, "address", "ascending"),
+            hosts: head(filters, path, "hosts", "descending"),
+            last_seen: head(filters, path, "last_seen", "descending"),
+        }
+    }
+}
+
 #[derive(Template)]
 #[template(path = "inventory_ips.html")]
 struct AddressesPage {
@@ -736,6 +937,7 @@ struct AddressesPage {
     rows: Vec<AddressRow>,
     filters: Filters,
     links: Links,
+    heads: AddressHeads,
     families: &'static [Choice],
     /// Whose location data is shown; empty when there is none.
     attributions: Vec<Attribution>,
@@ -760,6 +962,7 @@ pub async fn ips(
     };
     let found = inventory::addresses(&state.pool, project, &filter, filters.slice()).await?;
     let mut rows = address_rows(&state, found);
+    let heads = AddressHeads::new(&filters, &format!("{base}/assets/ips"));
     Ok(views::render(
         StatusCode::OK,
         &AddressesPage {
@@ -768,6 +971,7 @@ pub async fn ips(
             rows,
             base,
             filters,
+            heads,
             families: &FAMILIES,
             attributions,
             map,
