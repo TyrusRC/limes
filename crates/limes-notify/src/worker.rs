@@ -4,6 +4,7 @@
 use crate::channels::{Attempt, send};
 use crate::message::{Item, Message};
 use crate::secrets::secret_context;
+use crate::tracker::{NewIssue, open_issue};
 use crate::transport::{HttpTransport, MailTransport};
 use crate::{NotifyError, SendError};
 use limes_core::finding::Severity;
@@ -27,6 +28,7 @@ const TICK_INTERVAL: Duration = Duration::from_secs(60);
 const RETRY_BASE_SECONDS: i32 = 30;
 const RETRY_MAX_SECONDS: i32 = 30 * 60;
 const CAP_DEFER_SECONDS: i32 = 5 * 60;
+const MIN_DEFER_SECONDS: i64 = 60;
 /// A delivery that has not gone out after this long (caps, outages) is given up on, not retried forever.
 const MAX_DELIVERY_AGE_SECONDS: i64 = 24 * 60 * 60;
 /// Messages per integration per hour; the rest wait (invariant 16: sends are capped per channel).
@@ -50,8 +52,8 @@ pub enum Outcome {
     Skipped,
     Retry(&'static str),
     Failed(&'static str),
-    /// The integration's hourly cap is reached; try again later without counting an attempt.
-    Deferred,
+    /// A rate limit, ours or the receiver's: try again after this many seconds.
+    Deferred(i32),
 }
 
 fn link(public_url: Option<&str>, slug: &str, path: &str) -> Option<String> {
@@ -156,12 +158,41 @@ fn retry_delay(attempts: i32) -> i32 {
         .min(RETRY_MAX_SECONDS)
 }
 
+/// Spreads a backlog over the hours it needs, so each waiting delivery wakes about once rather than every few
+/// minutes: `first` is the wait of the head of the queue, and every full cap ahead of this one adds an hour.
+async fn backlog_delay(
+    deps: &Deps,
+    work: &DeliveryWork,
+    first: Option<i64>,
+) -> Result<i32, NotifyError> {
+    let cap = deps.hourly_cap.max(1);
+    let position = alerts::backlog_position(&deps.pool, work.integration_id, work.id).await?;
+    let first = match first {
+        Some(seconds) => seconds,
+        None => alerts::seconds_until_send_slot(&deps.pool, work.integration_id, position % cap)
+            .await?
+            .map_or(i64::from(CAP_DEFER_SECONDS), |seconds| {
+                seconds.max(MIN_DEFER_SECONDS)
+            }),
+    };
+    let delay = first
+        .saturating_add((position / cap).saturating_mul(60 * 60))
+        .min(MAX_DELIVERY_AGE_SECONDS);
+    Ok(i32::try_from(delay).unwrap_or(CAP_DEFER_SECONDS))
+}
+
 async fn record_failure(
+    deps: &Deps,
     connection: &mut PgConnection,
     work: &DeliveryWork,
     error: SendError,
     is_last_attempt: bool,
 ) -> Result<Outcome, NotifyError> {
+    if let Some(seconds) = error.defer_seconds {
+        let delay = backlog_delay(deps, work, Some(i64::from(seconds))).await?;
+        alerts::defer_delivery(connection, work.id, delay, false).await?;
+        return Ok(Outcome::Deferred(delay));
+    }
     if error.is_retryable && !is_last_attempt {
         alerts::mark_delivery_failed(
             connection,
@@ -219,14 +250,17 @@ async fn deliver_locked(
         return Ok(Outcome::Skipped);
     };
     if work.age_seconds > MAX_DELIVERY_AGE_SECONDS {
-        return record_failure(transaction, &work, SendError::permanent("expired"), true).await;
+        let expired = SendError::permanent("expired");
+        return record_failure(deps, transaction, &work, expired, true).await;
     }
     if alerts::sent_in_last_hour(&deps.pool, work.integration_id).await? >= deps.hourly_cap {
-        alerts::defer_delivery(transaction, work.id, CAP_DEFER_SECONDS).await?;
-        return Ok(Outcome::Deferred);
+        let delay = backlog_delay(deps, &work, None).await?;
+        alerts::defer_delivery(transaction, work.id, delay, true).await?;
+        return Ok(Outcome::Deferred(delay));
     }
     let Some(kind) = IntegrationKind::parse(&work.integration_kind) else {
         return record_failure(
+            deps,
             transaction,
             &work,
             SendError::permanent("not_configured"),
@@ -246,6 +280,7 @@ async fn deliver_locked(
             let text = opened.and_then(|bytes| String::from_utf8(bytes.to_vec()).ok());
             let Some(text) = text else {
                 return record_failure(
+                    deps,
                     transaction,
                     &work,
                     SendError::permanent("secret_unreadable"),
@@ -256,6 +291,10 @@ async fn deliver_locked(
             Some(text)
         }
     };
+    if kind.is_tracker() && work.kind != "test" {
+        let token = secret.as_deref().unwrap_or_default();
+        return deliver_issue(deps, transaction, &work, kind, token, is_last_attempt).await;
+    }
     let Some(message) = build_message(deps, &work).await? else {
         // The event was removed, or the row is malformed: nothing to say.
         alerts::mark_delivery_failed(transaction, work.id, "event_gone", None).await?;
@@ -280,8 +319,56 @@ async fn deliver_locked(
             alerts::mark_delivery_sent(transaction, work.id).await?;
             Ok(Outcome::Sent)
         }
-        Err(error) => record_failure(transaction, &work, error, is_last_attempt).await,
+        Err(error) => record_failure(deps, transaction, &work, error, is_last_attempt).await,
     }
+}
+
+/// Opens the issue of a new finding in a tracker, once per finding however often it is tried.
+async fn deliver_issue(
+    deps: &Deps,
+    transaction: &mut PgConnection,
+    work: &DeliveryWork,
+    kind: IntegrationKind,
+    token: &str,
+    is_last_attempt: bool,
+) -> Result<Outcome, NotifyError> {
+    let event = match work.event_id {
+        Some(id) => alerts::event_summary(&deps.pool, work.project_id, id).await?,
+        None => None,
+    };
+    let Some((event, finding_id)) = event.and_then(|e| e.finding_id.map(|id| (e, id))) else {
+        alerts::mark_delivery_failed(transaction, work.id, "event_gone", None).await?;
+        return Ok(Outcome::Failed("event_gone"));
+    };
+    // Committed at once, so the reference survives a crash after the tracker has the issue.
+    let is_first_attempt =
+        alerts::claim_finding_issue(&deps.pool, work.project_id, work.integration_id, finding_id)
+            .await?;
+    let Some(claim) =
+        alerts::lock_finding_issue(transaction, work.integration_id, finding_id).await?
+    else {
+        let busy = SendError::transient("issue_busy");
+        return record_failure(deps, transaction, work, busy, is_last_attempt).await;
+    };
+    if claim.issue_url.is_none() {
+        let item = item(deps.public_url.as_deref(), &event);
+        let issue = NewIssue {
+            title: &item.title,
+            severity: item.severity,
+            link: item.link.as_deref(),
+            reference: &claim.reference,
+            since: &claim.since,
+            is_first_attempt,
+        };
+        match open_issue(kind, &work.config, token, &issue, deps.http.as_ref()).await {
+            Ok(url) => alerts::set_issue_url(transaction, claim.id, &url).await?,
+            Err(error) => {
+                return record_failure(deps, transaction, work, error, is_last_attempt).await;
+            }
+        }
+    }
+    alerts::mark_delivery_sent(transaction, work.id).await?;
+    Ok(Outcome::Sent)
 }
 
 async fn process_job(deps: &Deps, job: &Job, worker_id: &str) -> Result<(), NotifyError> {
@@ -317,16 +404,11 @@ async fn process_job(deps: &Deps, job: &Job, worker_id: &str) -> Result<(), Noti
         Outcome::Failed(code) => {
             limes_jobs::fail(pool, job.id, worker_id, code, FailureKind::Permanent).await?;
         }
-        Outcome::Deferred => {
+        Outcome::Deferred(delay) => {
             limes_jobs::complete(pool, job.id, worker_id).await?;
             let mut connection = pool.acquire().await?;
-            alerts::enqueue_delivery_job(
-                &mut connection,
-                job.project_id,
-                delivery_id,
-                CAP_DEFER_SECONDS,
-            )
-            .await?;
+            alerts::enqueue_delivery_job(&mut connection, job.project_id, delivery_id, delay)
+                .await?;
         }
     }
     Ok(())

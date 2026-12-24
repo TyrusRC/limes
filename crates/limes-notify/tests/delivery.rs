@@ -4,6 +4,7 @@ use limes_crypto::{Key, SecretBox, sign_body};
 use limes_db::alerts::{self, IntegrationKind, NewRule};
 use limes_db::projects;
 use limes_db::users::{self, NewUser};
+use limes_net::Fetched;
 use limes_notify::transport::BoxFuture;
 use limes_notify::{
     DEFAULT_HOURLY_CAP, Deps, HttpTransport, MailTransport, Outcome, SendError, deliver,
@@ -21,11 +22,43 @@ struct Recorder {
     mails: Mutex<Vec<(Vec<String>, String, String)>>,
     statuses: Mutex<Vec<u16>>,
     delay: std::time::Duration,
+    /// Replies to tracker requests, last first.
+    replies: Mutex<Vec<(u16, String)>>,
+    /// Rate-limit headers of every tracker reply: retry-after and x-ratelimit-remaining.
+    limit_headers: Mutex<(Option<u64>, Option<u64>)>,
 }
 
 const SIGNING: &str = "0123456789abcdef0123456789abcdef-signing";
 
 impl HttpTransport for Recorder {
+    fn exchange<'a>(
+        &'a self,
+        url: &'a str,
+        headers: &'a [(&'a str, &'a str)],
+        body: Option<&'a [u8]>,
+    ) -> BoxFuture<'a, Result<Fetched, SendError>> {
+        Box::pin(async move {
+            self.requests.lock().unwrap().push((
+                url.to_owned(),
+                headers
+                    .iter()
+                    .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+                    .collect(),
+                String::from_utf8(body.unwrap_or_default().to_vec()).unwrap(),
+            ));
+            let (status, reply) = self.replies.lock().unwrap().pop().expect("a reply");
+            let (retry_after_seconds, rate_limit_remaining) = *self.limit_headers.lock().unwrap();
+            Ok(Fetched {
+                status,
+                location: None,
+                retry_after_seconds,
+                rate_limit_remaining,
+                rate_limit_reset: None,
+                body: reply.into_bytes(),
+            })
+        })
+    }
+
     fn post<'a>(
         &'a self,
         url: &'a str,
@@ -434,7 +467,7 @@ async fn an_unreadable_secret_fails_closed_and_the_cap_defers(pool: PgPool) {
     capped.hourly_cap = 0;
     assert_eq!(
         deliver(&capped, again, false).await.unwrap(),
-        Outcome::Deferred
+        Outcome::Deferred(300)
     );
 }
 
@@ -526,7 +559,7 @@ async fn deferred_deliveries_count_attempts_and_expire_after_a_day(pool: PgPool)
     capped.hourly_cap = 0;
     assert_eq!(
         deliver(&capped, delivery, false).await.unwrap(),
-        Outcome::Deferred
+        Outcome::Deferred(300)
     );
     let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM deliveries")
         .fetch_one(&pool)
@@ -667,4 +700,249 @@ async fn a_late_committing_event_is_still_in_the_next_digest(pool: PgPool) {
         "SELECT e.title FROM alert_rule_digested g JOIN change_events e ON e.id = g.event_id ORDER BY e.title",
     ).fetch_all(&pool).await.unwrap();
     assert_eq!(titles, ["fast", "slow"]);
+}
+
+/// A finding with its `finding.new` event, which has a hostile title.
+async fn new_finding(pool: &PgPool, project: i64) -> i64 {
+    let asset: i64 = sqlx::query_scalar(
+        "INSERT INTO assets (project_id, kind, value, scope_tier)
+         VALUES ($1, 'root_domain', 'a.example.com', 'owned_root') RETURNING id",
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO finding_definitions (id, source, title, default_severity, category)
+         VALUES ('t', 'check', 'T', 3, 'network')
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let finding: i64 = sqlx::query_scalar(
+        "INSERT INTO findings (project_id, asset_id, definition_id, location, fingerprint, severity, confidence)
+         VALUES ($1, $2, 't', '', sha256('t'), 3, 'verified') RETURNING id",
+    )
+    .bind(project)
+    .bind(asset)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    finding_event(pool, project, finding, "finding.new").await;
+    finding
+}
+
+async fn finding_event(pool: &PgPool, project: i64, finding: i64, kind: &str) {
+    sqlx::query(
+        "INSERT INTO change_events (project_id, kind, finding_id, severity, title, detail)
+         VALUES ($1, $2, $3, 3, 'Open panel @org/team', '{\"evidence\": \"EVIDENCE-TOKEN-123\"}')",
+    )
+    .bind(project)
+    .bind(kind)
+    .bind(finding)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_tracker_gets_one_issue_per_new_finding_even_when_a_reply_is_lost(pool: PgPool) {
+    let s = setup(&pool).await;
+    let id = make_integration(
+        &pool,
+        &s,
+        IntegrationKind::Github,
+        json!({"base_url": "https://github.com", "repository": "acme/security"}),
+        Some("ghp_token"),
+    )
+    .await;
+    rule_for(&pool, &s, id, "immediate").await;
+    let finding = new_finding(&pool, s.project).await;
+    finding_event(&pool, s.project, finding, "finding.regressed").await;
+    let delivery: i64 = sqlx::query_scalar("SELECT id FROM deliveries")
+        .fetch_one(&pool)
+        .await
+        .expect("only the new finding is queued");
+
+    let recorder = Arc::new(Recorder::default());
+    // The issue is created but the reply is unusable. A first attempt looks nothing up.
+    *recorder.replies.lock().unwrap() = vec![(201, "garbled".into())];
+    let deps = deps(&pool, &recorder);
+    let first = deliver(&deps, delivery, false).await.unwrap();
+    assert_eq!(first, Outcome::Retry("bad_reply"));
+    let (url, headers, body) = recorder.requests.lock().unwrap()[0].clone();
+    assert_eq!(url, "https://api.github.com/repos/acme/security/issues");
+    assert!(headers.contains(&("authorization".into(), "Bearer ghp_token".into())));
+    assert!(!body.contains("EVIDENCE") && !body.contains("ghp_token"));
+    let sent: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(!sent["body"].as_str().unwrap().contains("@org"));
+
+    let listing = json!([{"number": 7, "body": sent["body"], "html_url": "https://evil.example/"}]);
+    *recorder.replies.lock().unwrap() = vec![(200, listing.to_string())];
+    assert_eq!(
+        deliver(&deps, delivery, false).await.unwrap(),
+        Outcome::Sent
+    );
+    let requests = recorder.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "no second POST");
+    assert!(requests[1].0.contains("sort=created&direction=desc&since="));
+    let urls = alerts::finding_issue_urls(&pool, s.project, finding)
+        .await
+        .unwrap();
+    assert_eq!(urls, ["https://github.com/acme/security/issues/7"]);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_self_hosted_gitlab_project_gets_an_issue_and_the_test_opens_none(pool: PgPool) {
+    let s = setup(&pool).await;
+    let id = make_integration(
+        &pool,
+        &s,
+        IntegrationKind::Gitlab,
+        json!({"base_url": "https://git.example.com", "repository": "sec/sub/alerts"}),
+        Some("glpat-token"),
+    )
+    .await;
+    rule_for(&pool, &s, id, "immediate").await;
+    let finding = new_finding(&pool, s.project).await;
+    let recorder = Arc::new(Recorder::default());
+    *recorder.replies.lock().unwrap() = vec![(201, r#"{"iid": 3}"#.into())];
+    let deps = deps(&pool, &recorder);
+    assert!(process_one(&deps, "w").await.unwrap());
+    assert_eq!(
+        alerts::finding_issue_urls(&pool, s.project, finding)
+            .await
+            .unwrap(),
+        ["https://git.example.com/sec/sub/alerts/-/issues/3"]
+    );
+    recorder.requests.lock().unwrap().clear();
+    *recorder.replies.lock().unwrap() = vec![(200, "{}".into())];
+    send_test(&pool, &s, id, &recorder).await;
+    let requests = recorder.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].0,
+        "https://git.example.com/api/v4/projects/sec%2Fsub%2Falerts"
+    );
+    assert!(requests[0].2.is_empty());
+}
+
+async fn github_delivery(pool: &PgPool, s: &Setup) -> (i64, i64) {
+    let config = json!({"base_url": "https://github.com", "repository": "acme/security"});
+    let id = make_integration(pool, s, IntegrationKind::Github, config, Some("ghp_token")).await;
+    rule_for(pool, s, id, "immediate").await;
+    let finding = new_finding(pool, s.project).await;
+    let delivery: i64 = sqlx::query_scalar("SELECT id FROM deliveries")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    (delivery, finding)
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_rate_limit_is_waited_out_without_using_an_attempt(pool: PgPool) {
+    let s = setup(&pool).await;
+    github_delivery(&pool, &s).await;
+    let recorder = Arc::new(Recorder::default());
+    *recorder.limit_headers.lock().unwrap() = (Some(900), None);
+    *recorder.replies.lock().unwrap() = vec![(403, "{}".into())];
+    assert!(process_one(&deps(&pool, &recorder), "w").await.unwrap());
+    let (status, attempts, wait): (String, i32, i64) = sqlx::query_as(
+        "SELECT status, attempts, extract(epoch FROM next_attempt_at - now())::bigint FROM deliveries",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((status.as_str(), attempts), ("retrying", 0));
+    assert!((890..=900).contains(&wait), "{wait}");
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM jobs WHERE status = 'queued' AND run_at > now() + interval '14 minutes'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(queued, 1);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_403_without_rate_limit_headers_is_final(pool: PgPool) {
+    let s = setup(&pool).await;
+    let (delivery, _) = github_delivery(&pool, &s).await;
+    let recorder = Arc::new(Recorder::default());
+    *recorder.limit_headers.lock().unwrap() = (None, Some(42));
+    *recorder.replies.lock().unwrap() = vec![(403, "{}".into())];
+    assert_eq!(
+        deliver(&deps(&pool, &recorder), delivery, false)
+            .await
+            .unwrap(),
+        Outcome::Failed("http_403")
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_lookup_stops_at_issues_older_than_the_claim(pool: PgPool) {
+    let s = setup(&pool).await;
+    let (delivery, finding) = github_delivery(&pool, &s).await;
+    let recorder = Arc::new(Recorder::default());
+    let deps = deps(&pool, &recorder);
+    *recorder.replies.lock().unwrap() = vec![(500, "{}".into())];
+    deliver(&deps, delivery, false).await.unwrap();
+    // A full page that reaches back past the claim: no further page is asked for.
+    let old: Vec<_> = (0..30)
+        .map(|n| json!({"number": n, "body": "x", "created_at": "2000-01-01T00:00:00Z"}))
+        .collect();
+    *recorder.replies.lock().unwrap() = vec![
+        (201, r#"{"number": 9}"#.into()),
+        (200, serde_json::Value::from(old).to_string()),
+    ];
+    assert_eq!(
+        deliver(&deps, delivery, false).await.unwrap(),
+        Outcome::Sent
+    );
+    assert_eq!(recorder.requests.lock().unwrap().len(), 3);
+    assert_eq!(
+        alerts::finding_issue_urls(&pool, s.project, finding)
+            .await
+            .unwrap(),
+        ["https://github.com/acme/security/issues/9"]
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_tracker_backlog_is_capped_and_deferred_by_position(pool: PgPool) {
+    let s = setup(&pool).await;
+    let config = json!({"base_url": "https://github.com", "repository": "acme/security"});
+    let id = make_integration(
+        &pool,
+        &s,
+        IntegrationKind::Github,
+        config,
+        Some("ghp_token"),
+    )
+    .await;
+    rule_for(&pool, &s, id, "immediate").await;
+    let finding = new_finding(&pool, s.project).await;
+    sqlx::query(
+        "INSERT INTO change_events (project_id, kind, severity, title, finding_id)
+         SELECT $1, 'finding.new', 3, 'flood', $2 FROM generate_series(1, 1500)",
+    )
+    .bind(s.project)
+    .bind(finding)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM deliveries ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(ids.len(), 1440);
+    let recorder = Arc::new(Recorder::default());
+    let mut capped = deps(&pool, &recorder);
+    capped.hourly_cap = 0;
+    // A cap of zero counts as one an hour: two ahead means two hours later.
+    assert_eq!(
+        deliver(&capped, ids[2], false).await.unwrap(),
+        Outcome::Deferred(300 + 2 * 3600)
+    );
 }

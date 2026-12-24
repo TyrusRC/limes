@@ -67,6 +67,14 @@ struct IntegrationsPage {
     kind: &'static str,
     name_value: String,
     url_value: String,
+    project_key_value: String,
+    issue_type_value: String,
+    recipients_value: String,
+    repository_value: String,
+    /// The integration being edited; 0 when the form adds one.
+    editing: i64,
+    /// Where an edited webhook sends now (its full URL is never shown).
+    current_host: String,
     sort: Sorter,
     errors: Vec<String>,
 }
@@ -78,6 +86,8 @@ fn kind_hint(kind: IntegrationKind) -> &'static str {
         IntegrationKind::Email => "A mail to one or more addresses",
         IntegrationKind::Jira => "An issue in a project",
         IntegrationKind::Webhook => "A signed JSON request to your own endpoint",
+        IntegrationKind::Github => "A GitHub issue for each new finding",
+        IntegrationKind::Gitlab => "A GitLab issue for each new finding",
     }
 }
 
@@ -87,6 +97,12 @@ struct Draft {
     kind: Option<IntegrationKind>,
     name: String,
     url: String,
+    project_key: String,
+    issue_type: String,
+    recipients: String,
+    repository: String,
+    editing: i64,
+    current_host: String,
 }
 
 /// A short, non-secret description of where an integration sends: a host, a Jira site or the recipients.
@@ -95,6 +111,7 @@ fn target_of(kind: &str, config: &Value) -> String {
     match kind {
         "webhook" => text("host").to_owned(),
         "jira" => format!("{} ({})", host_of(text("base_url")), text("project_key")),
+        "github" | "gitlab" => format!("{}/{}", host_of(text("base_url")), text("repository")),
         "email" => config
             .get("recipients")
             .and_then(Value::as_array)
@@ -170,6 +187,12 @@ async fn render_integrations(
             kind: draft.kind.map_or("", IntegrationKind::as_str),
             name_value: draft.name,
             url_value: draft.url,
+            project_key_value: draft.project_key,
+            issue_type_value: draft.issue_type,
+            recipients_value: draft.recipients,
+            repository_value: draft.repository,
+            editing: draft.editing,
+            current_host: draft.current_host,
             errors,
         },
     ))
@@ -222,7 +245,46 @@ pub struct NewIntegration {
     #[serde(default)]
     recipients: String,
     #[serde(default)]
+    repository: String,
+    #[serde(default)]
     secret: String,
+}
+
+/// The settings of the form as [`limes_notify::validate_config`] reads them.
+fn raw_config(kind: IntegrationKind, form: &NewIntegration) -> Value {
+    match kind {
+        IntegrationKind::Webhook => json!({ "url": form.url }),
+        IntegrationKind::Slack | IntegrationKind::Teams => json!({}),
+        IntegrationKind::Jira => {
+            json!({ "base_url": form.url, "project_key": form.project_key.trim(), "issue_type": form.issue_type })
+        }
+        IntegrationKind::Email => {
+            let list: Vec<&str> = form
+                .recipients
+                .split(',')
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .collect();
+            json!({ "recipients": list })
+        }
+        IntegrationKind::Github | IntegrationKind::Gitlab => {
+            json!({ "base_url": form.url, "repository": form.repository })
+        }
+    }
+}
+
+/// The draft that shows a submitted form again, without its secret.
+fn submitted(kind: Option<IntegrationKind>, form: &NewIntegration) -> Draft {
+    Draft {
+        kind,
+        name: form.name.clone(),
+        url: form.url.clone(),
+        project_key: form.project_key.clone(),
+        issue_type: form.issue_type.clone(),
+        recipients: form.recipients.clone(),
+        repository: form.repository.clone(),
+        ..Draft::default()
+    }
 }
 
 fn clean_name(name: &str) -> Option<&str> {
@@ -245,11 +307,7 @@ pub async fn create_integration(
             &principal,
             &scope,
             (StatusCode::UNPROCESSABLE_ENTITY, None),
-            Draft {
-                kind: IntegrationKind::parse(&form.kind),
-                name: form.name.clone(),
-                url: form.url.clone(),
-            },
+            submitted(IntegrationKind::parse(&form.kind), &form),
             errors,
         )
     };
@@ -262,23 +320,7 @@ pub async fn create_integration(
         ))
         .await;
     };
-    let raw_config = match kind {
-        IntegrationKind::Webhook => json!({ "url": form.url }),
-        IntegrationKind::Slack | IntegrationKind::Teams => json!({}),
-        IntegrationKind::Jira => {
-            json!({ "base_url": form.url, "project_key": form.project_key.trim(), "issue_type": form.issue_type })
-        }
-        IntegrationKind::Email => {
-            let list: Vec<&str> = form
-                .recipients
-                .split(',')
-                .map(str::trim)
-                .filter(|r| !r.is_empty())
-                .collect();
-            json!({ "recipients": list })
-        }
-    };
-    let config = match limes_notify::validate_config(kind, &raw_config) {
+    let config = match limes_notify::validate_config(kind, &raw_config(kind, &form)) {
         Ok(config) => config,
         Err(message) => return refuse(problem(message)).await,
     };
@@ -340,6 +382,256 @@ pub async fn create_integration(
         &format!("{id}:{}", kind.as_str()),
     )
     .await?;
+    Ok(flash::redirect(
+        &format!("{}/integrations", base_url(&scope)),
+        Flash::IntegrationSaved,
+        state.config.cookie_secure,
+    ))
+}
+
+/// The form to change an integration, filled with everything but its secret.
+pub async fn edit_integration(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, integration_id)): AppPath<(String, i64)>,
+) -> Result<Response, AppError> {
+    let found = alerts::list_integrations(&state.pool, scope.project().id)
+        .await?
+        .into_iter()
+        .find(|i| i.id == integration_id);
+    let Some((found, kind)) =
+        found.and_then(|i| IntegrationKind::parse(&i.kind).map(|kind| (i, kind)))
+    else {
+        return Ok(views::not_found(principal.page()));
+    };
+    let text = |key: &str| {
+        found
+            .config
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let draft = Draft {
+        kind: Some(kind),
+        name: found.name.clone(),
+        url: text("base_url"),
+        project_key: text("project_key"),
+        issue_type: text("issue_type"),
+        recipients: if kind == IntegrationKind::Email {
+            target_of(&found.kind, &found.config)
+        } else {
+            String::new()
+        },
+        repository: text("repository"),
+        editing: integration_id,
+        current_host: text("host"),
+    };
+    render_integrations(
+        &state,
+        &principal,
+        &scope,
+        (StatusCode::OK, None),
+        draft,
+        Vec::new(),
+    )
+    .await
+}
+
+/// Where the stored secret is sent: changing it asks for the secret again.
+fn destination(config: &Value) -> [Option<&Value>; 3] {
+    ["base_url", "project_key", "repository"].map(|key| config.get(key))
+}
+
+/// What an edit stores: the plain settings and, when it changes, the text to seal with the text for its tail.
+struct Change {
+    config: Value,
+    secret: Option<(String, Option<String>)>,
+    /// Messages go somewhere else from now on.
+    is_moved: bool,
+}
+
+fn plan_change(
+    kind: IntegrationKind,
+    stored: &alerts::StoredIntegration,
+    form: &NewIntegration,
+    open: impl Fn() -> Option<Value>,
+) -> Result<Change, &'static str> {
+    let secret = Some(form.secret.trim()).filter(|s| !s.is_empty());
+    let keep = Change {
+        config: stored.config.clone(),
+        secret: None,
+        is_moved: false,
+    };
+    if kind == IntegrationKind::Webhook {
+        let url = Some(form.url.trim()).filter(|u| !u.is_empty());
+        if url.is_none() && secret.is_none() {
+            return Ok(keep);
+        }
+        // The URL and the signing secret are sealed together, so the one not typed is read back.
+        let old = open();
+        let old = |key: &str| {
+            old.as_ref()
+                .and_then(|v| v.get(key))
+                .and_then(Value::as_str)
+        };
+        let url = url
+            .or_else(|| old("url"))
+            .ok_or("Enter the endpoint URL.")?;
+        let is_moved = old("url") != Some(url);
+        if secret.is_none() {
+            // The same URL typed again changes nothing.
+            return if is_moved {
+                Err("Enter the signing secret again: the endpoint changes.")
+            } else {
+                Ok(keep)
+            };
+        }
+        let signing = secret
+            .or_else(|| old("signing_secret"))
+            .ok_or("Enter the signing secret.")?;
+        let config = limes_notify::validate_config(kind, &json!({ "url": url }))?;
+        limes_notify::validate_secret(kind, Some(signing))?;
+        let (config, sealed) = limes_notify::webhook_storage(&config, signing)?;
+        return Ok(Change {
+            config,
+            secret: Some((sealed, Some(signing.to_owned()))),
+            is_moved,
+        });
+    }
+    let config = limes_notify::validate_config(kind, &raw_config(kind, form))?;
+    let is_moved = destination(&config) != destination(&stored.config)
+        || config.get("recipients") != stored.config.get("recipients");
+    if secret.is_none() {
+        if destination(&config) != destination(&stored.config) {
+            return Err("Enter the secret again: the destination changes.");
+        }
+        return Ok(Change {
+            config,
+            secret: None,
+            is_moved,
+        });
+    }
+    limes_notify::validate_secret(kind, secret)?;
+    Ok(Change {
+        config,
+        secret: secret.map(|text| (text.to_owned(), None)),
+        is_moved,
+    })
+}
+
+pub async fn update_integration(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, integration_id)): AppPath<(String, i64)>,
+    AppForm(form): AppForm<NewIntegration>,
+) -> Result<Response, AppError> {
+    let project_id = scope.project().id;
+    let mut transaction = state.pool.begin().await.map_err(DbError::from)?;
+    let stored =
+        alerts::integration_for_update(&mut transaction, project_id, integration_id).await?;
+    let Some((stored, kind)) =
+        stored.and_then(|s| IntegrationKind::parse(&s.kind).map(|kind| (s, kind)))
+    else {
+        return Ok(views::not_found(principal.page()));
+    };
+    let refuse = |message: &str| {
+        let mut draft = submitted(Some(kind), &form);
+        draft.editing = integration_id;
+        if kind == IntegrationKind::Webhook {
+            draft.current_host = target_of(&stored.kind, &stored.config);
+        }
+        render_integrations(
+            &state,
+            &principal,
+            &scope,
+            (StatusCode::UNPROCESSABLE_ENTITY, None),
+            draft,
+            vec![message.to_owned()],
+        )
+    };
+    let Some(name) = clean_name(&form.name) else {
+        drop(transaction);
+        return refuse("Give the integration a name of up to 100 characters.").await;
+    };
+    let open = || {
+        let sealed = std::str::from_utf8(stored.secret.as_deref()?).ok()?;
+        let bytes = state
+            .secrets
+            .as_ref()?
+            .decrypt(
+                sealed,
+                &limes_notify::secret_context(project_id, integration_id),
+            )
+            .ok()?;
+        serde_json::from_slice(&bytes).ok()
+    };
+    let change = match plan_change(kind, &stored, &form, open) {
+        Ok(change) => change,
+        Err(message) => {
+            drop(transaction);
+            return refuse(message).await;
+        }
+    };
+    match alerts::update_integration(
+        &mut transaction,
+        project_id,
+        integration_id,
+        name,
+        &change.config,
+    )
+    .await
+    {
+        Ok(()) => {}
+        Err(DbError::Conflict) => {
+            drop(transaction);
+            return refuse("An integration with that name already exists.").await;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    if let Some((text, tail_source)) = &change.secret {
+        let Some(secrets) = state.secrets.as_ref() else {
+            tracing::error!("an integration secret was submitted but no secret box is configured");
+            return Err(AppError::Internal);
+        };
+        let (sealed, tail) = limes_notify::seal_secret(
+            secrets,
+            project_id,
+            integration_id,
+            text,
+            tail_source.as_deref(),
+        )
+        .map_err(|error| {
+            tracing::error!(%error, "sealing an integration secret failed");
+            AppError::Internal
+        })?;
+        alerts::set_integration_secret(
+            &mut transaction,
+            project_id,
+            integration_id,
+            &sealed,
+            tail.as_deref(),
+        )
+        .await?;
+    }
+    // What changed, never the address or the secret themselves.
+    let moved = if change.is_moved { ":destination" } else { "" };
+    let changed = if change.secret.is_some() {
+        ":secret"
+    } else {
+        ""
+    };
+    record_audit_event(
+        &mut *transaction,
+        Some(principal.user_id()),
+        Some(project_id),
+        "alert_integration_updated",
+        &format!("{integration_id}:{}{moved}{changed}", kind.as_str()),
+    )
+    .await?;
+    transaction.commit().await.map_err(DbError::from)?;
     Ok(flash::redirect(
         &format!("{}/integrations", base_url(&scope)),
         Flash::IntegrationSaved,
@@ -605,6 +897,18 @@ pub async fn create_rule(
     if integration_id.is_none() && digest_mode == "daily" {
         return refuse("A daily digest needs an integration; in-app notifications are immediate.")
             .await;
+    }
+    if digest_mode == "daily" {
+        let is_tracker = alerts::list_integrations(&state.pool, scope.project().id)
+            .await?
+            .iter()
+            .any(|i| {
+                Some(i.id) == integration_id
+                    && IntegrationKind::parse(&i.kind).is_some_and(IntegrationKind::is_tracker)
+            });
+        if is_tracker {
+            return refuse("GitHub and GitLab open one issue per finding: choose immediate.").await;
+        }
     }
     let rule = NewRule {
         name,

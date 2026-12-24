@@ -109,6 +109,8 @@ struct FindingPage {
     recheck_asset_id: Option<i64>,
     /// The page a "page was replaced" finding would accept; `None` hides the button.
     accept_page: Option<u64>,
+    /// Issues opened for this finding in GitHub or GitLab.
+    issues: Vec<String>,
     errors: Vec<String>,
 }
 
@@ -256,6 +258,12 @@ async fn render_detail(
             can_claim_fix: can_act && is_unresolved,
             recheck_asset_id,
             accept_page,
+            issues: limes_db::alerts::finding_issue_urls(
+                &state.pool,
+                scope.project().id,
+                finding_id,
+            )
+            .await?,
             text,
             finding,
             errors,

@@ -159,6 +159,7 @@
       <dt>Location</dt><dd><code>{{ finding.location }}</code></dd>
       <dt>First seen</dt><dd>{% call ui::when(finding.first_seen) %}{% endcall %}</dd>
       <dt>Last seen</dt><dd>{% call ui::when(finding.last_seen) %}{% endcall %}</dd>
+      {% if !issues.is_empty() %}<dt>Issues</dt>{% for url in issues %}<dd><a href="{{ url }}" rel="noopener noreferrer">{{ url }}</a></dd>{% endfor %}{% endif %}
     </dl>
     <p class="hint"><a href="{{ base }}/findings?definition={{ finding.definition_id|urlencode }}">Other assets with this issue</a></p>
     {% if has_attack_path %}<p class="hint"><a href="{{ base }}/attack-paths#finding-{{ finding.id }}">See the path behind this finding</a></p>{% endif %}

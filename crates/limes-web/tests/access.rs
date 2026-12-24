@@ -621,6 +621,20 @@ impl Fixture {
                 ],
             ),
             alpha(
+                "GET",
+                "/projects/{slug}/integrations/{integration_id}/edit",
+                vec![],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/integrations/{integration_id}/edit",
+                vec![
+                    ("kind", "email".into()),
+                    ("name", "mail".into()),
+                    ("recipients", "ops@example.com".into()),
+                ],
+            ),
+            alpha(
                 "POST",
                 "/projects/{slug}/integrations/{integration_id}/test",
                 vec![],

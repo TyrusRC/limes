@@ -416,6 +416,16 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             Policy::ProjectRole(Role::Admin),
             alerts::create_integration,
         )
+        .get(
+            "/projects/{slug}/integrations/{integration_id}/edit",
+            Policy::ProjectRole(Role::Admin),
+            alerts::edit_integration,
+        )
+        .post(
+            "/projects/{slug}/integrations/{integration_id}/edit",
+            Policy::ProjectRole(Role::Admin),
+            alerts::update_integration,
+        )
         .post(
             "/projects/{slug}/integrations/{integration_id}/test",
             Policy::ProjectRole(Role::Admin),

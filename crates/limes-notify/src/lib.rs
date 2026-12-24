@@ -12,6 +12,7 @@ mod config;
 mod error;
 mod message;
 mod secrets;
+mod tracker;
 pub mod transport;
 mod worker;
 
