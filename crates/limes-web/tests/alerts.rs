@@ -552,3 +552,95 @@ async fn the_integration_form_shows_the_fields_of_one_kind_and_keeps_what_was_ty
     );
     assert!(!form.contains("do-not-show-this-again"));
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_edit_keeps_the_secret_until_the_destination_changes(pool: PgPool) {
+    let s = setup(pool.clone()).await;
+    let base = "/projects/alpha/integrations";
+    let fields = [
+        ("kind", "github"),
+        ("name", "issues"),
+        ("repository", "acme/security"),
+        ("secret", "ghp_first"),
+    ];
+    let created = s.app.post(&s.admin, base, &fields).await;
+    assert_eq!(created.status(), StatusCode::SEE_OTHER);
+    let (id, sealed): (i64, Vec<u8>) = sqlx::query_as("SELECT id, secret FROM alert_integrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let edit = format!("{base}/{id}/edit");
+    let form = text(s.app.get(&s.admin, &edit).await).await;
+    assert!(form.contains("acme/security") && !form.contains("ghp_first"));
+
+    let renamed = [
+        ("kind", "github"),
+        ("name", "renamed"),
+        ("repository", "acme/security"),
+    ];
+    let response = s.app.post(&s.admin, &edit, &renamed).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let moved = [
+        ("kind", "github"),
+        ("name", "renamed"),
+        ("repository", "acme/public"),
+    ];
+    let response = s.app.post(&s.admin, &edit, &moved).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let elsewhere = [
+        ("kind", "github"),
+        ("name", "renamed"),
+        ("url", "https://10.0.0.1"),
+        ("repository", "acme/security"),
+        ("secret", "ghp_second"),
+    ];
+    let response = s.app.post(&s.admin, &edit, &elsewhere).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let kept: Vec<u8> = sqlx::query_scalar("SELECT secret FROM alert_integrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, sealed);
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE action = 'alert_integration_updated'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1);
+
+    let response = s.app.get(&s.reader, &edit).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = s.app.post(&s.other_admin, &edit, &renamed).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_webhook_edit_needs_the_signing_secret_for_a_new_endpoint(pool: PgPool) {
+    let s = setup(pool.clone()).await;
+    let base = "/projects/alpha/integrations";
+    let fields = [
+        ("kind", "webhook"),
+        ("name", "hook"),
+        ("url", "https://hooks.example.com/in/one"),
+        ("secret", SECRET),
+    ];
+    s.app.post(&s.admin, base, &fields).await;
+    let id: i64 = sqlx::query_scalar("SELECT id FROM alert_integrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let edit = format!("{base}/{id}/edit");
+    for (url, expected) in [
+        ("", StatusCode::SEE_OTHER),
+        ("https://hooks.example.com/in/one", StatusCode::SEE_OTHER),
+        (
+            "https://other.example.com/in",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let fields = [("kind", "webhook"), ("name", "hook"), ("url", url)];
+        let response = s.app.post(&s.admin, &edit, &fields).await;
+        assert_eq!(response.status(), expected, "{url}");
+    }
+}

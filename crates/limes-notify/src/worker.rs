@@ -4,6 +4,7 @@
 use crate::channels::{Attempt, send};
 use crate::message::{Item, Message};
 use crate::secrets::secret_context;
+use crate::tracker::{NewIssue, open_issue};
 use crate::transport::{HttpTransport, MailTransport};
 use crate::{NotifyError, SendError};
 use limes_core::finding::Severity;
@@ -256,6 +257,10 @@ async fn deliver_locked(
             Some(text)
         }
     };
+    if kind.is_tracker() && work.kind != "test" {
+        let token = secret.as_deref().unwrap_or_default();
+        return deliver_issue(deps, transaction, &work, kind, token, is_last_attempt).await;
+    }
     let Some(message) = build_message(deps, &work).await? else {
         // The event was removed, or the row is malformed: nothing to say.
         alerts::mark_delivery_failed(transaction, work.id, "event_gone", None).await?;
@@ -282,6 +287,52 @@ async fn deliver_locked(
         }
         Err(error) => record_failure(transaction, &work, error, is_last_attempt).await,
     }
+}
+
+/// Opens the issue of a new finding in a tracker, once per finding however often it is tried.
+async fn deliver_issue(
+    deps: &Deps,
+    transaction: &mut PgConnection,
+    work: &DeliveryWork,
+    kind: IntegrationKind,
+    token: &str,
+    is_last_attempt: bool,
+) -> Result<Outcome, NotifyError> {
+    let event = match work.event_id {
+        Some(id) => alerts::event_summary(&deps.pool, work.project_id, id).await?,
+        None => None,
+    };
+    let Some((event, finding_id)) = event.and_then(|e| e.finding_id.map(|id| (e, id))) else {
+        alerts::mark_delivery_failed(transaction, work.id, "event_gone", None).await?;
+        return Ok(Outcome::Failed("event_gone"));
+    };
+    // Committed at once, so the reference survives a crash after the tracker has the issue.
+    alerts::claim_finding_issue(&deps.pool, work.project_id, work.integration_id, finding_id)
+        .await?;
+    let Some(claim) =
+        alerts::lock_finding_issue(transaction, work.integration_id, finding_id).await?
+    else {
+        let busy = SendError::transient("issue_busy");
+        return record_failure(transaction, work, busy, is_last_attempt).await;
+    };
+    if claim.issue_url.is_none() {
+        let item = item(deps.public_url.as_deref(), &event);
+        let issue = NewIssue {
+            title: &item.title,
+            severity: item.severity,
+            link: item.link.as_deref(),
+            reference: &claim.reference,
+            since: &claim.since,
+        };
+        match open_issue(kind, &work.config, token, &issue, deps.http.as_ref()).await {
+            Ok(url) => alerts::set_issue_url(transaction, claim.id, &url).await?,
+            Err(error) => {
+                return record_failure(transaction, work, error, is_last_attempt).await;
+            }
+        }
+    }
+    alerts::mark_delivery_sent(transaction, work.id).await?;
+    Ok(Outcome::Sent)
 }
 
 async fn process_job(deps: &Deps, job: &Job, worker_id: &str) -> Result<(), NotifyError> {

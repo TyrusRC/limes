@@ -34,15 +34,19 @@ pub enum IntegrationKind {
     Teams,
     Jira,
     Email,
+    Github,
+    Gitlab,
 }
 
 impl IntegrationKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Webhook,
         Self::Slack,
         Self::Teams,
         Self::Jira,
         Self::Email,
+        Self::Github,
+        Self::Gitlab,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -52,11 +56,18 @@ impl IntegrationKind {
             Self::Teams => "teams",
             Self::Jira => "jira",
             Self::Email => "email",
+            Self::Github => "github",
+            Self::Gitlab => "gitlab",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.as_str() == text)
+    }
+
+    /// Opens an issue per new finding instead of sending messages.
+    pub fn is_tracker(self) -> bool {
+        matches!(self, Self::Github | Self::Gitlab)
     }
 }
 
@@ -161,6 +172,123 @@ pub async fn set_integration_secret(
         return Err(DbError::Invalid);
     }
     Ok(())
+}
+
+/// An integration as the edit form needs it, locked until the caller's transaction ends.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct StoredIntegration {
+    pub kind: String,
+    pub name: String,
+    pub config: Value,
+    pub secret: Option<Vec<u8>>,
+}
+
+pub async fn integration_for_update(
+    connection: &mut PgConnection,
+    project_id: i64,
+    integration_id: i64,
+) -> Result<Option<StoredIntegration>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT kind, name, config, secret FROM alert_integrations WHERE project_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(project_id)
+    .bind(integration_id)
+    .fetch_optional(connection)
+    .await?)
+}
+
+/// Changes the name and settings; the secret is changed with [`set_integration_secret`], or kept.
+pub async fn update_integration(
+    connection: &mut PgConnection,
+    project_id: i64,
+    integration_id: i64,
+    name: &str,
+    config: &Value,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "UPDATE alert_integrations SET name = $3, config = $4 WHERE project_id = $1 AND id = $2",
+    )
+    .bind(project_id)
+    .bind(integration_id)
+    .bind(name)
+    .bind(config)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+/// Records that an issue is about to be opened; does nothing if this tracker already has a row for the finding.
+pub async fn claim_finding_issue(
+    pool: &PgPool,
+    project_id: i64,
+    integration_id: i64,
+    finding_id: i64,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO finding_issues (project_id, integration_id, finding_id) VALUES ($1, $2, $3)
+         ON CONFLICT (integration_id, finding_id) DO NOTHING",
+    )
+    .bind(project_id)
+    .bind(integration_id)
+    .bind(finding_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct IssueClaim {
+    pub id: i64,
+    pub reference: String,
+    pub issue_url: Option<String>,
+    /// An hour before the claim, to allow for the tracker's clock.
+    pub since: String,
+}
+
+/// Locks the claim until the caller's transaction ends; `None` while another worker holds it.
+pub async fn lock_finding_issue(
+    connection: &mut PgConnection,
+    integration_id: i64,
+    finding_id: i64,
+) -> Result<Option<IssueClaim>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT id, ref::text AS reference, issue_url,
+                to_char((created_at - interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS since
+         FROM finding_issues WHERE integration_id = $1 AND finding_id = $2 FOR UPDATE SKIP LOCKED",
+    )
+    .bind(integration_id)
+    .bind(finding_id)
+    .fetch_optional(connection)
+    .await?)
+}
+
+pub async fn set_issue_url(
+    connection: &mut PgConnection,
+    claim_id: i64,
+    issue_url: &str,
+) -> Result<(), DbError> {
+    sqlx::query("UPDATE finding_issues SET issue_url = $2 WHERE id = $1")
+        .bind(claim_id)
+        .bind(issue_url)
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+/// The addresses of the issues opened for a finding, oldest first.
+pub async fn finding_issue_urls(
+    pool: &PgPool,
+    project_id: i64,
+    finding_id: i64,
+) -> Result<Vec<String>, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT issue_url FROM finding_issues
+         WHERE project_id = $1 AND finding_id = $2 AND issue_url IS NOT NULL ORDER BY id",
+    )
+    .bind(project_id)
+    .bind(finding_id)
+    .fetch_all(pool)
+    .await?)
 }
 
 pub async fn list_integrations(

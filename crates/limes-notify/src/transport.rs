@@ -14,6 +14,8 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 const HTTP_DEADLINE: Duration = Duration::from_secs(10);
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+/// A page of a tracker's issues, with their descriptions.
+const MAX_LISTING_BYTES: usize = 4 * 1024 * 1024;
 const SMTP_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub trait HttpTransport: Send + Sync {
@@ -24,6 +26,16 @@ pub trait HttpTransport: Send + Sync {
         headers: &'a [(&'a str, &'a str)],
         body: &'a [u8],
     ) -> BoxFuture<'a, Result<u16, SendError>>;
+
+    /// A GET, or a POST when there is a body, that returns the status and the reply. Only issue trackers need it.
+    fn exchange<'a>(
+        &'a self,
+        _url: &'a str,
+        _headers: &'a [(&'a str, &'a str)],
+        _body: Option<&'a [u8]>,
+    ) -> BoxFuture<'a, Result<(u16, Vec<u8>), SendError>> {
+        Box::pin(async { Err(SendError::permanent("not_supported")) })
+    }
 }
 
 pub trait MailTransport: Send + Sync {
@@ -65,6 +77,27 @@ impl HttpTransport for GuardedHttp {
             limes_net::pinned_post(url, &limits, headers, body)
                 .await
                 .map(|fetched| fetched.status)
+                .map_err(|error| net_error_code(&error))
+        })
+    }
+
+    fn exchange<'a>(
+        &'a self,
+        url: &'a str,
+        headers: &'a [(&'a str, &'a str)],
+        body: Option<&'a [u8]>,
+    ) -> BoxFuture<'a, Result<(u16, Vec<u8>), SendError>> {
+        Box::pin(async move {
+            let limits = FetchLimits {
+                deadline: HTTP_DEADLINE,
+                max_body_bytes: MAX_LISTING_BYTES,
+            };
+            let fetched = match body {
+                Some(body) => limes_net::pinned_post(url, &limits, headers, body).await,
+                None => limes_net::pinned_get(url, &limits, headers).await,
+            };
+            fetched
+                .map(|fetched| (fetched.status, fetched.body))
                 .map_err(|error| net_error_code(&error))
         })
     }

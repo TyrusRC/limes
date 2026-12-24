@@ -22,36 +22,45 @@
 {% endcall %}
 {% else %}
 <section class="panel form-panel" aria-labelledby="add-heading">
-  <h2 id="add-heading">Add an integration: {{ kind|label }}</h2>
-  <form method="post" action="{{ base }}/integrations" autocomplete="off">
+  <h2 id="add-heading">{% if editing == 0 %}Add an integration{% else %}Edit integration{% endif %}: {{ kind|label }}</h2>
+  {% if editing != 0 %}<p class="hint">Leave the secret empty to keep it. It is needed again when the destination changes.</p>{% endif %}
+  <form method="post" action="{{ base }}/integrations{% if editing != 0 %}/{{ editing }}/edit{% endif %}" autocomplete="off">
     <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
     <input type="hidden" name="kind" value="{{ kind }}">
     <div class="field"><label for="i-name">Name</label><input id="i-name" name="name" type="text" maxlength="100" required aria-describedby="i-name-hint" value="{{ name_value }}">
       <p class="hint" id="i-name-hint">How alert rules show it, for example &ldquo;Security channel&rdquo;.</p></div>
     {% if kind == "webhook" %}
-    <div class="field"><label for="i-url">Endpoint URL</label><input id="i-url" name="url" type="text" maxlength="500" required value="{{ url_value }}"></div>
-    <div class="field"><label for="i-secret">Signing secret</label><input id="i-secret" name="secret" type="password" maxlength="1000" autocomplete="new-password" required aria-describedby="i-secret-hint">
+    <div class="field"><label for="i-url">Endpoint URL</label><input id="i-url" name="url" type="text" maxlength="500"{% if editing == 0 %} required{% endif %} value="{{ url_value }}">
+      {% if editing != 0 %}<p class="hint">Now sends to {{ current_host }}. Leave empty to keep the endpoint.</p>{% endif %}</div>
+    <div class="field"><label for="i-secret">Signing secret</label><input id="i-secret" name="secret" type="password" maxlength="1000" autocomplete="new-password"{% if editing == 0 %} required{% endif %} aria-describedby="i-secret-hint">
       <p class="hint" id="i-secret-hint">At least 32 characters. Your endpoint uses it to check that a message comes from Limes.</p></div>
     {% elif kind == "jira" %}
     <div class="field"><label for="i-url">Jira site address</label><input id="i-url" name="url" type="text" maxlength="500" required value="{{ url_value }}"></div>
-    <div class="field"><label for="i-key">Project key</label><input id="i-key" name="project_key" type="text" maxlength="20" required></div>
-    <div class="field"><label for="i-type">Issue type</label><input id="i-type" name="issue_type" type="text" maxlength="50"></div>
-    <div class="field"><label for="i-secret">API token</label><input id="i-secret" name="secret" type="password" maxlength="1000" autocomplete="new-password" required aria-describedby="i-secret-hint">
+    <div class="field"><label for="i-key">Project key</label><input id="i-key" name="project_key" type="text" maxlength="20" required value="{{ project_key_value }}"></div>
+    <div class="field"><label for="i-type">Issue type</label><input id="i-type" name="issue_type" type="text" maxlength="50" value="{{ issue_type_value }}"></div>
+    <div class="field"><label for="i-secret">API token</label><input id="i-secret" name="secret" type="password" maxlength="1000" autocomplete="new-password"{% if editing == 0 %} required{% endif %} aria-describedby="i-secret-hint">
       <p class="hint" id="i-secret-hint">As account-email:api-token.</p></div>
+    {% elif kind == "github" || kind == "gitlab" %}
+    <div class="field"><label for="i-url">Server address</label><input id="i-url" name="url" type="text" maxlength="200" aria-describedby="i-url-hint" value="{{ url_value }}">
+      <p class="hint" id="i-url-hint">Leave empty for {% if kind == "github" %}github.com{% else %}gitlab.com{% endif %}. A self-hosted server needs a public https address.</p></div>
+    <div class="field"><label for="i-repo">{% if kind == "github" %}Repository{% else %}Project{% endif %}</label><input id="i-repo" name="repository" type="text" maxlength="200" required aria-describedby="i-repo-hint" value="{{ repository_value }}">
+      <p class="hint" id="i-repo-hint">{% if kind == "github" %}As owner/name.{% else %}As group/name.{% endif %} Use a private one: issues name your assets and their weaknesses.</p></div>
+    <div class="field"><label for="i-secret">Access token</label><input id="i-secret" name="secret" type="password" maxlength="1000" autocomplete="new-password"{% if editing == 0 %} required{% endif %} aria-describedby="i-secret-hint">
+      <p class="hint" id="i-secret-hint">{% if kind == "github" %}A fine-grained token with read and write access to issues of this repository only.{% else %}A project access token with the api scope.{% endif %} The test button reads the repository and opens no issue.</p></div>
     {% elif kind == "email" %}
-    <div class="field"><label for="i-rcpt">Recipients</label><input id="i-rcpt" name="recipients" type="text" maxlength="500" required aria-describedby="i-rcpt-hint">
+    <div class="field"><label for="i-rcpt">Recipients</label><input id="i-rcpt" name="recipients" type="text" maxlength="500" required aria-describedby="i-rcpt-hint" value="{{ recipients_value }}">
       <p class="hint" id="i-rcpt-hint">Separate several addresses with commas.</p></div>
     {% else %}
-    <div class="field"><label for="i-secret">Webhook URL</label><input id="i-secret" name="secret" type="password" maxlength="1000" autocomplete="new-password" required aria-describedby="i-secret-hint">
+    <div class="field"><label for="i-secret">Webhook URL</label><input id="i-secret" name="secret" type="password" maxlength="1000" autocomplete="new-password"{% if editing == 0 %} required{% endif %} aria-describedby="i-secret-hint">
       <p class="hint" id="i-secret-hint">{% if kind == "teams" %}The URL of the workflow &ldquo;Post to a channel when a webhook request is received&rdquo;.{% else %}The incoming webhook URL of the Slack channel.{% endif %} It is stored like a password.</p></div>
     {% endif %}
-    <div class="row-actions"><button type="submit">Add integration</button><a class="button secondary" href="{{ base }}/integrations">Cancel</a></div>
+    <div class="row-actions"><button type="submit">{% if editing == 0 %}Add integration{% else %}Save changes{% endif %}</button><a class="button secondary" href="{{ base }}/integrations">Cancel</a></div>
   </form>
 </section>
 {% endif %}
 {% if integrations.is_empty() %}
 {% if kind.is_empty() %}
-{% call ui::empty("plug", "No integration yet", "Connect Microsoft Teams, Slack, email, Jira or a webhook, then add an alert rule that uses it.") %}<button type="button" popovertarget="add-integration">Add an integration</button>{% endcall %}
+{% call ui::empty("plug", "No integration yet", "Connect Microsoft Teams, Slack, email, Jira, GitHub, GitLab or a webhook, then add an alert rule that uses it.") %}<button type="button" popovertarget="add-integration">Add an integration</button>{% endcall %}
 {% endif %}
 {% else %}
 <table>
@@ -66,6 +75,7 @@
       <td>{% if item.last_status.is_empty() %}<span class="muted">None yet</span>{% else %}{{ item.last_status|label }}{% if !item.last_error.is_empty() %}<span class="sub">{{ item.last_error|problem }}</span>{% endif %}{% endif %}</td>
       <td>
         <div class="row-actions">
+        <a class="button secondary" href="{{ base }}/integrations/{{ item.id }}/edit">Edit<span class="visually-hidden"> {{ item.name }}</span></a>
         <form class="inline-form" method="post" action="{{ base }}/integrations/{{ item.id }}/test">
           <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
           <button type="submit" class="secondary">Send test<span class="visually-hidden"> to {{ item.name }}</span></button>

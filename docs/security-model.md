@@ -191,6 +191,13 @@ What is built, and how it is protected.
 
 Scan targets are third-party systems: only scan assets you are authorised to test.
 
+## Issue trackers
+
+GitHub and GitLab requests go through the same guarded client as every other integration, so a self-hosted server
+must be on a public https address. The access token is sealed like other integration secrets. An edit that changes
+where a secret is sent (webhook URL, server, repository, project) requires the secret again. Issue links shown in
+Limes are built from the configured server and the issue number, never copied from the tracker's reply.
+
 ## Verifying alert webhooks
 
 Every webhook request carries three headers: `x-limes-timestamp` (Unix seconds of this attempt), `x-limes-delivery`

@@ -195,6 +195,33 @@ the rule's priority, is made when the rule has none that is `open` or `in_progre
 - A finding you removed by hand is added again if it is fixed and later reopens.
 - Deleting a rule keeps its requests. Deleting a tag deletes the rules that use it.
 
+## Integrations
+
+A project admin connects destinations under Integrations and then adds alert rules that use them. Nothing is sent
+until both exist. Secrets are stored encrypted and never shown again.
+
+**Edit** changes an integration without typing its secret again. The secret is needed again when the destination
+changes: a webhook's endpoint URL, a Jira site or project key, or a GitHub or GitLab server, repository or project.
+For Slack and Teams the webhook URL is both the destination and the secret, so leave it empty to keep it.
+
+### GitHub and GitLab issues
+
+A rule that sends to a GitHub or GitLab integration opens one issue for each new finding it matches. Other events
+(a finding that comes back, asset or DNS changes) open nothing, and the daily digest is not offered. The finding page
+links to the issue. Limes does not close or update issues.
+
+The issue holds the finding's title (which names the asset), its severity, a link to Limes (when `LIMES_PUBLIC_URL`
+is set) and a `limes-ref` line that stops a retry from opening a second issue. Use a private repository.
+
+- GitHub: the repository as `owner/name` and a fine-grained token with read and write access to its issues.
+- GitLab: the project as `group/name` and a project access token with the `api` scope.
+- Leave the server address empty for github.com or gitlab.com. A self-hosted server must have a public https address;
+  private addresses are refused.
+- **Send test** reads the repository with the token. It opens no issue, so it does not prove the token may write.
+
+At most 60 issues an hour are opened per integration; the rest wait, and any still waiting after a day are dropped.
+A finding whose issue could not be opened is not tried again.
+
 ## Audit log
 Project admins find it under Settings: who did what in the project, newest first, with filters for the dates (UTC), the
 user name and the action, and a CSV download of the filtered entries (the newest 20,000 at most). Global admins also

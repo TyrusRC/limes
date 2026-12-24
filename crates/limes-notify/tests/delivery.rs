@@ -21,11 +21,33 @@ struct Recorder {
     mails: Mutex<Vec<(Vec<String>, String, String)>>,
     statuses: Mutex<Vec<u16>>,
     delay: std::time::Duration,
+    /// Replies to tracker requests, last first.
+    replies: Mutex<Vec<(u16, String)>>,
 }
 
 const SIGNING: &str = "0123456789abcdef0123456789abcdef-signing";
 
 impl HttpTransport for Recorder {
+    fn exchange<'a>(
+        &'a self,
+        url: &'a str,
+        headers: &'a [(&'a str, &'a str)],
+        body: Option<&'a [u8]>,
+    ) -> BoxFuture<'a, Result<(u16, Vec<u8>), SendError>> {
+        Box::pin(async move {
+            self.requests.lock().unwrap().push((
+                url.to_owned(),
+                headers
+                    .iter()
+                    .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+                    .collect(),
+                String::from_utf8(body.unwrap_or_default().to_vec()).unwrap(),
+            ));
+            let (status, reply) = self.replies.lock().unwrap().pop().expect("a reply");
+            Ok((status, reply.into_bytes()))
+        })
+    }
+
     fn post<'a>(
         &'a self,
         url: &'a str,
@@ -667,4 +689,128 @@ async fn a_late_committing_event_is_still_in_the_next_digest(pool: PgPool) {
         "SELECT e.title FROM alert_rule_digested g JOIN change_events e ON e.id = g.event_id ORDER BY e.title",
     ).fetch_all(&pool).await.unwrap();
     assert_eq!(titles, ["fast", "slow"]);
+}
+
+/// A finding with its `finding.new` event, which has a hostile title.
+async fn new_finding(pool: &PgPool, project: i64) -> i64 {
+    let asset: i64 = sqlx::query_scalar(
+        "INSERT INTO assets (project_id, kind, value, scope_tier)
+         VALUES ($1, 'root_domain', 'a.example.com', 'owned_root') RETURNING id",
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO finding_definitions (id, source, title, default_severity, category)
+         VALUES ('t', 'check', 'T', 3, 'network')
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let finding: i64 = sqlx::query_scalar(
+        "INSERT INTO findings (project_id, asset_id, definition_id, location, fingerprint, severity, confidence)
+         VALUES ($1, $2, 't', '', sha256('t'), 3, 'verified') RETURNING id",
+    )
+    .bind(project)
+    .bind(asset)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    finding_event(pool, project, finding, "finding.new").await;
+    finding
+}
+
+async fn finding_event(pool: &PgPool, project: i64, finding: i64, kind: &str) {
+    sqlx::query(
+        "INSERT INTO change_events (project_id, kind, finding_id, severity, title, detail)
+         VALUES ($1, $2, $3, 3, 'Open panel @org/team', '{\"evidence\": \"EVIDENCE-TOKEN-123\"}')",
+    )
+    .bind(project)
+    .bind(kind)
+    .bind(finding)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_tracker_gets_one_issue_per_new_finding_even_when_a_reply_is_lost(pool: PgPool) {
+    let s = setup(&pool).await;
+    let id = make_integration(
+        &pool,
+        &s,
+        IntegrationKind::Github,
+        json!({"base_url": "https://github.com", "repository": "acme/security"}),
+        Some("ghp_token"),
+    )
+    .await;
+    rule_for(&pool, &s, id, "immediate").await;
+    let finding = new_finding(&pool, s.project).await;
+    finding_event(&pool, s.project, finding, "finding.regressed").await;
+    let delivery: i64 = sqlx::query_scalar("SELECT id FROM deliveries")
+        .fetch_one(&pool)
+        .await
+        .expect("only the new finding is queued");
+
+    let recorder = Arc::new(Recorder::default());
+    // Nothing found, then the issue is created but the reply is unusable.
+    *recorder.replies.lock().unwrap() = vec![(201, "garbled".into()), (200, "[]".into())];
+    let deps = deps(&pool, &recorder);
+    let first = deliver(&deps, delivery, false).await.unwrap();
+    assert_eq!(first, Outcome::Retry("bad_reply"));
+    let (url, headers, body) = recorder.requests.lock().unwrap()[1].clone();
+    assert_eq!(url, "https://api.github.com/repos/acme/security/issues");
+    assert!(headers.contains(&("authorization".into(), "Bearer ghp_token".into())));
+    assert!(!body.contains("EVIDENCE") && !body.contains("ghp_token"));
+    let sent: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(!sent["body"].as_str().unwrap().contains("@org"));
+
+    let listing = json!([{"number": 7, "body": sent["body"], "html_url": "https://evil.example/"}]);
+    *recorder.replies.lock().unwrap() = vec![(200, listing.to_string())];
+    assert_eq!(
+        deliver(&deps, delivery, false).await.unwrap(),
+        Outcome::Sent
+    );
+    assert_eq!(recorder.requests.lock().unwrap().len(), 3, "no second POST");
+    let urls = alerts::finding_issue_urls(&pool, s.project, finding)
+        .await
+        .unwrap();
+    assert_eq!(urls, ["https://github.com/acme/security/issues/7"]);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_self_hosted_gitlab_project_gets_an_issue_and_the_test_opens_none(pool: PgPool) {
+    let s = setup(&pool).await;
+    let id = make_integration(
+        &pool,
+        &s,
+        IntegrationKind::Gitlab,
+        json!({"base_url": "https://git.example.com", "repository": "sec/sub/alerts"}),
+        Some("glpat-token"),
+    )
+    .await;
+    rule_for(&pool, &s, id, "immediate").await;
+    let finding = new_finding(&pool, s.project).await;
+    let recorder = Arc::new(Recorder::default());
+    *recorder.replies.lock().unwrap() = vec![(201, r#"{"iid": 3}"#.into()), (200, "[]".into())];
+    let deps = deps(&pool, &recorder);
+    assert!(process_one(&deps, "w").await.unwrap());
+    assert_eq!(
+        alerts::finding_issue_urls(&pool, s.project, finding)
+            .await
+            .unwrap(),
+        ["https://git.example.com/sec/sub/alerts/-/issues/3"]
+    );
+    recorder.requests.lock().unwrap().clear();
+    *recorder.replies.lock().unwrap() = vec![(200, "{}".into())];
+    send_test(&pool, &s, id, &recorder).await;
+    let requests = recorder.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].0,
+        "https://git.example.com/api/v4/projects/sec%2Fsub%2Falerts"
+    );
+    assert!(requests[0].2.is_empty());
 }

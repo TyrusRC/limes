@@ -1,8 +1,8 @@
-//! The five channels: what a valid configuration looks like and how a [`Message`] is sent through each.
+//! The channels: what a valid configuration looks like and how a [`Message`] is sent through each.
 
 use crate::message::slack_escape;
 use crate::transport::{HttpTransport, MailTransport};
-use crate::{Message, SendError, single_line};
+use crate::{Message, SendError, single_line, tracker};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use limes_db::alerts::IntegrationKind;
@@ -138,6 +138,7 @@ pub fn validate_config(kind: IntegrationKind, config: &Value) -> Result<Value, &
             }
             Ok(json!({ "recipients": recipients }))
         }
+        IntegrationKind::Github | IntegrationKind::Gitlab => tracker::validate(kind, config),
     }
 }
 
@@ -174,6 +175,14 @@ pub fn validate_secret(kind: IntegrationKind, secret: Option<&str>) -> Result<()
         return Err("The secret has unexpected characters or is too long.");
     }
     match (kind, secret) {
+        (IntegrationKind::Github | IntegrationKind::Gitlab, Some(s))
+            if !s.is_empty() && s.chars().all(|c| c.is_ascii_graphic()) =>
+        {
+            Ok(())
+        }
+        (IntegrationKind::Github | IntegrationKind::Gitlab, _) => {
+            Err("An access token is required, without spaces.")
+        }
         (IntegrationKind::Email, None) => Ok(()),
         (IntegrationKind::Webhook, Some(s)) if s.chars().count() >= MIN_SIGNING_KEY_CHARS => Ok(()),
         (IntegrationKind::Webhook, _) => {
@@ -311,6 +320,14 @@ pub async fn send(
                 .unwrap_or_default();
             mail.send(&recipients, &message.email_subject(), &message.email_body())
                 .await
+        }
+        // Issues are opened by the worker, one per finding; only the test message comes through here.
+        IntegrationKind::Github | IntegrationKind::Gitlab => {
+            if message.kind != "test" {
+                return Err(SendError::permanent("not_supported"));
+            }
+            let token = secret.ok_or(SendError::permanent("secret_missing"))?;
+            tracker::check_access(kind, config, token, http).await
         }
     }
 }
