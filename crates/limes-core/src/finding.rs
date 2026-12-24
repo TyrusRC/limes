@@ -7,6 +7,10 @@
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
+/// The check finding of the page change watch. It comes from a comparison with an accepted page, not from stored
+/// facts, so only the watch itself closes it.
+pub const PAGE_CHANGED_DEFINITION: &str = "web.page_changed";
+
 /// Longest location the database accepts.
 pub const MAX_LOCATION_LEN: usize = 2048;
 const MAX_PARAMETER_LEN: usize = 100;

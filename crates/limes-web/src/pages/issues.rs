@@ -2,6 +2,7 @@
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
+use limes_core::finding::PAGE_CHANGED_DEFINITION;
 use limes_core::role::Role;
 use limes_db::{
     DbError,
@@ -11,7 +12,8 @@ use limes_db::{
 use serde::Deserialize;
 
 use super::support::{
-    Decision, EXPIRY_CHOICES_DAYS, base_url, parse_decision, query_string, severity_label,
+    Decision, EXPIRY_CHOICES_DAYS, PAGE_CHANGED_NOT_WAIVABLE, base_url, parse_decision,
+    query_string, severity_label,
 };
 use crate::{
     AppState,
@@ -156,6 +158,9 @@ pub async fn waive(
             "That issue is not open in this project.",
         )
         .await;
+    }
+    if definition_id == PAGE_CHANGED_DEFINITION {
+        return refuse(StatusCode::UNPROCESSABLE_ENTITY, PAGE_CHANGED_NOT_WAIVABLE).await;
     }
     let created = findings::create_waiver(
         &state.pool,

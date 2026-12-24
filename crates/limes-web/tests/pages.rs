@@ -640,6 +640,125 @@ async fn findings_filters_detail_waiving_and_reopening(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn accepting_a_new_page_closes_the_finding_and_a_reader_may_not(pool: PgPool) {
+    let lab = lab(pool).await;
+    let path = format!("/projects/alpha/findings/{}", lab.ids.finding);
+    let accept = format!("{path}/accept-page");
+    let button = "Accept the new page";
+    assert!(
+        !text(lab.app.get(&lab.standard, &path).await)
+            .await
+            .contains(button)
+    );
+
+    let mut connection = lab.pool.acquire().await.unwrap();
+    let asset: i64 = sqlx::query_scalar("SELECT asset_id FROM findings WHERE id = $1")
+        .bind(lab.ids.finding)
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    for (title, simhash) in [("Acme", 1), ("Hacked", u64::MAX)] {
+        limes_db::page_watch::observe(
+            &mut connection,
+            lab.project,
+            asset,
+            "https:443",
+            title,
+            simhash,
+        )
+        .await
+        .unwrap();
+    }
+    limes_db::page_watch::link(
+        &mut connection,
+        lab.project,
+        asset,
+        "https:443",
+        lab.ids.finding,
+    )
+    .await
+    .unwrap();
+    drop(connection);
+
+    // A standing decision would hide every later replacement, so none can be made, one by one or per issue.
+    sqlx::query(
+        "INSERT INTO finding_definitions
+         SELECT (jsonb_populate_record(d, '{\"id\": \"web.page_changed\"}')).*
+         FROM finding_definitions d JOIN findings f ON f.definition_id = d.id WHERE f.id = $1",
+    )
+    .bind(lab.ids.finding)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE findings SET definition_id = 'web.page_changed' WHERE id = $1")
+        .bind(lab.ids.finding)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let decision = [
+        ("kind", "false_positive"),
+        ("justification", "ours"),
+        ("expires_days", "30"),
+        ("definition_id", "web.page_changed"),
+    ];
+    for target in [
+        format!("{path}/waive"),
+        "/projects/alpha/findings/issues/waive".to_owned(),
+    ] {
+        let response = lab.app.post(&lab.standard, &target, &decision).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(text(response).await.contains("Accept the new page"));
+    }
+    assert_eq!(count(&lab.pool, "SELECT count(*) FROM waivers").await, 0);
+
+    assert!(
+        text(lab.app.get(&lab.standard, &path).await)
+            .await
+            .contains(button)
+    );
+    assert!(
+        !text(lab.app.get(&lab.reader, &path).await)
+            .await
+            .contains(button)
+    );
+    let refused = lab
+        .app
+        .post(&lab.reader, &accept, &[("seen", "18446744073709551615")])
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let stale = lab.app.post(&lab.standard, &accept, &[("seen", "1")]).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+
+    let response = lab
+        .app
+        .post(&lab.standard, &accept, &[("seen", "18446744073709551615")])
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(header_value(&response, "set-cookie").contains("page_accepted"));
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM page_watch WHERE baseline_title = 'Hacked'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action = 'page_change_accepted'"
+        )
+        .await,
+        1
+    );
+    assert!(
+        !text(lab.app.get(&lab.standard, &path).await)
+            .await
+            .contains(button)
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn claiming_a_fix_records_it_but_never_closes_the_finding(pool: PgPool) {
     let lab = lab(pool).await;
     let path = format!("/projects/alpha/findings/{}", lab.ids.finding);

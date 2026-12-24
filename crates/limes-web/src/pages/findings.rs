@@ -3,7 +3,9 @@
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
+use limes_core::finding::PAGE_CHANGED_DEFINITION;
 use limes_core::role::Role;
+use limes_db::page_watch::{self, AcceptOutcome};
 use limes_db::{
     DbError,
     findings::{
@@ -18,8 +20,8 @@ use limes_db::{
 use serde::Deserialize;
 
 use super::support::{
-    Decision, EXPIRY_CHOICES_DAYS, base_url, clean_body, cvss_text, epss_text, parse_decision,
-    severity_label, shorten,
+    Decision, EXPIRY_CHOICES_DAYS, PAGE_CHANGED_NOT_WAIVABLE, base_url, clean_body, cvss_text,
+    epss_text, parse_decision, severity_label, shorten,
 };
 use crate::{
     AppState,
@@ -51,6 +53,12 @@ pub struct NoteForm {
 #[derive(Deserialize)]
 pub struct ClaimForm {
     note: String,
+}
+
+#[derive(Deserialize)]
+pub struct AcceptPageForm {
+    /// The fingerprint of the page the person was shown.
+    seen: u64,
 }
 
 struct CveView {
@@ -99,6 +107,8 @@ struct FindingPage {
     can_claim_fix: bool,
     /// The asset a "Re-check" link should pre-select on the scans page; `None` hides the link.
     recheck_asset_id: Option<i64>,
+    /// The page a "page was replaced" finding would accept; `None` hides the button.
+    accept_page: Option<u64>,
     errors: Vec<String>,
 }
 
@@ -209,6 +219,11 @@ async fn render_detail(
     let recheck_asset_id =
         findings::recheck_target(&state.pool, scope.project().id, finding.asset_id).await?;
     let is_unresolved = matches!(finding.effective_status.as_str(), "open" | "regressed");
+    let accept_page = if can_act && is_unresolved {
+        page_watch::pending(&state.pool, scope.project().id, finding_id).await?
+    } else {
+        None
+    };
     Ok(views::render(
         status,
         &FindingPage {
@@ -240,6 +255,7 @@ async fn render_detail(
             claims,
             can_claim_fix: can_act && is_unresolved,
             recheck_asset_id,
+            accept_page,
             text,
             finding,
             errors,
@@ -281,6 +297,9 @@ pub async fn waive(
             "Only an open finding can be waived. Reopen it first if a decision already covers it.",
         )
         .await;
+    }
+    if finding.definition_id == PAGE_CHANGED_DEFINITION {
+        return refuse(StatusCode::UNPROCESSABLE_ENTITY, PAGE_CHANGED_NOT_WAIVABLE).await;
     }
     let project_id = scope.project().id;
     let created = findings::create_waiver(
@@ -459,6 +478,53 @@ pub async fn claim_fix(
     Ok(flash::redirect(
         &format!("{}/findings/{finding_id}", base_url(&scope)),
         Flash::FixClaimed,
+        state.config.cookie_secure,
+    ))
+}
+
+/// Makes the changed page the accepted one, which closes the "page was replaced" finding.
+pub async fn accept_page(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, finding_id)): AppPath<(String, i64)>,
+    AppForm(form): AppForm<AcceptPageForm>,
+) -> Result<Response, AppError> {
+    if find_row(&state, &scope, finding_id).await?.is_none() {
+        return Ok(views::not_found(principal.page()));
+    }
+    let project_id = scope.project().id;
+    let refusal = match page_watch::accept(
+        &state.pool,
+        project_id,
+        finding_id,
+        principal.user_id(),
+        form.seen,
+    )
+    .await?
+    {
+        AcceptOutcome::Accepted => None,
+        AcceptOutcome::NothingToAccept => Some("This finding has no new page to accept."),
+        AcceptOutcome::Changed => Some(
+            "The page changed again since you looked. Check the new version before accepting it.",
+        ),
+        AcceptOutcome::NotOpen => Some("This finding is already closed."),
+    };
+    if let Some(message) = refusal {
+        return render_detail(
+            &state,
+            &principal,
+            &scope,
+            finding_id,
+            StatusCode::CONFLICT,
+            vec![message.to_owned()],
+        )
+        .await;
+    }
+    findings::recompute_project_scores(&state.pool, project_id).await?;
+    Ok(flash::redirect(
+        &format!("{}/findings/{finding_id}", base_url(&scope)),
+        Flash::PageAccepted,
         state.config.cookie_secure,
     ))
 }

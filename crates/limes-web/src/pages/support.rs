@@ -167,6 +167,7 @@ pub fn clean_body(text: &str) -> Result<&str, ()> {
 pub const EXPIRY_CHOICES_DAYS: [u32; 4] = [30, 90, 180, 365];
 const MAX_JUSTIFICATION_CHARS: usize = 2000;
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
+pub const PAGE_CHANGED_NOT_WAIVABLE: &str = "A replaced page cannot be waived or marked a false positive, as that would hide later replacements too. If the change is yours, open the finding and choose Accept the new page.";
 
 /// A checked waiver form: what was decided, why, and until when (Unix seconds).
 #[derive(Debug)]

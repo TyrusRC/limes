@@ -101,6 +101,21 @@ them in the list ("Waive the selected findings": all of them or none), or a whol
 **By issue**. A waived finding stops counting toward the score until the waiver expires; "Reopen" on the finding page
 revokes a waiver that names that finding alone. Waivers are audited.
 
+## Page change watch
+Limes remembers the title and a fingerprint of the content of each web page it probes. The first page seen is the
+accepted version. When both the title and most of the content differ from it, the finding "The page was replaced"
+is raised (possible defacement or compromise). Editing a page does not raise it.
+
+If the change is yours, open the finding and choose **Accept the new page** (standard role or higher); it becomes the
+accepted version and the finding closes. This finding cannot be waived or marked a false positive, because that
+would hide later replacements too. The finding also closes by itself when a later probe sees the accepted content
+again (restoring only the title is not enough). A probe
+that is refused (anything but `200`) or is answered by a WAF challenge changes nothing. When the service
+stops answering, its open finding closes and the next page seen there becomes the accepted one.
+
+Limits: only the page at the root URL is compared; a redirect to another host is not followed, so not compared; a
+page without a changed title is not reported; an error or block page served as `200` can be reported.
+
 ## Search
 The search box at the top of every project page finds assets, findings (by title, location, asset or CVE) and
 remediation requests (by title or owner) in that project. It needs at least 2 characters.

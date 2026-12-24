@@ -41,6 +41,7 @@ pub enum Flash {
     FindingReopened,
     NothingToReopen,
     FixClaimed,
+    PageAccepted,
     IssueWaived,
     ActiveTestingAuthorised,
     ActiveTestingRevoked,
@@ -82,7 +83,7 @@ pub enum Flash {
     SlaSaved,
 }
 
-const ALL: [Flash; 51] = [
+const ALL: [Flash; 52] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -95,6 +96,7 @@ const ALL: [Flash; 51] = [
     Flash::FindingReopened,
     Flash::NothingToReopen,
     Flash::FixClaimed,
+    Flash::PageAccepted,
     Flash::IssueWaived,
     Flash::ActiveTestingAuthorised,
     Flash::ActiveTestingRevoked,
@@ -151,6 +153,7 @@ impl Flash {
             Self::FindingReopened => "finding_reopened",
             Self::NothingToReopen => "nothing_to_reopen",
             Self::FixClaimed => "fix_claimed",
+            Self::PageAccepted => "page_accepted",
             Self::IssueWaived => "issue_waived",
             Self::ActiveTestingAuthorised => "active_testing_authorised",
             Self::ActiveTestingRevoked => "active_testing_revoked",
@@ -232,6 +235,7 @@ impl Flash {
                 "The decision was recorded for every asset with this issue, and the score was updated."
             }
             Self::FindingReopened => "The finding is open again.",
+            Self::PageAccepted => "The new page is now the accepted version.",
             Self::FixClaimed => {
                 "The claim was recorded. The finding stays open until a re-check no longer finds it."
             }

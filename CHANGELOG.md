@@ -49,6 +49,8 @@ First release: attack-surface management for the root domains you own.
 - Certificate transparency and DNS change monitoring per root domain.
 
 #### Findings
+- Page change watch: a web page whose title and content are both replaced raises a finding (possible defacement); an
+  "Accept the new page" button makes it the new baseline.
 - Checks for TLS, DNS and email (SPF, DMARC, CAA, DNSSEC), HTTP headers, risky ports, dangling and claimable names,
   and combinations of these.
 - Scores with a trend and a preview of the next scoring model, a view by issue that shows what fixing each one

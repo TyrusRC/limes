@@ -24,6 +24,7 @@ mod job_dirs;
 pub mod monitor;
 mod nuclei_stage;
 mod observation_redaction;
+mod page_watch;
 mod plan;
 mod references_stage;
 mod retention;
