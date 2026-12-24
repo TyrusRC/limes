@@ -66,6 +66,7 @@ pub async fn change_events_sorted(
     pool: &PgPool,
     project_id: i64,
     kind: Option<&str>,
+    target_id: Option<i64>,
     sort: &str,
     cursor: i64,
     limit: i64,
@@ -75,7 +76,7 @@ pub async fn change_events_sorted(
         "severity" => "e.severity DESC, e.id DESC",
         "title" => "lower(e.title), e.id DESC",
         "asset" => "lower(a.value) NULLS LAST, e.id DESC",
-        _ => return change_events_page(pool, project_id, kind, None, cursor, limit).await,
+        _ => return events_page(pool, project_id, kind, target_id, None, cursor, limit).await,
     };
     let sql = format!(
         "WITH ranked AS (
@@ -89,6 +90,7 @@ pub async fn change_events_sorted(
          JOIN ranked r ON r.ranked_id = e.id
          LEFT JOIN assets a ON a.project_id = e.project_id AND a.id = e.asset_id
          WHERE e.project_id = $1 AND ($3::text IS NULL OR e.kind = $3)
+           AND ($5::bigint IS NULL OR e.asset_id IN (SELECT m.asset_id FROM target_assets($1, $5) m))
            AND r.place > COALESCE((SELECT place FROM ranked WHERE ranked_id = $2), 0)
          ORDER BY r.place LIMIT $4"
     );
@@ -97,6 +99,7 @@ pub async fn change_events_sorted(
         .bind(cursor)
         .bind(kind)
         .bind(clamp(limit))
+        .bind(target_id)
         .fetch_all(pool)
         .await?)
 }
@@ -110,12 +113,25 @@ pub async fn change_events_page(
     before_id: i64,
     limit: i64,
 ) -> Result<Vec<ChangeEventRow>, DbError> {
+    events_page(pool, project_id, kind, None, since, before_id, limit).await
+}
+
+async fn events_page(
+    pool: &PgPool,
+    project_id: i64,
+    kind: Option<&str>,
+    target_id: Option<i64>,
+    since: Option<&str>,
+    before_id: i64,
+    limit: i64,
+) -> Result<Vec<ChangeEventRow>, DbError> {
     Ok(sqlx::query_as(
         "SELECT e.id, e.kind, e.asset_id, a.value AS asset_value, e.severity, e.title, e.detail,
                 e.created_at::text AS created_at
          FROM change_events e LEFT JOIN assets a ON a.project_id = e.project_id AND a.id = e.asset_id
          WHERE e.project_id = $1 AND e.id < $2 AND ($3::text IS NULL OR e.kind = $3)
            AND ($4::timestamptz IS NULL OR e.created_at >= $4::timestamptz)
+           AND ($6::bigint IS NULL OR e.asset_id IN (SELECT m.asset_id FROM target_assets($1, $6) m))
          ORDER BY e.id DESC LIMIT $5",
     )
     .bind(project_id)
@@ -123,6 +139,7 @@ pub async fn change_events_page(
     .bind(kind)
     .bind(since)
     .bind(clamp(limit))
+    .bind(target_id)
     .fetch_all(pool)
     .await?)
 }

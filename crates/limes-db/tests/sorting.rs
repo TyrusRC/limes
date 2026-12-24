@@ -180,7 +180,7 @@ async fn audit_changes_remediation_and_scans_page_in_every_order(pool: PgPool) {
     }
     for key in ["", "at", "severity", "title", "asset"] {
         let paged = walk!(i64::MAX, cursor, {
-            briefing::change_events_sorted(&pool, project, None, key, cursor, 2)
+            briefing::change_events_sorted(&pool, project, None, None, key, cursor, 2)
                 .await
                 .unwrap()
         });

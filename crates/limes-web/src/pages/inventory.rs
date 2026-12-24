@@ -10,7 +10,7 @@ use limes_db::inventory::{
     self, Address, AddressFilter, Certificate, CertificateFilter, Port, PortFilter, Service,
     ServiceFilter, Slice, Technology, TechnologyFilter, WebFront,
 };
-use limes_db::reports::csv_cell;
+use limes_db::{reports::csv_cell, targets};
 use serde::Deserialize;
 
 use super::{
@@ -94,6 +94,7 @@ pub struct InventoryQuery {
     country: Option<String>,
     page: Option<String>,
     sort: Option<String>,
+    target: Option<String>,
 }
 
 /// The checked filters, as the form shows them again; empty means "any".
@@ -112,6 +113,8 @@ struct Filters {
     country: String,
     page: i64,
     sort: &'static str,
+    /// The target the services view is limited to, or empty.
+    target: String,
 }
 
 fn bad_request() -> AppError {
@@ -191,6 +194,8 @@ impl Filters {
             country: country_code(query.country.as_deref())?,
             page: number(query.page.as_deref(), MAX_PAGE)?.unwrap_or(1),
             sort: sort_key(query.sort.as_deref(), &SORT_KEYS)?,
+            target: number(query.target.as_deref(), i64::MAX)?
+                .map_or_else(String::new, |id| id.to_string()),
         })
     }
 
@@ -225,6 +230,7 @@ impl Filters {
             ("verdict", self.verdict),
             ("country", &self.country),
             ("sort", self.sort),
+            ("target", &self.target),
             ("page", &page),
         ]);
         if query.is_empty() {
@@ -249,6 +255,7 @@ impl Filters {
             ("verdict", self.verdict),
             ("country", &self.country),
             ("sort", key),
+            ("target", &self.target),
         ]);
         if query.is_empty() {
             path.to_owned()
@@ -266,6 +273,7 @@ impl Filters {
             technology: some_text(&self.technology),
             certificate: some_text(self.expiry),
             sort: some_text(self.sort),
+            target_id: self.target.parse().ok(),
         }
     }
 
@@ -302,6 +310,7 @@ impl Filters {
             q: self.q.clone(),
             port: self.port.clone(),
             technology: self.technology.clone(),
+            target: self.target.clone(),
             ..*self
         }
     }
@@ -447,6 +456,8 @@ struct ServicesPage {
     filters: Filters,
     links: Links,
     heads: ServiceHeads,
+    /// The name of the target the list is limited to, when it is one of this project.
+    target_name: Option<String>,
     /// One of the filters behind "More filters" is set.
     has_more_filters: bool,
     kinds: &'static [Choice],
@@ -468,6 +479,12 @@ pub async fn services(
         filters.slice(),
     )
     .await?;
+    let target_name = match filters.target.parse() {
+        Ok(id) => targets::find(&state.pool, scope.project().id, id)
+            .await?
+            .map(|target| target.value),
+        Err(_) => None,
+    };
     let base = base_url(&scope);
     let heads = ServiceHeads::new(&filters, &format!("{base}/assets/services"));
     Ok(views::render(
@@ -491,6 +508,7 @@ pub async fn services(
                 || !filters.expiry.is_empty(),
             filters,
             heads,
+            target_name,
             kinds: &SERVICE_KINDS,
             protocols: &PROTOCOLS,
             expiries: &EXPIRY_STATES,

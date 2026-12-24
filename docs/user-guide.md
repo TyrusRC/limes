@@ -83,7 +83,7 @@ host names below it, a network has the addresses and networks inside it. Candida
 left out, and a host under two targets (a root domain below another one) is counted in both.
 
 Open a target to see its latest runs, what needs attention, the issues to fix first and the recent changes. The counts
-link to the asset and finding lists limited to that target. The schedule shown there is changed on the target's asset
+link to the asset, service and finding lists limited to that target, and "All changes here" to its changes. The schedule shown there is changed on the target's asset
 page. Networks are not scanned on a schedule. A target cannot be deleted here.
 
 ## Changes

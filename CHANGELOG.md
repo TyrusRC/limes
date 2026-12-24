@@ -34,6 +34,8 @@ First release: attack-surface management for the root domains you own.
   of findings to add to a remediation request, and in the title of alerts and change entries.
 
 #### Targets
+- The services count of a target opens the services list limited to it, and "All changes here" opens the changes list
+  limited to it.
 - A Targets page lists each root domain and network with its assets, services, open findings by severity, last and
   next scan and latest run. A page per target shows its runs, what needs attention, what to fix first and recent
   changes. The asset and finding lists can be limited to one target.

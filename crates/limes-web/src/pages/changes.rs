@@ -4,7 +4,10 @@ use std::collections::{BTreeSet, HashMap};
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
-use limes_db::briefing::{self, ChangeEventRow, FactValues};
+use limes_db::{
+    briefing::{self, ChangeEventRow, FactValues},
+    targets,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -38,6 +41,7 @@ pub struct ChangeQuery {
     kind: Option<String>,
     before: Option<i64>,
     sort: Option<String>,
+    target: Option<i64>,
 }
 
 struct ChangeRow {
@@ -94,6 +98,10 @@ struct ChangesPage {
     rows: Vec<ChangeRow>,
     kinds: Vec<String>,
     kind: String,
+    /// The target the list is limited to, or empty.
+    target: String,
+    /// Its name, when it is one of this project.
+    target_name: Option<String>,
     sort: Sorter,
     next_query: Option<String>,
 }
@@ -134,16 +142,27 @@ pub async fn list(
         return Err(AppError::BadRequest(StatusCode::BAD_REQUEST));
     }
     let base = base_url(&scope);
+    let target = query.target.map_or_else(String::new, |id| id.to_string());
+    let target_name = match query.target {
+        Some(id) => targets::find(&state.pool, project_id, id)
+            .await?
+            .map(|target| target.value),
+        None => None,
+    };
     let sort = Sorter::new(
         format!("{base}/changes"),
         &SORT_COLUMNS,
         query.sort.as_deref(),
-        vec![("kind", kind.clone().unwrap_or_default())],
+        vec![
+            ("kind", kind.clone().unwrap_or_default()),
+            ("target", target.clone()),
+        ],
     )?;
     let mut found = briefing::change_events_sorted(
         &state.pool,
         project_id,
         kind.as_deref(),
+        query.target,
         sort.current,
         query.before.unwrap_or(i64::MAX),
         PAGE_SIZE + 1,
@@ -161,6 +180,7 @@ pub async fn list(
     let next_query = match (has_more, found.last()) {
         (true, Some(last)) => Some(query_string(&[
             ("kind", &kind),
+            ("target", &target),
             ("sort", sort.current),
             ("before", &last.id.to_string()),
         ])),
@@ -184,6 +204,8 @@ pub async fn list(
                 .collect(),
             kinds,
             kind,
+            target,
+            target_name,
             sort,
             next_query,
         },
