@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Scan tools - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Scan tools</h1>
+    <p class="lede">The versions pinned in the build of this server. They change only with a new release; nothing is installed or uploaded here. A worker built separately or with other build arguments may differ.</p>
+  </div>
+</header>
+<h2>Tools</h2>
+<table>
+  <caption class="visually-hidden">Scanners this build ships</caption>
+  <thead><tr><th scope="col">Tool</th><th scope="col">Version</th><th scope="col">SHA-256 of the download</th><th scope="col">Stage</th><th scope="col">Runs</th><th scope="col">Scan levels</th></tr></thead>
+  <tbody>
+    {% for tool in tools %}
+    <tr>
+      <th scope="row">{{ tool.name }}</th>
+      <td>{% if let Some(pin) = tool.pin %}{{ pin.version }}{% else %}unknown{% endif %}</td>
+      <td>{% if let Some(pin) = tool.pin %}{% if let Some(sum) = pin.sha256 %}<code>{{ sum }}</code>{% else %}<span class="muted">Debian package, checked by apt</span>{% endif %}{% endif %}</td>
+      <td>{{ tool.stage.as_str()|label }}</td>
+      <td>{% for mode in tool.modes %}{{ mode.as_str()|label }}{% if !loop.last %}, {% endif %}{% endfor %}</td>
+      <td>All levels</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+<p class="hint">The nmap fallback is off unless a worker turns it on. The nuclei stage is on unless a worker turns it off.</p>
+<h2>Template bundles</h2>
+{% for bundle in bundles %}
+<section class="panel">
+  <h2>{{ bundle.name }}</h2>
+  <dl>
+    {% if let Some(pin) = bundle.pin %}<dt>Version</dt><dd>{{ pin.version }}</dd>
+    {% if let Some(sum) = pin.sha256 %}<dt>SHA-256</dt><dd><code>{{ sum }}</code></dd>{% endif %}{% endif %}
+    <dt>Stage</dt><dd>{{ bundle.stage.as_str()|label }}</dd>
+    <dt>Runs</dt><dd>{% for mode in bundle.modes %}{{ mode.as_str()|label }}{% if !loop.last %}, {% endif %}{% endfor %}</dd>
+  </dl>
+  <table class="plain">
+    <caption class="visually-hidden">Parts of {{ bundle.name }} by scan level</caption>
+    <thead><tr><th scope="col">Scan level</th><th scope="col">Parts</th></tr></thead>
+    <tbody>
+      {% for row in bundle.levels %}
+      <tr><th scope="row">{{ row.level.as_str()|label }}</th><td>{% for part in row.directories %}<code>{{ part }}</code> {% endfor %}{% if row.level.as_str() == "custom" %}<span class="sub">A custom scan runs only what it selects from these.</span>{% endif %}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endfor %}
+{% endblock %}

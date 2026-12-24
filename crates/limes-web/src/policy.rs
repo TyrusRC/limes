@@ -45,6 +45,8 @@ pub enum Policy {
     Authenticated,
     /// A signed-in global administrator.
     GlobalAdmin,
+    /// A signed-in global administrator or auditor. Only for read-only instance pages.
+    InstanceRead,
     /// A member of the project in the path with at least this role (a global admin counts as `Admin`).
     ProjectRole(Role),
 }
@@ -55,6 +57,7 @@ pub struct Principal {
     user_id: i64,
     username: String,
     is_global_admin: bool,
+    is_auditor: bool,
     csrf_token: String,
     flash: Option<Flash>,
     projects: Arc<Vec<ProjectLink>>,
@@ -76,6 +79,11 @@ impl Principal {
         self.is_global_admin
     }
 
+    /// Whose projects may be named to this user on instance pages: `None` for all of them.
+    pub fn member_filter(&self) -> Option<i64> {
+        (!self.is_global_admin).then_some(self.user_id)
+    }
+
     /// What the page layout needs for this user.
     pub fn page(&self) -> Page {
         Page {
@@ -86,6 +94,7 @@ impl Principal {
             project: None,
             no_worker: false,
             is_global_admin: self.is_global_admin,
+            reads_instance: self.is_global_admin || self.is_auditor,
             here: "",
         }
     }
@@ -214,6 +223,11 @@ pub async fn enforce(State(guard): State<Guard>, request: Request, next: Next) -
                 return views::forbidden(principal.page());
             }
         }
+        Policy::InstanceRead => {
+            if !principal.is_global_admin && !principal.is_auditor {
+                return views::forbidden(principal.page());
+            }
+        }
         Policy::ProjectRole(required) => {
             let Some(slug) = slug else {
                 tracing::error!("a project route has no {SLUG_PARAM} path parameter");
@@ -281,10 +295,13 @@ async fn resolve_principal(state: &AppState, parts: &Parts) -> Result<Option<Pri
         projects::list_for_user(&state.pool, user.id).await?
     };
     visible.truncate(MAX_SWITCHER_PROJECTS);
+    let is_auditor = !user.is_global_admin
+        && users::global_role(&state.pool, user.id).await?.as_deref() == Some("auditor");
     Ok(Some(Principal {
         user_id: user.id,
         username: user.username,
         is_global_admin: user.is_global_admin,
+        is_auditor,
         csrf_token: context.session.csrf_token.clone(),
         flash: flash::from_headers(&parts.headers, state.config.cookie_secure),
         projects: Arc::new(visible.into_iter().map(ProjectLink::from).collect()),

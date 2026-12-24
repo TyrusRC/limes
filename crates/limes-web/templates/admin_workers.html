@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Workers - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Workers</h1>
+    <p class="lede">The processes that run scans and monitoring. A worker reports every 15 seconds: stale after 30 seconds of silence, offline after 60.</p>
+  </div>
+</header>
+{% if workers.is_empty() %}
+{% call ui::empty("server", "No worker has registered", "Scans stay queued until one runs. Start the worker service on the host that should scan.") %}{% endcall %}
+{% else %}
+<table>
+  <caption class="visually-hidden">Registered workers</caption>
+  <thead><tr><th scope="col">Name</th><th scope="col">State</th><th scope="col">Last seen</th><th scope="col">Version</th><th scope="col">Queues</th><th scope="col">Slots</th><th scope="col">Running</th><th scope="col">Failed, {{ failure_days }} days</th></tr></thead>
+  <tbody>
+    {% for worker in workers %}
+    <tr>
+      <th scope="row"><a href="/admin/workers/{{ worker.id }}">{{ worker.name }}</a></th>
+      <td>{% include "_worker_state.html" %}</td>
+      <td>{% call ui::when(worker.last_heartbeat) %}{% endcall %}</td>
+      <td>{{ worker.version }}</td>
+      <td>{{ worker.queues }}</td>
+      <td>{{ worker.slots }}</td>
+      <td>{{ worker.running }}</td>
+      <td>{{ worker.failed }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

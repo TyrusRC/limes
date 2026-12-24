@@ -12,6 +12,7 @@
 //! - Findings leave through the [`FindingSink`] trait. [`DatabaseFindingSink`] stores them (and recomputes scores
 //!   when a run ends); [`LoggingFindingSink`] counts and drops them.
 
+pub mod catalog;
 mod checks;
 mod config;
 mod dns_stage;

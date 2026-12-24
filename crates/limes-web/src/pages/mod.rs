@@ -46,6 +46,7 @@ mod targets;
 mod tokens;
 mod users;
 mod waivers;
+mod workers;
 
 use limes_core::role::Role;
 
@@ -656,6 +657,13 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             Policy::GlobalAdmin,
             sso_settings::remove,
         )
+        .get("/admin/workers", Policy::InstanceRead, workers::list)
+        .get(
+            "/admin/workers/{worker_id}",
+            Policy::InstanceRead,
+            workers::show,
+        )
+        .get("/admin/tools", Policy::InstanceRead, workers::tools)
         .get("/admin/system", Policy::GlobalAdmin, admin::system)
         .post(
             "/admin/system/jobs/{job_id}/retry",

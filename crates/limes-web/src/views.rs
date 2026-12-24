@@ -29,6 +29,8 @@ pub struct Page {
     pub no_worker: bool,
     /// Offers the links to the instance pages (users, system, audit).
     pub is_global_admin: bool,
+    /// Offers the links to the workers and tool pages (global admins and auditors).
+    pub reads_instance: bool,
     /// Which of the links outside projects is this page, for example `users`; empty for none.
     pub here: &'static str,
 }

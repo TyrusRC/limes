@@ -50,8 +50,12 @@
     <nav class="section-nav" aria-label="Limes">
       <ul>
         <li><a href="/"{% if page.here == "projects" %} aria-current="page"{% endif %} title="Projects">{% call ui::icon("layout-dashboard") %}{% endcall %}<span class="nav-label">Projects</span></a></li>
-        {% if page.is_global_admin %}
+        {% if page.reads_instance %}
         <li class="nav-heading">Administration</li>
+        <li><a href="/admin/workers"{% if page.here == "workers" %} aria-current="page"{% endif %} title="Workers">{% call ui::icon("activity") %}{% endcall %}<span class="nav-label">Workers</span></a></li>
+        <li><a href="/admin/tools"{% if page.here == "tools" %} aria-current="page"{% endif %} title="Scan tools">{% call ui::icon("wrench") %}{% endcall %}<span class="nav-label">Scan tools</span></a></li>
+        {% endif %}
+        {% if page.is_global_admin %}
         <li><a href="/admin/users"{% if page.here == "users" %} aria-current="page"{% endif %} title="Users">{% call ui::icon("users") %}{% endcall %}<span class="nav-label">Users</span></a></li>
         <li><a href="/admin/sso"{% if page.here == "sso" %} aria-current="page"{% endif %} title="Single sign-on">{% call ui::icon("fingerprint") %}{% endcall %}<span class="nav-label">Single sign-on</span></a></li>
         <li><a href="/admin/system"{% if page.here == "system" %} aria-current="page"{% endif %} title="System">{% call ui::icon("server") %}{% endcall %}<span class="nav-label">System</span></a></li>
@@ -71,6 +75,8 @@
         <ul>
           <li><a href="/settings/account">Your account</a></li>
           <li><a href="/settings/tokens">API tokens</a></li>
+          {% if page.reads_instance %}<li><a href="/admin/workers">Workers</a></li>
+          <li><a href="/admin/tools">Scan tools</a></li>{% endif %}
           {% if page.is_global_admin %}<li><a href="/admin/users">Users</a></li>
           <li><a href="/admin/sso">Single sign-on</a></li>
           <li><a href="/admin/system">System</a></li>

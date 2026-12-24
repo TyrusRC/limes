@@ -1,0 +1,1 @@
+<span class="state{% if worker.state == "online" %} state-good{% elif worker.state == "stale" %} state-busy{% else %} state-bad{% endif %}">{{ worker.state }}</span>

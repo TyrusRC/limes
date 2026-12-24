@@ -100,3 +100,63 @@ async fn failed_jobs_are_queued_again_only_when_that_can_help(pool: PgPool) {
         assert!(!system::requeue_job(&mut connection, refused).await.unwrap());
     }
 }
+
+#[sqlx::test]
+async fn a_worker_reports_its_state_jobs_and_failures(pool: PgPool) {
+    let id = scans::register_worker(&pool, "w1", &["scan".into()], 2, "0.1.0")
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO projects (name, slug) VALUES ('Alpha', 'alpha')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO jobs (queue, kind, project_id, status, worker_id, claimed_by, lease_until, finished_at)
+         SELECT 'scan', kind, p.id, status, worker, claimed, now(), ended
+         FROM projects p, (VALUES
+             ('stage.probe', 'running', 'w1', 'w1', NULL::timestamptz),
+             ('stage.dast', 'dead', NULL, 'w1', now()),
+             ('stage.crawl', 'failed', NULL, 'w1', now() - interval '8 days'),
+             ('stage.dns', 'failed', NULL, 'w2', now())) AS j (kind, status, worker, claimed, ended)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let worker = system::worker_statuses(&pool, Some(id))
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        (worker.state.as_str(), worker.running, worker.failed),
+        ("online", 1, 1)
+    );
+    let running = system::worker_running_jobs(&pool, "w1", None)
+        .await
+        .unwrap();
+    assert_eq!(running[0].project, "alpha");
+    // Someone who is not a member is not told which project it is.
+    let failed = system::worker_failed_jobs(&pool, "w1", Some(1))
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            failed.len(),
+            failed[0].kind.as_str(),
+            failed[0].project.as_str()
+        ),
+        (1, "stage.dast", "")
+    );
+
+    for (age, state) in [(45, "stale"), (90, "offline")] {
+        sqlx::query("UPDATE workers SET last_heartbeat_at = now() - make_interval(secs => $1)")
+            .bind(f64::from(age))
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            system::worker_statuses(&pool, None).await.unwrap()[0].state,
+            state
+        );
+    }
+}
