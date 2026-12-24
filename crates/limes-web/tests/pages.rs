@@ -4605,3 +4605,90 @@ async fn a_full_manual_finding_form_fits_and_shows_as_manual(pool: PgPool) {
     assert!(report.contains("Also open: 1 manual finding,"));
     assert!(report.contains(">Manual</span>"));
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_target_counts_what_lies_under_it_and_its_links_list_the_same(pool: PgPool) {
+    let lab = lab(pool).await;
+    let add = async |kind: &str, value: &str, tier: &str| -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO assets (project_id, kind, value, scope_tier) VALUES ($1, $2, $3, $4) RETURNING id",
+        )
+        .bind(lab.project)
+        .bind(kind)
+        .bind(value)
+        .bind(tier)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap()
+    };
+    let host = add("hostname", "www.example.com", "owned_host").await;
+    add("hostname", "new.example.com", "candidate").await;
+    add("hostname", "www.notexample.com", "owned_host").await;
+    let network = add("cidr", "93.184.216.0/24", "owned_host").await;
+    add("ip", "93.184.216.7", "owned_host").await;
+    add("ip", "93.184.217.7", "owned_host").await;
+    for (asset, title) in [(host, "under-change"), (network, "elsewhere-change")] {
+        sqlx::query("INSERT INTO change_events (project_id, kind, asset_id, title) VALUES ($1, 'fact_new', $2, $3)")
+            .bind(lab.project)
+            .bind(asset)
+            .bind(title)
+            .execute(&lab.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE findings SET asset_id = $2 WHERE id = $1")
+        .bind(lab.ids.finding)
+        .bind(host)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let get = async |path: String| {
+        text(
+            lab.app
+                .get(&lab.reader, &format!("/projects/alpha/{path}"))
+                .await,
+        )
+        .await
+    };
+    let root = lab.ids.root;
+
+    let totals = limes_db::targets::totals(&lab.pool, lab.project, &[root, network])
+        .await
+        .unwrap();
+    assert_eq!((totals[&root].assets, totals[&network].assets), (2, 2));
+    assert_eq!(totals[&root].severities.iter().sum::<i64>(), 1);
+
+    let listed = get("targets".to_owned()).await;
+    assert!(is_current_section(&listed, "Targets"));
+    assert!(listed.contains("93.184.216.0/24") && !listed.contains("www.example.com"));
+
+    let detail = get(format!("targets/{root}")).await;
+    assert!(detail.contains("Cross-site scripting") && detail.contains("under-change"));
+    assert!(!detail.contains("elsewhere-change") && detail.contains("waiting for review: 1"));
+    assert!(!detail.contains("Start scan"), "a reader may not scan");
+
+    let assets = get(format!("assets?target={root}")).await;
+    assert!(assets.contains("www.example.com") && assets.contains("2 assets in total"));
+    assert!(!assets.contains("notexample") && !assets.contains("new.example.com"));
+    assert!(
+        get(format!("findings?target={root}"))
+            .await
+            .contains("1 finding<")
+    );
+    assert!(
+        get(format!("findings?target={network}"))
+            .await
+            .contains("No findings match")
+    );
+
+    // Only a root domain or network of this project has a page.
+    for id in [host, lab.other.root] {
+        let response = lab
+            .app
+            .get(&lab.reader, &format!("/projects/alpha/targets/{id}"))
+            .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+    let foreign = get(format!("assets?target={}", lab.other.root)).await;
+    assert!(foreign.contains("not in this project") && foreign.contains("No assets match"));
+}

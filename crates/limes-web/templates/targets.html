@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Targets - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Targets</h1>
+    <p class="lede">The root domains and networks of this project, with what lies under each. A host under two targets is counted in both.</p>
+  </div>
+  {% if can_act %}<div class="page-actions"><a class="button" href="{{ base }}/assets#add-asset">{% call ui::icon("plus") %}{% endcall %}Add target</a></div>{% endif %}
+</header>
+{% if rows.is_empty() %}
+{% if is_first_page %}
+{% call ui::empty("globe", "No targets yet", "A target is a root domain or a network you own. Scans start from your root domains.") %}{% if can_act %}<a class="button" href="{{ base }}/assets#add-asset">Add your first domain</a>{% endif %}{% endcall %}
+{% else %}
+{% call ui::empty("search", "No more targets", "This page is past the last target.") %}<a class="button secondary" href="{{ base }}/targets">First page</a>{% endcall %}
+{% endif %}
+{% else %}
+<table>
+  <caption class="visually-hidden">Targets by name</caption>
+  <thead><tr><th scope="col">Target</th><th scope="col" class="num">Assets</th><th scope="col" class="num">Services</th><th scope="col">Open findings</th><th scope="col">Last scan</th><th scope="col">Next scan</th><th scope="col">Latest run</th></tr></thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <th scope="row"><a href="{{ base }}/targets/{{ row.target.id }}">{{ row.target.value }}</a><span class="sub">{{ row.target.kind|label }}{% if row.target.state != "active" %}, {{ row.target.state|label }}{% endif %}</span></th>
+      <td class="num"><a href="{{ base }}/assets?target={{ row.target.id }}">{{ row.assets }}</a></td>
+      <td class="num">{{ row.services }}</td>
+      <td>{% if row.open_findings == 0 %}<span class="muted">None</span>{% else %}<a href="{{ base }}/findings?target={{ row.target.id }}">{{ row.open_findings }}</a>{% for severity in row.severities %} <span class="badge sev-{{ severity.label }}">{{ severity.count }} {{ severity.label }}</span>{% endfor %}{% endif %}</td>
+      <td>{% if let Some(at) = row.target.last_scan_at.as_ref() %}{% call ui::when(at) %}{% endcall %}{% else %}<span class="muted">Never</span>{% endif %}</td>
+      <td>{% if !row.target.is_scheduled %}<span class="muted">Not scheduled</span>{% else if let Some(at) = row.target.next_scan_at.as_ref() %}{% call ui::when(at) %}{% endcall %}{% else %}Due now{% endif %}</td>
+      <td>{% if let Some(status) = row.target.run_status.as_ref() %}{% if let Some(run) = row.target.run_id %}<a href="{{ base }}/scans/{{ run }}"><span class="state {{ super::support::run_state_class(status) }}">{{ status|label }}</span></a>{% endif %}{% else %}<span class="muted">No run</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% if !is_first_page || next_query.is_some() %}
+<nav class="pager" aria-label="Pages">
+  {% if !is_first_page %}<a class="button secondary" href="{{ base }}/targets">First page</a>{% endif %}
+  {% if let Some(next) = next_query %}<a class="button secondary" href="{{ base }}/targets?{{ next }}">Next page</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

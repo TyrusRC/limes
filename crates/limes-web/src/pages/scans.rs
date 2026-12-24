@@ -395,7 +395,7 @@ async fn render_list(
 const RUN_IN_FLIGHT: &str =
     "A scan of this domain is already queued or running. Wait for it to finish or stop it.";
 
-fn scan_failure(error: ScanError) -> AppError {
+pub(super) fn scan_failure(error: ScanError) -> AppError {
     match error {
         ScanError::Db(error) => error.into(),
         other => {

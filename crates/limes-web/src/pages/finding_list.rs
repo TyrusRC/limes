@@ -18,6 +18,7 @@ use limes_db::{
         SortCursor,
     },
     projects::{self, Member},
+    targets,
 };
 use serde::Deserialize;
 
@@ -92,6 +93,8 @@ pub struct FindingQuery {
     definition: Option<String>,
     cve: Option<String>,
     q: Option<String>,
+    /// A root domain or network: only findings under it.
+    target: Option<i64>,
     sort: Option<String>,
     after_key: Option<f64>,
     after_id: Option<i64>,
@@ -110,6 +113,8 @@ struct Filters {
     definition: String,
     cve: String,
     q: String,
+    /// Empty without a target filter.
+    target: String,
     sort: String,
 }
 
@@ -127,6 +132,7 @@ impl Filters {
             ("definition", &self.definition),
             ("cve", &self.cve),
             ("q", &self.q),
+            ("target", &self.target),
             ("sort", &self.sort),
         ]
     }
@@ -156,6 +162,7 @@ impl Filters {
             definition_id: filled(&self.definition),
             cve: filled(&self.cve),
             text: filled(&self.q),
+            target_id: self.target.parse().ok(),
             has_cve: self.exploitation == "cve",
             kev_only: self.exploitation == "kev",
             min_epss: (self.exploitation == "likely").then_some(LIKELY_EPSS),
@@ -206,6 +213,7 @@ fn parse_filters(query: &FindingQuery) -> Result<Filters, AppError> {
         definition: term(&query.definition, MAX_DEFINITION_ID_CHARS)?,
         cve,
         q: term(&query.q, MAX_TEXT_CHARS)?,
+        target: query.target.map_or_else(String::new, |id| id.to_string()),
         sort: one_of(&query.sort, &values(&SORTS), DEFAULT_SORT)?,
     })
 }
@@ -382,6 +390,8 @@ struct FindingsPage {
     /// These filters without the position.
     filter_query: String,
     filters: Filters,
+    /// The name of the target the list is limited to, when it is one of this project.
+    target_name: Option<String>,
     selects: Vec<SelectField>,
     /// This page's own query, so a decision comes back to the same rows.
     current_query: String,
@@ -450,6 +460,12 @@ async fn render(
     let total =
         findings::count_findings(&state.pool, scope.project().id, &filters.finding_filter())
             .await?;
+    let target_name = match query.target {
+        Some(id) => targets::find(&state.pool, scope.project().id, id)
+            .await?
+            .map(|target| target.value),
+        None => None,
+    };
     let has_exploitation = found
         .iter()
         .any(|row| row.kev || row.epss.is_some() || row.cvss.is_some());
@@ -492,6 +508,7 @@ async fn render(
             has_more_filters,
             filter_query,
             filters,
+            target_name,
             current_query,
             next_query,
             can_act,

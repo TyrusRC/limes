@@ -21,6 +21,7 @@ use limes_db::{
     record_audit_event,
     remediation::{self, MessageRow, NoteTarget},
     tags::{self, Assigned, Tag, TagCount},
+    targets,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -84,6 +85,8 @@ pub struct AssetQuery {
     kind: Option<String>,
     tag: Option<String>,
     q: Option<String>,
+    /// A root domain or network: only what lies under it.
+    target: Option<i64>,
     after: Option<i64>,
     sort: Option<String>,
 }
@@ -107,6 +110,7 @@ impl AssetQuery {
             kind: one_of(&self.kind, &KINDS)?,
             tag,
             value_contains: clean_term(self.q.as_deref(), MAX_NAME_CHARS)?.map(str::to_owned),
+            target_id: self.target,
         })
     }
 }
@@ -165,6 +169,8 @@ struct Filters {
     kind: String,
     tag: String,
     q: String,
+    /// Empty without a target filter.
+    target: String,
 }
 
 struct AssetRow {
@@ -189,6 +195,8 @@ struct AssetsPage {
     has_more_filters: bool,
     is_filtered: bool,
     filters: Filters,
+    /// The name of the target the list is limited to, when it is one of this project.
+    target_name: Option<String>,
     scopes: &'static [&'static str],
     states: &'static [&'static str],
     kinds: &'static [&'static str],
@@ -376,6 +384,15 @@ async fn render_list(
         kind: filter.kind.unwrap_or_default(),
         tag: filter.tag.unwrap_or_default(),
         q: filter.value_contains.unwrap_or_default(),
+        target: filter
+            .target_id
+            .map_or_else(String::new, |id| id.to_string()),
+    };
+    let target_name = match filter.target_id {
+        Some(id) => targets::find(&state.pool, scope.project().id, id)
+            .await?
+            .map(|target| target.value),
+        None => None,
     };
     let query_after = |after: &str| {
         query_string(&[
@@ -384,6 +401,7 @@ async fn render_list(
             ("kind", &filters.kind),
             ("tag", &filters.tag),
             ("q", &filters.q),
+            ("target", &filters.target),
             ("sort", sort_key),
             ("after", after),
         ])
@@ -398,6 +416,7 @@ async fn render_list(
             ("kind", filters.kind.clone()),
             ("tag", filters.tag.clone()),
             ("q", filters.q.clone()),
+            ("target", filters.target.clone()),
         ],
     )?;
     let filter_query = query_after("");
@@ -441,9 +460,11 @@ async fn render_list(
                 && filters.state.is_empty()
                 && filters.kind.is_empty()
                 && filters.tag.is_empty()
-                && filters.q.is_empty()),
+                && filters.q.is_empty()
+                && filters.target.is_empty()),
             rows,
             filters,
+            target_name,
             scopes: &SCOPES,
             states: &STATES,
             kinds: &KINDS,

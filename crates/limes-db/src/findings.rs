@@ -1090,6 +1090,8 @@ pub struct FindingFilter {
     /// Exactly this severity.
     pub severity: Option<Severity>,
     pub asset_id: Option<i64>,
+    /// Only findings of assets under this root domain or network.
+    pub target_id: Option<i64>,
     pub category: Option<Category>,
     pub definition_id: Option<String>,
     pub finding_id: Option<i64>,
@@ -1234,7 +1236,7 @@ pub async fn list_findings(
     .await
 }
 
-/// The findings `filter` selects, as a subquery with the parameters $1 to $19 of [`filter_arguments`].
+/// The findings `filter` selects, as a subquery with the parameters $1 to $20 of [`filter_arguments`].
 fn selected_findings(columns: &str, page_columns: &str) -> String {
     format!(
         "SELECT {columns} FROM (
@@ -1271,6 +1273,8 @@ fn selected_findings(columns: &str, page_columns: &str) -> String {
                AND ($16::real IS NULL OR intel.epss >= $16)
                AND ($17::int IS NULL OR f.first_seen >= now() - make_interval(days => $17))
                AND ($18::int IS NULL OR f.first_seen < now() - make_interval(days => $18))
+               AND ($20::bigint IS NULL OR f.asset_id IN
+                    (SELECT m.asset_id FROM target_members($1) m WHERE m.target_id = $20))
          ) page
          WHERE ($4::text IS NULL OR effective_status = $4)
            AND (NOT $9 OR effective_status IN ('open', 'regressed'))
@@ -1286,7 +1290,7 @@ fn is_overdue_column() -> &'static str {
     "*, (effective_status IN ('open', 'regressed') AND due_at::timestamptz < now()) AS is_overdue"
 }
 
-/// The parameters $1 to $19 of [`selected_findings`].
+/// The parameters $1 to $20 of [`selected_findings`].
 fn filter_arguments(
     project_id: i64,
     filter: &FindingFilter,
@@ -1313,6 +1317,7 @@ fn filter_arguments(
         arguments.add(filter.first_seen_within_days)?;
         arguments.add(filter.older_than_days)?;
         arguments.add(filter.overdue_only)?;
+        arguments.add(filter.target_id)?;
         Ok(())
     };
     add().map_err(|error| DbError::from(sqlx::Error::Encode(error)))?;
@@ -1337,8 +1342,8 @@ pub async fn list_findings_sorted(
         sort_key = sort.key()
     );
     let sql = format!(
-        "{selected} AND ($20::float8 IS NULL OR sort_key < $20 OR (sort_key = $20 AND id > $21))
-         ORDER BY sort_key DESC, id ASC LIMIT $22",
+        "{selected} AND ($21::float8 IS NULL OR sort_key < $21 OR (sort_key = $21 AND id > $22))
+         ORDER BY sort_key DESC, id ASC LIMIT $23",
         selected = selected_findings(is_overdue_column(), &columns)
     );
     Ok(sqlx::query_as_with(

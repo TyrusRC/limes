@@ -88,6 +88,27 @@ const SERVICES: &str = r"
         WHERE w.asset_id IS NULL
     )";
 
+/// The number of services under each of these targets, counted as the services list counts them.
+pub async fn services_per_target(
+    pool: &PgPool,
+    project_id: i64,
+    targets: &[i64],
+) -> Result<HashMap<i64, i64>, DbError> {
+    let sql = format!(
+        "WITH {FACTS}, {OBSERVED}, {SERVICES}
+         SELECT m.target_id, count(*) FROM services s
+         JOIN target_members($1) m ON m.asset_id = s.asset_id
+         WHERE m.target_id = ANY($2)
+         GROUP BY m.target_id"
+    );
+    let rows: Vec<(i64, i64)> = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(targets)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().collect())
+}
+
 /// How instants are shown: to the minute, in UTC.
 const SEEN_FORMAT: &str = r#"'YYYY-MM-DD HH24:MI "UTC"'"#;
 

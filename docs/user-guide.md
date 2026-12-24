@@ -76,6 +76,16 @@ per line. Lines are read as host names, addresses or networks; choose "Root doma
 owned root domains no longer wait for review, also when they are added through the API or MCP. Everything else still
 waits. It is off by default; turning it on also approves the waiting names it covers.
 
+## Targets
+
+**Targets** lists the root domains and networks of the project. Each counts what lies under it: a root domain has the
+host names below it, a network has the addresses and networks inside it. Candidates, rejected and retired assets are
+left out, and a host under two targets (a root domain below another one) is counted in both.
+
+Open a target to see its latest runs, what needs attention, the issues to fix first and the recent changes. The counts
+link to the asset and finding lists limited to that target. The schedule shown there is changed on the target's asset
+page. Networks are not scanned on a schedule. A target cannot be deleted here.
+
 ## Changes
 The **Changes** page lists what scans and monitoring saw change, newest first: new assets, new, changed and removed facts,
 DNS and certificate events, and findings. Filter it by kind.
