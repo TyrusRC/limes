@@ -78,9 +78,9 @@
       {% if can_act %}<td><input type="checkbox" name="finding_id" value="{{ row.id }}" aria-label="Select finding {{ row.id }}: {{ row.title }}"{% if row.is_selected %} checked{% endif %}></td>{% endif %}
       <td>{% call ui::severity(row.severity) %}{% endcall %}</td>
       <th scope="row"><a href="{{ base }}/findings/{{ row.id }}">{{ row.title }}</a> <span class="pill">{{ row.category|label }}</span></th>
-      <td><a href="{{ base }}/assets/{{ row.asset_id }}">{{ row.asset }}</a><br><code class="muted">{{ row.location }}</code></td>
+      <td class="host"><a href="{{ base }}/assets/{{ row.asset_id }}">{{ row.asset }}</a><br><code class="muted">{{ row.location }}</code></td>
       {% if has_exploitation %}<td class="nowrap">{% if row.kev %}<span class="tag-exploited" title="In CISA's list of known exploited vulnerabilities">KEV</span><br>{% endif %}{% if let Some(epss) = row.epss %}EPSS {{ epss }}<br>{% endif %}{% if let Some(cvss) = row.cvss %}CVSS {{ cvss }}{% endif %}</td>{% endif %}
-      <td>{{ row.status|label }}</td>
+      <td class="nowrap">{{ row.status|label }}</td>
       <td>{% call ui::when(row.first_seen) %}{% endcall %}</td>
       <td>{% call ui::when(row.last_seen) %}{% endcall %}</td>
     </tr>

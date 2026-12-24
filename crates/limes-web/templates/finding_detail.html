@@ -82,7 +82,6 @@
 {% endif %}
 {% let notes_action = format!("{}/findings/{}/notes", self.base, self.finding.id) %}
 {% let can_add_note = can_note %}
-<div class="section-head"></div>
 {% include "_notes.html" %}
 </div>
 
@@ -93,7 +92,7 @@
     <div class="actions">
       {% if can_waive %}
       {% call ui::opener("request-fix", "Request a fix", "wrench", "", false) %}{% endcall %}
-      {% call ui::opener("waive-form", "Accept risk or mark false", "shield-check", "secondary", is_open) %}{% endcall %}
+      {% call ui::opener("waive-form", "Accept risk or false positive", "shield-check", "secondary", is_open) %}{% endcall %}
       {% endif %}
       {% if can_reopen %}
       <form method="post" action="{{ base }}/findings/{{ finding.id }}/reopen">

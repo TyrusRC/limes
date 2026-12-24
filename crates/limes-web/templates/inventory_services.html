@@ -55,7 +55,7 @@
     {% for row in rows %}
     <tr>
       <th scope="row" class="scan-text"><a href="{{ base }}/assets/{{ row.service.asset_id }}">{{ row.service.host }}</a></th>
-      <td>{{ row.service.port }}/{{ row.service.protocol }}</td>
+      <td class="nowrap">{{ row.service.port }}/{{ row.service.protocol }}</td>
       <td class="scan-text">{% if let Some(name) = row.service.service %}{{ name }}{% else %}<span class="muted">Not identified</span>{% endif %}</td>
       <td>{% if let Some(status) = row.service.status %}{{ status }}{% endif %}</td>
       <td class="scan-text">{% if let Some(title) = row.service.title %}{{ title }}{% endif %}</td>

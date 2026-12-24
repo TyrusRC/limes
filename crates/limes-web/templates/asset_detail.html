@@ -105,7 +105,7 @@
     <thead><tr><th scope="col">Fact</th><th scope="col">Value</th><th scope="col">Source</th></tr></thead>
     <tbody>
       {% for fact in facts %}
-      <tr><th scope="row">{{ fact.key }}<span class="sub">{{ fact.kind|label }}</span></th><td>{% call fact_value(fact.values) %}{% endcall %}</td><td>{{ fact.source }}</td></tr>
+      <tr><th scope="row">{{ fact.key|label }}<span class="sub">{{ fact.kind|label }}</span></th><td>{% call fact_value(fact.values) %}{% endcall %}</td><td>{{ fact.source }}</td></tr>
       {% endfor %}
     </tbody>
   </table>
@@ -124,7 +124,7 @@
     <thead><tr><th scope="col">Fact</th><th scope="col">Earlier value</th><th scope="col">Source</th></tr></thead>
     <tbody>
       {% for fact in history %}
-      <tr><th scope="row">{{ fact.key }}<span class="sub">{{ fact.kind|label }}</span></th><td>{% call fact_value(fact.values) %}{% endcall %}</td><td>{{ fact.source }}</td></tr>
+      <tr><th scope="row">{{ fact.key|label }}<span class="sub">{{ fact.kind|label }}</span></th><td>{% call fact_value(fact.values) %}{% endcall %}</td><td>{{ fact.source }}</td></tr>
       {% endfor %}
     </tbody>
   </table>

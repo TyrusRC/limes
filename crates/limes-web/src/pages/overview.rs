@@ -78,6 +78,13 @@ pub struct CategoryRow {
     pub href: String,
 }
 
+impl CategoryRow {
+    /// Something is known: a score, a check or a finding.
+    pub fn is_checked(&self) -> bool {
+        self.score.is_some() || self.checked > 0 || self.open_findings > 0
+    }
+}
+
 /// Gives every item a bar in proportion to the largest one; a non-zero count is always visible.
 fn scale(mut items: Vec<Item>) -> Vec<Item> {
     let largest = items.iter().map(|item| item.count).max().unwrap_or(0);
@@ -171,6 +178,8 @@ pub struct OverviewPage {
     fixes: Vec<FixRow>,
     week: WeekChanges,
     categories: Vec<CategoryRow>,
+    /// The categories left out of the table.
+    unchecked: String,
     unrated: Option<Unrated>,
     hosts: Vec<HostRow>,
     ports: Vec<Item>,
@@ -453,6 +462,12 @@ pub async fn show(
             fixes,
             week: dashboard::week_changes(pool, project_id).await?,
             unrated: unrated(&categories),
+            unchecked: categories
+                .iter()
+                .filter(|category| !category.is_checked())
+                .map(|category| filters::words(category.name))
+                .collect::<Vec<_>>()
+                .join(", "),
             categories,
             hosts,
             ports,

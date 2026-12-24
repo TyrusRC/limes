@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Set your password - Limes{% endblock %}
 {% block content %}
+<section class="panel sign-in">
 <h1>Set your password</h1>
 {% include "_errors.html" %}
 <form method="post" action="/account/link">
@@ -21,4 +22,5 @@
   </div>
   <button type="submit">Set password</button>
 </form>
+</section>
 {% endblock %}

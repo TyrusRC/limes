@@ -243,7 +243,7 @@ impl Links {
                     }
                 )
             },
-            is_filtered: filters.href("", 1) != "",
+            is_filtered: !filters.href("", 1).is_empty(),
             previous: (filters.page > 1).then(|| filters.href(&path, filters.page - 1)),
             next: has_more.then(|| filters.href(&path, filters.page + 1)),
             export: filters.href(&format!("{path}.csv"), 1),

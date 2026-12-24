@@ -129,15 +129,16 @@
     <caption class="visually-hidden">Score per category</caption>
     <thead><tr><th scope="col">Category</th><th scope="col">Score</th><th scope="col" class="num">Open</th></tr></thead>
     <tbody>
-      {% for category in categories %}
+      {% for category in categories %}{% if category.is_checked() %}
       <tr>
-        <th scope="row"><a href="{{ category.href }}">{{ category.name|label }}</a><span class="sub">Checked on {{ category.checked }}</span></th>
+        <th scope="row"><a href="{{ category.href }}">{{ category.name|label }}</a><span class="sub nowrap">Checked on {{ category.checked }}</span></th>
         <td>{% if let Some(score) = category.score %}<span class="nowrap"><svg class="bar" viewBox="0 0 950 8" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="950" height="8"/><rect class="{{ super::support::band(*score as i16) }}" width="{{ score }}" height="8"/></svg>{{ score }}</span>{% else if category.open_findings > 0 %}<span class="muted">No score: not fully checked</span>{% else %}<span class="muted">Not assessed</span>{% endif %}</td>
         <td class="num">{{ category.open_findings }}</td>
       </tr>
-      {% endfor %}
+      {% endif %}{% endfor %}
     </tbody>
   </table>
+  {% if !unchecked.is_empty() %}<p class="hint">Not checked yet: {{ unchecked }}.</p>{% endif %}
 </section>
 
 <section class="tile span-4" aria-labelledby="port-heading">

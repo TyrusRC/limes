@@ -16,7 +16,7 @@
   const COLUMNS = ["internet", "front", "address", "host", "detail"];
   const CHARACTER = 6.8;
   const GAP = 36;
-  const ROW = 46;
+  const ROW = 58;
   const PAGE = 30;
   const open = new Set(["internet"]);
   const shown = new Map(); // parent key -> how many children are drawn
@@ -266,7 +266,8 @@
     const height = canvas.clientHeight || 600;
     view.scale = Math.min(1.2, Math.max(0.55, Math.min(width / content.width, height / content.height)));
     view.x = Math.min(0, (content.width - width / view.scale) / 2);
-    view.y = Math.min(0, (content.height - height / view.scale) / 2);
+    // A tall map starts below the zoom buttons.
+    view.y = Math.min(-48 / view.scale, (content.height - height / view.scale) / 2);
     show();
   }
 

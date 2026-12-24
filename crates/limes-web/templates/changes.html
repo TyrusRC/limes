@@ -33,7 +33,7 @@
       <td>{% call ui::severity(row.severity) %}{% endcall %}</td>
       <th scope="row">{{ row.title }}<span class="sub">{{ row.kind|label }}</span></th>
       <td class="scan-text">{% for line in row.values %}<div class="change">{% if !line.name.is_empty() %}<span class="muted">{{ line.name }}:</span> {% endif %}{% if let Some(before) = line.before %}<del>{{ before }}</del>{% endif %}{% if line.before.is_some() && line.after.is_some() %} &rarr; {% endif %}{% if let Some(after) = line.after %}<ins>{{ after }}</ins>{% endif %}</div>{% endfor %}{% if row.more_values > 0 %}<span class="muted">and {{ row.more_values }} more</span>{% endif %}</td>
-      <td>{% if let Some((id, value)) = row.asset %}<a href="{{ base }}/assets/{{ id }}">{{ value }}</a>{% endif %}</td>
+      <td class="host">{% if let Some((id, value)) = row.asset %}<a href="{{ base }}/assets/{{ id }}">{{ value }}</a>{% endif %}</td>
     </tr>
     {% endfor %}
   </tbody>

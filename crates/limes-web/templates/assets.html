@@ -126,7 +126,7 @@
   <tbody>
     {% for row in rows %}
     <tr>
-      <th scope="row"><a href="{{ base }}/assets/{{ row.asset.id }}">{{ row.asset.value }}</a><span class="sub">{% call ui::icon(super::assets::kind_icon(row.asset.kind)) %}{% endcall %} {{ row.asset.kind|label }}</span></th>
+      <th scope="row"><span class="kind" title="{{ row.asset.kind|label }}">{% call ui::icon(super::assets::kind_icon(row.asset.kind)) %}{% endcall %}<span class="visually-hidden">{{ row.asset.kind|label }}: </span></span><a href="{{ base }}/assets/{{ row.asset.id }}">{{ row.asset.value }}</a></th>
       <td>{{ row.asset.scope_tier|label }}</td>
       <td><span class="state{% if row.asset.state == "active" %} state-good{% endif %}">{{ row.asset.state|label }}</span></td>
       <td class="nowrap">{% if let Some(score) = row.score %}<svg class="bar" viewBox="0 0 950 8" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="950" height="8"/><rect class="{{ super::support::band(*score) }}" width="{{ score }}" height="8"/></svg>{{ score }}{% else %}<span class="muted">Not scored</span>{% endif %}</td>
