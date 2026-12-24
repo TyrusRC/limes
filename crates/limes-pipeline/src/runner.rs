@@ -1072,9 +1072,14 @@ async fn load_cdn_asset_ids<R>(
     targets: &VettedTargets,
 ) -> Result<HashSet<i64>, PipelineError> {
     let asset_ids: Vec<i64> = targets.hosts.iter().map(|host| host.asset_id).collect();
+    // Also what the last probe recognised at a service: the dns stage runs first and may have just removed the
+    // `cdn` fact of a host that left its CNAME but not the provider.
     let ids: Vec<i64> = sqlx::query_scalar(
         "SELECT DISTINCT asset_id FROM asset_facts
-         WHERE project_id = $1 AND asset_id = ANY($2) AND kind = 'cdn' AND NOT (lower(key) = ANY($3))",
+         WHERE project_id = $1 AND asset_id = ANY($2)
+           AND ((kind = 'cdn' AND NOT (lower(key) = ANY($3)))
+                OR (kind = 'http' AND key NOT LIKE 'url:%' AND value ->> 'cdn_type' IN ('cdn', 'waf')
+                    AND NOT (lower(value ->> 'cdn_name') = ANY($3))))",
     )
     .bind(info.project_id)
     .bind(&asset_ids)

@@ -58,8 +58,12 @@ pub struct HttpService {
     /// Allowlisted response headers (names lowercase with dashes). `None` when httpx reported no header block at
     /// all, so "not collected" is never mistaken for "no security headers".
     pub headers: Option<std::collections::BTreeMap<String, String>>,
-    /// The CDN httpx recognised, if any.
+    /// Names of the cookies the response set. Values are never read out of the header.
+    pub cookie_names: Vec<String>,
+    /// The CDN, WAF or cloud provider httpx recognised from the address or CNAME, if any.
     pub cdn_name: Option<String>,
+    /// `cdn`, `waf` or `cloud`: what `cdn_name` is, by the provider list httpx uses.
+    pub cdn_type: Option<String>,
 }
 
 /// What a scanner learned about the service behind an open port. Every field is optional: a scanner that could not

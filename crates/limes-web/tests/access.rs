@@ -422,6 +422,8 @@ impl Fixture {
             alpha("GET", "/projects/{slug}/assets", vec![]),
             alpha("GET", "/projects/{slug}/assets/services", vec![]),
             alpha("GET", "/projects/{slug}/assets/services.csv", vec![]),
+            alpha("GET", "/projects/{slug}/assets/waf", vec![]),
+            alpha("GET", "/projects/{slug}/assets/waf.csv", vec![]),
             alpha("GET", "/projects/{slug}/assets/ports", vec![]),
             alpha("GET", "/projects/{slug}/assets/ports.csv", vec![]),
             alpha("GET", "/projects/{slug}/assets/technologies", vec![]),

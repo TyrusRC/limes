@@ -137,6 +137,43 @@ async fn names_of(
     assets::values_by_id(pool, project_id, &ids).await
 }
 
+// --- What is in front of web services ---------------------------------------------------------------------------
+
+/// A web service with what a WAF verdict is judged from.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct WebFront {
+    pub asset_id: i64,
+    pub host: String,
+    pub port: i32,
+    /// The `http` fact.
+    pub http: serde_json::Value,
+    pub cname_target: Option<serde_json::Value>,
+    pub resolution: Option<serde_json::Value>,
+    pub last_seen: String,
+}
+
+/// Every web service of the project, by host and port. At most [`MAX_EXPORT_ROWS`].
+pub async fn web_fronts(pool: &PgPool, project_id: i64) -> Result<Vec<WebFront>, DbError> {
+    let sql = format!(
+        "WITH {FACTS}
+         SELECT h.asset_id, h.host, h.port, h.value AS http,
+                (SELECT d.value FROM facts d WHERE d.asset_id = h.asset_id AND d.kind = 'dns'
+                   AND d.key = 'cname_target') AS cname_target,
+                (SELECT d.value FROM facts d WHERE d.asset_id = h.asset_id AND d.kind = 'dns'
+                   AND d.key = 'resolution') AS resolution,
+                to_char(h.last_seen AT TIME ZONE 'UTC', {SEEN_FORMAT}) AS last_seen
+         FROM facts h
+         WHERE h.kind = 'http' AND h.port IS NOT NULL
+         ORDER BY h.host, h.port, h.key
+         LIMIT $2"
+    );
+    Ok(sqlx::query_as(AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(MAX_EXPORT_ROWS as i64)
+        .fetch_all(pool)
+        .await?)
+}
+
 // --- Services ---------------------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Default)]

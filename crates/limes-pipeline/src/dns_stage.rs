@@ -5,6 +5,7 @@
 
 use crate::error::PipelineError;
 use crate::scope::{VettedHost, VettedTargets};
+use limes_checks::waf::cdn_for_cname;
 use limes_db::assets;
 use limes_net::{RecordAnswer, RecordKind, Resolve, resolve_vetted};
 use serde_json::json;
@@ -18,19 +19,6 @@ const SOURCE: &str = "dns";
 const LOOKUP_CONCURRENCY: usize = 16;
 const SPF_PREFIX: &str = "v=spf1";
 const DMARC_PREFIX: &str = "v=dmarc1";
-/// CNAME target suffix -> CDN name, as spelled in the graph's technology catalogue. Short and conservative.
-const CDN_CNAME_SUFFIXES: &[(&str, &str)] = &[
-    ("cloudfront.net", "cloudfront"),
-    ("cdn.cloudflare.net", "cloudflare"),
-    ("akamaiedge.net", "akamai"),
-    ("akamai.net", "akamai"),
-    ("edgekey.net", "akamai"),
-    ("edgesuite.net", "akamai"),
-    ("fastly.net", "fastly"),
-    ("b-cdn.net", "bunnycdn"),
-    ("kxcdn.com", "keycdn"),
-    ("stackpathdns.com", "stackpath"),
-];
 const DMARC_LABEL: &str = "_dmarc";
 
 /// What a lookup established: a value, "there is none", or "could not tell".
@@ -55,14 +43,6 @@ pub(crate) struct Email {
     pub dmarc: Finding<String>,
     /// Set when `dmarc` is the root domain's record, which a name without its own record inherits.
     pub dmarc_from: Option<String>,
-}
-
-/// The CDN a CNAME target points into, if it is on the list.
-pub(crate) fn cdn_for_cname(target: &str) -> Option<&'static str> {
-    let target = target.trim().trim_end_matches('.').to_ascii_lowercase();
-    CDN_CNAME_SUFFIXES.iter().find_map(|(suffix, name)| {
-        (target == *suffix || target.ends_with(&format!(".{suffix}"))).then_some(*name)
-    })
 }
 
 /// The addresses of a host, split by family and sorted, as stored in the `dns` fact `addresses`.
@@ -381,16 +361,19 @@ pub(crate) async fn store(
                 SOURCE,
             )
             .await?;
-            if let Some(name) = cdn_for_cname(&cname.target) {
+            let cdn = cdn_for_cname(&cname.target);
+            if let Some(name) = cdn {
                 let value = json!({ "name": name });
                 assets::record_fact(
                     connection, project_id, asset_id, "cdn", name, &value, SOURCE,
                 )
                 .await?;
             }
+            assets::own_cdn_facts(connection, project_id, asset_id, SOURCE, cdn).await?;
         }
         Finding::Absent => {
             assets::remove_fact(connection, project_id, asset_id, "dns", "cname_target").await?;
+            assets::own_cdn_facts(connection, project_id, asset_id, SOURCE, None).await?;
         }
         Finding::Unknown => {}
     }
@@ -455,6 +438,82 @@ mod tests {
         }
     }
 
+    /// The probe runs after the dns stage and does not see what the CNAME shows: its cleanup must leave that alone,
+    /// also for a fact the probe itself reported first.
+    #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+    async fn the_probe_cleanup_keeps_the_cdn_the_cname_shows(pool: sqlx::PgPool) {
+        let project: i64 =
+            sqlx::query_scalar("INSERT INTO projects (slug, name) VALUES ('p', 'P') RETURNING id")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let asset: i64 = sqlx::query_scalar(
+            "INSERT INTO assets (project_id, kind, value, scope_tier)
+             VALUES ($1, 'hostname', 'a.example.com', 'owned_host') RETURNING id",
+        )
+        .bind(project)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut connection = pool.acquire().await.unwrap();
+        for name in ["cloudfront", "cloudflare"] {
+            let value = json!({ "name": name });
+            assets::record_fact(
+                &mut connection,
+                project,
+                asset,
+                "cdn",
+                name,
+                &value,
+                "httpx",
+            )
+            .await
+            .unwrap();
+        }
+        let mut records = HostRecords {
+            asset_id: asset,
+            addresses: Finding::Unknown,
+            cname: Finding::Found(CnameTarget {
+                target: "d1.cloudfront.net".into(),
+                nxdomain: false,
+            }),
+            email: Finding::Unknown,
+            nameservers: Finding::Unknown,
+            zone: None,
+        };
+        store(&mut connection, project, &records).await.unwrap();
+
+        let cdns = async || -> Vec<String> {
+            sqlx::query_scalar("SELECT key FROM asset_facts WHERE kind = 'cdn' ORDER BY key")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        };
+        let later: f64 =
+            sqlx::query_scalar("SELECT extract(epoch FROM now() + interval '1 second')::float8")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let removal = crate::ingest::Removal {
+            asset_ids: vec![asset],
+            started_epoch: later,
+        };
+        crate::ingest::remove_unreported(
+            &mut connection,
+            project,
+            crate::stage::Stage::Probe,
+            &removal,
+        )
+        .await
+        .unwrap();
+        assert_eq!(cdns().await, ["cloudfront"]);
+
+        // The record goes away: the stage that owns the fact removes it.
+        records.cname = Finding::Absent;
+        store(&mut connection, project, &records).await.unwrap();
+        assert!(cdns().await.is_empty());
+    }
+
     #[tokio::test]
     async fn addresses_come_from_the_guarded_lookup_unless_the_resolve_stage_already_stored_them() {
         let resolver = Arc::new(CountingResolver(Default::default()));
@@ -502,14 +561,6 @@ mod tests {
         ]);
         assert_eq!(found.a, ["93.184.216.34", "93.184.216.35"]);
         assert_eq!(found.aaaa, ["2606:2800:21f:cb07:6820:80da:af6b:8b2c"]);
-    }
-
-    #[test]
-    fn cdn_cnames_match_on_label_boundaries() {
-        assert_eq!(cdn_for_cname("d111.CloudFront.net."), Some("cloudfront"));
-        assert_eq!(cdn_for_cname("x.edgekey.net"), Some("akamai"));
-        assert_eq!(cdn_for_cname("evilcloudfront.net"), None);
-        assert_eq!(cdn_for_cname("app.example.com"), None);
     }
 
     /// MX and SPF answer; the DMARC lookup fails.

@@ -110,7 +110,16 @@ const KEPT_HEADERS: &[&str] = &[
     "cf-ray",
     "x-served-by",
     "x-amz-cf-id",
+    "x-azure-ref",
+    "x-cdn",
+    "x-iinfo",
+    "x-sucuri-id",
+    "x-sucuri-cache",
+    "x-amzn-waf-action",
+    "cf-mitigated",
 ];
+/// Headers that carry an id of the request: only their presence is kept, or every probe would change the fact.
+const PRESENCE_ONLY_HEADERS: &[&str] = &["cf-ray", "x-amz-cf-id", "x-azure-ref", "x-iinfo"];
 const MAX_HEADER_VALUE_CHARS: usize = 512;
 const MAX_SANS: usize = 100;
 
@@ -126,6 +135,10 @@ fn kept_headers(
         if !KEPT_HEADERS.contains(&name.as_str()) {
             continue;
         }
+        if PRESENCE_ONLY_HEADERS.contains(&name.as_str()) {
+            kept.insert(name, "present".to_owned());
+            continue;
+        }
         let text = match &value {
             serde_json::Value::String(text) => text.clone(),
             serde_json::Value::Array(items) => items
@@ -138,6 +151,31 @@ fn kept_headers(
         kept.insert(name, clean_text(&text, MAX_HEADER_VALUE_CHARS));
     }
     Some(kept)
+}
+
+/// The names of the cookies in `set_cookie`. httpx joins several headers with `, `, which also occurs inside
+/// `Expires`, so a part counts only when a cookie name (no spaces) stands before its first `=`.
+fn cookie_names(raw: Option<&std::collections::HashMap<String, serde_json::Value>>) -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let values = raw
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| name.to_ascii_lowercase().replace('_', "-") == "set-cookie")
+        .flat_map(|(_, value)| match value {
+            serde_json::Value::Array(items) => items.iter().collect(),
+            single => vec![single],
+        })
+        .filter_map(serde_json::Value::as_str);
+    for part in values.flat_map(|value| value.split(", ")) {
+        let Some((name, _)) = part.split_once('=') else {
+            continue;
+        };
+        if !name.is_empty() && name.chars().all(|c| c.is_ascii_graphic() && c != ';') {
+            names.insert(clean_text(name, MAX_LABEL_CHARS));
+        }
+    }
+    // Not capped: a cap would let a server push a WAF cookie out, and only listed names are ever stored.
+    names.into_iter().collect()
 }
 
 #[derive(Deserialize)]
@@ -220,14 +258,13 @@ pub fn parse_line(line: &str, scope: &Scope) -> Result<Option<Observation>, Pars
         tls_self_signed: tls.self_signed,
         tls_protocol: label(tls.version, MAX_LABEL_CHARS),
         tls_cipher: label(tls.cipher, MAX_LABEL_CHARS),
+        cookie_names: cookie_names(record.header.as_ref()),
         headers: kept_headers(record.header),
-        // httpx also names the cloud an address belongs to. A cloud VM is not an edge in front of the host, and
-        // treating it as one would keep it from ever being port scanned.
-        cdn_name: if record.cdn_type.as_deref() == Some("cloud") {
-            None
-        } else {
-            label(record.cdn_name, MAX_LABEL_CHARS)
-        },
+        // Also the cloud an address belongs to; `cdn_type` tells them apart.
+        cdn_name: label(record.cdn_name, MAX_LABEL_CHARS),
+        cdn_type: record
+            .cdn_type
+            .filter(|kind| ["cdn", "waf", "cloud"].contains(&kind.as_str())),
     }))))
 }
 
@@ -415,7 +452,8 @@ mod tests {
         else {
             panic!("expected an http service");
         };
-        assert_eq!(service.cdn_name, None);
+        assert_eq!(service.cdn_name.as_deref(), Some("azure"));
+        assert_eq!(service.cdn_type.as_deref(), Some("cloud"));
         let bare = parse_line(r#"{"url":"https://a.example.com"}"#, &example_scope()).unwrap();
         let Some(Observation::HttpService(bare)) = bare else {
             panic!()
@@ -466,5 +504,16 @@ mod tests {
         ] {
             assert!(parse_line(line, &scope).is_err(), "{line}");
         }
+    }
+
+    #[test]
+    fn only_cookie_names_are_read_from_set_cookie() {
+        let line = r#"{"url":"https://a.example.com","header":{"set_cookie":"incap_ses_1=SECRET; Expires=Wed, 21 Oct 2027 07:28:00 GMT; Path=/, __cf_bm=OTHER; Path=/"}}"#;
+        let Some(Observation::HttpService(service)) = parse_line(line, &example_scope()).unwrap()
+        else {
+            panic!("expected an http service");
+        };
+        assert_eq!(service.cookie_names, ["__cf_bm", "incap_ses_1"]);
+        assert!(!format!("{service:?}").contains("SECRET"));
     }
 }

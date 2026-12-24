@@ -3,10 +3,12 @@
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
+use limes_checks::waf::{self, Assessment};
 use limes_db::inventory::{
     self, Address, AddressFilter, Certificate, CertificateFilter, Port, PortFilter, Service,
-    ServiceFilter, Slice, Technology, TechnologyFilter,
+    ServiceFilter, Slice, Technology, TechnologyFilter, WebFront,
 };
+use limes_db::reports::csv_cell;
 use serde::Deserialize;
 
 use super::{
@@ -45,6 +47,12 @@ const SOURCES: [Choice; 4] = [
     ("os", "Operating system guess"),
     ("cdn", "CDN"),
 ];
+const VERDICTS: [Choice; 4] = [
+    ("none_seen", "No WAF or CDN seen"),
+    ("edge_only", "CDN or proxy, no WAF seen"),
+    ("waf_confirmed", "WAF seen"),
+    ("unknown", "Unknown"),
+];
 const TRUST: [Choice; 1] = [("self_signed", "Self-signed")];
 const FAMILIES: [Choice; 2] = [("4", "IPv4"), ("6", "IPv6")];
 
@@ -60,6 +68,7 @@ pub struct InventoryQuery {
     trust: Option<String>,
     source: Option<String>,
     family: Option<String>,
+    verdict: Option<String>,
     page: Option<String>,
 }
 
@@ -74,6 +83,7 @@ struct Filters {
     trust: &'static str,
     source: &'static str,
     family: &'static str,
+    verdict: &'static str,
     page: i64,
 }
 
@@ -127,6 +137,7 @@ impl Filters {
             trust: chosen(query.trust.as_deref(), &TRUST)?,
             source: chosen(query.source.as_deref(), &SOURCES)?,
             family: chosen(query.family.as_deref(), &FAMILIES)?,
+            verdict: chosen(query.verdict.as_deref(), &VERDICTS)?,
             page: number(query.page.as_deref(), MAX_PAGE)?.unwrap_or(1),
         })
     }
@@ -159,6 +170,7 @@ impl Filters {
             ("trust", self.trust),
             ("source", self.source),
             ("family", self.family),
+            ("verdict", self.verdict),
             ("page", &page),
         ]);
         if query.is_empty() {
@@ -623,6 +635,141 @@ pub async fn ips_csv(
         "ips.csv",
         inventory::addresses_csv(&state.pool, scope.project().id, &filter).await?,
     ))
+}
+
+struct FrontRow {
+    front: WebFront,
+    assessment: Assessment,
+    label: &'static str,
+}
+
+/// How many services have one verdict, and the link that lists them.
+struct VerdictCount {
+    label: &'static str,
+    count: usize,
+    href: String,
+}
+
+fn verdict_label(verdict: &str) -> &'static str {
+    VERDICTS
+        .iter()
+        .find(|(value, _)| *value == verdict)
+        .map_or("Unknown", |(_, label)| label)
+}
+
+/// The web services with their verdicts: the ones with nothing in front first.
+async fn assessed(state: &AppState, project_id: i64) -> Result<Vec<FrontRow>, AppError> {
+    let mut rows: Vec<FrontRow> = inventory::web_fronts(&state.pool, project_id)
+        .await?
+        .into_iter()
+        .map(|front| {
+            let cnames = waf::cnames(front.cname_target.as_ref(), front.resolution.as_ref());
+            let assessment = waf::assess(&front.http, &cnames);
+            FrontRow {
+                label: verdict_label(assessment.verdict.as_str()),
+                assessment,
+                front,
+            }
+        })
+        .collect();
+    // Stable: hosts stay in order within a verdict.
+    rows.sort_by_key(|row| {
+        VERDICTS
+            .iter()
+            .position(|(value, _)| *value == row.assessment.verdict.as_str())
+    });
+    Ok(rows)
+}
+
+fn matches(row: &FrontRow, filters: &Filters) -> bool {
+    let search = filters.q.to_lowercase();
+    (filters.verdict.is_empty() || row.assessment.verdict.as_str() == filters.verdict)
+        && (search.is_empty()
+            || row.front.host.to_lowercase().contains(&search)
+            || row
+                .assessment
+                .vendors
+                .iter()
+                .any(|vendor| vendor.contains(&search)))
+}
+
+#[derive(Template)]
+#[template(path = "inventory_waf.html")]
+struct WafPage {
+    page: Page,
+    base: String,
+    rows: Vec<FrontRow>,
+    counts: Vec<VerdictCount>,
+    filters: Filters,
+    links: Links,
+    verdicts: &'static [Choice],
+}
+
+pub async fn waf_page(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppQuery(query): AppQuery<InventoryQuery>,
+) -> Result<Response, AppError> {
+    let filters = Filters::parse(&query)?;
+    let all = assessed(&state, scope.project().id).await?;
+    let base = base_url(&scope);
+    let counts = VERDICTS
+        .iter()
+        .map(|(verdict, label)| VerdictCount {
+            label,
+            count: all
+                .iter()
+                .filter(|row| row.assessment.verdict.as_str() == *verdict)
+                .count(),
+            href: format!("{base}/assets/waf?verdict={verdict}"),
+        })
+        .collect();
+    let slice = filters.slice();
+    let mut rows: Vec<FrontRow> = all
+        .into_iter()
+        .filter(|row| matches(row, &filters))
+        .skip(slice.offset as usize)
+        .take(slice.limit as usize)
+        .collect();
+    Ok(views::render(
+        StatusCode::OK,
+        &WafPage {
+            page: principal.page_in(&scope, Section::Assets),
+            links: Links::around(&base, "waf", &filters, &mut rows),
+            rows,
+            counts,
+            base,
+            filters,
+            verdicts: &VERDICTS,
+        },
+    ))
+}
+
+pub async fn waf_csv(
+    State(state): State<AppState>,
+    scope: ProjectScope,
+    AppQuery(query): AppQuery<InventoryQuery>,
+) -> Result<Response, AppError> {
+    let filters = Filters::parse(&query)?;
+    let mut csv = String::from("host,port,verdict,products,signals,last seen\r\n");
+    for row in assessed(&state, scope.project().id)
+        .await?
+        .iter()
+        .filter(|row| matches(row, &filters))
+    {
+        let cells = [
+            row.front.host.clone(),
+            row.front.port.to_string(),
+            row.label.to_owned(),
+            row.assessment.vendors.join(" | "),
+            row.assessment.signals.join(" | "),
+            row.front.last_seen.clone(),
+        ];
+        csv.push_str(&cells.map(|cell| csv_cell(&cell)).join(","));
+        csv.push_str("\r\n");
+    }
+    Ok(csv_response("waf.csv", csv))
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ mod surface;
 pub mod takeover;
 mod time;
 mod tls;
+pub mod waf;
 
 pub use catalogue::{DEFINITIONS, Definition, definition};
 pub use coverage::coverage;

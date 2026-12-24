@@ -708,12 +708,14 @@ pub async fn fact_history(
 
 /// Removes the facts of these assets, of these kinds, that were not refreshed since `seen_since_epoch` (database
 /// clock, epoch seconds). Crawled `url:` facts are never removed here. Each removed fact is written to the history
-/// and a `fact_removed` change event. Returns how many were removed. Runs in the caller's transaction.
+/// and a `fact_removed` change event. With `source`, only the `cdn` facts that source owns are removed, so a tool's cleanup
+/// cannot take away what another stage established. Returns how many were removed. Runs in the caller's transaction.
 pub async fn remove_unreported_facts(
     connection: &mut PgConnection,
     project_id: i64,
     asset_ids: &[i64],
     kinds: &[&str],
+    source: Option<&str>,
     seen_since_epoch: f64,
 ) -> Result<u64, DbError> {
     let removed: i64 = sqlx::query_scalar(
@@ -721,6 +723,7 @@ pub async fn remove_unreported_facts(
              DELETE FROM asset_facts
              WHERE project_id = $1 AND asset_id = ANY($2) AND kind = ANY($3)
                AND key NOT LIKE 'url:%' AND last_seen < to_timestamp($4)
+               AND ($5::text IS NULL OR kind <> 'cdn' OR source = $5)
              RETURNING asset_id, kind, key, value, source, last_seen
          ), history AS (
              INSERT INTO asset_fact_history (project_id, asset_id, kind, key, value, valid_from, source)
@@ -737,9 +740,48 @@ pub async fn remove_unreported_facts(
     .bind(asset_ids)
     .bind(kinds)
     .bind(seen_since_epoch)
+    .bind(source)
     .fetch_one(connection)
     .await?;
     Ok(u64::try_from(removed).unwrap_or(0))
+}
+
+/// Makes `source` the owner of the `cdn` facts it established itself (`keep`), and removes the other `cdn` facts it
+/// owned before. A fact another tool also reports keeps being owned by `source`, so that tool's cleanup leaves it.
+pub async fn own_cdn_facts(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+    source: &str,
+    keep: Option<&str>,
+) -> Result<(), DbError> {
+    if let Some(key) = keep {
+        sqlx::query(
+            "UPDATE asset_facts SET source = $4
+             WHERE project_id = $1 AND asset_id = $2 AND kind = 'cdn' AND key = $3",
+        )
+        .bind(project_id)
+        .bind(asset_id)
+        .bind(key)
+        .bind(source)
+        .execute(&mut *connection)
+        .await?;
+    }
+    let stale: Vec<String> = sqlx::query_scalar(
+        "SELECT key FROM asset_facts
+         WHERE project_id = $1 AND asset_id = $2 AND kind = 'cdn' AND source = $3
+           AND key IS DISTINCT FROM $4",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .bind(source)
+    .bind(keep)
+    .fetch_all(&mut *connection)
+    .await?;
+    for key in stale {
+        remove_fact(connection, project_id, asset_id, "cdn", &key).await?;
+    }
+    Ok(())
 }
 
 /// Removes one fact (history row and `fact_removed` event). `false` when there was no such fact.
