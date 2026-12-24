@@ -712,6 +712,19 @@ async fn claiming_a_fix_records_it_but_never_closes_the_finding(pool: PgPool) {
         .post(&lab.standard, &other_path, &[("note", "nope")])
         .await;
     assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+
+    // A note between the old 2000-char waiver-justification bound and the 4000 characters the migration, the
+    // web-layer validation and the textarea all agree a note may hold.
+    let long_note = "x".repeat(3000);
+    let long = lab
+        .app
+        .post(&lab.standard, &claim, &[("note", long_note.as_str())])
+        .await;
+    assert_eq!(long.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        count(&lab.pool, "SELECT count(*) FROM finding_claims").await,
+        2
+    );
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]

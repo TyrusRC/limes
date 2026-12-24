@@ -837,7 +837,7 @@ pub async fn claim_fix(
     note: &str,
 ) -> Result<ClaimOutcome, DbError> {
     let note = note.trim();
-    if note.is_empty() || note.chars().count() > MAX_JUSTIFICATION_LEN {
+    if note.is_empty() || note.chars().count() > crate::remediation::MAX_BODY_CHARS {
         return Err(DbError::Invalid);
     }
     let mut transaction = pool.begin().await?;
