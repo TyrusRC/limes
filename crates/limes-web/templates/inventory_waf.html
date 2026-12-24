@@ -2,7 +2,7 @@
 {% import "_ui.html" as ui %}
 {% block title %}WAF - Limes{% endblock %}
 {% block content %}
-<header class="page-header">
+<header class="page-head">
   <div>
     <h1>WAF</h1>
     <p class="lede">What is in front of each web service, judged from DNS names, response headers, cookie names and address ranges. Nothing is sent to provoke a WAF, so this never says whether one blocks anything.</p>
@@ -11,7 +11,7 @@
 </header>
 {% let tab = "waf" %}
 {% include "_inventory_tabs.html" %}
-<ul class="counts">
+<ul class="counts waf-counts">
   {% for item in counts %}<li><a href="{{ item.href }}"><strong>{{ item.count }}</strong>{{ item.label }}</a></li>{% endfor %}
 </ul>
 <form class="filter-bar" method="get" action="{{ base }}/assets/waf">
