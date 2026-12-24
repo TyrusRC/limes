@@ -86,11 +86,15 @@ What is built, and how it is protected.
   Users. No admin chooses or sees a password: creating or resetting an account gives a one-time link (72 hours for an
   invitation, 24 for a reset) whose 256-bit code is shown once and stored as a SHA-256. The code is in the URL fragment,
   so it reaches no server or proxy log and no `Referer`; opening the page does not use it up, a new link replaces the old
-  one, and using it ends the user's sessions. Whoever holds the link can set the password, so send it over a trusted
+  one, and using it ends the user's sessions. When it replaces a password it also revokes the user's API and MCP tokens, as
+  does `limes admin reset-password`. A link is void once the account's global role changes or a provider identity is
+  linked to it. Whoever holds the link can set the password, so send it over a trusted
   channel. Disabling an account ends its sessions, revokes its API and MCP tokens for good and voids its link, in one
-  transaction; every request also re-checks that the account is active. An admin cannot disable, demote or reset
+  transaction, and enabling it repeats this so that nothing old revives; every request also re-checks that the account is active. An admin cannot disable, demote or reset
   themselves, and a database trigger refuses to disable or demote the last active global admin who can sign in (has a
-  password or a linked provider identity), also when two admins act on each other at once.
+  password or a linked provider identity), also when two admins act on each other at once. That check does not know
+  `LIMES_LOCAL_LOGIN=false`: with the password form off, an admin with only a password still counts. The way back in is
+  the command line on the server (`docs/configuration.md`).
 - **Own account.** A user changes their password with the current one, which counts against the sign-in limits, so a
   stolen session cannot be used to guess it. The change ends the user's other sessions, gives the current one a new id
   and voids an unused link; API tokens keep working. A user can also end their other sessions. Both are audited.
@@ -98,7 +102,11 @@ What is built, and how it is protected.
   of drift) with ten single-use recovery codes of 80 random bits, stored as SHA-256. The secret is sealed with the
   instance key and bound to its user. A right password then leaves only an anonymous session for five minutes; the code
   turns it into a signed-in one with a new id, and a password change in between voids it. A code works once. Wrong codes
-  are limited like passwords but counted apart, so the right password does not reset them. Turning it on needs the
+  are limited like passwords but counted apart, so the right password does not reset them. Ten wrong codes in a
+  row also lock app codes for that user, in the database and for every address, for 15 minutes; each further one doubles
+  the time, up to a day. A right code or an administrator's reset clears the count, which the Users page shows, and
+  `totp_locked` is audited. Recovery codes, which cannot be guessed, work during a lock, so someone who knows the password
+  cannot keep the owner out. Turning it on needs the
   password; turning it off or replacing the recovery codes needs a code. Another global admin, or `limes admin
   reset-totp` on the server, can reset it. It is not enforced for anyone, API tokens do not use it, and single sign-on
   relies on the provider's own second factor.
@@ -109,8 +117,10 @@ What is built, and how it is protected.
   size-capped). Account resolution order: an existing (issuer, subject) link, then link by verified email (opt-in,
   never a global admin), then create (opt-in, domain allow-list). SSO never links to a global admin, and
   creates or promotes one only through the optional groups mapping (off by default), which reads a configured claim of the
-  verified ID token at each sign-in, takes back only rights it gave, never removes the last global or project admin and
-  audits every change (`sso_global_admin_*`, `sso_project_role_*`, `sso_last_admin_kept`). Without it a new account
+  verified ID token at each sign-in, takes back only rights it gave, never overrides a
+  role, demotion or removal made by hand, never removes the last global or project admin and
+  audits every change (`sso_global_admin_*`, `sso_project_role_*`, `sso_last_admin_kept`). A sign-in with a password takes these rights back, so an
+  account closed at the provider does not keep them through a local password. Without it a new account
   belongs to no project. The user sees a generic failure; the audit trail records
   `sso_login_success`, `sso_login_failure`, `sso_account_linked` and `sso_account_provisioned`.
 - **API tokens and MCP** (`limes-auth`, `limes-mcp`). Tokens are `lmk_<id>_<secret>`; only the id and the SHA-256 of

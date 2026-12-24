@@ -230,6 +230,9 @@ async fn show_totp_result(
             "The code is not correct. A code works only once, so wait for the next one if you just used it."
         }
         Err(TotpError::Throttled) => "Too many attempts. Wait a few minutes and try again.",
+        Err(TotpError::Locked) => {
+            "Too many wrong codes in a row, so codes from the app are refused for a while. Use a recovery code, or ask an administrator to reset two-step sign-in."
+        }
         Err(TotpError::WrongState) => {
             "Two-step sign-in was changed in the meantime. Check its state below."
         }

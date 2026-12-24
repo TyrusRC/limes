@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use limes_crypto::hash_token;
-use limes_db::{DbError, oidc_identities, record_audit_event, users};
+use limes_db::{DbError, account_links, oidc_identities, record_audit_event, users};
 use sqlx::PgPool;
 use tokio::sync::Mutex;
 
@@ -34,6 +34,8 @@ const FALLBACK_USERNAME_HASH_CHARS: usize = 16;
 const LOGIN_SUCCESS_ACTION: &str = "sso_login_success";
 const LOGIN_FAILURE_ACTION: &str = "sso_login_failure";
 const LINKED_ACTION: &str = "sso_account_linked";
+/// The provider sent a pointer to the groups instead of the groups, so the user got no rights from them.
+const GROUPS_OMITTED_ACTION: &str = "sso_groups_omitted";
 const PROVISIONED_ACTION: &str = "sso_account_provisioned";
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -247,6 +249,16 @@ pub async fn resolve_account(
     match resolve(pool, policy, identity).await {
         Ok((user, how)) => {
             if let Some(mapping) = &policy.groups {
+                if identity.are_groups_omitted {
+                    record_audit_event(
+                        pool,
+                        Some(user.id),
+                        None,
+                        GROUPS_OMITTED_ACTION,
+                        &user.username,
+                    )
+                    .await?;
+                }
                 groups::apply(pool, mapping, &user, &identity.groups).await?;
             }
             record_audit_event(
@@ -343,6 +355,8 @@ async fn link(
         "email",
     )
     .await?;
+    // The account now signs in through the provider, so a password link still under way is void.
+    account_links::delete_for_user(&mut *transaction, user.id).await?;
     transaction.commit().await.map_err(DbError::from)?;
     Ok((user, Resolution::Linked))
 }
@@ -394,6 +408,7 @@ mod tests {
             email: email.map(str::to_owned),
             email_verified: verified,
             groups: Vec::new(),
+            are_groups_omitted: false,
         }
     }
 

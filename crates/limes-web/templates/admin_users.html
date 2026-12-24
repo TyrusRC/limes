@@ -7,7 +7,7 @@
 {% if let Some(link) = new_link %}
 <div class="notice" role="status">
   <h2>Password link for {{ link.username }}</h2>
-  <p>Send this link to {{ link.username }} over a channel you trust. It is shown only once, works once and expires in {{ link.lifetime_hours }} hours. Whoever opens it first can set the password.</p>
+  <p>Send this link to {{ link.username }} over a channel you trust. It is shown only once, works once and expires in {{ link.lifetime_hours }} hours. Whoever opens it first can set the password. Resetting a password also signs the user out everywhere and revokes their API tokens.</p>
   <code class="secret">{{ link.url }}</code>
 </div>
 {% endif %}
@@ -20,7 +20,7 @@
       <th scope="row">{{ user.username }}{% if user.is_self %} <span class="muted">(you)</span>{% endif %}</th>
       <td>{{ user.email }}</td>
       <td>{{ user.status|label }}{% if let Some(expires) = user.link_expires %} <span class="muted">Unused link until {{ expires }}</span>{% endif %}</td>
-      <td>{{ user.signs_in_with }}{% if user.has_totp %} <span class="muted">with two-step sign-in</span>{% endif %}</td>
+      <td>{{ user.signs_in_with }}{% if user.has_totp %} <span class="muted">with two-step sign-in</span>{% if user.totp_failed_count > 0 %} <span class="muted">Wrong codes in a row: {{ user.totp_failed_count }}{% if let Some(until) = user.totp_locked_until %}, app codes locked until {{ until }}{% endif %}</span>{% endif %}{% endif %}</td>
       <td>{{ user.last_login }}</td>
       <td>
         {% if user.is_self %}{{ user.role|label }}{% else %}
@@ -29,6 +29,7 @@
           <label class="visually-hidden" for="role-{{ user.id }}">Global role of {{ user.username }}</label>
           <select id="role-{{ user.id }}" name="role">
             {% for role in roles %}<option value="{{ role }}"{% if *role == user.role %} selected{% endif %}>{{ role|label }}</option>{% endfor %}
+            {% if user.role == "pentester" %}<option value="pentester" selected>{{ user.role|label }}</option>{% endif %}
           </select>
           <button type="submit">Change role</button>
         </form>
@@ -59,7 +60,7 @@
     {% endfor %}
   </tbody>
 </table>
-<p class="hint">Disabling a user signs them out everywhere and revokes their API tokens for good. An auditor's API and MCP tokens can never change anything; in the web pages their project role decides. A global administrator acts as admin in every project.</p>
+<p class="hint">Disabling a user signs them out everywhere and revokes their API tokens for good. An auditor's API and MCP tokens can never change anything; in the web pages their project role decides. A global administrator acts as admin in every project. A role you set here is kept: single sign-on groups no longer change it.</p>
 {% if has_local_login %}
 <h2>Create a user</h2>
 <p>You get a link with which the user sets their own password. A new user sees nothing until a project admin adds them.</p>

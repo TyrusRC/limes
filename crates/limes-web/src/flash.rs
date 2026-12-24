@@ -253,7 +253,9 @@ impl Flash {
                 "The user is disabled: signed out everywhere, and their API tokens are revoked."
             }
             Self::UserEnabled => "The user can sign in again. They need to make new API tokens.",
-            Self::UserRoleChanged => "The global role was saved. The user has to sign in again.",
+            Self::UserRoleChanged => {
+                "The global role was saved. The user has to sign in again, and an unused password link no longer works."
+            }
             Self::PasswordChanged => "The password was changed and your other sessions were ended.",
             Self::OtherSessionsEnded => "Your other sessions were ended.",
             Self::TotpDisabled => "Two-step sign-in is off.",

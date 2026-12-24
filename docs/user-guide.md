@@ -17,7 +17,8 @@ A global admin acts as admin in every project. A project you are not a member of
 not exist (404). A global admin creates local accounts under **Users** (Projects page, "Manage
 users") and sends each person the one-time link with which they set their own password; the first admin comes from
 `limes admin create-user`. The same page disables and enables users, sets the global role (user, auditor whose API and
-MCP tokens never write, or global administrator) and makes password reset links. Disabling signs the user out everywhere
+MCP tokens never write, or global administrator) and makes password reset links; a
+reset also revokes the user's API tokens. A role set there is kept, whatever single sign-on groups say. Disabling signs the user out everywhere
 and revokes their API tokens for good. Under **Account**, **Your account**, everyone changes their own password and signs out
 their other sessions, and can turn on two-step sign-in with an authenticator app. Keep its recovery codes; without them
 and the device, a global admin has to reset it on the Users page (or `limes admin reset-totp` on the server). With OpenID Connect

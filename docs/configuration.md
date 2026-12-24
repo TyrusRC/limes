@@ -196,11 +196,27 @@ The provider is reached only through the guarded HTTP client (https, public addr
 through OIDC never links to a global admin, and promotes one only through the groups mapping.
 
 **Groups mapping.** Rights are updated at each sign-in through the provider, from the exact group names in the ID token.
-No claim counts as no groups. The mapping takes back only what it gave: a global role or membership that someone set in
-Limes stays, and changing one by hand in Limes takes it out of the mapping's control. The last global admin and the last
-admin of a project keep their role. Someone removed from a group keeps the rights, and their API tokens, until they sign
-in again; disable the user under Users to end access at once. Turning the mapping off leaves the rights as they are.
-Whoever can edit these groups at the provider can become a global admin, so protect them accordingly.
+No claim counts as no groups.
+
+- What a person decides in Limes wins, in both directions. A global role set on the Users page, or a project role changed
+  on the Members page, is no longer changed by the mapping. A demoted admin is not promoted again and a removed member is
+  not added again at the next sign-in; an admin can do either by hand.
+- Otherwise the mapping takes back what it gave when the group is gone. The last global admin and the last admin of a
+  project keep their role.
+- Signing in with a password takes back everything the mapping gave (again except from a last admin), because the
+  provider then has not confirmed the groups. The next sign-in through the provider gives it again. This also happens
+  when the mapping or OpenID Connect has been turned off; without a password sign-in the rights then stay.
+- Someone removed from a group who does not sign in again keeps the rights, for as long as their API tokens last. Disable
+  the user under Users to end access at once.
+- Entra ID leaves the groups out of the token for members of many groups (`_claim_names`). Such a sign-in gives no rights
+  from groups; it is logged as a warning and audited as `sso_groups_omitted`. Let the provider send only the groups
+  assigned to the application.
+- Whoever can edit these groups at the provider can become a global admin, so protect them accordingly.
+
+**Before you set `LIMES_LOCAL_LOGIN=false`**, sign in through the provider with a global admin account. The protection of
+the last global admin counts an account with a password as one that can sign in, also while the password form is off, so
+it cannot keep you from being locked out. To get back in, set `LIMES_LOCAL_LOGIN=true`, restart, and if needed run
+`limes admin create-user --username <name> --global-admin` or `limes admin reset-password --username <name>` on the server.
 
 ## API tokens and the MCP server
 

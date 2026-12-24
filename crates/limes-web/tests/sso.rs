@@ -615,3 +615,133 @@ async fn without_the_mapping_the_groups_claim_gives_nothing(pool: PgPool) {
     sso.sign_in(json!({"groups": ["limes-admins"]})).await;
     assert!(!is_admin(&pool, alice).await);
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_demotion_or_removal_by_hand_outlasts_the_next_sign_in(pool: PgPool) {
+    let root = user(&pool, "root", true).await;
+    let alice = user_without_password(&pool, "alice", false).await;
+    link(&pool, alice, "subject-1").await;
+    let alpha = project(&pool, "alpha", "Alpha", root).await;
+    let sso = sso_app(pool.clone(), mapped(false), true);
+    let groups = json!({"groups": ["limes-admins", "ops"]});
+    let role = async || {
+        projects::role_in_project(&pool, alpha, alice)
+            .await
+            .unwrap()
+    };
+    sso.sign_in(groups.clone()).await;
+    assert!(is_admin(&pool, alice).await);
+    assert_eq!(role().await, Some(Role::Admin));
+
+    let admin = sso.app.signed_in(root).await;
+    for (uri, fields) in [
+        (format!("/admin/users/{alice}/role"), vec![("role", "user")]),
+        (format!("/projects/alpha/members/{alice}/remove"), vec![]),
+    ] {
+        let response = sso.app.post(&admin, &uri, &fields).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    }
+    sso.sign_in(groups.clone()).await;
+    assert!(!is_admin(&pool, alice).await);
+    assert_eq!(role().await, None);
+
+    // Adding by hand ends the exclusion, and that role is then kept as well.
+    let response = sso
+        .app
+        .post(
+            &admin,
+            "/projects/alpha/members",
+            &[("username", "alice"), ("role", "read_only")],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let exclusions: i64 = sqlx::query_scalar("SELECT count(*) FROM project_sso_exclusions")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(exclusions, 0);
+    sso.sign_in(groups).await;
+    assert_eq!(role().await, Some(Role::ReadOnly));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_password_sign_in_ends_rights_from_groups_until_the_next_sso(pool: PgPool) {
+    let alice = user(&pool, "alice", false).await;
+    link(&pool, alice, "subject-1").await;
+    let root = user(&pool, "root", true).await;
+    let alpha = project(&pool, "alpha", "Alpha", root).await;
+    let sso = sso_app(pool.clone(), mapped(false), true);
+    let groups = json!({"groups": ["limes-admins", "ops"]});
+    let role = async || {
+        projects::role_in_project(&pool, alpha, alice)
+            .await
+            .unwrap()
+    };
+    let password_sign_in = async || {
+        let browser = sso.app.anonymous().await;
+        let response = sso
+            .app
+            .post(
+                &browser,
+                "/login",
+                &[("username", "alice"), ("password", PASSWORD)],
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    };
+    sso.sign_in(groups.clone()).await;
+    password_sign_in().await;
+    assert!(!is_admin(&pool, alice).await);
+    assert_eq!(role().await, None);
+    sso.sign_in(groups).await;
+    assert!(is_admin(&pool, alice).await);
+    assert_eq!(role().await, Some(Role::Admin));
+
+    // As the last usable global admin they keep the right.
+    limes_auth::accounts::disable(&pool, alice, root)
+        .await
+        .unwrap();
+    password_sign_in().await;
+    assert!(is_admin(&pool, alice).await);
+    assert_eq!(role().await, None);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn groups_left_out_of_the_token_are_audited(pool: PgPool) {
+    let alice = user_without_password(&pool, "alice", false).await;
+    link(&pool, alice, "subject-1").await;
+    let sso = sso_app(pool.clone(), mapped(false), true);
+    sso.sign_in(json!({"_claim_names": {"groups": "src1"}}))
+        .await;
+    assert_eq!(audit_targets(&pool, "sso_groups_omitted").await, ["alice"]);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn linking_an_identity_or_becoming_admin_voids_an_unused_link(pool: PgPool) {
+    let root = user(&pool, "root", true).await;
+    let alice = user(&pool, "alice", false).await;
+    sqlx::query("UPDATE users SET email = 'a@example.org' WHERE id = $1")
+        .bind(alice)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let policy = SsoPolicy {
+        link_by_email: true,
+        ..mapped(false)
+    };
+    let sso = sso_app(pool.clone(), policy, true);
+    for groups in [json!([]), json!(["limes-admins"])] {
+        limes_auth::accounts::issue_link(&pool, root, alice)
+            .await
+            .unwrap();
+        sso.sign_in(json!({
+            "email": "a@example.org", "email_verified": true, "groups": groups
+        }))
+        .await;
+        let links: i64 = sqlx::query_scalar("SELECT count(*) FROM account_links")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(links, 0);
+    }
+}

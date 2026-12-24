@@ -56,7 +56,7 @@ enum AdminCommand {
         #[arg(long)]
         global_admin: bool,
     },
-    /// Set a new password for an account and end its sessions.
+    /// Set a new password for an account, end its sessions and revoke its API tokens.
     ResetPassword {
         #[arg(long)]
         username: String,
@@ -212,7 +212,9 @@ async fn run_admin(command: AdminCommand) -> Result<(), String> {
             admin::reset_password(&pool, &username, &password)
                 .await
                 .map_err(|error| error.to_string())?;
-            println!("password reset for {username}; existing sessions were ended");
+            println!(
+                "password reset for {username}; existing sessions were ended and API tokens revoked"
+            );
         }
         AdminCommand::ResetTotp { .. } => {}
     }

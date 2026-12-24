@@ -2,7 +2,8 @@
 //! the password. Single sign-on is not affected; there the identity provider decides.
 //!
 //! The secret is sealed with the instance key and bound to its user. A code works once, and wrong codes are limited
-//! per user and address apart from the password limits, so knowing the password does not reset them.
+//! per user and address apart from the password limits, so knowing the password does not reset them. Several wrong
+//! codes in a row also lock app codes for the user, in the database, whatever address they come from.
 
 use std::net::IpAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,6 +30,7 @@ const DISABLED_ACTION: &str = "totp_disabled";
 const CODES_REPLACED_ACTION: &str = "totp_recovery_codes_replaced";
 const RECOVERY_USED_ACTION: &str = "totp_recovery_code_used";
 const FAILURE_ACTION: &str = "totp_failure";
+const LOCKED_ACTION: &str = "totp_locked";
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum TotpError {
@@ -38,6 +40,9 @@ pub enum TotpError {
     WrongCode,
     #[error("too many attempts")]
     Throttled,
+    /// Too many wrong codes in a row: only a recovery code works for now.
+    #[error("codes from the app are refused for now")]
+    Locked,
     /// Turning on what is on, or using what is off.
     #[error("two-step sign-in is not in the state this needs")]
     WrongState,
@@ -149,34 +154,14 @@ async fn use_totp_code(
     Ok(totp::use_step(connection, user_id, step).await?)
 }
 
-async fn use_code(
-    connection: &mut PgConnection,
-    secrets: Option<&SecretBox>,
-    user_id: i64,
-    typed: &str,
-) -> Result<bool, TotpError> {
-    let code: String = typed
-        .chars()
-        .filter(|character| !character.is_whitespace() && *character != '-')
-        .collect::<String>()
-        .to_ascii_lowercase();
-    if code.len() == TOTP_DIGITS {
-        return use_totp_code(connection, secrets, user_id, &code, true).await;
-    }
-    if code.len() != RECOVERY_CODE_CHARS
-        || !totp::take_recovery_code(&mut *connection, user_id, &hash_token_bytes(&code)).await?
-    {
-        return Ok(false);
-    }
-    record_audit_event(connection, Some(user_id), None, RECOVERY_USED_ACTION, "").await?;
-    Ok(true)
-}
-
-/// Counts the attempt and audits a wrong code. `Ok` means the code was right and is used up, once the caller
-/// commits `connection`'s transaction.
+/// Checks a code from the app or a recovery code, and uses it up. It has a transaction of its own, which also counts
+/// and audits a wrong code: no second connection is needed while the first is held, and codes for one user are
+/// checked one after another, so parallel guesses cannot slip past the lock.
+///
+/// The lock is for app codes only. A recovery code cannot be guessed, so it stays the owner's way in while someone
+/// else who knows the password keeps the lock closed.
 async fn check_code(
     pool: &PgPool,
-    connection: &mut PgConnection,
     throttle: &LoginThrottle,
     secrets: Option<&SecretBox>,
     ip: IpAddr,
@@ -185,11 +170,47 @@ async fn check_code(
 ) -> Result<(), TotpError> {
     let key = throttle_key(user_id);
     throttle.check(ip, &key).map_err(|_| TotpError::Throttled)?;
-    if use_code(connection, secrets, user_id, typed).await? {
+    let code: String = typed
+        .chars()
+        .filter(|character| !character.is_whitespace() && *character != '-')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let is_recovery_code = code.len() == RECOVERY_CODE_CHARS;
+
+    let mut transaction = pool.begin().await?;
+    let is_locked = totp::lock_row(&mut *transaction, user_id)
+        .await?
+        .ok_or(TotpError::WrongState)?;
+    if is_locked && !is_recovery_code {
+        return Err(TotpError::Locked);
+    }
+    let is_right = if is_recovery_code {
+        totp::take_recovery_code(&mut *transaction, user_id, &hash_token_bytes(&code)).await?
+    } else {
+        code.len() == TOTP_DIGITS
+            && use_totp_code(&mut transaction, secrets, user_id, &code, true).await?
+    };
+    if is_right {
+        totp::clear_failures(&mut *transaction, user_id).await?;
+        if is_recovery_code {
+            record_audit_event(
+                &mut *transaction,
+                Some(user_id),
+                None,
+                RECOVERY_USED_ACTION,
+                "",
+            )
+            .await?;
+        }
+        transaction.commit().await?;
         throttle.record_success(ip, &key);
         return Ok(());
     }
-    record_audit_event(pool, Some(user_id), None, FAILURE_ACTION, "").await?;
+    record_audit_event(&mut *transaction, Some(user_id), None, FAILURE_ACTION, "").await?;
+    if !is_recovery_code && totp::record_failure(&mut *transaction, user_id).await? {
+        record_audit_event(&mut *transaction, Some(user_id), None, LOCKED_ACTION, "").await?;
+    }
+    transaction.commit().await?;
     Err(TotpError::WrongCode)
 }
 
@@ -258,8 +279,8 @@ pub async fn new_recovery_codes(
     user_id: i64,
     code: &str,
 ) -> Result<Vec<String>, TotpError> {
+    check_code(pool, throttle, secrets, ip, user_id, code).await?;
     let mut transaction = pool.begin().await?;
-    check_code(pool, &mut transaction, throttle, secrets, ip, user_id, code).await?;
     let codes = replace_recovery_codes(&mut transaction, user_id).await?;
     record_audit_event(
         &mut *transaction,
@@ -282,8 +303,8 @@ pub async fn disable(
     user_id: i64,
     code: &str,
 ) -> Result<(), TotpError> {
+    check_code(pool, throttle, secrets, ip, user_id, code).await?;
     let mut transaction = pool.begin().await?;
-    check_code(pool, &mut transaction, throttle, secrets, ip, user_id, code).await?;
     totp::delete(&mut *transaction, user_id).await?;
     record_audit_event(&mut *transaction, Some(user_id), None, DISABLED_ACTION, "").await?;
     transaction.commit().await?;
@@ -331,8 +352,8 @@ pub async fn finish_sign_in(
         .await?
         .filter(|user| user.is_active && password_mark(user) == pending.password_mark)
         .ok_or(TotpError::WrongState)?;
+    check_code(pool, throttle, secrets, ip, user.id, code).await?;
     let mut transaction = pool.begin().await?;
-    check_code(pool, &mut transaction, throttle, secrets, ip, user.id, code).await?;
     crate::login::record_sign_in(&mut transaction, &user).await?;
     transaction.commit().await?;
     Ok(user)

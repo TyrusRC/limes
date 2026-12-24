@@ -39,6 +39,8 @@ struct UserRow {
     has_password: bool,
     is_admin_from_sso: bool,
     has_totp: bool,
+    totp_failed_count: i32,
+    totp_locked_until: Option<String>,
 }
 
 impl UserRow {
@@ -75,6 +77,8 @@ impl UserRow {
             is_active: account.is_active,
             has_password: account.has_password,
             has_totp: account.has_totp,
+            totp_failed_count: account.totp_failed_count,
+            totp_locked_until: account.totp_locked_until,
             is_admin_from_sso: account.global_admin_from_sso,
         }
     }
@@ -133,7 +137,7 @@ async fn render(
         &UsersPage {
             page: principal.page(),
             users,
-            roles: GlobalRole::ALL.map(GlobalRole::as_str),
+            roles: GlobalRole::OFFERED.map(GlobalRole::as_str),
             errors,
             new_link,
             has_local_login,

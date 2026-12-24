@@ -112,6 +112,10 @@ pub struct Account {
     pub has_sso: bool,
     /// Two-step sign-in is on.
     pub has_totp: bool,
+    /// Wrong two-step codes in a row.
+    pub totp_failed_count: i32,
+    /// Until when codes from the app are refused, UTC, to the minute.
+    pub totp_locked_until: Option<String>,
     /// UTC, to the minute.
     pub last_login_at: Option<String>,
     /// When the unused one-time link expires, UTC, to the minute.
@@ -124,10 +128,13 @@ macro_rules! account_query {
             "SELECT u.id, u.username::text AS username, u.email::text AS email, u.is_active, u.is_global_admin,
                     u.global_role, u.global_admin_from_sso, u.password_hash IS NOT NULL AS has_password,
                     EXISTS (SELECT 1 FROM oidc_identities i WHERE i.user_id = u.id) AS has_sso,
-                    EXISTS (SELECT 1 FROM user_totp t WHERE t.user_id = u.id AND t.confirmed_at IS NOT NULL) AS has_totp,
+                    t.user_id IS NOT NULL AS has_totp, COALESCE(t.failed_count, 0) AS totp_failed_count,
+                    CASE WHEN t.locked_until > now()
+                         THEN to_char(t.locked_until AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') END AS totp_locked_until,
                     to_char(u.last_login_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS last_login_at,
                     to_char(l.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS link_expires_at
-             FROM users u LEFT JOIN account_links l ON l.user_id = u.id AND l.expires_at > now() ",
+             FROM users u LEFT JOIN account_links l ON l.user_id = u.id AND l.expires_at > now()
+                          LEFT JOIN user_totp t ON t.user_id = u.id AND t.confirmed_at IS NOT NULL ",
             $rest
         )
     };
@@ -165,7 +172,7 @@ pub async fn set_active(
 }
 
 /// Sets the account's rights over the instance by hand; false when nothing changed. Demoting the last global admin
-/// is refused. The identity provider's groups no longer take back what is set here.
+/// is refused. The identity provider's groups no longer change what is set here, in either direction.
 pub async fn set_global_role(
     executor: impl PgExecutor<'_>,
     id: i64,
@@ -173,9 +180,10 @@ pub async fn set_global_role(
     global_role: Option<&str>,
 ) -> Result<bool, DbError> {
     let result = sqlx::query(
-        "UPDATE users SET is_global_admin = $2, global_role = $3, global_admin_from_sso = false
-         WHERE id = $1 AND (is_global_admin, global_role, global_admin_from_sso)
-                           IS DISTINCT FROM ($2::boolean, $3::text, false)",
+        "UPDATE users SET is_global_admin = $2, global_role = $3, global_admin_from_sso = false,
+                          global_role_by_hand = true
+         WHERE id = $1 AND (is_global_admin, global_role, global_role_by_hand)
+                           IS DISTINCT FROM ($2::boolean, $3::text, true)",
     )
     .bind(id)
     .bind(is_global_admin)
@@ -185,11 +193,12 @@ pub async fn set_global_role(
     Ok(result.rows_affected() == 1)
 }
 
-/// Makes the user a global admin because of their groups at the identity provider; false when they already were one.
+/// Makes the user a global admin because of their groups at the identity provider; false when they already were one
+/// or when a person set their global role.
 pub async fn grant_admin_from_sso(executor: impl PgExecutor<'_>, id: i64) -> Result<bool, DbError> {
     let result = sqlx::query(
         "UPDATE users SET is_global_admin = true, global_admin_from_sso = true
-         WHERE id = $1 AND NOT is_global_admin",
+         WHERE id = $1 AND NOT is_global_admin AND NOT global_role_by_hand",
     )
     .bind(id)
     .execute(executor)

@@ -1,12 +1,13 @@
 //! Rights from the identity provider's groups, applied at each single sign-on (optional, off by default).
 //!
 //! The mapping gives global admin and project roles, and takes back only what it gave: rights set by hand in Limes
-//! stay as they are. The last global admin and the last admin of a project always keep their role.
+//! stay as they are, and so does a demotion or removal by hand. A sign-in with a password takes the rights back too
+//! ([`withdraw_all`]), because it says nothing about the groups. The last global admin and the last admin of a project always keep their role.
 
 use std::collections::BTreeMap;
 
 use limes_core::role::Role;
-use limes_db::{DbError, projects, record_audit_event, users};
+use limes_db::{DbError, account_links, projects, record_audit_event, users};
 use sqlx::{Acquire, PgConnection, PgPool};
 
 const ADMIN_GRANTED_ACTION: &str = "sso_global_admin_granted";
@@ -72,15 +73,29 @@ pub async fn apply(
     Ok(())
 }
 
+/// Takes back every right the mapping gave, except a last admin's. Used when someone signs in with a password: the
+/// provider has not confirmed their groups, and may have closed their account. The next single sign-on gives the
+/// rights again.
+pub(crate) async fn withdraw_all(
+    connection: &mut PgConnection,
+    user: &users::User,
+) -> Result<(), DbError> {
+    apply_global_admin(connection, false, user).await?;
+    apply_projects(connection, &BTreeMap::new(), user).await
+}
+
 async fn apply_global_admin(
     connection: &mut PgConnection,
     is_wanted: bool,
     user: &users::User,
 ) -> Result<(), DbError> {
     let action = if is_wanted {
-        users::grant_admin_from_sso(&mut *connection, user.id)
-            .await?
-            .then_some(ADMIN_GRANTED_ACTION)
+        let is_granted = users::grant_admin_from_sso(&mut *connection, user.id).await?;
+        if is_granted {
+            // A password link handed out for an ordinary account must not open an admin's.
+            account_links::delete_for_user(&mut *connection, user.id).await?;
+        }
+        is_granted.then_some(ADMIN_GRANTED_ACTION)
     } else {
         let mut savepoint = connection.begin().await?;
         let result = users::withdraw_admin_from_sso(&mut *savepoint, user.id).await;
@@ -112,7 +127,7 @@ async fn apply_projects(
             continue;
         }
         let mut savepoint = connection.begin().await?;
-        let result = projects::remove_member(&mut *savepoint, project_id, user.id).await;
+        let result = projects::withdraw_role_from_sso(&mut *savepoint, project_id, user.id).await;
         let action = if unless_last_admin(result)?.is_some() {
             savepoint.commit().await?;
             PROJECT_WITHDRAWN_ACTION

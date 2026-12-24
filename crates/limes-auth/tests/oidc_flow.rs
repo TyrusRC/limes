@@ -206,6 +206,7 @@ fn expected_identity() -> Identity {
         email: None,
         email_verified: false,
         groups: Vec::new(),
+        are_groups_omitted: false,
     }
 }
 
@@ -224,7 +225,12 @@ async fn groups_are_read_from_the_configured_claim_only() {
     ] {
         let identity = rsa_login(|claims| claims[claim] = value).await.unwrap();
         assert_eq!(identity.groups, wanted);
+        assert!(!identity.are_groups_omitted);
     }
+    let elsewhere = rsa_login(|claims| claims["_claim_names"] = json!({"groups": "src1"}))
+        .await
+        .unwrap();
+    assert!(elsewhere.groups.is_empty() && elsewhere.are_groups_omitted);
 }
 
 #[tokio::test]

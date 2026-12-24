@@ -5,10 +5,17 @@ mod support;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{body::Body, http::Response, http::StatusCode};
+use limes_auth::{
+    throttle::LoginThrottle,
+    totp::{TotpError, new_recovery_codes},
+};
 use limes_crypto::{Key, SecretBox, totp_code};
 use limes_db::totp::{self, TotpState};
 use limes_web::AppState;
-use sqlx::PgPool;
+use sqlx::{
+    PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
 use support::*;
 
 fn secret_box() -> SecretBox {
@@ -301,4 +308,99 @@ async fn an_admin_resets_it_for_someone_else_only(pool: PgPool) {
     assert_eq!(totp::state(&pool, id).await.unwrap(), TotpState::Off);
     assert_eq!(app.get(&alice, "/").await.status(), StatusCode::SEE_OTHER);
     assert_eq!(audits(&pool, "totp_reset").await, 1);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn ten_wrong_codes_in_a_row_lock_app_codes_until_a_recovery_code(pool: PgPool) {
+    let root = user(&pool, "root", true).await;
+    let id = user(&pool, "alice", false).await;
+    let app = totp_app(pool.clone());
+    let client = app.signed_in(id).await;
+    let codes = enable(&app, &client, id).await;
+    sqlx::query("UPDATE user_totp SET failed_count = 9")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let browser = password_step(&app, "alice").await;
+    assert_eq!(
+        code_step(&app, &browser, "nope").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let right = code(&pool, id).await;
+    // The count is in the database, so a restart of the server does not forget it.
+    let restarted = totp_app(pool.clone());
+    let refused = code_step(&restarted, &browser, &right).await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(text(refused).await.contains("Use a recovery code"));
+    assert_eq!(audits(&pool, "totp_locked").await, 1);
+    let admin = app.signed_in(root).await;
+    let list = text(app.get(&admin, "/admin/users").await).await;
+    assert!(list.contains("Wrong codes in a row: 10, app codes locked until"));
+
+    assert_eq!(
+        code_step(&restarted, &browser, &codes[0]).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let browser = password_step(&app, "alice").await;
+    assert_eq!(
+        code_step(&app, &browser, &right).await.status(),
+        StatusCode::SEE_OTHER
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn each_further_wrong_code_doubles_the_lock_up_to_a_day(pool: PgPool) {
+    let id = user_without_password(&pool, "alice", false).await;
+    totp::put_unconfirmed(&pool, id, "sealed").await.unwrap();
+    for (failed_count, minutes) in [(8, None), (9, Some(15)), (10, Some(30)), (500, Some(1440))] {
+        sqlx::query("UPDATE user_totp SET failed_count = $1")
+            .bind(failed_count)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            totp::record_failure(&pool, id).await.unwrap(),
+            minutes.is_some()
+        );
+        let left: Option<i32> = sqlx::query_scalar(
+            "SELECT round(extract(epoch FROM locked_until - now()) / 60)::int FROM user_totp",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, minutes);
+    }
+}
+
+/// Wrong codes at the same time need one connection each, never a second one while they hold the first.
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn parallel_wrong_codes_do_not_stall_the_pool(
+    options: PgPoolOptions,
+    connection: PgConnectOptions,
+) {
+    let pool = options
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(5))
+        .connect_with(connection)
+        .await
+        .unwrap();
+    let id = user_without_password(&pool, "alice", false).await;
+    totp::put_unconfirmed(&pool, id, "sealed").await.unwrap();
+    assert!(totp::use_step(&pool, id, 1).await.unwrap());
+    let throttle = LoginThrottle::default();
+    let guess = || {
+        new_recovery_codes(
+            &pool,
+            &throttle,
+            None,
+            "192.0.2.1".parse().unwrap(),
+            id,
+            "nope",
+        )
+    };
+    let (first, second, third) = tokio::join!(guess(), guess(), guess());
+    for result in [first, second, third] {
+        assert_eq!(result.unwrap_err(), TotpError::WrongCode);
+    }
+    assert_eq!(audits(&pool, "totp_failure").await, 3);
 }

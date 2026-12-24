@@ -153,6 +153,11 @@ pub async fn submit(
             StatusCode::TOO_MANY_REQUESTS,
             vec!["Too many attempts. Wait a few minutes and try again.".to_owned()],
         ),
+        Err(TotpError::Locked) => render(
+            &state,
+            StatusCode::TOO_MANY_REQUESTS,
+            vec!["Too many wrong codes in a row, so codes from the app are refused for a while. Use a recovery code, or ask an administrator to reset two-step sign-in.".to_owned()],
+        ),
         // The password changed, the account was disabled or two-step sign-in was reset in between.
         Err(TotpError::WrongState) => Ok(start_again()),
         Err(TotpError::WrongPassword | TotpError::NoKey | TotpError::Internal) => Err(AppError::Internal),

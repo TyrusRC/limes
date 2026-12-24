@@ -132,6 +132,9 @@ pub struct Identity {
     pub email_verified: bool,
     /// From the configured groups claim; empty when there is none.
     pub groups: Vec<String>,
+    /// The provider left the groups out of the token and named another place to get them (Entra ID does this for
+    /// members of many groups). `groups` is then empty although the user has groups.
+    pub are_groups_omitted: bool,
 }
 
 pub struct OidcProvider<T> {
@@ -249,7 +252,7 @@ impl<T: HttpTransport> OidcProvider<T> {
         }
         // The token's signature and claims are verified above, so its payload can be read again for a claim the
         // crate does not know.
-        let groups = self
+        let (groups, are_groups_omitted) = self
             .groups_claim
             .as_deref()
             .map(|claim| groups_in(&id_token.to_string(), claim))
@@ -260,6 +263,7 @@ impl<T: HttpTransport> OidcProvider<T> {
             email: claims.email().map(|email| email.as_str().to_owned()),
             email_verified: claims.email_verified().unwrap_or(false),
             groups,
+            are_groups_omitted,
         })
     }
 
@@ -305,20 +309,30 @@ async fn call<T: HttpTransport>(
 }
 
 /// The groups a verified ID token names under `claim`: a list of texts, or one text. Anything else, or no such
-/// claim, is no groups, which gives no rights.
-fn groups_in(verified_token: &str, claim: &str) -> Vec<String> {
+/// claim, is no groups, which gives no rights. The second value is true when the token says that the claim exists but
+/// was left out (`_claim_names`, OpenID Connect Core 5.6.2).
+fn groups_in(verified_token: &str, claim: &str) -> (Vec<String>, bool) {
     let payload = verified_token
         .split('.')
         .nth(1)
         .and_then(|part| URL_SAFE_NO_PAD.decode(part).ok())
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
-    match payload.as_ref().and_then(|payload| payload.get(claim)) {
-        Some(serde_json::Value::String(group)) => vec![group.clone()],
-        Some(serde_json::Value::Array(groups)) => groups
-            .iter()
-            .filter_map(|group| group.as_str().map(str::to_owned))
-            .collect(),
-        _ => Vec::new(),
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .unwrap_or_default();
+    match payload.get(claim) {
+        Some(serde_json::Value::String(group)) => (vec![group.clone()], false),
+        Some(serde_json::Value::Array(groups)) => (
+            groups
+                .iter()
+                .filter_map(|group| group.as_str().map(str::to_owned))
+                .collect(),
+            false,
+        ),
+        _ => {
+            let is_elsewhere = payload
+                .get("_claim_names")
+                .is_some_and(|names| names.get(claim).is_some());
+            (Vec::new(), is_elsewhere)
+        }
     }
 }
 

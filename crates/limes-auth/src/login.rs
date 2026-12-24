@@ -2,6 +2,7 @@
 //! password, an inactive account and an account without a local password all give [`LoginError::InvalidCredentials`]
 //! after the same password-hashing work, so neither the response nor its timing says which one it was.
 
+use crate::groups;
 use crate::password::{hash_password, needs_rehash, verify_password};
 use crate::throttle::LoginThrottle;
 use limes_db::totp::{self, TotpState};
@@ -130,11 +131,12 @@ pub(crate) async fn check_password_off_the_async_threads(
     .map_err(|_| LoginError::Internal)?
 }
 
-/// Records a completed sign-in with a password.
+/// Records a completed sign-in with a password, which ends rights that came from single sign-on groups.
 pub(crate) async fn record_sign_in(
     connection: &mut PgConnection,
     user: &User,
 ) -> Result<(), DbError> {
+    groups::withdraw_all(&mut *connection, user).await?;
     users::record_login(&mut *connection, user.id).await?;
     record_audit_event(
         connection,

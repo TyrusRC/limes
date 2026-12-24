@@ -294,3 +294,89 @@ async fn bad_input_and_sso_only_accounts_are_refused(pool: PgPool) {
     let missing = app.post(&client, "/admin/users/999999/disable", &[]).await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_reset_revokes_tokens_and_a_role_change_voids_the_link(pool: PgPool) {
+    let (app, client, _) = setup(pool.clone()).await;
+    let bob = user(&pool, "bob", false).await;
+    let token = api_tokens::create(&pool, bob, "ci", TokenScope::Read, 30)
+        .await
+        .unwrap();
+    let link_uri = format!("/admin/users/{bob}/link");
+    let void = code_from(&text(app.post(&client, &link_uri, &[]).await).await);
+    let changed = app
+        .post(
+            &client,
+            &format!("/admin/users/{bob}/role"),
+            &[("role", "auditor")],
+        )
+        .await;
+    assert_eq!(changed.status(), StatusCode::SEE_OTHER);
+    let (status, _) = redeem(&app, &void, NEW_PASSWORD, NEW_PASSWORD).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let verifier = TokenVerifier::default();
+    assert!(verifier.verify(&pool, &token.secret).await.is_ok());
+
+    let code = code_from(&text(app.post(&client, &link_uri, &[]).await).await);
+    let (status, _) = redeem(&app, &code, NEW_PASSWORD, NEW_PASSWORD).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        verifier.verify(&pool, &token.secret).await.unwrap_err(),
+        VerifyError::Rejected(Rejection::Revoked)
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn enabling_an_account_disabled_by_sql_revives_nothing(pool: PgPool) {
+    let (app, client, _) = setup(pool.clone()).await;
+    let bob = user(&pool, "bob", false).await;
+    let bobs = app.signed_in(bob).await;
+    let token = api_tokens::create(&pool, bob, "ci", TokenScope::Read, 30)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET is_active = false WHERE id = $1")
+        .bind(bob)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let response = app
+        .post(&client, &format!("/admin/users/{bob}/enable"), &[])
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(app.get(&bobs, "/").await.status(), StatusCode::SEE_OTHER);
+    assert!(
+        TokenVerifier::default()
+            .verify(&pool, &token.secret)
+            .await
+            .is_err()
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_pentester_role_is_shown_and_survives_an_unchanged_form(pool: PgPool) {
+    let (app, client, _) = setup(pool.clone()).await;
+    let bob = user_without_password(&pool, "bob", false).await;
+    sqlx::query("UPDATE users SET global_role = 'pentester' WHERE id = $1")
+        .bind(bob)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let html = text(app.get(&client, "/admin/users").await).await;
+    assert_eq!(
+        html.matches("<option value=\"pentester\" selected>")
+            .count(),
+        1
+    );
+    let response = app
+        .post(
+            &client,
+            &format!("/admin/users/{bob}/role"),
+            &[("role", "pentester")],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        users::global_role(&pool, bob).await.unwrap().as_deref(),
+        Some("pentester")
+    );
+}

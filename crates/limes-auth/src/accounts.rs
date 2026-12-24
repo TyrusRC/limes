@@ -36,26 +36,36 @@ pub enum GlobalRole {
     User,
     /// As `User`, and the user's API and MCP tokens can never write.
     Auditor,
+    /// Stored by earlier versions; gives nothing beyond `User`. Shown and kept, but not offered for other accounts.
+    Pentester,
     GlobalAdmin,
 }
 
 impl GlobalRole {
-    pub const ALL: [Self; 3] = [Self::User, Self::Auditor, Self::GlobalAdmin];
+    /// The roles an admin can choose.
+    pub const OFFERED: [Self; 3] = [Self::User, Self::Auditor, Self::GlobalAdmin];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::User => "user",
             Self::Auditor => "auditor",
+            Self::Pentester => "pentester",
             Self::GlobalAdmin => "global_admin",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|role| role.as_str() == text)
+        Self::OFFERED
+            .into_iter()
+            .chain([Self::Pentester])
+            .find(|role| role.as_str() == text)
     }
 
     fn stored_role(self) -> Option<&'static str> {
-        (self == Self::Auditor).then_some("auditor")
+        match self {
+            Self::Auditor | Self::Pentester => Some(self.as_str()),
+            Self::User | Self::GlobalAdmin => None,
+        }
     }
 }
 
@@ -243,6 +253,13 @@ pub async fn issue_link(
     Ok(link)
 }
 
+/// Ends the user's sessions, revokes their API tokens and voids their unused link.
+async fn end_access(connection: &mut PgConnection, user_id: i64) -> Result<(), DbError> {
+    sessions::delete_all_for_user(&mut *connection, user_id).await?;
+    api_tokens::revoke_all_for_user(&mut *connection, user_id).await?;
+    account_links::delete_for_user(connection, user_id).await
+}
+
 /// Disables the account: its sessions end, its API tokens are revoked for good and its unused link stops working.
 /// Disabling a disabled account changes nothing.
 pub async fn disable(pool: &PgPool, actor_id: i64, user_id: i64) -> Result<(), AccountError> {
@@ -251,9 +268,7 @@ pub async fn disable(pool: &PgPool, actor_id: i64, user_id: i64) -> Result<(), A
     if !users::set_active(&mut *transaction, user_id, false).await? {
         return Ok(());
     }
-    sessions::delete_all_for_user(&mut *transaction, user_id).await?;
-    api_tokens::revoke_all_for_user(&mut *transaction, user_id).await?;
-    account_links::delete_for_user(&mut *transaction, user_id).await?;
+    end_access(&mut transaction, user_id).await?;
     record_audit_event(
         &mut *transaction,
         Some(actor_id),
@@ -266,13 +281,15 @@ pub async fn disable(pool: &PgPool, actor_id: i64, user_id: i64) -> Result<(), A
     Ok(())
 }
 
-/// Lets a disabled account sign in again. Its old sessions and API tokens stay gone.
+/// Lets a disabled account sign in again. Its old sessions, API tokens and link stay gone,
+/// also when it was disabled in some other way than [`disable`].
 pub async fn enable(pool: &PgPool, actor_id: i64, user_id: i64) -> Result<(), AccountError> {
     let mut transaction = pool.begin().await?;
     let account = other_account(&mut transaction, actor_id, user_id).await?;
     if !users::set_active(&mut *transaction, user_id, true).await? {
         return Ok(());
     }
+    end_access(&mut transaction, user_id).await?;
     record_audit_event(
         &mut *transaction,
         Some(actor_id),
@@ -333,7 +350,7 @@ async fn apply_role(
 }
 
 /// Changes what the account may do across the instance. The user's sessions end, so the new rights start with a new
-/// session.
+/// session, and an unused link is void: it was handed out for an account with other rights.
 pub async fn set_role(
     pool: &PgPool,
     actor_id: i64,
@@ -344,6 +361,7 @@ pub async fn set_role(
     let account = other_account(&mut transaction, actor_id, user_id).await?;
     if apply_role(&mut transaction, actor_id, user_id, &account.username, role).await? {
         sessions::delete_all_for_user(&mut *transaction, user_id).await?;
+        account_links::delete_for_user(&mut *transaction, user_id).await?;
     }
     transaction.commit().await?;
     Ok(())
@@ -394,7 +412,8 @@ pub(crate) async fn hash_within_limit(
     Ok(hash)
 }
 
-/// Sets the password of the account the link belongs to, uses the link up and ends the user's sessions. The link is
+/// Sets the password of the account the link belongs to, uses the link up and ends the user's sessions. When it
+/// replaces a password, the user's API tokens are revoked too: whoever knew the old one may have made some. The link is
 /// checked before the costly hashing, and a password that is refused does not use it up.
 pub async fn set_password_with_link(
     pool: &PgPool,
@@ -411,6 +430,12 @@ pub async fn set_password_with_link(
     let user_id = account_links::take(&mut *transaction, &sha256)
         .await?
         .ok_or(SetPasswordError::InvalidLink)?;
+    let had_password = users::find_by_id(&mut *transaction, user_id)
+        .await?
+        .is_some_and(|user| user.password_hash.is_some());
+    if had_password {
+        api_tokens::revoke_all_for_user(&mut *transaction, user_id).await?;
+    }
     users::set_password_hash(&mut *transaction, user_id, &password_hash).await?;
     sessions::delete_all_for_user(&mut *transaction, user_id).await?;
     record_audit_event(&mut *transaction, Some(user_id), None, LINK_USED_ACTION, "").await?;
@@ -504,7 +529,12 @@ mod tests {
 
     #[test]
     fn global_roles_round_trip() {
-        for role in GlobalRole::ALL {
+        for role in [
+            GlobalRole::User,
+            GlobalRole::Auditor,
+            GlobalRole::Pentester,
+            GlobalRole::GlobalAdmin,
+        ] {
             assert_eq!(GlobalRole::parse(role.as_str()), Some(role));
         }
         assert_eq!(GlobalRole::parse("root"), None);
