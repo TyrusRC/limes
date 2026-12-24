@@ -7,8 +7,8 @@ use limes_core::role::Role;
 use limes_db::{
     DbError,
     findings::{
-        self, ActiveWaiver, DefinitionText, FINDING_WAIVED_ACTION, FindingEvent, FindingFilter,
-        FindingRow, NewWaiver, WaiverScope,
+        self, ActiveWaiver, ClaimOutcome, DefinitionText, FINDING_FIX_CLAIMED_ACTION,
+        FINDING_WAIVED_ACTION, FindingEvent, FindingFilter, FindingRow, NewWaiver, WaiverScope,
     },
     intel,
     projects::{self, Member},
@@ -46,6 +46,11 @@ pub struct WaiverForm {
 #[derive(Deserialize)]
 pub struct NoteForm {
     body: String,
+}
+
+#[derive(Deserialize)]
+pub struct ClaimForm {
+    note: String,
 }
 
 struct CveView {
@@ -90,6 +95,10 @@ struct FindingPage {
     can_note: bool,
     has_attack_path: bool,
     timeline: Vec<FindingEvent>,
+    claims: Vec<MessageRow>,
+    can_claim_fix: bool,
+    /// The asset a "Re-check" link should pre-select on the scans page; `None` hides the link.
+    recheck_asset_id: Option<i64>,
     errors: Vec<String>,
 }
 
@@ -196,6 +205,9 @@ async fn render_detail(
     .await?
     .is_some();
     let timeline = findings::finding_timeline(&state.pool, scope.project().id, finding_id).await?;
+    let claims = findings::list_claims(&state.pool, scope.project().id, finding_id).await?;
+    let recheck_asset_id =
+        findings::recheck_target(&state.pool, scope.project().id, finding.asset_id).await?;
     let is_unresolved = matches!(finding.effective_status.as_str(), "open" | "regressed");
     Ok(views::render(
         status,
@@ -225,6 +237,9 @@ async fn render_detail(
             can_note: can_act,
             has_attack_path,
             timeline,
+            claims,
+            can_claim_fix: can_act && is_unresolved,
+            recheck_asset_id,
             text,
             finding,
             errors,
@@ -372,6 +387,78 @@ pub async fn add_note(
     Ok(flash::redirect(
         &format!("{}/findings/{finding_id}", base_url(&scope)),
         Flash::NoteSaved,
+        state.config.cookie_secure,
+    ))
+}
+
+/// Records a claim that this finding is fixed. This never flips `findings.status` by itself: only a `check`-mode
+/// re-scan that no longer sees the finding does that, through [`findings::mark_fixed_if_covered`] and its
+/// siblings. The claim is just the record; the person still has to queue (or wait for) the re-check that proves it.
+pub async fn claim_fix(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, finding_id)): AppPath<(String, i64)>,
+    AppForm(form): AppForm<ClaimForm>,
+) -> Result<Response, AppError> {
+    let Some(finding) = find_row(&state, &scope, finding_id).await? else {
+        return Ok(views::not_found(principal.page()));
+    };
+    let refuse = |status: StatusCode, message: &str| {
+        render_detail(
+            &state,
+            &principal,
+            &scope,
+            finding_id,
+            status,
+            vec![message.to_owned()],
+        )
+    };
+    if !matches!(finding.effective_status.as_str(), "open" | "regressed") {
+        return refuse(
+            StatusCode::CONFLICT,
+            "Only an open finding can be claimed fixed. Reopen it first if a decision already covers it.",
+        )
+        .await;
+    }
+    let Ok(note) = clean_body(&form.note) else {
+        return refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Describe the fix in 1 to 4000 characters.",
+        )
+        .await;
+    };
+    let project_id = scope.project().id;
+    match findings::claim_fix(
+        &state.pool,
+        project_id,
+        finding_id,
+        principal.user_id(),
+        note,
+    )
+    .await?
+    {
+        ClaimOutcome::Recorded => {}
+        ClaimOutcome::NotFound => return Ok(views::not_found(principal.page())),
+        ClaimOutcome::NotOpen => {
+            return refuse(
+                StatusCode::CONFLICT,
+                "Only an open finding can be claimed fixed.",
+            )
+            .await;
+        }
+    }
+    record_audit_event(
+        &state.pool,
+        Some(principal.user_id()),
+        Some(project_id),
+        FINDING_FIX_CLAIMED_ACTION,
+        &finding_id.to_string(),
+    )
+    .await?;
+    Ok(flash::redirect(
+        &format!("{}/findings/{finding_id}", base_url(&scope)),
+        Flash::FixClaimed,
         state.config.cookie_secure,
     ))
 }

@@ -1779,3 +1779,130 @@ async fn an_asset_knows_its_score_its_findings_and_what_a_fix_gives(pool: PgPool
         .unwrap();
     assert_eq!((card.assets, card.urgent_findings), (3, 2));
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn claiming_a_fix_never_changes_status_and_only_a_recheck_does(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let host = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "a.example.com",
+    )
+    .await;
+    definition(
+        &pool,
+        "vigil:git",
+        Source::Vigil,
+        Category::Leakage,
+        Severity::High,
+    )
+    .await;
+    let first = observe(
+        &pool,
+        project_id,
+        host,
+        "vigil:git",
+        "https://a.example.com/.git",
+        1,
+    )
+    .await;
+
+    assert_eq!(
+        findings::claim_fix(&pool, project_id, first.id, user, "patched and redeployed")
+            .await
+            .unwrap(),
+        findings::ClaimOutcome::Recorded
+    );
+    // The claim alone never flips the finding's status.
+    assert_eq!(status_of(&pool, first.id).await.0, "open");
+    let claims = findings::list_claims(&pool, project_id, first.id)
+        .await
+        .unwrap();
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].body, "patched and redeployed");
+    assert_eq!(
+        findings::finding_timeline(&pool, project_id, first.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|event| event.kind)
+            .collect::<Vec<_>>(),
+        vec!["finding.new", "finding.fix_claimed"],
+        "the claim is on the timeline, but closed nothing"
+    );
+
+    // Only a re-check (the same mark_fixed_if_covered a scan's own pipeline calls) can prove the claim.
+    assert_eq!(
+        close(&pool, project_id, host, &[Source::Vigil], 2, &[]).await,
+        1
+    );
+    assert_eq!(status_of(&pool, first.id).await.0, "fixed");
+
+    // A finding that is not open or regressed cannot be claimed fixed again.
+    assert_eq!(
+        findings::claim_fix(&pool, project_id, first.id, user, "already fixed")
+            .await
+            .unwrap(),
+        findings::ClaimOutcome::NotOpen
+    );
+    assert_eq!(
+        findings::claim_fix(&pool, project_id, 999_999_999, user, "no such finding")
+            .await
+            .unwrap(),
+        findings::ClaimOutcome::NotFound
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn recheck_target_resolves_to_the_owned_root_or_nothing(pool: PgPool) {
+    let (project_id, user) = project(&pool, "alice").await;
+    let root: i64 = sqlx::query_scalar(
+        "INSERT INTO assets (project_id, kind, value, scope_tier, added_by)
+         VALUES ($1, 'root_domain', 'example.com', 'owned_root', $2) RETURNING id",
+    )
+    .bind(project_id)
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // No parent_id set: recheck_target falls back to a suffix match against the owned root.
+    let host = asset(
+        &pool,
+        project_id,
+        user,
+        AssetKind::Hostname,
+        "a.example.com",
+    )
+    .await;
+    let candidate: i64 = sqlx::query_scalar(
+        "INSERT INTO assets (project_id, kind, value, scope_tier, added_by)
+         VALUES ($1, 'hostname', 'other.net', 'candidate', $2) RETURNING id",
+    )
+    .bind(project_id)
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!(
+        findings::recheck_target(&pool, project_id, root)
+            .await
+            .unwrap(),
+        Some(root)
+    );
+    assert_eq!(
+        findings::recheck_target(&pool, project_id, host)
+            .await
+            .unwrap(),
+        Some(root)
+    );
+    assert_eq!(
+        findings::recheck_target(&pool, project_id, candidate)
+            .await
+            .unwrap(),
+        None,
+        "a candidate is not in scope for an active scan"
+    );
+}
