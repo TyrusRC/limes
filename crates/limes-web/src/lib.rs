@@ -16,6 +16,7 @@ pub mod rate_limit;
 pub mod routing;
 mod security;
 mod session;
+mod sso_config;
 mod validation;
 mod views;
 
@@ -23,8 +24,9 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{Router, http::StatusCode, middleware};
 use limes_auth::{
+    GuardedTransport,
     client_ip::Cidr,
-    sso::{SsoFlow, SsoPolicy},
+    sso::{SsoConnector, SsoFlow, SsoPolicy},
     throttle::LoginThrottle,
 };
 use limes_crypto::LoginTokenSigner;
@@ -37,6 +39,7 @@ use tower_http::{
 pub use policy::{Policy, Principal, ProjectScope};
 pub use routing::RouteInfo;
 pub use security::CONTENT_SECURITY_POLICY;
+pub use sso_config::sso_setup;
 
 /// Request bodies above this size are rejected before any handler runs.
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
@@ -65,7 +68,12 @@ pub struct SsoSetup {
     pub policy: SsoPolicy,
     /// False hides and refuses the password form (`LIMES_LOCAL_LOGIN=false`).
     pub local_login: bool,
+    /// The sign-in button says "Sign in with" and this.
+    pub label: String,
 }
+
+/// The connection built from the saved provider, with the version of the row it came from.
+type SsoCache = tokio::sync::Mutex<Option<(i64, Arc<SsoSetup>)>>;
 
 /// Everything the handlers share. Cheap to clone.
 #[derive(Clone)]
@@ -77,8 +85,12 @@ pub struct AppState {
     pub login_tokens: Arc<LoginTokenSigner>,
     /// Per-address request limit for GET and POST `/login`.
     pub login_limiter: Arc<rate_limit::RequestRateLimiter>,
-    /// `None` when single sign-on is not configured.
+    /// Single sign-on from the environment; `None` when not configured. A provider saved in the web pages
+    /// replaces it.
     pub sso: Option<Arc<SsoSetup>>,
+    /// Reaches the identity provider of a saved configuration.
+    pub(crate) connector: Arc<dyn SsoConnector>,
+    pub(crate) sso_cache: Arc<SsoCache>,
     /// Seals integration secrets; without it, integrations that need a secret cannot be created.
     pub secrets: Option<Arc<limes_crypto::SecretBox>>,
     /// Empty unless the operator put database files on the server.
@@ -97,6 +109,8 @@ impl AppState {
                 rate_limit::LOGIN_REQUEST_WINDOW,
             )),
             sso: None,
+            connector: Arc::new(GuardedTransport::new()),
+            sso_cache: Arc::default(),
             secrets: None,
             geo: Arc::default(),
         }
@@ -116,6 +130,12 @@ impl AppState {
     /// Shows where addresses are, from the databases given.
     pub fn with_geoip(mut self, geo: geo::GeoIp) -> Self {
         self.geo = Arc::new(geo);
+        self
+    }
+
+    /// Replaces how a saved provider is reached (tests use a provider inside the process).
+    pub fn with_sso_connector(mut self, connector: impl SsoConnector + 'static) -> Self {
+        self.connector = Arc::new(connector);
         self
     }
 

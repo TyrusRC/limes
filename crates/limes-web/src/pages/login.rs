@@ -73,12 +73,13 @@ pub(super) fn form_token(state: &AppState) -> Result<String, AppError> {
         .map_err(|_| AppError::Internal)
 }
 
-pub(super) fn form_page(
+pub(super) async fn form_page(
     state: &AppState,
     next: &str,
     errors: Vec<String>,
 ) -> Result<Response, AppError> {
     let csrf_token = form_token(state)?;
+    let sso = state.active_sso().await?;
     Ok(views::render(
         if errors.is_empty() {
             StatusCode::OK
@@ -92,7 +93,7 @@ pub(super) fn form_page(
             },
             next: next.to_owned(),
             errors,
-            sso_enabled: state.sso.is_some(),
+            sso_label: sso.map(|sso| sso.label.clone()),
             local_login: state.has_local_login(),
         },
     ))
@@ -113,7 +114,7 @@ pub async fn form(
     {
         return Ok(Redirect::to(next).into_response());
     }
-    form_page(&state, next, Vec::new())
+    form_page(&state, next, Vec::new()).await
 }
 
 pub async fn submit(
@@ -140,10 +141,10 @@ pub async fn submit(
     {
         Ok(user) => user,
         Err(LoginError::InvalidCredentials) => {
-            return form_page(&state, &next, vec![INVALID_CREDENTIALS_MESSAGE.to_owned()]);
+            return form_page(&state, &next, vec![INVALID_CREDENTIALS_MESSAGE.to_owned()]).await;
         }
         Err(LoginError::Throttled) => {
-            let mut response = form_page(&state, &next, vec![THROTTLED_MESSAGE.to_owned()])?;
+            let mut response = form_page(&state, &next, vec![THROTTLED_MESSAGE.to_owned()]).await?;
             *response.status_mut() = StatusCode::TOO_MANY_REQUESTS;
             return Ok(response);
         }

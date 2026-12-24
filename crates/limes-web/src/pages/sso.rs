@@ -96,15 +96,15 @@ async fn fail(state: &AppState, failure: Failure) -> Result<Response, AppError> 
     if !matches!(failure, Failure::Internal) {
         let _ = record_audit_event(&state.pool, None, None, FAILURE_ACTION, failure.code()).await;
     }
-    let mut response = form_page(state, HOME, vec![GENERIC_FAILURE_MESSAGE.to_owned()])?;
+    let mut response = form_page(state, HOME, vec![GENERIC_FAILURE_MESSAGE.to_owned()]).await?;
     *response.status_mut() = StatusCode::UNAUTHORIZED;
     Ok(response)
 }
 
 /// Failure that account resolution already audited.
-fn already_audited(state: &AppState, reason: &'static str) -> Result<Response, AppError> {
+async fn already_audited(state: &AppState, reason: &'static str) -> Result<Response, AppError> {
     tracing::warn!(reason, "single sign-on refused");
-    let mut response = form_page(state, HOME, vec![GENERIC_FAILURE_MESSAGE.to_owned()])?;
+    let mut response = form_page(state, HOME, vec![GENERIC_FAILURE_MESSAGE.to_owned()]).await?;
     *response.status_mut() = StatusCode::UNAUTHORIZED;
     Ok(response)
 }
@@ -117,7 +117,7 @@ pub async fn start(
     AppQuery(query): AppQuery<NextParam>,
 ) -> Result<Response, AppError> {
     admit(&state, peer, &headers)?;
-    let Some(sso) = state.sso.as_ref() else {
+    let Some(sso) = state.active_sso().await? else {
         return fail(&state, Failure::NotConfigured).await;
     };
     let next = destination(query.next.as_deref());
@@ -184,7 +184,7 @@ pub async fn callback(
     AppQuery(params): AppQuery<CallbackParams>,
 ) -> Result<Response, AppError> {
     admit(&state, peer, &headers)?;
-    let Some(sso) = state.sso.as_ref() else {
+    let Some(sso) = state.active_sso().await? else {
         return fail(&state, Failure::NotConfigured).await;
     };
     // The secrets are taken out first, so a callback cannot be replayed, whatever else is wrong with it.
@@ -223,7 +223,7 @@ pub async fn callback(
     }
     let user = match resolve_account(&state.pool, &sso.policy, &identity).await {
         Ok(user) => user,
-        Err(denied) => return already_audited(&state, denied.code()),
+        Err(denied) => return already_audited(&state, denied.code()).await,
     };
     users::record_login(&state.pool, user.id).await?;
 

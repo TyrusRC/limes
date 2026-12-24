@@ -5,7 +5,7 @@
 
 mod sso;
 
-pub use sso::{CALLBACK_PATH, GroupsConfig, OidcConfig};
+pub use sso::{CALLBACK_PATH, GroupsConfig, OidcConfig, oidc_from};
 
 use limes_crypto::{KEY_LEN, Key, LoginTokenSigner, SecretBoxError};
 use secrecy::{ExposeSecret, SecretString};

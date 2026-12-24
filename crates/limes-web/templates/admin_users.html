@@ -47,7 +47,7 @@
   <tbody>
     {% for user in users %}
     <tr>
-      <th scope="row">{{ user.username }}{% if user.is_self %} <span class="muted">(you)</span>{% endif %}</th>
+      <th scope="row">{{ user.username }}{% if user.is_self %} <span class="muted">(you)</span>{% endif %}{% if !user.display_name.is_empty() %}<span class="sub">{{ user.display_name }}</span>{% endif %}</th>
       <td class="scan-text">{{ user.email }}</td>
       <td><span class="state{% if user.is_active %} state-good{% endif %}">{{ user.status|label }}</span>{% if let Some(expires) = user.link_expires %} <span class="sub">Unused link until {{ expires }}</span>{% endif %}</td>
       <td>{{ user.signs_in_with }}{% if user.has_totp %} <span class="muted">with two-step sign-in</span>{% if user.totp_failed_count > 0 %}<span class="sub">Wrong codes in a row: {{ user.totp_failed_count }}{% if let Some(until) = user.totp_locked_until %}, app codes locked until {{ until }}{% endif %}</span>{% endif %}{% endif %}</td>

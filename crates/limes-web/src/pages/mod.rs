@@ -37,6 +37,7 @@ mod search;
 mod settings;
 mod sla;
 mod sso;
+mod sso_settings;
 pub(crate) mod support;
 mod targets;
 mod tokens;
@@ -603,6 +604,18 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/admin/users/{user_id}/totp/reset",
             Policy::GlobalAdmin,
             users::reset_totp,
+        )
+        .get("/admin/sso", Policy::GlobalAdmin, sso_settings::show)
+        .post("/admin/sso", Policy::GlobalAdmin, sso_settings::save)
+        .post(
+            "/admin/sso/discover",
+            Policy::GlobalAdmin,
+            sso_settings::discover,
+        )
+        .post(
+            "/admin/sso/remove",
+            Policy::GlobalAdmin,
+            sso_settings::remove,
         )
         .get("/admin/system", Policy::GlobalAdmin, admin::system)
         .get(

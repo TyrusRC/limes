@@ -26,5 +26,8 @@ pub mod totp;
 mod transport;
 
 pub use key_limiter::KeyedRateLimiter;
-pub use oidc::{Identity, OidcError, OidcProvider, OidcSettings, PendingLogin, StoredLogin};
+pub use oidc::{
+    ClaimMapping, Identity, OidcError, OidcProvider, OidcSettings, PendingLogin, ProviderEndpoints,
+    StoredLogin,
+};
 pub use transport::{GuardedTransport, HttpTransport, MAX_RESPONSE_BYTES, TransportError};

@@ -22,7 +22,9 @@ use sqlx::PgPool;
 use tokio::sync::Mutex;
 
 use crate::groups::{self, GroupMapping};
-use crate::oidc::{Identity, OidcError, OidcProvider, OidcSettings, PendingLogin, StoredLogin};
+use crate::oidc::{
+    Identity, OidcError, OidcProvider, OidcSettings, PendingLogin, ProviderEndpoints, StoredLogin,
+};
 use crate::transport::HttpTransport;
 
 /// Provider metadata and keys are fetched again after this long, so a rotated signing key is picked up.
@@ -139,6 +141,34 @@ impl<T: HttpTransport + Clone + Send + 'static> SsoFlow for OidcService<T> {
                 .await?
                 .complete(PendingLogin::from_stored(stored), &returned_state, code)
                 .await
+        })
+    }
+}
+
+/// Makes provider connections from settings that can change while the server runs. Every transport is one.
+pub trait SsoConnector: Send + Sync {
+    /// A sign-in flow; nothing is fetched until it is first used.
+    fn connect(&self, settings: OidcSettings) -> Arc<dyn SsoFlow>;
+    /// Fetches and checks the discovery document and key set. No secret is sent.
+    fn discover(
+        &self,
+        settings: OidcSettings,
+    ) -> BoxFuture<'_, Result<ProviderEndpoints, OidcError>>;
+}
+
+impl<T: HttpTransport + Clone + Send + Sync + 'static> SsoConnector for T {
+    fn connect(&self, settings: OidcSettings) -> Arc<dyn SsoFlow> {
+        Arc::new(OidcService::new(self.clone(), settings))
+    }
+
+    fn discover(
+        &self,
+        settings: OidcSettings,
+    ) -> BoxFuture<'_, Result<ProviderEndpoints, OidcError>> {
+        let transport = self.clone();
+        Box::pin(async move {
+            let provider = OidcProvider::discover(transport, settings).await?;
+            Ok(provider.endpoints().clone())
         })
     }
 }
@@ -260,6 +290,9 @@ pub async fn resolve_account(
                     .await?;
                 }
                 groups::apply(pool, mapping, &user, &identity.groups).await?;
+            }
+            if let Some(name) = &identity.name {
+                users::set_display_name(pool, user.id, name).await?;
             }
             record_audit_event(
                 pool,
@@ -407,6 +440,7 @@ mod tests {
             subject: "sub-1".into(),
             email: email.map(str::to_owned),
             email_verified: verified,
+            name: None,
             groups: Vec::new(),
             are_groups_omitted: false,
         }

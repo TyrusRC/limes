@@ -30,6 +30,7 @@ fn settings() -> OidcSettings {
         redirect_url: REDIRECT_URL.into(),
         extra_scopes: Vec::new(),
         groups_claim: Some("groups".into()),
+        claims: Default::default(),
     }
 }
 
@@ -40,6 +41,7 @@ fn sso_app(pool: PgPool, policy: SsoPolicy, local_login: bool) -> Sso {
         flow: Arc::new(flow),
         policy,
         local_login,
+        label: "single sign-on".into(),
     });
     Sso {
         app: app_with_state(state),

@@ -1,18 +1,12 @@
 //! `limes serve`: the web server.
 
+use limes_auth::GuardedTransport;
 use limes_auth::client_ip::Cidr;
-use limes_auth::{
-    GuardedTransport, OidcSettings,
-    groups::{GroupMapping, ProjectGrant},
-    sso::{OidcService, SsoPolicy},
-};
 use limes_config::Config;
 use limes_mcp::McpContext;
 use limes_web::geo::GeoIp;
-use limes_web::{AppState, SsoSetup, WebConfig};
-use secrecy::ExposeSecret;
+use limes_web::{AppState, WebConfig};
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
 use limes_db::sessions;
@@ -72,38 +66,12 @@ pub async fn run() -> Result<(), String> {
     }
     if let Some(oidc) = &config.oidc {
         // The provider is reached only through the guarded transport (https, public addresses, pinned, no redirects).
-        let settings = OidcSettings {
-            issuer: oidc.issuer.clone(),
-            client_id: oidc.client_id.clone(),
-            client_secret: oidc
-                .client_secret
-                .as_ref()
-                .map(|secret| secret.expose_secret().to_owned()),
-            redirect_url: oidc.redirect_url.clone(),
-            extra_scopes: oidc.extra_scopes.clone(),
-            groups_claim: oidc.groups.as_ref().map(|groups| groups.claim.clone()),
-        };
-        state = state.with_sso(SsoSetup {
-            flow: Arc::new(OidcService::new(GuardedTransport::new(), settings)),
-            policy: SsoPolicy {
-                link_by_email: oidc.link_by_email,
-                auto_provision: oidc.auto_provision,
-                allowed_email_domains: oidc.allowed_email_domains.clone(),
-                groups: oidc.groups.as_ref().map(|groups| GroupMapping {
-                    admin_groups: groups.admin_groups.clone(),
-                    project_grants: groups
-                        .project_roles
-                        .iter()
-                        .map(|(group, slug, role)| ProjectGrant {
-                            group: group.clone(),
-                            slug: slug.clone(),
-                            role: *role,
-                        })
-                        .collect(),
-                }),
-            },
-            local_login: config.local_login,
-        });
+        state = state.with_sso(limes_web::sso_setup(
+            &GuardedTransport::new(),
+            oidc,
+            Default::default(),
+            config.local_login,
+        ));
     }
     let mut app = limes_web::router(state);
     // One set of limits for both machine interfaces: a token has a single budget, whichever one it calls.

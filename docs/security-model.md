@@ -136,6 +136,11 @@ What is built, and how it is protected.
   account closed at the provider does not keep them through a local password. Without it a new account
   belongs to no project. The user sees a generic failure; the audit trail records
   `sso_login_success`, `sso_login_failure`, `sso_account_linked` and `sso_account_provisioned`.
+- **Single sign-on settings** (global admins, `/admin/sso`). The client secret is sealed with the secret box, has no
+  field in any page model and is in no audit event or log line; the stored one is reused only for the same issuer and
+  client ID, so changing the issuer cannot send it elsewhere. A global admin who chooses the provider and its groups
+  mapping controls who can sign in, so treat that role accordingly. Saving and removing are audited
+  (`sso_provider_saved`, `sso_provider_removed`).
 - **API tokens and MCP** (`limes-auth`, `limes-mcp`). Tokens are `lmk_<id>_<secret>`; only the id and the SHA-256 of
   the token are stored, comparison is constant-time, the secret is shown once, and the token, its user and role are
   re-read on every call. Scope is `read` or `read_write`, lifetime 30, 90 or 365 days. A token that appears in a URL

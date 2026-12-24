@@ -102,6 +102,8 @@ pub struct Account {
     pub id: i64,
     pub username: String,
     pub email: Option<String>,
+    /// From the identity provider, see [`set_display_name`].
+    pub display_name: Option<String>,
     pub is_active: bool,
     pub is_global_admin: bool,
     pub global_role: Option<String>,
@@ -125,8 +127,8 @@ pub struct Account {
 macro_rules! account_query {
     ($rest:literal) => {
         concat!(
-            "SELECT u.id, u.username::text AS username, u.email::text AS email, u.is_active, u.is_global_admin,
-                    u.global_role, u.global_admin_from_sso, u.password_hash IS NOT NULL AS has_password,
+            "SELECT u.id, u.username::text AS username, u.email::text AS email, u.display_name, u.is_active,
+                    u.is_global_admin, u.global_role, u.global_admin_from_sso, u.password_hash IS NOT NULL AS has_password,
                     EXISTS (SELECT 1 FROM oidc_identities i WHERE i.user_id = u.id) AS has_sso,
                     t.user_id IS NOT NULL AS has_totp, COALESCE(t.failed_count, 0) AS totp_failed_count,
                     CASE WHEN t.locked_until > now()
@@ -219,6 +221,20 @@ pub async fn withdraw_admin_from_sso(
     .execute(executor)
     .await?;
     Ok(result.rows_affected() == 1)
+}
+
+/// The name the identity provider gave at the last single sign-on. For display only, never to identify anyone.
+pub async fn set_display_name(
+    executor: impl PgExecutor<'_>,
+    id: i64,
+    name: &str,
+) -> Result<(), DbError> {
+    sqlx::query("UPDATE users SET display_name = $2 WHERE id = $1")
+        .bind(id)
+        .bind(name)
+        .execute(executor)
+        .await?;
+    Ok(())
 }
 
 /// The account with this email (emails are citext, so the match ignores case).

@@ -4,8 +4,8 @@
 <section class="panel sign-in">
 <h1>Sign in</h1>
 {% include "_errors.html" %}
-{% if sso_enabled %}
-<p><a class="button" href="/login/oidc?next={{ next|urlencode }}">Sign in with single sign-on</a></p>
+{% if let Some(label) = sso_label %}
+<p><a class="button" href="/login/oidc?next={{ next|urlencode }}">Sign in with {{ label }}</a></p>
 {% endif %}
 {% if local_login %}
 <form method="post" action="/login">

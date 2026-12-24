@@ -17,6 +17,7 @@ pub mod intel;
 pub mod inventory;
 pub mod monitoring;
 pub mod oidc_identities;
+pub mod oidc_providers;
 pub mod overview;
 pub mod page_watch;
 pub mod projects;

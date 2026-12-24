@@ -14,6 +14,7 @@ fn identity(subject: &str, email: Option<&str>, verified: bool) -> Identity {
         subject: subject.into(),
         email: email.map(str::to_owned),
         email_verified: verified,
+        name: None,
         groups: Vec::new(),
         are_groups_omitted: false,
     }
