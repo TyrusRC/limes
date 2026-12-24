@@ -13,6 +13,7 @@ use limes_db::{
         FINDING_WAIVED_ACTION, FindingEvent, FindingFilter, FindingRow, NewWaiver, WaiverScope,
     },
     intel,
+    manual_findings::{self, ManualDetail},
     projects::{self, Member},
     record_audit_event,
     remediation::{self, MessageRow, NoteTarget},
@@ -52,6 +53,11 @@ pub struct NoteForm {
 
 #[derive(Deserialize)]
 pub struct ClaimForm {
+    note: String,
+}
+
+#[derive(Deserialize)]
+pub struct ResolveForm {
     note: String,
 }
 
@@ -105,6 +111,12 @@ struct FindingPage {
     timeline: Vec<FindingEvent>,
     claims: Vec<MessageRow>,
     can_claim_fix: bool,
+    /// Set for a finding a person recorded.
+    manual: Option<ManualDetail>,
+    /// The CWE ids of a manual finding, which no CVE table shows.
+    text_cwe: Option<String>,
+    resolutions: Vec<MessageRow>,
+    can_resolve: bool,
     /// The asset a "Re-check" link should pre-select on the scans page; `None` hides the link.
     recheck_asset_id: Option<i64>,
     /// The page a "page was replaced" finding would accept; `None` hides the button.
@@ -218,8 +230,20 @@ async fn render_detail(
     .is_some();
     let timeline = findings::finding_timeline(&state.pool, scope.project().id, finding_id).await?;
     let claims = findings::list_claims(&state.pool, scope.project().id, finding_id).await?;
-    let recheck_asset_id =
-        findings::recheck_target(&state.pool, scope.project().id, finding.asset_id).await?;
+    let is_manual = finding.source == "manual";
+    // A manual finding is never proven fixed by a scan, so no re-check or claim is offered.
+    let recheck_asset_id = if is_manual {
+        None
+    } else {
+        findings::recheck_target(&state.pool, scope.project().id, finding.asset_id).await?
+    };
+    let manual = if is_manual {
+        manual_findings::detail(&state.pool, scope.project().id, &finding.definition_id).await?
+    } else {
+        None
+    };
+    let resolutions =
+        manual_findings::resolutions(&state.pool, scope.project().id, finding_id).await?;
     let is_unresolved = matches!(finding.effective_status.as_str(), "open" | "regressed");
     let accept_page = if can_act && is_unresolved {
         page_watch::pending(&state.pool, scope.project().id, finding_id).await?
@@ -247,7 +271,9 @@ async fn render_detail(
                 MAX_REQUEST_TITLE_CHARS,
             ),
             can_waive: can_act && is_unresolved,
-            can_reopen: can_act && waivers.iter().any(|waiver| waiver.scope == "finding"),
+            can_reopen: can_act
+                && (waivers.iter().any(|waiver| waiver.scope == "finding")
+                    || (is_manual && finding.status == "fixed")),
             waivers: waivers.into_iter().map(waiver_view).collect(),
             expiry_choices: &EXPIRY_CHOICES_DAYS,
             notes,
@@ -255,7 +281,17 @@ async fn render_detail(
             has_attack_path,
             timeline,
             claims,
-            can_claim_fix: can_act && is_unresolved,
+            can_claim_fix: can_act && is_unresolved && !is_manual,
+            text_cwe: text
+                .as_ref()
+                .filter(|text| is_manual && !text.cwe.is_empty())
+                .map(|text| text.cwe.join(", ")),
+            manual,
+            resolutions,
+            // A waived finding can still be resolved: the stored status is what counts.
+            can_resolve: can_act
+                && is_manual
+                && matches!(finding.status.as_str(), "open" | "regressed"),
             recheck_asset_id,
             accept_page,
             issues: limes_db::alerts::finding_issue_urls(
@@ -359,9 +395,18 @@ pub async fn reopen(
         return Ok(views::not_found(principal.page()));
     }
     let project_id = scope.project().id;
-    let revoked =
-        findings::reopen_finding(&state.pool, project_id, finding_id, principal.user_id()).await?;
-    let notice = if revoked > 0 {
+    // The manual finding first: it records the timeline event, so revoking its waiver must not record another.
+    let resolved =
+        manual_findings::reopen(&state.pool, project_id, finding_id, principal.user_id()).await?;
+    let revoked = findings::revoke_finding_waivers(
+        &state.pool,
+        project_id,
+        finding_id,
+        principal.user_id(),
+        !resolved,
+    )
+    .await?;
+    let notice = if revoked > 0 || resolved {
         findings::recompute_project_scores(&state.pool, project_id).await?;
         record_audit_event(
             &state.pool,
@@ -448,6 +493,13 @@ pub async fn claim_fix(
         )
         .await;
     }
+    if finding.source == "manual" {
+        return refuse(
+            StatusCode::CONFLICT,
+            "No scan can prove a manual finding fixed. Resolve it with a note instead.",
+        )
+        .await;
+    }
     let Ok(note) = clean_body(&form.note) else {
         return refuse(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -486,6 +538,56 @@ pub async fn claim_fix(
     Ok(flash::redirect(
         &format!("{}/findings/{finding_id}", base_url(&scope)),
         Flash::FixClaimed,
+        state.config.cookie_secure,
+    ))
+}
+
+/// Closes a manual finding with a note; the only way one is marked fixed.
+pub async fn resolve(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppPath((_, finding_id)): AppPath<(String, i64)>,
+    AppForm(form): AppForm<ResolveForm>,
+) -> Result<Response, AppError> {
+    if find_row(&state, &scope, finding_id).await?.is_none() {
+        return Ok(views::not_found(principal.page()));
+    }
+    let refuse = |status: StatusCode, message: &str| {
+        render_detail(
+            &state,
+            &principal,
+            &scope,
+            finding_id,
+            status,
+            vec![message.to_owned()],
+        )
+    };
+    let Ok(note) = clean_body(&form.note) else {
+        return refuse(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Write a note of 1 to 4000 characters.",
+        )
+        .await;
+    };
+    let resolved = manual_findings::resolve(
+        &state.pool,
+        scope.project().id,
+        finding_id,
+        principal.user_id(),
+        note,
+    )
+    .await?;
+    if !resolved {
+        return refuse(
+            StatusCode::CONFLICT,
+            "Only an open manual finding can be resolved.",
+        )
+        .await;
+    }
+    Ok(flash::redirect(
+        &format!("{}/findings/{finding_id}", base_url(&scope)),
+        Flash::ManualFindingResolved,
         state.config.cookie_secure,
     ))
 }

@@ -7,6 +7,7 @@ use limes_db::{
     dashboard::{self, TargetProblem, WeekChanges, WeekTotal},
     findings,
     inventory::{self, PortFilter, Slice},
+    manual_findings,
     overview::{self, CategoryView, PreviewView, SnapshotRow},
 };
 
@@ -321,6 +322,8 @@ pub struct OverviewPage {
     ports: Vec<Item>,
     certificates: Vec<Item>,
     history: Vec<SnapshotRow>,
+    /// Open manual findings, which the scores and their issue counts leave out.
+    manual_open: i64,
     trend: Option<Trend>,
     weekly: Option<Weekly>,
     activity: Vec<Activity>,
@@ -634,6 +637,7 @@ pub async fn show(
             weekly,
             activity,
             history,
+            manual_open: manual_findings::open_count(pool, project_id).await?,
             base,
         },
     ))

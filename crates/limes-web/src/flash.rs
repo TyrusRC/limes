@@ -102,9 +102,11 @@ pub enum Flash {
     RetryInFlight,
     JobRequeued,
     JobNotRetried,
+    ManualFindingAdded,
+    ManualFindingResolved,
 }
 
-const ALL: [Flash; 73] = [
+const ALL: [Flash; 75] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -178,6 +180,8 @@ const ALL: [Flash; 73] = [
     Flash::RetryInFlight,
     Flash::JobRequeued,
     Flash::JobNotRetried,
+    Flash::ManualFindingAdded,
+    Flash::ManualFindingResolved,
 ];
 
 impl Flash {
@@ -256,6 +260,8 @@ impl Flash {
             Self::RetryInFlight => "retry_in_flight",
             Self::JobRequeued => "job_requeued",
             Self::JobNotRetried => "job_not_retried",
+            Self::ManualFindingAdded => "manual_finding_added",
+            Self::ManualFindingResolved => "manual_finding_resolved",
         }
     }
 
@@ -354,6 +360,8 @@ impl Flash {
                 "Nothing was reopened: no decision names this finding on its own. A waiver that covers a whole issue is not changed here."
             }
             Self::SlaSaved => "The SLA policy was saved.",
+            Self::ManualFindingAdded => "The finding was added.",
+            Self::ManualFindingResolved => "The finding was resolved.",
             Self::ExclusionAdded => {
                 "The rule was added. Scan steps that start from now on leave it out."
             }

@@ -374,6 +374,7 @@ pub struct ItemRow {
     pub finding_id: i64,
     pub severity: i16,
     pub title: String,
+    pub manual: bool,
     pub asset_value: String,
     pub location: String,
     /// The finding's stored lifecycle status (`fixed` is what makes a request ready to verify).
@@ -386,7 +387,8 @@ pub async fn list_items(
     request_id: i64,
 ) -> Result<Vec<ItemRow>, DbError> {
     Ok(sqlx::query_as(
-        "SELECT f.id AS finding_id, f.severity, d.title, a.value AS asset_value, f.location, f.status
+        "SELECT f.id AS finding_id, f.severity, d.title, d.source = 'manual' AS manual, a.value AS asset_value,
+                f.location, f.status
          FROM remediation_items i
          JOIN findings f ON f.project_id = i.project_id AND f.id = i.finding_id
          JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
@@ -628,7 +630,8 @@ pub async fn list_addable(
     request_id: i64,
 ) -> Result<Vec<ItemRow>, DbError> {
     Ok(sqlx::query_as(
-        "SELECT f.id AS finding_id, f.severity, d.title, a.value AS asset_value, f.location, f.status
+        "SELECT f.id AS finding_id, f.severity, d.title, d.source = 'manual' AS manual, a.value AS asset_value,
+                f.location, f.status
          FROM findings f
          JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
          JOIN finding_definitions d ON d.id = f.definition_id

@@ -7,7 +7,7 @@ use crate::findings::{self, FindingFilter};
 use crate::{
     assets::{self, AssetFilter},
     audit::{self, AuditFilter, AuditScope},
-    overview,
+    manual_findings, overview,
 };
 use rust_xlsxwriter::Workbook;
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,9 @@ pub struct FindingLine {
     pub asset: String,
     pub status: String,
     pub first_seen: String,
+    /// Recorded by a person; absent in reports stored before manual findings existed.
+    #[serde(default)]
+    pub manual: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -69,6 +72,9 @@ pub struct Snapshot {
     pub grade: Option<String>,
     pub coverage_percent: u16,
     pub open_issues: u32,
+    /// Open manual findings of the whole project, which `open_issues` (from the score) leaves out.
+    #[serde(default)]
+    pub manual_open: i64,
     pub categories: Vec<CategoryLine>,
     pub top_issues: Vec<IssueLine>,
     pub assets: Vec<AssetCount>,
@@ -138,7 +144,7 @@ async fn limited_findings(
 ) -> Result<Vec<LimitedFinding>, DbError> {
     let sql = format!(
         "{UNDER_TARGET}
-         SELECT f.severity, f.asset_id, a.value AS asset, f.definition_id, d.title, d.category, f.status,
+         SELECT f.severity, f.asset_id, a.value AS asset, f.definition_id, d.title, d.category, d.source, f.status,
                 f.first_seen::text AS first_seen
          FROM findings f
          JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
@@ -171,6 +177,7 @@ struct LimitedFinding {
     definition_id: String,
     title: String,
     category: String,
+    source: String,
     status: String,
     first_seen: String,
 }
@@ -219,6 +226,7 @@ fn limit_snapshot(snapshot: &mut Snapshot, rows: Vec<LimitedFinding>) {
             asset: row.asset,
             status: row.status,
             first_seen: row.first_seen,
+            manual: row.source == "manual",
         })
         .collect();
 }
@@ -280,6 +288,7 @@ pub async fn build_limited_snapshot(
         grade: score.grade,
         coverage_percent: score.coverage_permille / 10,
         open_issues: score.open_issues,
+        manual_open: manual_findings::open_count(pool, project_id).await?,
         categories: score
             .categories
             .into_iter()
@@ -314,6 +323,7 @@ pub async fn build_limited_snapshot(
                 asset: f.asset_value,
                 status: f.effective_status,
                 first_seen: f.first_seen,
+                manual: f.source == "manual",
             })
             .collect(),
         waivers: waivers
@@ -845,6 +855,8 @@ async fn findings_table(pool: &PgPool, project_id: i64) -> Result<Table, DbError
         "location",
         "first_seen",
         "last_seen",
+        "source",
+        "added_by",
     ];
     let mut rows = Vec::new();
     let mut cursor = None;
@@ -871,6 +883,8 @@ async fn findings_table(pool: &PgPool, project_id: i64) -> Result<Table, DbError
                 f.location.clone(),
                 f.first_seen.clone(),
                 f.last_seen.clone(),
+                f.source.clone(),
+                f.author.clone().unwrap_or_default(),
             ]);
         }
         if (page.len() as i64) < EXPORT_PAGE {

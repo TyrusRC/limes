@@ -21,6 +21,7 @@ mod issues;
 mod legacy;
 mod login;
 mod login_code;
+mod manual_findings;
 mod members;
 mod monitoring;
 mod notifications;
@@ -215,6 +216,21 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/projects/{slug}/findings/{finding_id}/claim-fix",
             standard,
             findings::claim_fix,
+        )
+        .post(
+            "/projects/{slug}/findings/{finding_id}/resolve",
+            standard,
+            findings::resolve,
+        )
+        .get(
+            "/projects/{slug}/assets/{asset_id}/findings/new",
+            standard,
+            manual_findings::form,
+        )
+        .post(
+            "/projects/{slug}/assets/{asset_id}/findings",
+            standard,
+            manual_findings::create,
         )
         .post(
             "/projects/{slug}/findings/{finding_id}/accept-page",

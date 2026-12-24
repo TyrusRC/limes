@@ -10,6 +10,14 @@ First release: attack-surface management for the root domains you own.
 
 ### Added
 
+#### Manual findings
+- A member with write access can record a finding on an asset (name, severity, description, remediation, location URL,
+  CVE and CWE ids, references, request and response text). It is marked manual with its author, appears in lists,
+  filters, export, SLA and remediation, and does not count towards the score.
+- No scan closes a manual finding; a person resolves it with a note and can reopen it. Reopening keeps the date it was
+  first seen.
+- Reports, the score history and the briefing give the number of open manual findings next to the scored counts.
+
 #### Web hygiene checks
 - Findings for a short or invalid Strict-Transport-Security lifetime, a Content-Security-Policy that does not limit
   scripts, `Referrer-Policy: unsafe-url`, cookies from HTTPS without `Secure`, and session cookies without `HttpOnly`.

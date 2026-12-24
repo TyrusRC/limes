@@ -566,7 +566,8 @@ pub async fn mark_fixed_if_covered(
         "UPDATE findings f SET status = 'fixed', fixed_at = now()
          FROM finding_definitions d
          WHERE f.project_id = $1 AND f.asset_id = $2 AND d.id = f.definition_id
-           AND d.source = ANY($3) AND f.status IN ('open', 'regressed') AND d.id NOT LIKE 'cve:%'
+           AND d.source = ANY($3) AND d.source <> 'manual' AND f.status IN ('open', 'regressed')
+           AND d.id NOT LIKE 'cve:%'
            AND f.last_run_id IS DISTINCT FROM $4 AND NOT (f.fingerprint = ANY($5))
          RETURNING f.id",
     )
@@ -652,7 +653,8 @@ pub async fn mark_fixed_in_categories(
         "UPDATE findings f SET status = 'fixed', fixed_at = now()
          FROM finding_definitions d
          WHERE f.project_id = $1 AND f.asset_id = $2 AND d.id = f.definition_id
-           AND d.source = $3 AND d.category = ANY($4) AND f.status IN ('open', 'regressed')
+           AND d.source = $3 AND d.source <> 'manual' AND d.category = ANY($4)
+           AND f.status IN ('open', 'regressed')
            AND NOT (f.fingerprint = ANY($5)) AND d.id <> $6
          RETURNING f.id",
     )
@@ -854,7 +856,8 @@ pub async fn claim_fix(
     let inserted = sqlx::query(
         "INSERT INTO finding_claims (project_id, finding_id, actor_id, note)
          SELECT $1, f.id, $3, $4 FROM findings f
-         WHERE f.project_id = $1 AND f.id = $2 AND f.status IN ('open', 'regressed')",
+         WHERE f.project_id = $1 AND f.id = $2 AND f.status IN ('open', 'regressed')
+           AND f.definition_id NOT LIKE 'manual:%'",
     )
     .bind(project_id)
     .bind(finding_id)
@@ -1165,6 +1168,10 @@ pub struct FindingRow {
     pub asset_value: String,
     pub definition_id: String,
     pub definition_title: String,
+    /// The definition's source; `manual` for a finding a person recorded.
+    pub source: String,
+    /// Who recorded a manual finding.
+    pub author: Option<String>,
     pub category: String,
     pub location: String,
     pub severity: i16,
@@ -1323,6 +1330,8 @@ pub async fn list_findings_sorted(
 ) -> Result<Vec<FindingRow>, DbError> {
     let columns = format!(
         "f.asset_id, a.value AS asset_value, f.definition_id, d.title AS definition_title, d.category, f.location,
+         d.source, CASE WHEN d.source = 'manual' THEN COALESCE(
+             (SELECT u.username::text FROM users u WHERE u.id = d.created_by), 'deleted user') END AS author,
          f.severity, f.confidence, f.status, f.first_seen::text AS first_seen, f.last_seen::text AS last_seen,
          f.reopened_count, f.evidence, intel.cvss, intel.epss, intel.kev, {sort_key} AS sort_key,",
         sort_key = sort.key()
@@ -1497,6 +1506,17 @@ pub async fn reopen_finding(
     finding_id: i64,
     actor_id: i64,
 ) -> Result<u64, DbError> {
+    revoke_finding_waivers(pool, project_id, finding_id, actor_id, true).await
+}
+
+/// [`reopen_finding`] with `record_event` false when the caller has already put the reopening on the timeline.
+pub async fn revoke_finding_waivers(
+    pool: &PgPool,
+    project_id: i64,
+    finding_id: i64,
+    actor_id: i64,
+    record_event: bool,
+) -> Result<u64, DbError> {
     let mut transaction = pool.begin().await?;
     // Each row says whether the revoked waiver was in force, so that only a finding that really reopens is grouped.
     let revoked: Vec<bool> = sqlx::query_scalar(
@@ -1513,7 +1533,7 @@ pub async fn reopen_finding(
         remediation_rules::apply_rules(&mut transaction, project_id, &[finding_id]).await?;
     }
     let revoked = revoked.len() as u64;
-    if revoked > 0 {
+    if revoked > 0 && record_event {
         record_finding_events(
             &mut transaction,
             project_id,
@@ -1818,7 +1838,7 @@ pub async fn load_scoring_input(
          JOIN finding_definitions d ON d.id = f.definition_id
          JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
          {lateral}
-         WHERE f.project_id = $1 AND f.status IN ('open', 'regressed')
+         WHERE f.project_id = $1 AND f.status IN ('open', 'regressed') AND d.source <> 'manual'
          ORDER BY f.id",
         lateral = waiver_lateral("to_timestamp($2)")
     );

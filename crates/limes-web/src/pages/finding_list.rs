@@ -269,6 +269,8 @@ struct ListRow {
     is_selected: bool,
     severity: &'static str,
     title: String,
+    /// Set for a manual finding.
+    author: Option<String>,
     category: String,
     asset_id: i64,
     asset: String,
@@ -289,6 +291,7 @@ fn list_row(row: FindingRow, selected: &[i64]) -> ListRow {
         is_selected: selected.contains(&row.id),
         severity: severity_label(row.severity),
         title: row.definition_title,
+        author: row.author,
         category: row.category,
         asset_id: row.asset_id,
         asset: row.asset_value,

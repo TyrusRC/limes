@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Add a finding - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="{{ base }}/assets/{{ asset_id }}">{{ asset }}</a></nav>
+    <h1>Add a finding</h1>
+    <p class="lede">For something a person found. It is marked as manual with your name, no scan closes it, and it does not change the score.</p>
+  </div>
+</header>
+{% include "_errors.html" %}
+<section class="panel form-panel">
+<form method="post" action="{{ base }}/assets/{{ asset_id }}/findings">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field">
+    <label for="manual-name">Name</label>
+    <input id="manual-name" name="name" type="text" required maxlength="200" value="{{ draft.name }}">
+  </div>
+  <div class="field">
+    <label for="manual-severity">Severity</label>
+    <select id="manual-severity" name="severity">{% for severity in severities %}<option value="{{ severity }}"{% if **severity == draft.severity %} selected{% endif %}>{{ severity|label }}</option>{% endfor %}</select>
+  </div>
+  <div class="field">
+    <label for="manual-description">Description</label>
+    <textarea id="manual-description" name="description" rows="5" maxlength="5000">{{ draft.description }}</textarea>
+  </div>
+  <div class="field">
+    <label for="manual-remediation">How to fix it</label>
+    <textarea id="manual-remediation" name="remediation" rows="4" maxlength="5000">{{ draft.remediation }}</textarea>
+  </div>
+  <div class="field">
+    <label for="manual-location">Location URL (optional)</label>
+    <input id="manual-location" name="location" type="url" maxlength="2048" value="{{ draft.location }}">
+  </div>
+  <div class="field">
+    <label for="manual-cve">CVE ids (optional, separated by commas)</label>
+    <input id="manual-cve" name="cve" type="text" maxlength="500" value="{{ draft.cve }}">
+  </div>
+  <div class="field">
+    <label for="manual-cwe">CWE ids (optional, separated by commas)</label>
+    <input id="manual-cwe" name="cwe" type="text" maxlength="300" value="{{ draft.cwe }}">
+  </div>
+  <div class="field">
+    <label for="manual-references">References (optional, one URL per line)</label>
+    <textarea id="manual-references" name="references" rows="3">{{ draft.references }}</textarea>
+  </div>
+  <p class="hint">Evidence is shown to every project member. Values of Authorization, Cookie, Set-Cookie and X-Api-Key headers, and curl cookie and user options, are removed; take out any other secret yourself. Each field holds up to 8000 bytes.</p>
+  <div class="field">
+    <label for="manual-request">Request (optional)</label>
+    <textarea id="manual-request" name="request" rows="6" maxlength="8000">{{ draft.request }}</textarea>
+  </div>
+  <div class="field">
+    <label for="manual-response">Response (optional)</label>
+    <textarea id="manual-response" name="response" rows="6" maxlength="8000">{{ draft.response }}</textarea>
+  </div>
+  <button type="submit">Add the finding</button>
+</form>
+</section>
+{% endblock %}

@@ -225,6 +225,7 @@ struct AssetFinding {
     /// Points this asset and the rating gain when the finding's issue is fixed here.
     asset_gain: u32,
     project_gain: u16,
+    is_manual: bool,
 }
 
 struct BestFix {
@@ -772,6 +773,7 @@ fn asset_finding(row: FindingRow, gain: Option<IssueGain>) -> AssetFinding {
         id: row.id,
         severity: severity_label(row.severity),
         title: row.definition_title,
+        is_manual: row.source == "manual",
         location: row.location,
     }
 }

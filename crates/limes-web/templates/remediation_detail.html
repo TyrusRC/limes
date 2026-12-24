@@ -23,7 +23,7 @@
     {% for item in items %}
     <tr>
       <td>{% call ui::severity(item.severity) %}{% endcall %}</td>
-      <th scope="row"><a href="{{ base }}/findings/{{ item.finding_id }}">{{ item.title }}</a></th>
+      <th scope="row"><a href="{{ base }}/findings/{{ item.finding_id }}">{{ item.title }}</a>{% if item.manual %} <span class="pill">Manual</span>{% endif %}</th>
       <td>{{ item.asset }}<br><code class="muted">{{ item.location }}</code></td>
       <td>{{ item.status|label }}</td>
       {% if can_edit_items %}

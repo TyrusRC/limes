@@ -486,6 +486,7 @@ pub struct AssetFinding {
     pub severity: i16,
     pub status: String,
     pub location: String,
+    pub source: String,
 }
 
 pub async fn asset_findings(
@@ -495,7 +496,7 @@ pub async fn asset_findings(
     limit: i64,
 ) -> Result<Vec<AssetFinding>, DbError> {
     Ok(sqlx::query_as(
-        "SELECT f.id, d.title, f.severity, f.status, f.location
+        "SELECT f.id, d.title, f.severity, f.status, f.location, d.source
          FROM findings f JOIN finding_definitions d ON d.id = f.definition_id
          WHERE f.project_id = $1 AND f.asset_id = $2 AND f.status IN ('open', 'regressed')
          ORDER BY f.severity DESC, f.id LIMIT $3",

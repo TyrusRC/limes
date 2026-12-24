@@ -142,6 +142,8 @@ pub async fn list_projects(scope: &Scope) -> Result<Value, ToolFailure> {
 
 pub async fn get_score(scope: &Scope) -> Result<Value, ToolFailure> {
     let snapshot = findings::latest_score_snapshot(&scope.pool, scope.project_id()?).await?;
+    let manual_open =
+        limes_db::manual_findings::open_count(&scope.pool, scope.project_id()?).await?;
     let data = match snapshot {
         None => json!({"score": null, "message": "no score has been computed yet"}),
         Some(snapshot) => json!({
@@ -153,6 +155,7 @@ pub async fn get_score(scope: &Scope) -> Result<Value, ToolFailure> {
             "coverage_permille": snapshot.coverage_permille,
             "unscored_assets": snapshot.unscored_assets,
             "open_issues": snapshot.open_issues,
+            "open_manual_findings": manual_open,
             "categories": snapshot.categories,
         }),
     };

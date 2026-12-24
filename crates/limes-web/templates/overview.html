@@ -233,6 +233,7 @@
     {% if history.is_empty() %}
     <p>There is no history yet. A snapshot is stored each time a scan finishes.</p>
     {% else %}
+    {% if manual_open > 0 %}<p class="muted">Open issues leaves out manual findings; {{ manual_open }} {% if manual_open == 1 %}is{% else %}are{% endif %} open now.</p>{% endif %}
     <table class="plain">
       <caption class="visually-hidden">Stored scores, newest first</caption>
       <thead><tr><th scope="col">Date</th><th scope="col">Score</th><th scope="col">Grade</th><th scope="col">Open issues</th><th scope="col">Coverage</th></tr></thead>

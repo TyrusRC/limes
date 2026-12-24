@@ -10,6 +10,7 @@
   </div>
   <div class="page-actions">
     <a class="button secondary" href="{{ base }}/attack-paths?asset={{ asset.id }}">{% call ui::icon("route") %}{% endcall %}Blast radius and attack paths</a>
+    {% if can_manage %}<a class="button secondary" href="{{ base }}/assets/{{ asset.id }}/findings/new">Add a finding</a>{% endif %}
     {% if can_scan %}<a class="button" href="{{ base }}/scans?asset={{ asset.id }}#start-scan">{% call ui::icon("play") %}{% endcall %}Scan now</a>{% endif %}
   </div>
 </header>
@@ -84,7 +85,7 @@
     {% for finding in findings %}
     <tr>
       <td>{% call ui::severity(finding.severity) %}{% endcall %}</td>
-      <th scope="row"><a href="{{ base }}/findings/{{ finding.id }}">{{ finding.title }}</a>{% if finding.kev %} <span class="tag-exploited">Exploited</span>{% endif %} <span class="pill">{{ finding.category|label }}</span></th>
+      <th scope="row"><a href="{{ base }}/findings/{{ finding.id }}">{{ finding.title }}</a>{% if finding.kev %} <span class="tag-exploited">Exploited</span>{% endif %} <span class="pill">{{ finding.category|label }}</span>{% if finding.is_manual %} <span class="pill">Manual</span>{% endif %}</th>
       <td><code>{{ finding.location }}</code></td>
       <td class="nowrap">{% if finding.asset_gain > 0 %}<strong class="up">+{{ finding.asset_gain }}</strong>{% else %}<span class="muted">No points alone</span>{% endif %}</td>
       <td>{% call ui::when(finding.first_seen) %}{% endcall %}</td>
