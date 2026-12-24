@@ -16,6 +16,10 @@ First release: attack-surface management for the root domains you own.
 - A Scan tools page lists the pinned scanners and template bundle of the build with versions, checksums, stages and
   scan levels. Both pages are read-only, for global administrators and auditors.
 
+#### Dotenv exposure
+- The official Laravel, CodeIgniter and generic dotenv exposure templates now run. The template filter used to drop
+  them; they are allowed by name and content.
+
 #### Manual findings
 - A member with write access can record a finding on an asset (name, severity, description, remediation, location URL,
   CVE and CWE ids, references, request and response text). It is marked manual with its author, appears in lists,

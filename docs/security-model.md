@@ -81,7 +81,9 @@ What is built, and how it is protected.
   a fixed request rate (`LIMES_NUCLEI_RATE`, 50 per second), and none of the flags that run code or a browser, fuzz,
   read the environment or upload results. Templates and nuclei are pinned by version and SHA-256. The image build
   keeps only templates that provably send every request to the probed service (`scripts/unsafe-templates.awk`, which
-  drops what it cannot classify), because nuclei would attach the scan identity to the others. Destructive templates
+  drops what it cannot classify), because nuclei would attach the scan identity to the others. The exception is the
+  short list in `scripts/allowed-templates.txt`: reviewed official templates that only `GET` a fixed list of dotenv
+  paths on the probed service, each pinned by SHA-256 so a changed file stops the build. Destructive templates
   (they change or run something on the target, try default logins, flood or fuzz) are excluded by id and tag at every
   level and custom selection: the image build removes them (`scripts/intrusive-templates.awk`,
   `scripts/denied-templates.txt`), and nuclei is given the same tags and ids. The list may not be complete. The rules read tags and

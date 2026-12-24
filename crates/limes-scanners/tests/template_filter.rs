@@ -336,3 +336,33 @@ fn dns_and_ssl_templates_that_could_go_elsewhere_are_dropped() {
         assert!(protocol_dropped(protocol, &body), "{body}");
     }
 }
+
+#[test]
+fn a_reviewed_template_is_kept_only_with_the_content_that_was_reviewed() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("allowed");
+    std::fs::create_dir_all(root.join("http")).unwrap();
+    std::fs::write(root.join("http/a.yaml"), "reviewed\n").unwrap();
+    let sum = Command::new("sha256sum")
+        .arg("http/a.yaml")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    let list = root.join("list.txt");
+    std::fs::write(&list, [b"# a comment\n".as_slice(), &sum.stdout].concat()).unwrap();
+    let dropped = root.join("dropped");
+    let other = format!("{}/http/b.yaml\n", root.display());
+    let run = || {
+        std::fs::write(&dropped, format!("{}/http/a.yaml\n{other}", root.display())).unwrap();
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/allow-templates.sh");
+        Command::new("bash")
+            .args([&script, &list, &root, &dropped])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(run());
+    assert_eq!(std::fs::read_to_string(&dropped).unwrap(), other);
+    std::fs::write(root.join("http/a.yaml"), "changed\n").unwrap();
+    assert!(!run());
+}

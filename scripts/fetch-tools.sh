@@ -82,6 +82,8 @@ tar -xzf "${work}/${asset}" -C "${work}"
 parts=(http/{cnvd,cves,exposed-panels,exposures,iot,miscellaneous,misconfiguration,takeovers,technologies,vulnerabilities})
 find "${parts[@]/#/${templates}/}" -type f -name '*.yaml' -print0 \
   | LC_ALL=C xargs -0 awk -f "$(dirname "$0")/unsafe-templates.awk" >"${work}/dropped-templates"
+# A few reviewed templates the filter cannot classify, each pinned by content.
+bash "$(dirname "$0")/allow-templates.sh" "$(dirname "$0")/allowed-templates.txt" "${templates}" "${work}/dropped-templates"
 # dns and ssl templates that could ask about anything but their target (protocol-templates.awk). Raw network and
 # javascript templates are not shipped.
 protocols=(dns ssl)

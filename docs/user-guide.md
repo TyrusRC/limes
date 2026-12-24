@@ -161,6 +161,10 @@ so reports and the score history count open manual findings separately.
 Issue views mark them too, and alert messages and change entries start with `Manual:`.
 No scan closes it or proves it fixed, so there is no fix claim: **Resolve** it with a note. "Reopen" undoes that and keeps the first-seen date, so the SLA clock does not restart.
 
+## Exposed dotenv files
+The known vulnerability scan asks each web service for a fixed list of dotenv paths (read only) and reports a file
+that holds settings or secrets.
+
 ## Web hygiene checks
 Besides missing HTTPS, redirects and security headers, a scan reports settings that are present but weak: an HSTS
 lifetime under 180 days or without a valid `max-age`, a Content-Security-Policy that leaves scripts unrestricted, and
