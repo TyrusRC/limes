@@ -100,6 +100,11 @@ impl Stage {
         )
     }
 
+    /// The scanner of this stage is given addresses, not names, so it connects nowhere else.
+    pub fn connects_by_address(self) -> bool {
+        matches!(self, Self::Network | Self::NmapFallback)
+    }
+
     /// Whether the stage may run for a host outside the owned roots of the project. Such a host is tested as a web site
     /// only: its addresses are shared or belong to someone else, so there is no port scan, and no search for names
     /// below it.

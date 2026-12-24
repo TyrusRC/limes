@@ -492,6 +492,7 @@ where
                 &env.resolver,
                 info.project_id,
                 info.asset_id,
+                info.stage,
                 &names,
             )
             .await;
@@ -709,7 +710,8 @@ where
             .hosts
             .iter()
             .filter(|host| {
-                host.addresses.iter().all(proven)
+                !host.partly_excluded
+                    && host.addresses.iter().all(proven)
                     && vigil
                         .as_ref()
                         .is_none_or(|coverage| coverage.tested_any_of(host.name.as_str()))

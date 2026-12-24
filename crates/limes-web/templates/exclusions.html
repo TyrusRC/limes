@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Exclusions - Limes{% endblock %}
+{% block content %}
+{% let is_open = !errors.is_empty() %}
+<header class="page-head">
+  <div>
+    <h1>Exclusions</h1>
+    <p class="lede">Names and addresses that scans never test, even under a root domain you own. A change applies to scan steps that start after it.</p>
+  </div>
+  <div class="page-actions">{% call ui::opener("add-exclusion", "Add rule", "plus", "", is_open) %}{% endcall %}</div>
+</header>
+{% include "_errors.html" %}
+{% call ui::drawer("add-exclusion", "Add an exclusion rule", is_open) %}
+<form method="post" action="{{ base }}/exclusions">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field"><label for="ex-kind">Kind</label>
+    <select id="ex-kind" name="match_kind">
+      <option value="hostname">hostname</option>
+      <option value="cidr"{% if match_kind.as_str() == "cidr" %} selected{% endif %}>address or range</option>
+    </select></div>
+  <div class="field"><label for="ex-pattern">Rule</label>
+    <input id="ex-pattern" name="pattern" type="text" maxlength="255" value="{{ pattern }}" required aria-describedby="ex-pattern-hint">
+    <p class="hint" id="ex-pattern-hint">admin.example.com is that name only. *.example.com is every name below example.com, not example.com itself. Excluding a root domain such as example.com blocks the entire scan, including all of its subdomains.192.0.2.7 or 192.0.2.0/24 are addresses. A hostname rule does not protect an address that other names share; exclude the address for that.</p></div>
+  <div class="field"><label for="ex-reason">Reason (optional)</label>
+    <input id="ex-reason" name="reason" type="text" maxlength="{{ max_reason }}" value="{{ reason }}"></div>
+  <button type="submit">Add rule</button>
+</form>
+{% endcall %}
+{% if rules.is_empty() %}
+{% call ui::empty("shield-check", "Nothing is excluded", "Every accepted name and address in scope can be tested.") %}{% if !is_open %}<button type="button" class="secondary" popovertarget="add-exclusion">Add a rule</button>{% endif %}{% endcall %}
+{% else %}
+<table>
+  <caption class="visually-hidden">Exclusion rules</caption>
+  <thead><tr><th scope="col">Rule</th><th scope="col">Kind</th><th scope="col">Reason</th><th scope="col">Added by</th><th scope="col">Added (UTC)</th><th scope="col">Actions</th></tr></thead>
+  <tbody>
+    {% for rule in rules %}
+    <tr>
+      <th scope="row"><code>{{ rule.pattern }}</code></th>
+      <td>{% if rule.match_kind.as_str() == "cidr" %}address or range{% else %}hostname{% endif %}</td>
+      <td>{{ rule.reason.as_deref().unwrap_or("") }}</td>
+      <td>{% if rule.added_by.is_empty() %}<span class="muted">deleted user</span>{% else %}{{ rule.added_by }}{% endif %}</td>
+      <td>{{ rule.created_at }}</td>
+      <td>{% call ui::confirm(format!("remove-{}", rule.id), "Remove", "danger-outline", rule.pattern, format!("Remove {}?", rule.pattern), "Scans that start from now on may test what this rule covers.", format!("{}/exclusions/{}/delete", self.base, rule.id), page.csrf_token) %}{% endcall %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

@@ -271,7 +271,8 @@ impl Fixture {
                 .replace("{notification_id}", &alert_ids.notification.to_string())
                 .replace("{report_id}", &alert_ids.report.to_string())
                 .replace("{schedule_id}", &alert_ids.schedule.to_string())
-                .replace("{header_id}", &alert_ids.identity_header.to_string());
+                .replace("{header_id}", &alert_ids.identity_header.to_string())
+                .replace("{exclusion_id}", "1");
             spec(method, template, path, fields)
         };
         vec![
@@ -667,6 +668,21 @@ impl Fixture {
                     ("days_low", "180".into()),
                     ("days_info", "365".into()),
                 ],
+            ),
+            alpha("GET", "/projects/{slug}/exclusions", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/exclusions",
+                vec![
+                    ("match_kind", "hostname".into()),
+                    ("pattern", "matrix.example.com".into()),
+                    ("reason", String::new()),
+                ],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/exclusions/{exclusion_id}/delete",
+                vec![],
             ),
             alpha("GET", "/projects/{slug}/alert-rules", vec![]),
             alpha(

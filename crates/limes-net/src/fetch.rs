@@ -42,7 +42,18 @@ pub async fn pinned_get(
     limits: &FetchLimits,
     headers: &[(&str, &str)],
 ) -> Result<Fetched, NetError> {
-    pinned_request(raw_url, limits, headers, None).await
+    pinned_request(raw_url, limits, headers, None, &|_| false).await
+}
+
+/// Like [`pinned_get`], but refused when `is_forbidden` holds for any address of the host, judged on the same answer
+/// the connection is pinned to, so a name cannot move to a forbidden address between a check and the request.
+pub async fn pinned_get_unless(
+    raw_url: &str,
+    limits: &FetchLimits,
+    headers: &[(&str, &str)],
+    is_forbidden: &(dyn Fn(IpAddr) -> bool + Send + Sync),
+) -> Result<Fetched, NetError> {
+    pinned_request(raw_url, limits, headers, None, is_forbidden).await
 }
 
 /// POST `body` to `raw_url` under the same rules as [`pinned_get`]. The caller sets `Content-Type` in `headers`
@@ -53,7 +64,7 @@ pub async fn pinned_post(
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> Result<Fetched, NetError> {
-    pinned_request(raw_url, limits, headers, Some(body)).await
+    pinned_request(raw_url, limits, headers, Some(body), &|_| false).await
 }
 
 async fn pinned_request(
@@ -61,11 +72,12 @@ async fn pinned_request(
     limits: &FetchLimits,
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
+    is_forbidden: &(dyn Fn(IpAddr) -> bool + Send + Sync),
 ) -> Result<Fetched, NetError> {
     // One deadline covers the DNS lookup as well as the request.
     tokio::time::timeout(
         limits.deadline,
-        pinned_request_unbounded(raw_url, limits, headers, body),
+        pinned_request_unbounded(raw_url, limits, headers, body, is_forbidden),
     )
     .await
     .map_err(|_| NetError::Request("deadline exceeded".into()))?
@@ -76,6 +88,7 @@ async fn pinned_request_unbounded(
     limits: &FetchLimits,
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
+    is_forbidden: &(dyn Fn(IpAddr) -> bool + Send + Sync),
 ) -> Result<Fetched, NetError> {
     let url = vet_url(raw_url)?;
     // Caller headers and request bodies may carry credentials (an OIDC token request carries the client secret);
@@ -85,15 +98,16 @@ async fn pinned_request_unbounded(
             "headers and bodies are only sent over https",
         ));
     }
-    let address = match url.host() {
-        Some(Host::Ipv4(address)) => IpAddr::V4(address),
-        Some(Host::Ipv6(address)) => IpAddr::V6(address),
-        Some(Host::Domain(domain)) => {
-            let vetted = resolve_vetted(&SystemResolver, domain).await?;
-            *vetted.first().ok_or(NetError::DnsFailure)?
-        }
+    let addresses = match url.host() {
+        Some(Host::Ipv4(address)) => vec![IpAddr::V4(address)],
+        Some(Host::Ipv6(address)) => vec![IpAddr::V6(address)],
+        Some(Host::Domain(domain)) => resolve_vetted(&SystemResolver, domain).await?,
         None => return Err(NetError::UrlRefused("no host")),
     };
+    if addresses.iter().any(|address| is_forbidden(*address)) {
+        return Err(NetError::UrlRefused("address not allowed"));
+    }
+    let address = *addresses.first().ok_or(NetError::DnsFailure)?;
     fetch_pinned(&url, address, limits, headers, body).await
 }
 
@@ -410,6 +424,21 @@ mod tests {
             );
         }
         assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_forbidden_address_is_refused_before_connecting() {
+        let result = pinned_get_unless(
+            "http://93.184.216.34/",
+            &FetchLimits::default(),
+            &[],
+            &|_| true,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(NetError::UrlRefused("address not allowed"))
+        ));
     }
 
     #[tokio::test]

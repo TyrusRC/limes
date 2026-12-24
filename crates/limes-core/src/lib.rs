@@ -5,5 +5,6 @@ pub mod finding;
 pub mod ip;
 pub mod role;
 pub mod scan_level;
+pub mod scope_exclusion;
 pub mod shared_hosting;
 pub mod tag;

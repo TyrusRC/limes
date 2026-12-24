@@ -6,6 +6,7 @@ use crate::plan::{ServiceBatch, service_urls_of};
 use crate::runner::Env;
 use crate::scope::{self, ScopeRefusal, VettedTargets};
 use crate::sink::NucleiCoverage;
+use crate::stage::Stage;
 use limes_core::scan_level::{ScanLevel, ScanProfile};
 use limes_db::scans::StageUrl;
 use limes_net::Resolve;
@@ -104,8 +105,15 @@ where
 {
     let host_of = |url: &Url| UrlParts::parse(url.as_str()).map(|parts| parts.host);
     let names: HashSet<String> = batch.services.iter().filter_map(host_of).collect();
-    let vetted =
-        scope::reauthorise(&env.pool, &env.resolver, project_id, root_asset_id, &names).await?;
+    let vetted = scope::reauthorise(
+        &env.pool,
+        &env.resolver,
+        project_id,
+        root_asset_id,
+        Stage::Nuclei,
+        &names,
+    )
+    .await?;
     let (allowed, refused): (Vec<Url>, Vec<Url>) =
         batch.services.iter().cloned().partition(|url| {
             host_of(url).is_some_and(|host| vetted.iter().any(|found| found.name.as_str() == host))

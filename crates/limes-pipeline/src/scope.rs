@@ -3,7 +3,9 @@
 
 use crate::stage::Stage;
 use limes_core::ip::is_public_ip;
+use limes_core::scope_exclusion::{ExclusionRule, is_excluded_address, is_excluded_host};
 use limes_db::scans::{self, ScanAsset};
+use limes_db::scope_rules;
 use limes_net::{Resolve, resolve_vetted};
 use limes_scanners::{Hostname, Scope};
 use sqlx::PgPool;
@@ -28,6 +30,8 @@ pub enum ScopeRefusal {
     WebOnlyTarget,
     #[error("no target resolved to public addresses only")]
     NoVettedTargets,
+    #[error("the asset or an address it resolves to is covered by a scope exclusion rule")]
+    Excluded,
     #[error("the scope check could not be completed")]
     CheckFailed,
 }
@@ -38,6 +42,9 @@ pub struct VettedHost {
     pub name: Hostname,
     /// Empty for stages that only use DNS or third-party data.
     pub addresses: Vec<IpAddr>,
+    /// Some of the host's addresses are excluded and were left out (port stages only). The host was not fully
+    /// tested, so nothing on it may be removed or closed.
+    pub partly_excluded: bool,
 }
 
 /// The targets a stage may touch, after the gate.
@@ -83,6 +90,11 @@ impl VettedTargets {
 ///   the stages that scan ports or search for names are refused, and other names are not added.
 /// - Active stages: each target hostname is resolved now and kept only when **every** answer is public; a lookup
 ///   failure drops the target. No target left means the job is refused.
+/// - Exclusion rules outrank all of the above. An excluded root refuses the job; an excluded name is dropped. A
+///   scanner given a name picks the address itself, so a host with any excluded address is dropped from those
+///   stages; the port stages, which are given addresses, keep the rest and mark the host partly excluded.
+///   The stages that only use DNS or third-party data look no address up here: whatever in them connects to a
+///   host must check the address rules itself (see `references_stage`).
 pub async fn authorise<R>(
     pool: &PgPool,
     resolver: &Arc<R>,
@@ -93,7 +105,8 @@ pub async fn authorise<R>(
 where
     R: Resolve + Send + Sync + 'static,
 {
-    let (root, web_only, candidates) = load_candidates(pool, project_id, root_asset_id).await?;
+    let (root, web_only, candidates, rules) =
+        load_candidates(pool, project_id, root_asset_id).await?;
     if web_only && !stage.is_allowed_outside_roots() {
         return Err(ScopeRefusal::WebOnlyTarget);
     }
@@ -104,6 +117,7 @@ where
                 asset_id,
                 name,
                 addresses: Vec::new(),
+                partly_excluded: false,
             })
             .collect();
         return Ok(VettedTargets {
@@ -112,9 +126,13 @@ where
             hosts,
         });
     }
-    let hosts = vet_addresses(resolver, candidates).await;
+    let (hosts, was_excluded) = vet_addresses(resolver, candidates, &rules, stage).await;
     if hosts.is_empty() {
-        return Err(ScopeRefusal::NoVettedTargets);
+        return Err(if was_excluded {
+            ScopeRefusal::Excluded
+        } else {
+            ScopeRefusal::NoVettedTargets
+        });
     }
     Ok(VettedTargets {
         root,
@@ -130,21 +148,23 @@ pub async fn reauthorise<R>(
     resolver: &Arc<R>,
     project_id: i64,
     root_asset_id: i64,
+    stage: Stage,
     names: &HashSet<String>,
 ) -> Result<Vec<VettedHost>, ScopeRefusal>
 where
     R: Resolve + Send + Sync + 'static,
 {
-    let (_, _, mut candidates) = load_candidates(pool, project_id, root_asset_id).await?;
+    let (_, _, mut candidates, rules) = load_candidates(pool, project_id, root_asset_id).await?;
     candidates.retain(|(_, name)| names.contains(name.as_str()));
-    Ok(vet_addresses(resolver, candidates).await)
+    let (hosts, _) = vet_addresses(resolver, candidates, &rules, stage).await;
+    Ok(hosts)
 }
 
 async fn load_candidates(
     pool: &PgPool,
     project_id: i64,
     root_asset_id: i64,
-) -> Result<(ScanAsset, bool, Vec<(i64, Hostname)>), ScopeRefusal> {
+) -> Result<(ScanAsset, bool, Vec<(i64, Hostname)>, Vec<ExclusionRule>), ScopeRefusal> {
     let mut connection = pool
         .acquire()
         .await
@@ -158,6 +178,14 @@ async fn load_candidates(
     }
     if !matches!(root.kind.as_str(), "root_domain" | "hostname") {
         return Err(ScopeRefusal::UnsupportedTarget);
+    }
+    let rules = scope_rules::active_rules(&mut *connection, project_id)
+        .await
+        .map_err(|_| ScopeRefusal::CheckFailed)?;
+    // An exclusion rule outranks even an explicitly authorised root: this must be refused before any further
+    // check runs, not merely left with nothing under it.
+    if is_excluded_host(&rules, &root.value) {
+        return Err(ScopeRefusal::Excluded);
     }
     let web_only = scans::is_web_only(&mut connection, project_id, &root.value)
         .await
@@ -174,15 +202,22 @@ async fn load_candidates(
                 .ok()
                 .map(|name| (asset.id, name))
         })
+        .filter(|(_, name)| !is_excluded_host(&rules, name.as_str()))
         .collect();
-    Ok((root, web_only, hosts))
+    Ok((root, web_only, hosts, rules))
 }
 
-async fn vet_addresses<R>(resolver: &Arc<R>, candidates: Vec<(i64, Hostname)>) -> Vec<VettedHost>
+async fn vet_addresses<R>(
+    resolver: &Arc<R>,
+    candidates: Vec<(i64, Hostname)>,
+    rules: &[ExclusionRule],
+    stage: Stage,
+) -> (Vec<VettedHost>, bool)
 where
     R: Resolve + Send + Sync + 'static,
 {
     let mut vetted = Vec::new();
+    let mut was_excluded = false;
     let mut pending = candidates.into_iter();
     loop {
         let mut lookups = JoinSet::new();
@@ -194,7 +229,7 @@ where
             });
         }
         if lookups.is_empty() {
-            return vetted;
+            return (vetted, was_excluded);
         }
         while let Some(joined) = lookups.join_next().await {
             // A panicked lookup drops its target, which is the closed outcome.
@@ -202,11 +237,25 @@ where
                 continue;
             };
             // `resolve_vetted` already refuses a mixed answer; the second check keeps the rule local.
-            if addresses.iter().all(|address| is_public_ip(*address)) {
+            if !addresses.iter().all(|address| is_public_ip(*address)) {
+                continue;
+            }
+            // A CIDR exclusion outranks the root that led here, also when DNS only moves there after the root was
+            // authorised.
+            let found = addresses.len();
+            let addresses: Vec<_> = addresses
+                .into_iter()
+                .filter(|address| !is_excluded_address(rules, *address))
+                .collect();
+            let partly_excluded = addresses.len() != found;
+            if partly_excluded && (addresses.is_empty() || !stage.connects_by_address()) {
+                was_excluded = true;
+            } else if !addresses.is_empty() {
                 vetted.push(VettedHost {
                     asset_id,
                     name,
                     addresses,
+                    partly_excluded,
                 });
             }
         }

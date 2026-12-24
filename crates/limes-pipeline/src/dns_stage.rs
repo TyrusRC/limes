@@ -432,6 +432,7 @@ mod tests {
 
     fn host() -> VettedHost {
         VettedHost {
+            partly_excluded: false,
             asset_id: 1,
             name: Hostname::parse("www.example.com").unwrap(),
             addresses: Vec::new(),

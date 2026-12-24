@@ -140,6 +140,21 @@ user name and the action, and a CSV download of the filtered entries (the newest
 have an instance log, linked from the Projects page, with sign-ins, tokens and all projects. The name typed in a failed
 sign-in is only shown when it belongs to a user, because people sometimes type a password there.
 
+## Exclusions
+Project admins list, under Settings, "Exclusions", what scans must never test, even under a root domain you own: a
+hostname (`admin.example.com`), every name below one (`*.internal.example.com`, which does not include
+`internal.example.com` itself), or an address or range (`192.0.2.7`, `192.0.2.0/24`, IPv6 too). Adding and removing a
+rule is written to the audit log, and a change applies to the scan steps that start after it.
+
+- A run of an excluded domain is refused. Excluded hosts are left out of port scans, web probing, crawling,
+  vulnerability and template scans, and the takeover page request. DNS records may still be looked up, and public
+  archives and certificate logs still list names.
+- A host with an excluded address is left out of every step that reaches it by name, because the scanner chooses the
+  address itself. Port scans still cover its other addresses.
+- A hostname rule excludes the name, not the machine: an address it shares with a name that is in scope is still port
+  scanned. Exclude the address as well if the machine must not be touched.
+- Something excluded is not tested, so its open findings stay open. They are never closed as fixed for that reason.
+
 ## Scan identity
 Project admins can set what scans send under "Scan identity": a User-Agent, plain headers (shown on the page) and
 secret headers such as an API key or session cookie. A secret value is stored encrypted and cannot be read back; the
