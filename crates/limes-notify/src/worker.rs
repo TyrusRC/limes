@@ -354,16 +354,48 @@ async fn process_report_job(deps: &Deps, job: &Job, worker_id: &str) -> Result<(
         .payload
         .get("requested_by")
         .and_then(serde_json::Value::as_i64);
-    match limes_db::reports::generate(pool, job.project_id, period_key, requested_by).await {
+    // A job queued without options is for the whole project; options that cannot be read must not widen a report.
+    let options = match job.payload.get("params") {
+        None => Ok(limes_db::reports::ReportOptions::default()),
+        Some(params) => serde_json::from_value::<limes_db::reports::ReportOptions>(params.clone()),
+    };
+    let Ok(options) = options else {
+        limes_jobs::fail(
+            pool,
+            job.id,
+            worker_id,
+            "bad_payload",
+            FailureKind::Permanent,
+        )
+        .await?;
+        return Ok(());
+    };
+    // An archived project makes no scheduled report. One a person asked for is still made.
+    if requested_by.is_none() && limes_db::projects::is_archived(pool, job.project_id).await? {
+        limes_jobs::complete(pool, job.id, worker_id).await?;
+        return Ok(());
+    }
+    let generated = limes_db::reports::generate_limited(
+        pool,
+        job.project_id,
+        period_key,
+        &options,
+        requested_by,
+    )
+    .await;
+    match generated {
         Ok((run_id, _)) => {
-            let mut connection = pool.acquire().await?;
-            limes_db::reports::enqueue_report_links(
-                &mut connection,
-                job.project_id,
-                run_id,
-                period_key,
-            )
-            .await?;
+            // Only the report of the whole project goes to a schedule's recipients.
+            if options.is_whole_project() {
+                let mut connection = pool.acquire().await?;
+                limes_db::reports::enqueue_report_links(
+                    &mut connection,
+                    job.project_id,
+                    run_id,
+                    period_key,
+                )
+                .await?;
+            }
             limes_jobs::complete(pool, job.id, worker_id).await?;
         }
         Err(error) => {

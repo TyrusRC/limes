@@ -7,6 +7,8 @@ pub struct Project {
     pub id: i64,
     pub slug: String,
     pub name: String,
+    /// Archived projects are left out of the lists and start no scan.
+    pub is_archived: bool,
 }
 
 /// Creates a project and its first admin in one transaction, so a project never exists without an admin.
@@ -18,7 +20,7 @@ pub async fn create(
 ) -> Result<Project, DbError> {
     let mut transaction = pool.begin().await?;
     let project: Project = sqlx::query_as(
-        "INSERT INTO projects (slug, name) VALUES ($1, $2) RETURNING id, slug, name",
+        "INSERT INTO projects (slug, name) VALUES ($1, $2) RETURNING id, slug, name, false AS is_archived",
     )
     .bind(slug)
     .bind(name)
@@ -167,7 +169,7 @@ pub async fn find_by_slug(
     executor: impl PgExecutor<'_>,
     slug: &str,
 ) -> Result<Option<Project>, DbError> {
-    let project = sqlx::query_as("SELECT id, slug, name FROM projects WHERE slug = $1")
+    let project = sqlx::query_as("SELECT id, slug, name, archived_at IS NOT NULL AS is_archived FROM projects WHERE slug = $1")
         .bind(slug)
         .fetch_optional(executor)
         .await?;
@@ -180,8 +182,9 @@ pub async fn list_for_user(
     user_id: i64,
 ) -> Result<Vec<Project>, DbError> {
     let projects = sqlx::query_as(
-        "SELECT p.id, p.slug, p.name FROM projects p JOIN project_members m ON m.project_id = p.id
-         WHERE m.user_id = $1 ORDER BY p.name, p.slug",
+        "SELECT p.id, p.slug, p.name, false AS is_archived
+         FROM projects p JOIN project_members m ON m.project_id = p.id
+         WHERE m.user_id = $1 AND p.archived_at IS NULL ORDER BY p.name, p.slug",
     )
     .bind(user_id)
     .fetch_all(executor)
@@ -196,20 +199,31 @@ pub async fn list_with_roles_for_user(
 ) -> Result<Vec<(Project, Option<Role>)>, DbError> {
     let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
         "SELECT p.id, p.slug, p.name, m.role FROM projects p JOIN project_members m ON m.project_id = p.id
-         WHERE m.user_id = $1 ORDER BY p.name, p.slug",
+         WHERE m.user_id = $1 AND p.archived_at IS NULL ORDER BY p.name, p.slug",
     )
     .bind(user_id)
     .fetch_all(executor)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, slug, name, role)| (Project { id, slug, name }, role.parse().ok()))
+        .map(|(id, slug, name, role)| {
+            (
+                Project {
+                    id,
+                    slug,
+                    name,
+                    is_archived: false,
+                },
+                role.parse().ok(),
+            )
+        })
         .collect())
 }
 
-/// Every project (for global admins), in name order.
+/// Every project that is not archived (for global admins), in name order.
 pub async fn list_all(executor: impl PgExecutor<'_>) -> Result<Vec<Project>, DbError> {
-    let projects = sqlx::query_as("SELECT id, slug, name FROM projects ORDER BY name, slug")
+    let projects = sqlx::query_as("SELECT id, slug, name, false AS is_archived FROM projects WHERE archived_at IS NULL ORDER BY name, slug",
+    )
         .fetch_all(executor)
         .await?;
     Ok(projects)
@@ -252,4 +266,129 @@ pub async fn role_in_project(
     .fetch_optional(executor)
     .await?;
     Ok(role.and_then(|text| text.parse().ok()))
+}
+
+/// The archived projects the user may restore: those they administer, or all of them for a global admin.
+pub async fn list_archived(
+    executor: impl PgExecutor<'_>,
+    user_id: i64,
+    is_global_admin: bool,
+) -> Result<Vec<Project>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT p.id, p.slug, p.name, true AS is_archived FROM projects p
+         WHERE p.archived_at IS NOT NULL
+           AND ($2 OR EXISTS (SELECT 1 FROM project_members m
+                              WHERE m.project_id = p.id AND m.user_id = $1 AND m.role = 'admin'))
+         ORDER BY p.name, p.slug",
+    )
+    .bind(user_id)
+    .bind(is_global_admin)
+    .fetch_all(executor)
+    .await?)
+}
+
+/// Changes the name. The slug stays, so links keep working.
+pub async fn rename(
+    executor: impl PgExecutor<'_>,
+    project_id: i64,
+    name: &str,
+) -> Result<(), DbError> {
+    sqlx::query("UPDATE projects SET name = $2 WHERE id = $1")
+        .bind(project_id)
+        .bind(name)
+        .execute(executor)
+        .await?;
+    Ok(())
+}
+
+/// Archives the project and cancels its queued monitoring jobs and scheduled report jobs (those nobody asked for);
+/// false when it was archived already. The audit event is written in the same transaction. Scan runs in flight are
+/// stopped by the caller ([`crate::scans::request_stop`]).
+pub async fn archive(
+    pool: &PgPool,
+    project: &Project,
+    actor_user_id: i64,
+) -> Result<bool, DbError> {
+    let mut transaction = pool.begin().await?;
+    let changed = sqlx::query(
+        "UPDATE projects SET archived_at = now() WHERE id = $1 AND archived_at IS NULL",
+    )
+    .bind(project.id)
+    .execute(&mut *transaction)
+    .await?
+    .rows_affected()
+        == 1;
+    sqlx::query(
+        "UPDATE jobs SET status = 'cancelled', finished_at = now()
+         WHERE project_id = $1 AND status = 'queued'
+           AND (kind LIKE 'monitor.%' OR (kind = $2 AND payload ->> 'requested_by' IS NULL))",
+    )
+    .bind(project.id)
+    .bind(crate::reports::REPORT_JOB_KIND)
+    .execute(&mut *transaction)
+    .await?;
+    if changed {
+        crate::record_audit_event(
+            &mut *transaction,
+            Some(actor_user_id),
+            Some(project.id),
+            "project_archived",
+            &project.slug,
+        )
+        .await?;
+    }
+    transaction.commit().await?;
+    Ok(changed)
+}
+
+/// Whether the project is archived; false when there is no such project.
+pub async fn is_archived(executor: impl PgExecutor<'_>, project_id: i64) -> Result<bool, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM projects WHERE id = $1 AND archived_at IS NOT NULL)",
+    )
+    .bind(project_id)
+    .fetch_one(executor)
+    .await?)
+}
+
+/// Brings an archived project back; false when it was not archived.
+pub async fn restore(executor: impl PgExecutor<'_>, project_id: i64) -> Result<bool, DbError> {
+    let result = sqlx::query(
+        "UPDATE projects SET archived_at = NULL WHERE id = $1 AND archived_at IS NOT NULL",
+    )
+    .bind(project_id)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Deletes the project and, by cascade, everything in it. The audit event is written in the same transaction and
+/// belongs to no project: it is part of the instance log. Events recorded earlier stay (the log is append-only).
+pub async fn delete(pool: &PgPool, project: &Project, actor_user_id: i64) -> Result<bool, DbError> {
+    let mut transaction = pool.begin().await?;
+    // The queue has no foreign key to projects, so its rows do not cascade.
+    // TODO: a job enqueued while this transaction runs is left behind without a project. A cascading foreign key on
+    // jobs.project_id would close that, but needs a careful migration (existing orphan rows, locks on the queue).
+    sqlx::query("DELETE FROM jobs WHERE project_id = $1")
+        .bind(project.id)
+        .execute(&mut *transaction)
+        .await?;
+    let deleted = sqlx::query("DELETE FROM projects WHERE id = $1")
+        .bind(project.id)
+        .execute(&mut *transaction)
+        .await?
+        .rows_affected()
+        == 1;
+    if deleted {
+        crate::record_audit_event(
+            &mut *transaction,
+            Some(actor_user_id),
+            None,
+            "project_deleted",
+            &project.slug,
+        )
+        .await?;
+    }
+    transaction.commit().await?;
+    Ok(deleted)
 }

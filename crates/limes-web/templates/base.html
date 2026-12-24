@@ -86,6 +86,7 @@
   {% endif %}
   <main id="main" tabindex="-1">
     {% if page.no_worker %}<div class="system-warning" role="status">{% call ui::icon("triangle-alert") %}{% endcall %}<span><strong>No worker is running.</strong> Scans, monitoring and reports wait until one starts.{% if page.is_global_admin %} <a href="/admin/system">System status</a>{% endif %}</span></div>{% endif %}
+    {% if let Some(project) = page.project %}{% if project.is_archived %}<div class="system-warning" role="status">{% call ui::icon("triangle-alert") %}{% endcall %}<span><strong>This project is archived.</strong> It is not listed and starts no scan.</span></div>{% endif %}{% endif %}
     {% if let Some(flash) = page.flash %}<div class="flash {{ flash.kind().css_class() }}" role="status">{{ flash.text() }}{% if let Some(project) = page.project %}{% if let Some((text, path)) = flash.next_step() %} <a href="/projects/{{ project.slug }}{{ path }}">{{ text }}</a>{% endif %}{% endif %}</div>{% endif %}
     {% block content %}{% endblock %}
   </main>

@@ -24,6 +24,23 @@ their other sessions, and can turn on two-step sign-in with an authenticator app
 and the device, a global admin has to reset it on the Users page (or `limes admin reset-totp` on the server). With OpenID Connect
 configured, people can sign in through the provider but still see nothing until a project admin adds them.
 
+## Project settings
+
+Project admins find **Project** under Settings.
+
+- **Rename** changes the name only; the address of the project stays.
+- **Archive** takes the project off the project lists (the start page shows it under "Archived projects" to its admins),
+  stops the scans that are running and starts no new scan, monitoring check or scheduled report. The data is kept; open
+  the project from the start page to read it or restore it.
+- **Delete** asks you to type the project name. It removes the project with its assets, findings, scans, reports,
+  settings and members and cannot be undone. The instance audit log records it; earlier audit events stay there.
+  Scanner output files on the worker are removed by the worker's usual clean-up.
+
+**Custom reports.** On Reports, "Custom report" limits a report to one target (a root domain or host, with everything
+under it), a lowest severity and the days on which findings were first seen. The score, category scores and waivers are
+those of the whole project, and the scheduled email links are only sent for whole-project reports. Admins can delete
+reports; a deleted weekly or monthly report is not generated again.
+
 ## Adding assets
 Assets, then "Add an asset": a kind (`root_domain`, `hostname`, `ip` or `cidr`) and a value. A root domain is an
 owned root. A hostname under one of your owned roots is owned; any other hostname becomes a **candidate**. Addresses

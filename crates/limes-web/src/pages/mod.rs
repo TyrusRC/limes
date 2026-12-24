@@ -34,6 +34,7 @@ mod scan_identity;
 mod scan_level;
 mod scans;
 mod search;
+mod settings;
 mod sla;
 mod sso;
 pub(crate) mod support;
@@ -330,6 +331,36 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/projects/{slug}/members/{user_id}/remove",
             Policy::ProjectRole(Role::Admin),
             members::remove,
+        )
+        .get(
+            "/projects/{slug}/settings",
+            Policy::ProjectRole(Role::Admin),
+            settings::page,
+        )
+        .post(
+            "/projects/{slug}/settings/name",
+            Policy::ProjectRole(Role::Admin),
+            settings::rename,
+        )
+        .post(
+            "/projects/{slug}/settings/archive",
+            Policy::ProjectRole(Role::Admin),
+            settings::archive,
+        )
+        .post(
+            "/projects/{slug}/settings/restore",
+            Policy::ProjectRole(Role::Admin),
+            settings::restore,
+        )
+        .post(
+            "/projects/{slug}/settings/delete",
+            Policy::ProjectRole(Role::Admin),
+            settings::delete,
+        )
+        .post(
+            "/projects/{slug}/reports/{report_id}/delete",
+            Policy::ProjectRole(Role::Admin),
+            reports::delete,
         )
         .get(ACCOUNT_URL, Policy::Authenticated, account::show)
         .post(

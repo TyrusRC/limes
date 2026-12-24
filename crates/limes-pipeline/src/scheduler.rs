@@ -4,7 +4,7 @@ use crate::error::PipelineError;
 use crate::run::start_run;
 use limes_db::assets;
 use limes_db::monitoring::{self, CT_KIND};
-use limes_db::scans::{self, RunMode, RunTrigger};
+use limes_db::scans::{self, RunMode, RunTrigger, ScanError};
 use limes_jobs::{NewJob, Queue};
 use sqlx::PgPool;
 use std::collections::{BTreeSet, HashMap};
@@ -105,6 +105,7 @@ pub async fn enqueue_due_scans(
                                                  ORDER BY t.next_scan_at NULLS FIRST, t.kind = 'hostname', t.id) AS place
                  FROM assets t
                  WHERE t.state = 'active' AND t.cadence_tier <> 'off'
+                   AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = t.project_id AND p.archived_at IS NOT NULL)
                    AND (t.next_scan_at IS NULL OR t.next_scan_at <= to_timestamp($1))
                    AND ((t.kind = 'root_domain' AND t.scope_tier = 'owned_root')
                         OR (t.kind = 'hostname'
@@ -135,7 +136,7 @@ pub async fn enqueue_due_scans(
         else {
             continue;
         };
-        let run_id = start_run(
+        let started = start_run(
             &mut transaction,
             root.project_id,
             root.id,
@@ -143,7 +144,13 @@ pub async fn enqueue_due_scans(
             RunTrigger::Cadence,
             None,
         )
-        .await?;
+        .await;
+        let run_id = match started {
+            Ok(run_id) => run_id,
+            // Archived after the due list was read; the other projects are still scheduled.
+            Err(PipelineError::Scans(ScanError::ProjectArchived)) => continue,
+            Err(error) => return Err(error),
+        };
         // A schedule that cannot be read scans as standard rather than not at all.
         // TODO: this also turns a database read error into a standard scan, which can be more than a light or custom
         // schedule asked for. Telling the two apart needs testing with the surrounding transaction.

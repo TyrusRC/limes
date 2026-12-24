@@ -336,6 +336,13 @@ pub async fn start(
             .await;
         }
         Err(ScanError::RunInFlight) => return refuse(StatusCode::CONFLICT, RUN_IN_FLIGHT).await,
+        Err(ScanError::ProjectArchived) => {
+            return refuse(
+                StatusCode::CONFLICT,
+                "This project is archived. Restore it to start a scan.",
+            )
+            .await;
+        }
         Err(other) => return Err(scan_failure(other)),
     };
     let started = start_run(

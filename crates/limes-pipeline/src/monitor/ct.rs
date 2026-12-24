@@ -609,7 +609,7 @@ async fn schedule_check_run(
             transaction.commit().await?;
             Ok(Some(run_id))
         }
-        Err(PipelineError::Scans(ScanError::RunInFlight)) => Ok(None),
+        Err(PipelineError::Scans(ScanError::RunInFlight | ScanError::ProjectArchived)) => Ok(None),
         Err(error) => Err(error),
     }
 }

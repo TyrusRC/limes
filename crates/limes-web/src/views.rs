@@ -39,6 +39,7 @@ pub struct ProjectNav {
     pub name: String,
     pub slug: String,
     pub items: Vec<NavItem>,
+    pub is_archived: bool,
 }
 
 #[derive(Clone)]
@@ -86,6 +87,7 @@ pub enum Section {
     RemediationRules,
     Members,
     Audit,
+    Settings,
     /// Reached from the search box in the header, so it has no link of its own.
     Search,
 }
@@ -102,10 +104,11 @@ impl Section {
                 | Self::Exclusions
                 | Self::RemediationRules
                 | Self::Audit
+                | Self::Settings
         )
     }
 
-    const ALL: [(Self, &'static str, &'static str); 19] = [
+    const ALL: [(Self, &'static str, &'static str); 20] = [
         (Self::Overview, "Overview", ""),
         (Self::Findings, "Findings", "/findings"),
         (Self::AttackPaths, "Attack paths", "/attack-paths"),
@@ -129,6 +132,7 @@ impl Section {
         ),
         (Self::Members, "Members", "/members"),
         (Self::Audit, "Audit log", "/audit"),
+        (Self::Settings, "Project", "/settings"),
     ];
 
     /// The navigation group a section starts, if it is the first of one.
@@ -163,6 +167,7 @@ impl Section {
             Self::RemediationRules => "wrench",
             Self::Members => "users",
             Self::Audit => "scroll-text",
+            Self::Settings => "settings",
             Self::Search => "search",
         }
     }
@@ -195,6 +200,7 @@ impl Section {
             name: name.to_owned(),
             slug: slug.to_owned(),
             items,
+            is_archived: false,
         }
     }
 }
@@ -302,6 +308,8 @@ pub struct ProjectCard {
 pub struct HomePage {
     pub page: Page,
     pub projects: Vec<ProjectCard>,
+    /// Archived projects the reader may restore.
+    pub archived: Vec<ProjectLink>,
     pub is_global_admin: bool,
     pub errors: Vec<String>,
     pub name_value: String,

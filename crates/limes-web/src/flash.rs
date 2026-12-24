@@ -89,9 +89,14 @@ pub enum Flash {
     RemediationRuleSaved,
     RemediationRuleChanged,
     RemediationRuleDeleted,
+    ProjectRenamed,
+    ProjectArchived,
+    ProjectRestored,
+    ProjectDeleted,
+    ReportDeleted,
 }
 
-const ALL: [Flash; 60] = [
+const ALL: [Flash; 65] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -152,6 +157,11 @@ const ALL: [Flash; 60] = [
     Flash::RemediationRuleSaved,
     Flash::RemediationRuleChanged,
     Flash::RemediationRuleDeleted,
+    Flash::ProjectRenamed,
+    Flash::ProjectArchived,
+    Flash::ProjectRestored,
+    Flash::ProjectDeleted,
+    Flash::ReportDeleted,
 ];
 
 impl Flash {
@@ -217,6 +227,11 @@ impl Flash {
             Self::RemediationRuleSaved => "remediation_rule_saved",
             Self::RemediationRuleChanged => "remediation_rule_changed",
             Self::RemediationRuleDeleted => "remediation_rule_deleted",
+            Self::ProjectRenamed => "project_renamed",
+            Self::ProjectArchived => "project_archived",
+            Self::ProjectRestored => "project_restored",
+            Self::ProjectDeleted => "project_deleted",
+            Self::ReportDeleted => "report_deleted",
         }
     }
 
@@ -321,6 +336,11 @@ impl Flash {
             Self::RemediationRuleSaved => "The remediation rule was saved.",
             Self::RemediationRuleChanged => "The remediation rule was updated.",
             Self::RemediationRuleDeleted => "The remediation rule was deleted.",
+            Self::ProjectRenamed => "The project was renamed.",
+            Self::ProjectArchived => "The project was archived.",
+            Self::ProjectRestored => "The project was restored.",
+            Self::ProjectDeleted => "The project and its data were deleted.",
+            Self::ReportDeleted => "The report was deleted.",
         }
     }
 
