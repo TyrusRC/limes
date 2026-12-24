@@ -66,7 +66,7 @@ jobs:
       - name: Scanner tools are present and executable
         run: |
           docker run --rm --entrypoint /bin/sh limes:ci -c \
-            'for t in subfinder dnsx httpx katana gau vigil groma nmap nuclei; do test -x /opt/limes/tools/$t || exit 1; done; test -d /opt/limes/tools/nuclei-templates/http/cves'
+            'for t in subfinder dnsx httpx katana gau vigil groma nmap nuclei; do test -x /opt/limes/tools/$t || exit 1; done; test -d /opt/limes/tools/nuclei-templates/http/cves && test -d /opt/limes/tools/nuclei-templates/http/exposures'
       - name: check-config fails cleanly on an empty configuration
         run: |
           set +e

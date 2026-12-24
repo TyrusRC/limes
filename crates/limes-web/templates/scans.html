@@ -27,7 +27,7 @@
   <div class="field">
     <label for="scan-mode">Type</label>
     <select id="scan-mode" name="mode" aria-describedby="mode-hint">{% for mode in modes %}<option value="{{ mode }}">{{ mode|label }}</option>{% endfor %}</select>
-    <p id="mode-hint" class="hint">Attack surface maps what is reachable and looks for known CVEs, Full adds crawling and the web vulnerability scan, Check only re-probes known web services.</p>
+    <p id="mode-hint" class="hint">Attack surface maps what is reachable and looks for known CVEs and exposed files, Full adds crawling and the web vulnerability scan, Check only re-probes known web services.</p>
   </div>
   <button type="submit">Start scan</button>
 </form>

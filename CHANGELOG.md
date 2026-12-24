@@ -21,7 +21,7 @@ First release: attack-surface management for the root domains you own.
 
 #### Scanning and monitoring
 - Scans that discover hosts, resolve DNS, find open ports and services, probe web services, crawl, test for web
-  vulnerabilities and run signed templates for known CVEs; an optional nmap fallback for unidentified services.
+  vulnerabilities and run signed templates for known CVEs and for configuration files, repositories and keys served by mistake; an optional nmap fallback for unidentified services.
 - Scheduled scans, with a configurable interval per deployment.
 - Detection of a WAF or CDN in front of each web service, from what a scan already sees (DNS names, response headers,
   cookie names, address ranges; no attack is sent), as a WAF view in the inventory with filters and CSV export. Hosts behind Azure

@@ -70,26 +70,27 @@ install -m 0755 "${work}/vigil-linux-amd64" "${DESTINATION}/vigil"
 fetch groma "${github}/TyrusRC/groma/releases/download/v${GROMA_VERSION}/groma_linux_amd64" "groma_linux_amd64"
 install -m 0755 "${work}/groma_linux_amd64" "${DESTINATION}/groma"
 
-# The CVE templates of nuclei and the payload lists they read. Only templates whose every request goes to the probed
+# The CVE and exposure templates of nuclei and the payload lists they read. Only templates whose every request goes to the probed
 # service are kept (unsafe-templates.awk names the others): they could contact another port or, with the scan identity
 # attached, another host. Templates their own project marks as weak (.nuclei-ignore) go too. The files are not edited, so their signatures stay valid.
 asset="nuclei-templates-${NUCLEI_TEMPLATES_VERSION}.tar.gz"
 fetch nuclei_templates "${github}/projectdiscovery/nuclei-templates/archive/refs/tags/v${NUCLEI_TEMPLATES_VERSION}.tar.gz" "${asset}"
 templates="${work}/nuclei-templates-${NUCLEI_TEMPLATES_VERSION}"
 tar -xzf "${work}/${asset}" -C "${work}"
-find "${templates}/http/cves" -type f -name '*.yaml' -print0 \
+parts=(http/cves http/exposures)
+find "${parts[@]/#/${templates}/}" -type f -name '*.yaml' -print0 \
   | LC_ALL=C xargs -0 awk -f "$(dirname "$0")/unsafe-templates.awk" >"${work}/dropped-templates"
-sed -n "s#^ *- *\(http/cves/[A-Za-z0-9/_.-]*\.yaml\) *\$#${templates}/\1#p" "${templates}/.nuclei-ignore" >>"${work}/dropped-templates"
+sed -n "s#^ *- *\(http/\(cves\|exposures\)/[A-Za-z0-9/_.-]*\.yaml\) *\$#${templates}/\1#p" "${templates}/.nuclei-ignore" >>"${work}/dropped-templates"
 xargs -r rm -f -- <"${work}/dropped-templates"
 bundle="${DESTINATION}/nuclei-templates"
 mkdir -p "${bundle}/http"
-cp -r "${templates}/http/cves" "${bundle}/http/"
+cp -r "${parts[@]/#/${templates}/}" "${bundle}/http/"
 cp "${templates}/LICENSE.md" "${bundle}/"
-grep -rhoE 'helpers/(payloads|wordlists)/[A-Za-z0-9_.-]+' "${bundle}/http/cves" | sort -u | while read -r helper; do
+grep -rhoE 'helpers/(payloads|wordlists)/[A-Za-z0-9_.-]+' "${bundle}/http" | sort -u | while read -r helper; do
   if [[ -f "${templates}/${helper}" ]]; then install -D -m 0644 "${templates}/${helper}" "${bundle}/${helper}"; fi
 done
 chmod -R u=rwX,go=rX "${bundle}"
-echo "nuclei templates: $(find "${bundle}/http/cves" -name '*.yaml' | wc -l) kept, $(sort -u "${work}/dropped-templates" | wc -l) dropped"
+echo "nuclei templates: $(find "${bundle}/http" -name '*.yaml' | wc -l) kept, $(sort -u "${work}/dropped-templates" | wc -l) dropped"
 
 for tool in "${TOOLS[@]}"; do
   chmod 0755 "${DESTINATION}/${tool}"
