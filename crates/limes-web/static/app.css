@@ -474,3 +474,13 @@ a:hover .g-node circle, a:focus-visible .g-node circle { stroke: var(--lime); }
   .stacked .is-empty { display: none !important; }
   .stacked td > .cell { min-width: 0; }
 }
+
+/* World map on the IPs view: outlines only, coloured by how many addresses a country has. */
+.geo-body { display: flex; flex-wrap: wrap; gap: 1.25rem; align-items: flex-start; }
+.geo-body table { flex: 1 1 14rem; width: auto; }
+.world { flex: 3 1 26rem; max-width: 100%; height: auto; }
+.land { fill: var(--soft); stroke: var(--line-strong); stroke-width: 0.5; }
+.land-1 { fill: var(--accent); fill-opacity: 0.35; }
+.land-2 { fill: var(--accent); fill-opacity: 0.65; }
+.land-3 { fill: var(--accent); }
+.geo, .waf-counts { margin-bottom: 1.25rem; }

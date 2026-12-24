@@ -11,6 +11,21 @@
 </header>
 {% let tab = "ips" %}
 {% include "_inventory_tabs.html" %}
+{% if let Some(map) = map %}{% if !map.countries.is_empty() %}
+<section class="panel geo">
+  <h2>Where the addresses are</h2>
+  <div class="geo-body">
+    <svg class="world" viewBox="0 0 720 290" role="group" aria-label="Map of the countries the addresses are in; the table beside it has the numbers">
+      {% for outline in map.outlines %}{% if let Some(href) = outline.href %}<a href="{{ href }}"><path class="land land-{{ outline.level }}" d="{{ outline.path }}"><title>{{ outline.title }}</title></path></a>{% else %}<path class="land" d="{{ outline.path }}"/>{% endif %}{% endfor %}
+    </svg>
+    <table>
+      <thead><tr><th scope="col">Country</th><th scope="col">Addresses</th></tr></thead>
+      <tbody>{% for country in map.countries %}<tr><th scope="row"><a href="{{ country.href }}">{{ country.name }}</a></th><td>{{ country.count }}</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  <p class="muted">{% if map.unplaced > 0 %}{{ map.unplaced }} without a country. {% endif %}CDN and anycast addresses show where the network is registered, not where a server is.</p>
+</section>
+{% endif %}{% endif %}
 <form class="filter-bar" method="get" action="{{ base }}/assets/ips">
   <div class="field">
     <label for="filter-q">Address or host</label>
@@ -24,6 +39,10 @@
     <label for="filter-port">Port</label>
     <input id="filter-port" name="port" type="text" inputmode="numeric" maxlength="5" value="{{ filters.port }}">
   </div>
+  {% if !attributions.is_empty() %}<div class="field">
+    <label for="filter-country">Country code</label>
+    <input id="filter-country" name="country" type="text" maxlength="2" value="{{ filters.country }}">
+  </div>{% endif %}
   <button type="submit" class="secondary">Apply filters</button>
   {% if links.is_filtered %}<a href="{{ base }}/assets/ips">Clear</a>{% endif %}
 </form>
@@ -33,12 +52,14 @@
 <p class="result-count">{{ links.range }}</p>
 <table>
   <caption class="visually-hidden">Addresses</caption>
-  <thead><tr><th scope="col">Address</th><th scope="col">Hosts</th><th scope="col">Open ports</th><th scope="col">Last seen</th></tr></thead>
+  <thead><tr><th scope="col">Address</th><th scope="col">Hosts</th>{% if !attributions.is_empty() %}<th scope="col">Country</th><th scope="col">Network</th>{% endif %}<th scope="col">Open ports</th><th scope="col">Last seen</th></tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>
       <th scope="row" class="scan-text">{{ row.address.address }}</th>
       <td class="scan-text">{% if row.address.host_count > 1 %}<details class="hosts"><summary>{{ row.address.host_count }} hosts</summary><ul>{% for host in row.address.hosts %}<li><a href="{{ base }}/assets/{{ host.id }}">{{ host.value }}</a></li>{% endfor %}</ul>{% if row.unnamed_hosts > 0 %}<span class="muted">and {{ row.unnamed_hosts }} more</span>{% endif %}</details>{% else %}{% for host in row.address.hosts %}<a href="{{ base }}/assets/{{ host.id }}">{{ host.value }}</a>{% endfor %}{% endif %}</td>
+      {% if !attributions.is_empty() %}<td>{% if let Some(country) = row.location.country %}{{ country }}{% endif %}</td>
+      <td class="scan-text">{% if let Some(network) = row.location.network %}{{ network }}{% endif %}</td>{% endif %}
       <td class="scan-text">{% for port in row.address.ports %}<span class="pill">{{ port }}</span> {% endfor %}</td>
       <td>{% call ui::when(row.address.last_seen) %}{% endcall %}</td>
     </tr>
@@ -47,4 +68,5 @@
 </table>
 {% endif %}
 {% include "_inventory_pager.html" %}
+{% if !attributions.is_empty() %}<p class="muted">IP geolocation by {% for source in attributions %}{% if !source.url.is_empty() %}<a href="{{ source.url }}" rel="noreferrer noopener">{{ source.name }}</a>{% else %}{{ source.name }}{% endif %}{% if !loop.last %} and {% endif %}{% endfor %}.</p>{% endif %}
 {% endblock %}

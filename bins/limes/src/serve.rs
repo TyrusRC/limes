@@ -8,6 +8,7 @@ use limes_auth::{
 };
 use limes_config::Config;
 use limes_mcp::McpContext;
+use limes_web::geo::GeoIp;
 use limes_web::{AppState, SsoSetup, WebConfig};
 use secrecy::ExposeSecret;
 use std::net::SocketAddr;
@@ -61,6 +62,14 @@ pub async fn run() -> Result<(), String> {
         .and_then(|key| limes_crypto::SecretBox::new(vec![key]).ok())
         .ok_or_else(|| "the secret key cannot be used".to_owned())?;
     state = state.with_secrets(secrets);
+    if let Some(directory) = std::env::var_os("LIMES_GEOIP_DIR").filter(|value| !value.is_empty()) {
+        let (geo, problems) = GeoIp::load(std::path::Path::new(&directory));
+        for problem in problems {
+            tracing::warn!(%problem, "a location database could not be read");
+        }
+        tracing::info!(loaded = geo.is_loaded(), "location databases");
+        state = state.with_geoip(geo);
+    }
     if let Some(oidc) = &config.oidc {
         // The provider is reached only through the guarded transport (https, public addresses, pinned, no redirects).
         let settings = OidcSettings {

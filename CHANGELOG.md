@@ -25,6 +25,8 @@ First release: attack-surface management for the root domains you own.
 - Detection of a WAF or CDN in front of each web service, from what a scan already sees (DNS names, response headers,
   cookie names, address ranges; no attack is sent), as a WAF view in the inventory with filters and CSV export. Hosts behind Azure
   Front Door, Imperva or Sucuri names are treated as fronted, so their shared edge addresses are not port scanned.
+- Country and network of each address on the IPs view, with a world map, from local database files you download
+  (`scripts/fetch-geoip.sh`, DB-IP Lite, CC BY 4.0). No address leaves the server.
 - Automatic tags from scan results (`waf`, `cdn`, `proxy`, `cloud`, `mail`, `login`, `admin-panel`,
   `database-exposed`), recomputed after each scan and kept apart from the tags people set. A tag of your own with one of these names is
   shared: filters show both.

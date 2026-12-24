@@ -9,6 +9,7 @@ mod error;
 mod extract;
 mod filters;
 mod flash;
+pub mod geo;
 mod pages;
 pub mod policy;
 pub mod rate_limit;
@@ -80,6 +81,8 @@ pub struct AppState {
     pub sso: Option<Arc<SsoSetup>>,
     /// Seals integration secrets; without it, integrations that need a secret cannot be created.
     pub secrets: Option<Arc<limes_crypto::SecretBox>>,
+    /// Empty unless the operator put database files on the server.
+    pub geo: Arc<geo::GeoIp>,
 }
 
 impl AppState {
@@ -95,6 +98,7 @@ impl AppState {
             )),
             sso: None,
             secrets: None,
+            geo: Arc::default(),
         }
     }
 
@@ -106,6 +110,12 @@ impl AppState {
     /// Turns on sealed storage of integration secrets.
     pub fn with_secrets(mut self, secrets: limes_crypto::SecretBox) -> Self {
         self.secrets = Some(Arc::new(secrets));
+        self
+    }
+
+    /// Shows where addresses are, from the databases given.
+    pub fn with_geoip(mut self, geo: geo::GeoIp) -> Self {
+        self.geo = Arc::new(geo);
         self
     }
 

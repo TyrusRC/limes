@@ -1,6 +1,8 @@
 //! The inventory views beside the asset list: services, ports, technologies, certificates and addresses, each with
 //! filters, pages and a CSV export of what the filters select.
 
+use std::collections::BTreeMap;
+
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
 use limes_checks::waf::{self, Assessment};
@@ -20,6 +22,7 @@ use crate::{
     error::AppError,
     extract::AppQuery,
     filters,
+    geo::{self, Attribution, Location},
     policy::{Principal, ProjectScope},
     views::{self, Page, Section},
 };
@@ -69,6 +72,7 @@ pub struct InventoryQuery {
     source: Option<String>,
     family: Option<String>,
     verdict: Option<String>,
+    country: Option<String>,
     page: Option<String>,
 }
 
@@ -84,6 +88,8 @@ struct Filters {
     source: &'static str,
     family: &'static str,
     verdict: &'static str,
+    /// A two-letter country code, or empty.
+    country: String,
     page: i64,
 }
 
@@ -120,6 +126,16 @@ fn number(value: Option<&str>, max: i64) -> Result<Option<i64>, AppError> {
     }
 }
 
+/// Two ASCII letters, upper-cased; empty means any country.
+fn country_code(value: Option<&str>) -> Result<String, AppError> {
+    let code = value.unwrap_or_default().trim().to_ascii_uppercase();
+    if code.is_empty() || (code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase())) {
+        Ok(code)
+    } else {
+        Err(bad_request())
+    }
+}
+
 fn some_text(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
@@ -138,6 +154,7 @@ impl Filters {
             source: chosen(query.source.as_deref(), &SOURCES)?,
             family: chosen(query.family.as_deref(), &FAMILIES)?,
             verdict: chosen(query.verdict.as_deref(), &VERDICTS)?,
+            country: country_code(query.country.as_deref())?,
             page: number(query.page.as_deref(), MAX_PAGE)?.unwrap_or(1),
         })
     }
@@ -171,6 +188,7 @@ impl Filters {
             ("source", self.source),
             ("family", self.family),
             ("verdict", self.verdict),
+            ("country", &self.country),
             ("page", &page),
         ]);
         if query.is_empty() {
@@ -214,11 +232,23 @@ impl Filters {
         }
     }
 
+    /// These filters with one country.
+    fn in_country(&self, code: &str) -> Self {
+        Self {
+            country: code.to_owned(),
+            q: self.q.clone(),
+            port: self.port.clone(),
+            technology: self.technology.clone(),
+            ..*self
+        }
+    }
+
     fn addresses(&self) -> AddressFilter {
         AddressFilter {
             search: some_text(&self.q),
             family: self.family.parse().ok(),
             port: self.port(),
+            among: None,
         }
     }
 }
@@ -578,6 +608,124 @@ pub async fn certificates_csv(
 struct AddressRow {
     address: Address,
     unnamed_hosts: i64,
+    location: Location,
+}
+
+/// How many addresses are in one country.
+struct CountryCount {
+    name: String,
+    count: usize,
+    href: String,
+}
+
+/// A country outline, with how strongly to colour it: 0 for none of the addresses.
+struct Outline {
+    /// The country and its count; empty for a country without addresses.
+    title: String,
+    path: &'static str,
+    level: u8,
+    href: Option<String>,
+}
+
+struct WorldMap {
+    outlines: Vec<Outline>,
+    countries: Vec<CountryCount>,
+    unplaced: usize,
+}
+
+/// The darkest colour for the countries with at least half as many addresses as the busiest one.
+fn level(count: usize, most: usize) -> u8 {
+    match count {
+        0 => 0,
+        count if count * 2 >= most => 3,
+        count if count * 10 >= most => 2,
+        _ => 1,
+    }
+}
+
+/// The map of `locations`, one per address. Its links keep the other filters.
+fn world_map(base: &str, filters: &Filters, locations: &[(String, Location)]) -> WorldMap {
+    let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    let mut unplaced = 0;
+    for (_, location) in locations {
+        match &location.code {
+            Some(code) => {
+                let name = location.country.as_deref().unwrap_or(code);
+                *counts.entry((code, name)).or_default() += 1;
+            }
+            None => unplaced += 1,
+        }
+    }
+    let most = counts.values().copied().max().unwrap_or(0);
+    let path = format!("{base}/assets/ips");
+    let href = |code: &str| filters.in_country(code).href(&path, 1);
+    let outlines = geo::outlines()
+        .map(|(code, path)| {
+            let found = counts.iter().find(|((known, _), _)| *known == code);
+            let count = found.map_or(0, |(_, count)| *count);
+            Outline {
+                title: found
+                    .map_or_else(String::new, |((_, name), count)| format!("{name}: {count}")),
+                path,
+                level: level(count, most),
+                href: found.map(|_| href(code)),
+            }
+        })
+        .collect();
+    let mut countries: Vec<CountryCount> = counts
+        .iter()
+        .map(|((code, name), count)| CountryCount {
+            name: (*name).to_owned(),
+            count: *count,
+            href: href(code),
+        })
+        .collect();
+    countries.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    WorldMap {
+        outlines,
+        countries,
+        unplaced,
+    }
+}
+
+/// Where each selected address is, and the address filter narrowed to the chosen country. Countries are not known
+/// to the database, so the addresses are read without their details and placed here.
+async fn placed(
+    state: &AppState,
+    project_id: i64,
+    filters: &Filters,
+) -> Result<(Vec<(String, Location)>, AddressFilter), AppError> {
+    let mut filter = filters.addresses();
+    let locations: Vec<(String, Location)> =
+        inventory::address_list(&state.pool, project_id, &filter)
+            .await?
+            .into_iter()
+            .map(|address| {
+                let location = state.geo.locate(&address);
+                (address, location)
+            })
+            .collect();
+    if !filters.country.is_empty() {
+        filter.among = Some(
+            locations
+                .iter()
+                .filter(|(_, location)| location.code.as_deref() == Some(filters.country.as_str()))
+                .map(|(address, _)| address.clone())
+                .collect(),
+        );
+    }
+    Ok((locations, filter))
+}
+
+fn address_rows(state: &AppState, addresses: Vec<Address>) -> Vec<AddressRow> {
+    addresses
+        .into_iter()
+        .map(|address| AddressRow {
+            unnamed_hosts: unnamed(address.host_count, address.hosts.len()),
+            location: state.geo.locate(&address.address),
+            address,
+        })
+        .collect()
 }
 
 #[derive(Template)]
@@ -589,6 +737,9 @@ struct AddressesPage {
     filters: Filters,
     links: Links,
     families: &'static [Choice],
+    /// Whose location data is shown; empty when there is none.
+    attributions: Vec<Attribution>,
+    map: Option<WorldMap>,
 }
 
 pub async fn ips(
@@ -598,29 +749,28 @@ pub async fn ips(
     AppQuery(query): AppQuery<InventoryQuery>,
 ) -> Result<Response, AppError> {
     let filters = Filters::parse(&query)?;
-    let mut rows = inventory::addresses(
-        &state.pool,
-        scope.project().id,
-        &filters.addresses(),
-        filters.slice(),
-    )
-    .await?;
     let base = base_url(&scope);
+    let project = scope.project().id;
+    let attributions = state.geo.attributions();
+    let (filter, map) = if attributions.is_empty() {
+        (filters.addresses(), None)
+    } else {
+        let (locations, filter) = placed(&state, project, &filters).await?;
+        (filter, Some(world_map(&base, &filters, &locations)))
+    };
+    let found = inventory::addresses(&state.pool, project, &filter, filters.slice()).await?;
+    let mut rows = address_rows(&state, found);
     Ok(views::render(
         StatusCode::OK,
         &AddressesPage {
             page: principal.page_in(&scope, Section::Assets),
             links: Links::around(&base, "ips", &filters, &mut rows),
-            rows: rows
-                .into_iter()
-                .map(|address| AddressRow {
-                    unnamed_hosts: unnamed(address.host_count, address.hosts.len()),
-                    address,
-                })
-                .collect(),
+            rows,
             base,
             filters,
             families: &FAMILIES,
+            attributions,
+            map,
         },
     ))
 }
@@ -630,11 +780,47 @@ pub async fn ips_csv(
     scope: ProjectScope,
     AppQuery(query): AppQuery<InventoryQuery>,
 ) -> Result<Response, AppError> {
-    let filter = Filters::parse(&query)?.addresses();
-    Ok(csv_response(
-        "ips.csv",
-        inventory::addresses_csv(&state.pool, scope.project().id, &filter).await?,
-    ))
+    let filters = Filters::parse(&query)?;
+    let attributions = state.geo.attributions();
+    let project = scope.project().id;
+    let mut csv = String::from("address,host_count,hosts,ports,last_seen");
+    let filter = if attributions.is_empty() {
+        filters.addresses()
+    } else {
+        // The column names carry the credit the data's licence asks for.
+        let credit: Vec<String> = attributions
+            .iter()
+            .map(|source| format!("{} {}", source.name, source.url))
+            .collect();
+        let credit = credit.join(" ");
+        csv.push_str(&format!(",country ({credit}),network ({credit})"));
+        placed(&state, project, &filters).await?.1
+    };
+    csv.push_str("\r\n");
+    let rows = inventory::addresses_export(&state.pool, project, &filter).await?;
+    for row in address_rows(&state, rows) {
+        let hosts: Vec<&str> = row
+            .address
+            .hosts
+            .iter()
+            .map(|host| host.value.as_str())
+            .collect();
+        let mut cells = vec![
+            row.address.address.clone(),
+            row.address.host_count.to_string(),
+            hosts.join(" | "),
+            row.address.ports.join(" | "),
+            row.address.last_seen.clone(),
+        ];
+        if !attributions.is_empty() {
+            cells.push(row.location.country.unwrap_or_default());
+            cells.push(row.location.network.unwrap_or_default());
+        }
+        let cells: Vec<String> = cells.iter().map(|cell| csv_cell(cell)).collect();
+        csv.push_str(&cells.join(","));
+        csv.push_str("\r\n");
+    }
+    Ok(csv_response("ips.csv", csv))
 }
 
 struct FrontRow {
