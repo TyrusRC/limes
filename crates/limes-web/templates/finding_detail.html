@@ -11,6 +11,9 @@
   </div>
 </header>
 {% include "_errors.html" %}
+{% if finding.status == "regressed" %}
+<p class="note note-warn">This finding came back{% if finding.reopened_count > 0 %} (reopened {{ finding.reopened_count }} time{% if finding.reopened_count != 1 %}s{% endif %}){% endif %}: it was previously fixed or under a decision that no longer covers it, and a scan found it again.</p>
+{% endif %}
 {% if can_waive %}
 {% call ui::drawer("waive-form", "Waive this finding", is_open) %}
 <p class="muted">A waiver takes the finding out of the counts and the score until it expires. The finding itself stays on record.</p>
@@ -79,6 +82,17 @@
     {% endfor %}
   </tbody>
 </table>
+{% endif %}
+{% if !timeline.is_empty() %}
+<h2>Timeline</h2>
+<ol class="timeline">
+  {% for event in timeline %}
+  <li{% if event.kind == "finding.regressed" || event.kind == "finding.reopened" %} class="timeline-regressed"{% endif %}>
+    <span class="timeline-what">{{ event.kind|label }}</span>
+    <span class="timeline-when">{% call ui::when(event.created_at) %}{% endcall %}</span>
+  </li>
+  {% endfor %}
+</ol>
 {% endif %}
 {% let notes_action = format!("{}/findings/{}/notes", self.base, self.finding.id) %}
 {% let can_add_note = can_note %}

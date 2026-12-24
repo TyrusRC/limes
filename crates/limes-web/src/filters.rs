@@ -5,7 +5,7 @@ use std::fmt::Display;
 use askama::{Result, Values, filter_fn};
 
 /// Stored names whose words are not simply the name with spaces.
-const NAMES: [(&str, &str); 46] = [
+const NAMES: [(&str, &str); 50] = [
     // Assets.
     ("ip", "IP address"),
     ("cidr", "Network (CIDR)"),
@@ -36,6 +36,10 @@ const NAMES: [(&str, &str); 46] = [
     ("fact_removed", "Fact gone"),
     ("finding.new", "New finding"),
     ("finding.regressed", "Finding came back"),
+    ("finding.fixed", "Finding fixed"),
+    ("finding.waived", "Risk accepted"),
+    ("finding.false_positive", "Marked false positive"),
+    ("finding.reopened", "Finding reopened"),
     // Background jobs.
     ("graph.evaluate_combinations", "Attack paths"),
     ("monitor.ct", "Certificate watch"),

@@ -244,6 +244,59 @@ pub async fn record_keyed_finding(
     })
 }
 
+/// Writes one `change_events` row per finding in `finding_ids`, of `kind`, for a lifecycle transition that already
+/// happened to the stored row (a decision or a proven fix). Mirrors the insert [`record_keyed_finding`] does for
+/// `finding.new` and `finding.regressed`, generalised to a list of ids so bulk transitions write one event each in a
+/// single statement. No-op for an empty list.
+async fn record_finding_events(
+    connection: &mut PgConnection,
+    project_id: i64,
+    kind: &str,
+    finding_ids: &[i64],
+) -> Result<(), DbError> {
+    if finding_ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO change_events (project_id, kind, asset_id, finding_id, severity, title)
+         SELECT f.project_id, $3, f.asset_id, f.id, f.severity, left(d.title || ' on ' || a.value, 300)
+         FROM findings f
+         JOIN finding_definitions d ON d.id = f.definition_id
+         JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
+         WHERE f.project_id = $1 AND f.id = ANY($2)",
+    )
+    .bind(project_id)
+    .bind(finding_ids)
+    .bind(kind)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+/// The lifecycle events of one finding, oldest first: when it was first seen, came back, was fixed, waived or
+/// reopened. Read from `change_events`, the same table the alerting feed and the dashboard's "last 7 days" use.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct FindingEvent {
+    pub kind: String,
+    pub created_at: String,
+}
+
+pub async fn finding_timeline(
+    pool: &PgPool,
+    project_id: i64,
+    finding_id: i64,
+) -> Result<Vec<FindingEvent>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT kind, created_at::text AS created_at FROM change_events
+         WHERE project_id = $1 AND finding_id = $2 AND kind LIKE 'finding.%'
+         ORDER BY id",
+    )
+    .bind(project_id)
+    .bind(finding_id)
+    .fetch_all(pool)
+    .await?)
+}
+
 /// The stored evidence of the finding with this fingerprint, for merging in what another tool reports.
 pub async fn evidence_by_fingerprint(
     connection: &mut PgConnection,
@@ -506,21 +559,24 @@ pub async fn mark_fixed_if_covered(
         .iter()
         .map(|print| print.as_slice())
         .collect();
-    let result = sqlx::query(
+    let fixed: Vec<(i64,)> = sqlx::query_as(
         "UPDATE findings f SET status = 'fixed', fixed_at = now()
          FROM finding_definitions d
          WHERE f.project_id = $1 AND f.asset_id = $2 AND d.id = f.definition_id
            AND d.source = ANY($3) AND f.status IN ('open', 'regressed') AND d.id NOT LIKE 'cve:%'
-           AND f.last_run_id IS DISTINCT FROM $4 AND NOT (f.fingerprint = ANY($5))",
+           AND f.last_run_id IS DISTINCT FROM $4 AND NOT (f.fingerprint = ANY($5))
+         RETURNING f.id",
     )
     .bind(project_id)
     .bind(asset_id)
     .bind(&sources)
     .bind(run_id)
     .bind(&seen)
-    .execute(connection)
+    .fetch_all(&mut *connection)
     .await?;
-    Ok(result.rows_affected())
+    let ids: Vec<i64> = fixed.into_iter().map(|(id,)| id).collect();
+    record_finding_events(connection, project_id, "finding.fixed", &ids).await?;
+    Ok(ids.len() as u64)
 }
 
 /// "Fixed only when proven" for findings that several scanners can report (`cve:` definitions). Each finding lists the
@@ -538,7 +594,7 @@ pub async fn withdraw_attestations(
         .iter()
         .map(|print| print.as_slice())
         .collect();
-    let rows: Vec<(bool,)> = sqlx::query_as(
+    let rows: Vec<(i64, bool)> = sqlx::query_as(
         "UPDATE findings f SET
             evidence = jsonb_set(
                 jsonb_set(f.evidence, '{attested_by}', COALESCE(f.evidence -> 'attested_by', '[]'::jsonb) - $3::text),
@@ -549,15 +605,21 @@ pub async fn withdraw_attestations(
          WHERE f.project_id = $1 AND f.asset_id = $2 AND d.id = f.definition_id AND d.id LIKE 'cve:%'
            AND f.status IN ('open', 'regressed') AND (f.evidence -> 'attested_by') ? $3::text
            AND NOT (f.fingerprint = ANY($4))
-         RETURNING ((f.evidence -> 'attested_by') - $3::text = '[]'::jsonb)",
+         RETURNING f.id, ((f.evidence -> 'attested_by') - $3::text = '[]'::jsonb)",
     )
     .bind(project_id)
     .bind(asset_id)
     .bind(tool)
     .bind(&seen)
-    .fetch_all(connection)
+    .fetch_all(&mut *connection)
     .await?;
-    Ok(rows.into_iter().filter(|(closed,)| *closed).count() as u64)
+    let closed: Vec<i64> = rows
+        .into_iter()
+        .filter(|(_, closed)| *closed)
+        .map(|(id, _)| id)
+        .collect();
+    record_finding_events(connection, project_id, "finding.fixed", &closed).await?;
+    Ok(closed.len() as u64)
 }
 
 /// "Fixed only when proven", per category: closes the open or regressed findings of an asset whose definition is of
@@ -582,21 +644,24 @@ pub async fn mark_fixed_in_categories(
         .iter()
         .map(|print| print.as_slice())
         .collect();
-    let result = sqlx::query(
+    let fixed: Vec<(i64,)> = sqlx::query_as(
         "UPDATE findings f SET status = 'fixed', fixed_at = now()
          FROM finding_definitions d
          WHERE f.project_id = $1 AND f.asset_id = $2 AND d.id = f.definition_id
            AND d.source = $3 AND d.category = ANY($4) AND f.status IN ('open', 'regressed')
-           AND NOT (f.fingerprint = ANY($5))",
+           AND NOT (f.fingerprint = ANY($5))
+         RETURNING f.id",
     )
     .bind(project_id)
     .bind(asset_id)
     .bind(source.as_str())
     .bind(&categories)
     .bind(&seen)
-    .execute(connection)
+    .fetch_all(&mut *connection)
     .await?;
-    Ok(result.rows_affected())
+    let ids: Vec<i64> = fixed.into_iter().map(|(id,)| id).collect();
+    record_finding_events(connection, project_id, "finding.fixed", &ids).await?;
+    Ok(ids.len() as u64)
 }
 
 /// Records what a successful job established for one category of an asset. Run it in the same transaction as the
@@ -726,8 +791,27 @@ pub async fn create_waiver(
             return Err(DbError::Invalid);
         }
     }
+    // A decision about a whole definition names no one finding yet (and may cover findings not reported yet), so
+    // only the single-finding scope writes a timeline event.
+    if let Some(finding_id) = finding_id {
+        record_finding_events(
+            &mut transaction,
+            project_id,
+            waived_event_kind(waiver.kind),
+            &[finding_id],
+        )
+        .await?;
+    }
     transaction.commit().await?;
     Ok(waiver_id)
+}
+
+/// The `change_events` kind a waiver decision of this kind writes to a finding's timeline.
+fn waived_event_kind(kind: WaiverKind) -> &'static str {
+    match kind {
+        WaiverKind::FalsePositive => "finding.false_positive",
+        WaiverKind::AcceptedRisk => "finding.waived",
+    }
 }
 
 /// Most findings one bulk decision may cover.
@@ -824,6 +908,13 @@ pub async fn waive_findings(
         )
         .await?;
     }
+    record_finding_events(
+        &mut transaction,
+        project_id,
+        waived_event_kind(waiver.kind),
+        &ids,
+    )
+    .await?;
     transaction.commit().await?;
     Ok(BulkOutcome::Waived(waived))
 }
@@ -1247,16 +1338,28 @@ pub async fn reopen_finding(
     finding_id: i64,
     actor_id: i64,
 ) -> Result<u64, DbError> {
-    let result = sqlx::query(
+    let mut transaction = pool.begin().await?;
+    let revoked = sqlx::query(
         "UPDATE waivers SET revoked_at = now(), revoked_by = $3
          WHERE project_id = $1 AND finding_id = $2 AND scope = 'finding' AND revoked_at IS NULL",
     )
     .bind(project_id)
     .bind(finding_id)
     .bind(actor_id)
-    .execute(pool)
-    .await?;
-    Ok(result.rows_affected())
+    .execute(&mut *transaction)
+    .await?
+    .rows_affected();
+    if revoked > 0 {
+        record_finding_events(
+            &mut transaction,
+            project_id,
+            "finding.reopened",
+            &[finding_id],
+        )
+        .await?;
+    }
+    transaction.commit().await?;
+    Ok(revoked)
 }
 
 /// Whether the project has an open or regressed finding of this definition. A waiver for a whole definition is only
