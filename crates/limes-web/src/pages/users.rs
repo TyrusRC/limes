@@ -311,6 +311,15 @@ pub async fn enable(
     finish(&state, &principal, result, Flash::UserEnabled).await
 }
 
+pub async fn end_sessions(
+    State(state): State<AppState>,
+    principal: Principal,
+    AppPath(user_id): AppPath<i64>,
+) -> Result<Response, AppError> {
+    let result = accounts::end_sessions(&state.pool, principal.user_id(), user_id).await;
+    finish(&state, &principal, result, Flash::UserSignedOut).await
+}
+
 pub async fn reset_totp(
     State(state): State<AppState>,
     principal: Principal,

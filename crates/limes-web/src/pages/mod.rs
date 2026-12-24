@@ -501,6 +501,11 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             users::enable,
         )
         .post(
+            "/admin/users/{user_id}/sessions/end",
+            Policy::GlobalAdmin,
+            users::end_sessions,
+        )
+        .post(
             "/admin/users/{user_id}/link",
             Policy::GlobalAdmin,
             users::issue_link,

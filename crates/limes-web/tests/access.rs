@@ -389,6 +389,7 @@ impl Fixture {
             alpha("POST", "/admin/users/{user_id}/disable", vec![]),
             alpha("POST", "/admin/users/{user_id}/enable", vec![]),
             alpha("POST", "/admin/users/{user_id}/link", vec![]),
+            alpha("POST", "/admin/users/{user_id}/sessions/end", vec![]),
             alpha("POST", "/admin/users/{user_id}/totp/reset", vec![]),
             plain("GET", "/admin/system"),
             plain("GET", "/admin/audit"),
