@@ -109,7 +109,10 @@ fn target(event: &AuditRow, base: &str, assets: &HashMap<i64, String>) -> Option
         "remediation_created"
         | "remediation_updated"
         | "remediation_status"
-        | "remediation_message" => ("remediation", "Request"),
+        | "remediation_message"
+        | "remediation_item_added"
+        | "remediation_item_removed"
+        | "remediation_auto_grouped" => ("remediation", "Request"),
         _ => return None,
     };
     Some(Target {

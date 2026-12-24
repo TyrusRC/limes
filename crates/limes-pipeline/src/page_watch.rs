@@ -5,7 +5,7 @@
 
 use limes_checks::page::{self, Page};
 use limes_core::finding::{Confidence, Source, normalise_location};
-use limes_db::findings::{self, Observation};
+use limes_db::findings::{self, FindingChange, Observation};
 use limes_scanners::HttpService;
 use serde_json::json;
 use sqlx::PgConnection;
@@ -42,9 +42,9 @@ pub(crate) async fn observe(
     asset_id: i64,
     parts: &UrlParts,
     service: &HttpService,
-) -> Result<(), PipelineError> {
+) -> Result<Option<i64>, PipelineError> {
     let Some(current) = page_of(parts, service) else {
-        return Ok(());
+        return Ok(None);
     };
     let key = format!("{}:{}", parts.scheme, parts.port);
     let title = page::normalise_title(current.title);
@@ -58,7 +58,7 @@ pub(crate) async fn observe(
     )
     .await?
     else {
-        return Ok(());
+        return Ok(None);
     };
     let accepted = Page {
         title: &watch.accepted_title,
@@ -70,12 +70,12 @@ pub(crate) async fn observe(
         if let Some(finding_id) = watch.finding_id {
             limes_db::page_watch::close(connection, project_id, finding_id).await?;
         }
-        return Ok(());
+        return Ok(None);
     }
     // A replaced body under the accepted title raises nothing, and closes nothing either: restoring the title alone
     // proves nothing.
     if !page::is_replaced(accepted, current) {
-        return Ok(());
+        return Ok(None);
     }
     let definition =
         limes_checks::definition(page::PAGE_CHANGED).ok_or(PipelineError::InvalidPayload)?;
@@ -104,5 +104,5 @@ pub(crate) async fn observe(
     )
     .await?;
     limes_db::page_watch::link(connection, project_id, asset_id, &key, recorded.id).await?;
-    Ok(())
+    Ok((recorded.change != FindingChange::Seen).then_some(recorded.id))
 }

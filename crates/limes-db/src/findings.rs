@@ -4,7 +4,7 @@
 //! Functions that take a `&mut PgConnection` are meant to run inside the caller's transaction (ingestion writes
 //! findings, sightings, closures and coverage together).
 
-use crate::{DbError, briefing::escape_like, record_audit_event};
+use crate::{DbError, briefing::escape_like, record_audit_event, remediation_rules};
 use limes_core::finding::{
     self, Category, Confidence, CoverageStatus, Severity, Source, Status, WaiverKind,
 };
@@ -159,6 +159,9 @@ pub struct RecordedFinding {
 /// Inserts the finding or refreshes it. A finding in `fixed` that is seen again becomes `regressed` with
 /// `reopened_count + 1` and its `first_seen` resets; `waived` and `false_positive` keep their status. The asset
 /// must belong to the project, otherwise `DbError::Invalid`.
+///
+/// Does not group the finding: before committing, and after the last finding write of the transaction, the caller
+/// passes every `New` and `Regressed` id to [`remediation_rules::apply_rules`].
 pub async fn record_finding(
     connection: &mut PgConnection,
     project_id: i64,
@@ -1043,16 +1046,37 @@ pub async fn revoke_waiver(
     waiver_id: i64,
     actor_id: i64,
 ) -> Result<bool, DbError> {
-    let result = sqlx::query(
+    let mut transaction = pool.begin().await?;
+    let revoked: Option<(String, bool)> = sqlx::query_as(
         "UPDATE waivers SET revoked_at = now(), revoked_by = $3
-         WHERE project_id = $1 AND id = $2 AND revoked_at IS NULL",
+         WHERE project_id = $1 AND id = $2 AND revoked_at IS NULL
+         RETURNING definition_id, approved_at IS NOT NULL AND (expires_at IS NULL OR expires_at > now())",
     )
     .bind(project_id)
     .bind(waiver_id)
     .bind(actor_id)
-    .execute(pool)
+    .fetch_optional(&mut *transaction)
     .await?;
-    Ok(result.rows_affected() > 0)
+    if let Some((definition_id, true)) = &revoked {
+        // The findings the waiver covered are open again; rules group the ones no other waiver covers.
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT f.id FROM findings f JOIN waivers w ON w.project_id = f.project_id AND w.id = $2
+             WHERE f.project_id = $1 AND f.definition_id = $3 AND f.status IN ('open', 'regressed')
+               AND (w.scope = 'definition_all_assets'
+                    OR (w.scope = 'finding' AND w.finding_id = f.id)
+                    OR (w.scope = 'definition_selected_assets' AND EXISTS (
+                           SELECT 1 FROM waiver_assets wa WHERE wa.waiver_id = w.id AND wa.asset_id = f.asset_id)))
+             ORDER BY f.id",
+        )
+        .bind(project_id)
+        .bind(waiver_id)
+        .bind(definition_id)
+        .fetch_all(&mut *transaction)
+        .await?;
+        remediation_rules::apply_rules(&mut transaction, project_id, &ids).await?;
+    }
+    transaction.commit().await?;
+    Ok(revoked.is_some())
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1474,16 +1498,21 @@ pub async fn reopen_finding(
     actor_id: i64,
 ) -> Result<u64, DbError> {
     let mut transaction = pool.begin().await?;
-    let revoked = sqlx::query(
+    // Each row says whether the revoked waiver was in force, so that only a finding that really reopens is grouped.
+    let revoked: Vec<bool> = sqlx::query_scalar(
         "UPDATE waivers SET revoked_at = now(), revoked_by = $3
-         WHERE project_id = $1 AND finding_id = $2 AND scope = 'finding' AND revoked_at IS NULL",
+         WHERE project_id = $1 AND finding_id = $2 AND scope = 'finding' AND revoked_at IS NULL
+         RETURNING approved_at IS NOT NULL AND (expires_at IS NULL OR expires_at > now())",
     )
     .bind(project_id)
     .bind(finding_id)
     .bind(actor_id)
-    .execute(&mut *transaction)
-    .await?
-    .rows_affected();
+    .fetch_all(&mut *transaction)
+    .await?;
+    if revoked.contains(&true) {
+        remediation_rules::apply_rules(&mut transaction, project_id, &[finding_id]).await?;
+    }
+    let revoked = revoked.len() as u64;
     if revoked > 0 {
         record_finding_events(
             &mut transaction,

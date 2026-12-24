@@ -83,6 +83,7 @@ pub enum Section {
     ScanIdentity,
     Sla,
     Exclusions,
+    RemediationRules,
     Members,
     Audit,
     /// Reached from the search box in the header, so it has no link of its own.
@@ -99,11 +100,12 @@ impl Section {
                 | Self::ScanIdentity
                 | Self::Sla
                 | Self::Exclusions
+                | Self::RemediationRules
                 | Self::Audit
         )
     }
 
-    const ALL: [(Self, &'static str, &'static str); 18] = [
+    const ALL: [(Self, &'static str, &'static str); 19] = [
         (Self::Overview, "Overview", ""),
         (Self::Findings, "Findings", "/findings"),
         (Self::AttackPaths, "Attack paths", "/attack-paths"),
@@ -120,6 +122,11 @@ impl Section {
         (Self::ScanIdentity, "Scan identity", "/scan-identity"),
         (Self::Exclusions, "Exclusions", "/exclusions"),
         (Self::Sla, "SLA policy", "/sla"),
+        (
+            Self::RemediationRules,
+            "Remediation rules",
+            "/remediation-rules",
+        ),
         (Self::Members, "Members", "/members"),
         (Self::Audit, "Audit log", "/audit"),
     ];
@@ -153,6 +160,7 @@ impl Section {
             Self::ScanIdentity => "fingerprint",
             Self::Sla => "calendar-clock",
             Self::Exclusions => "shield-check",
+            Self::RemediationRules => "wrench",
             Self::Members => "users",
             Self::Audit => "scroll-text",
             Self::Search => "search",

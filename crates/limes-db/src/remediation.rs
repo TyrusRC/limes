@@ -21,6 +21,44 @@ pub const REQUEST_UPDATED_ACTION: &str = "remediation_updated";
 pub const REQUEST_STATUS_ACTION: &str = "remediation_status";
 pub const REQUEST_MESSAGE_ACTION: &str = "remediation_message";
 pub const NOTE_ADDED_ACTION: &str = "note_added";
+pub const ITEM_ADDED_ACTION: &str = "remediation_item_added";
+pub const ITEM_REMOVED_ACTION: &str = "remediation_item_removed";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Priority {
+    Low,
+    Medium,
+    High,
+    Urgent,
+}
+
+impl Priority {
+    pub const ALL: [Self; 4] = [Self::Low, Self::Medium, Self::High, Self::Urgent];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Urgent => "urgent",
+        }
+    }
+}
+
+impl FromStr for Priority {
+    type Err = UnknownPriority;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|priority| priority.as_str() == value)
+            .ok_or(UnknownPriority)
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("unknown remediation priority")]
+pub struct UnknownPriority;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestStatus {
@@ -178,6 +216,7 @@ pub struct RequestRow {
     pub id: i64,
     pub title: String,
     pub status: String,
+    pub priority: String,
     /// The member's username, the free-text owner, or empty.
     pub owner: String,
     pub assignee_user_id: Option<i64>,
@@ -199,7 +238,7 @@ impl RequestRow {
     }
 }
 
-const REQUEST_SELECT: &str = "SELECT r.id, r.title, r.status,
+const REQUEST_SELECT: &str = "SELECT r.id, r.title, r.status, r.priority,
         COALESCE(u.username::text, r.owner_name, '') AS owner, r.assignee_user_id,
         COALESCE(r.due_date::text, '') AS due_date,
         (r.status IN ('open', 'in_progress') AND r.due_date IS NOT NULL AND r.due_date < current_date) AS is_overdue,
@@ -242,6 +281,9 @@ pub async fn list_requests_sorted(
     let order = match sort {
         "title" => "lower(r.title), r.id DESC",
         "status" => "r.status, r.id DESC",
+        "priority" => {
+            "array_position(ARRAY['urgent', 'high', 'medium', 'low'], r.priority), r.id DESC"
+        }
         "owner" => "lower(COALESCE(u.username::text, r.owner_name)) NULLS LAST, r.id DESC",
         "due" => "r.due_date ASC NULLS LAST, r.id DESC",
         "fixed" => {
@@ -449,6 +491,156 @@ pub async fn update_request(
     .await?;
     transaction.commit().await?;
     Ok(Change::Done)
+}
+
+pub async fn set_priority(
+    pool: &PgPool,
+    project_id: i64,
+    request_id: i64,
+    actor_id: i64,
+    priority: Priority,
+) -> Result<Change, DbError> {
+    let mut transaction = pool.begin().await?;
+    let updated = sqlx::query(
+        "UPDATE remediation_requests SET priority = $3, updated_at = now() WHERE project_id = $1 AND id = $2",
+    )
+    .bind(project_id)
+    .bind(request_id)
+    .bind(priority.as_str())
+    .execute(&mut *transaction)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Ok(Change::NotFound);
+    }
+    record_audit_event(
+        &mut *transaction,
+        Some(actor_id),
+        Some(project_id),
+        REQUEST_UPDATED_ACTION,
+        &format!("{request_id}:priority {}", priority.as_str()),
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(Change::Done)
+}
+
+/// What adding or removing one finding did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemChange {
+    Done,
+    /// No such request in this project.
+    NotFound,
+    /// The request is resolved, verified or closed as won't fix: what it held is the record.
+    Closed,
+    /// The finding is not in this project (when adding) or not in this request (when removing).
+    NoSuchFinding,
+    AlreadyThere,
+    /// The request holds [`MAX_ITEMS_PER_REQUEST`] findings.
+    Full,
+}
+
+/// Adds or removes one finding by hand. Neither the finding's status nor the request's changes.
+pub async fn set_item(
+    pool: &PgPool,
+    project_id: i64,
+    request_id: i64,
+    finding_id: i64,
+    actor_id: i64,
+    is_member: bool,
+) -> Result<ItemChange, DbError> {
+    let mut transaction = pool.begin().await?;
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM remediation_requests WHERE project_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(project_id)
+    .bind(request_id)
+    .fetch_optional(&mut *transaction)
+    .await?;
+    let Some(status) = status else {
+        return Ok(ItemChange::NotFound);
+    };
+    if matches!(status.as_str(), "resolved" | "verified" | "wont_fix") {
+        return Ok(ItemChange::Closed);
+    }
+    if is_member {
+        let (exists, has_it, count): (bool, bool, i64) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM findings WHERE project_id = $1 AND id = $3),
+                    EXISTS (SELECT 1 FROM remediation_items WHERE request_id = $2 AND finding_id = $3),
+                    (SELECT count(*) FROM remediation_items WHERE request_id = $2)",
+        )
+        .bind(project_id)
+        .bind(request_id)
+        .bind(finding_id)
+        .fetch_one(&mut *transaction)
+        .await?;
+        if !exists {
+            return Ok(ItemChange::NoSuchFinding);
+        }
+        if has_it {
+            return Ok(ItemChange::AlreadyThere);
+        }
+        if count >= MAX_ITEMS_PER_REQUEST as i64 {
+            return Ok(ItemChange::Full);
+        }
+        sqlx::query(
+            "INSERT INTO remediation_items (project_id, request_id, finding_id) VALUES ($1, $2, $3)",
+        )
+        .bind(project_id)
+        .bind(request_id)
+        .bind(finding_id)
+        .execute(&mut *transaction)
+        .await?;
+    } else {
+        let removed = sqlx::query(
+            "DELETE FROM remediation_items WHERE project_id = $1 AND request_id = $2 AND finding_id = $3",
+        )
+        .bind(project_id)
+        .bind(request_id)
+        .bind(finding_id)
+        .execute(&mut *transaction)
+        .await?
+        .rows_affected();
+        if removed == 0 {
+            return Ok(ItemChange::NoSuchFinding);
+        }
+    }
+    record_audit_event(
+        &mut *transaction,
+        Some(actor_id),
+        Some(project_id),
+        if is_member {
+            ITEM_ADDED_ACTION
+        } else {
+            ITEM_REMOVED_ACTION
+        },
+        &format!("{request_id}:finding {finding_id}"),
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(ItemChange::Done)
+}
+
+/// Open or regressed findings that are not in the request yet, the most severe first: what a person can add.
+pub async fn list_addable(
+    pool: &PgPool,
+    project_id: i64,
+    request_id: i64,
+) -> Result<Vec<ItemRow>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT f.id AS finding_id, f.severity, d.title, a.value AS asset_value, f.location, f.status
+         FROM findings f
+         JOIN assets a ON a.project_id = f.project_id AND a.id = f.asset_id
+         JOIN finding_definitions d ON d.id = f.definition_id
+         WHERE f.project_id = $1 AND f.status IN ('open', 'regressed')
+           AND NOT EXISTS (SELECT 1 FROM remediation_items i WHERE i.request_id = $2 AND i.finding_id = f.id)
+         ORDER BY f.severity DESC, f.id DESC LIMIT $3",
+    )
+    .bind(project_id)
+    .bind(request_id)
+    .bind(MAX_PAGE_SIZE)
+    .fetch_all(pool)
+    .await?)
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]

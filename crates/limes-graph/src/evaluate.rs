@@ -8,7 +8,8 @@ use crate::rules::{Condition, Rule, builtin_rules};
 use crate::{GraphError, sql};
 use limes_core::finding::{Confidence, Severity, Source, normalise_location};
 use limes_core::tag::CRITICAL_TAGS;
-use limes_db::findings::{self, NewDefinition, Observation};
+use limes_db::findings::{self, FindingChange, NewDefinition, Observation};
+use limes_db::remediation_rules;
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 use std::collections::BTreeSet;
@@ -93,6 +94,7 @@ pub async fn evaluate_combinations(
     let mut transaction = pool.begin().await?;
     seed_rule_definitions(&mut transaction).await?;
     let mut stats = EvaluateStats::default();
+    let mut opened = Vec::new();
     for rule in rules {
         let anchors: Vec<(i64,)> = sqlx::query_as(sql::ELIGIBLE_ANCHORS)
             .bind(project_id)
@@ -104,7 +106,9 @@ pub async fn evaluate_combinations(
             stats.anchors += 1;
             match evaluate_rule(&mut transaction, project_id, anchor, rule).await? {
                 Some(matched) => {
-                    record_match(&mut transaction, project_id, anchor, rule, matched).await?;
+                    opened.extend(
+                        record_match(&mut transaction, project_id, anchor, rule, matched).await?,
+                    );
                     stats.matched += 1;
                 }
                 None => {
@@ -114,6 +118,8 @@ pub async fn evaluate_combinations(
             }
         }
     }
+    // Last, so that the grouping lock is not held while finding rows are still being locked.
+    remediation_rules::apply_rules(&mut transaction, project_id, &opened).await?;
     transaction.commit().await?;
     Ok(stats)
 }
@@ -325,7 +331,7 @@ async fn record_match(
     anchor: i64,
     rule: &Rule,
     matched: Evidence,
-) -> Result<(), GraphError> {
+) -> Result<Option<i64>, GraphError> {
     let finding_ids: Vec<i64> = matched.finding_ids.iter().copied().collect();
     let severity = escalated_severity(connection, project_id, rule, &finding_ids).await?;
     let location = normalise_location(Source::Graph, &rule.id, None)
@@ -355,7 +361,7 @@ async fn record_match(
         .bind(&finding_ids)
         .execute(connection)
         .await?;
-    Ok(())
+    Ok((recorded.change != FindingChange::Seen).then_some(recorded.id))
 }
 
 async fn escalated_severity(

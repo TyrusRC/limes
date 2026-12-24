@@ -4125,3 +4125,71 @@ async fn the_overview_lists_weekly_lines_activity_and_targets_to_look_at(pool: P
     assert!(!html.contains(HOSTILE), "activity titles are escaped");
     assert!(!html.contains(" style="), "no inline style");
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn remediation_rules_and_manual_grouping_work_from_the_pages(pool: PgPool) {
+    let lab = lab(pool).await;
+    let rules_url = "/projects/alpha/remediation-rules";
+    let empty = lab
+        .app
+        .post(&lab.admin, rules_url, &[("name", "x"), ("priority", "low")])
+        .await;
+    assert_eq!(empty.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let fields = [
+        ("name", "<b>urgent</b>"),
+        ("definition_pattern", "*"),
+        ("priority", "urgent"),
+    ];
+    let saved = lab.app.post(&lab.admin, rules_url, &fields).await;
+    assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+    let page = text(lab.app.get(&lab.admin, rules_url).await).await;
+    assert!(page.contains("definition *"), "{page}");
+    assert!(!page.contains("<b>urgent</b>"), "the name is escaped");
+
+    let request = lab.ids.request;
+    let base = format!("/projects/alpha/remediation/{request}");
+    let finding = lab.ids.finding.to_string();
+    let remove = format!("{base}/findings/{finding}/remove");
+    let refused = lab.app.post(&lab.reader, &remove, &[]).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let removed = lab.app.post(&lab.standard, &remove, &[]).await;
+    assert_eq!(removed.status(), StatusCode::SEE_OTHER);
+    let detail = text(lab.app.get(&lab.standard, &base).await).await;
+    assert!(detail.contains("Add a finding"), "{detail}");
+    let added = lab
+        .app
+        .post(
+            &lab.standard,
+            &format!("{base}/findings"),
+            &[("finding_id", &finding)],
+        )
+        .await;
+    assert_eq!(added.status(), StatusCode::SEE_OTHER);
+    let foreign = lab.other.finding.to_string();
+    let refused = lab
+        .app
+        .post(
+            &lab.standard,
+            &format!("{base}/findings"),
+            &[("finding_id", &foreign)],
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let priority = lab
+        .app
+        .post(
+            &lab.standard,
+            &format!("{base}/priority"),
+            &[("priority", "high")],
+        )
+        .await;
+    assert_eq!(priority.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM remediation_requests WHERE priority = 'high'"
+        )
+        .await,
+        1
+    );
+}

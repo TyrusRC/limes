@@ -2,7 +2,7 @@
 //! so a batch is applied completely or not at all.
 
 use crate::error::PipelineError;
-use limes_db::{assets, findings};
+use limes_db::{assets, findings, remediation_rules};
 use limes_scanners::{HttpService, Observation, PortService, PortSpec, Protocol};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -42,6 +42,7 @@ pub async fn apply_batch(
     batch: &[Observation],
 ) -> Result<BatchStats, PipelineError> {
     let mut stats = BatchStats::default();
+    let mut opened = Vec::new();
     for observation in batch {
         match observation {
             Observation::Subdomain { name, .. } => {
@@ -131,14 +132,16 @@ pub async fn apply_batch(
                     &mut stats,
                 )
                 .await?;
-                crate::page_watch::observe(
-                    connection,
-                    context.project_id,
-                    asset_id,
-                    &parts,
-                    service,
-                )
-                .await?;
+                opened.extend(
+                    crate::page_watch::observe(
+                        connection,
+                        context.project_id,
+                        asset_id,
+                        &parts,
+                        service,
+                    )
+                    .await?,
+                );
                 if let Some(name) = cdn_of(service) {
                     let value = json!({ "name": name });
                     let key = name.to_ascii_lowercase();
@@ -224,6 +227,8 @@ pub async fn apply_batch(
             Observation::Finding { .. } => {}
         }
     }
+    // Last, so that the grouping lock is not held while finding rows are still being locked.
+    remediation_rules::apply_rules(connection, context.project_id, &opened).await?;
     Ok(stats)
 }
 

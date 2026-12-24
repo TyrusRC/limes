@@ -18,7 +18,7 @@
 <h2>Findings</h2>
 <table>
   <caption class="visually-hidden">Findings in this request</caption>
-  <thead><tr><th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Asset</th><th scope="col">Status</th></tr></thead>
+  <thead><tr><th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Asset</th><th scope="col">Status</th>{% if can_edit_items %}<th scope="col">Actions</th>{% endif %}</tr></thead>
   <tbody>
     {% for item in items %}
     <tr>
@@ -26,10 +26,31 @@
       <th scope="row"><a href="{{ base }}/findings/{{ item.finding_id }}">{{ item.title }}</a></th>
       <td>{{ item.asset }}<br><code class="muted">{{ item.location }}</code></td>
       <td>{{ item.status|label }}</td>
+      {% if can_edit_items %}
+      <td>
+        <form class="inline-form" method="post" action="{{ base }}/remediation/{{ request.id }}/findings/{{ item.finding_id }}/remove">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit" class="secondary">Remove<span class="visually-hidden"> {{ item.title }} on {{ item.asset }}</span></button>
+        </form>
+      </td>
+      {% endif %}
     </tr>
     {% endfor %}
   </tbody>
 </table>
+{% if !addable.is_empty() %}
+<section class="panel" aria-labelledby="add-finding-heading">
+  <h2 id="add-finding-heading">Add a finding</h2>
+  <form method="post" action="{{ base }}/remediation/{{ request.id }}/findings">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <div class="field">
+      <label for="add-finding">Open finding (the 200 most severe are listed)</label>
+      <select id="add-finding" name="finding_id">{% for item in addable %}<option value="{{ item.finding_id }}">{{ item.severity }}: {{ item.title }} on {{ item.asset }}</option>{% endfor %}</select>
+    </div>
+    <button type="submit" class="secondary">Add finding</button>
+  </form>
+</section>
+{% endif %}
 {% if !messages.is_empty() || can_act %}
 <section class="panel" aria-labelledby="messages-heading">
   <h2 id="messages-heading">Messages</h2>
@@ -59,6 +80,7 @@
     <h2>Details</h2>
     <dl>
       <dt>Status</dt><dd>{{ request.status|label }}</dd>
+      <dt>Priority</dt><dd>{{ request.priority|label }}</dd>
       <dt>Owner</dt><dd>{% if request.owner.is_empty() %}Nobody yet{% else %}{{ request.owner }}{% endif %}</dd>
       <dt>Due</dt><dd{% if request.is_overdue %} class="overdue"{% endif %}>{% if request.due_date.is_empty() %}No due date{% else %}{{ request.due_date }}{% endif %}{% if request.is_overdue %} <span class="badge sev-high">overdue</span>{% endif %}</dd>
       <dt>Created</dt><dd>{{ request.created_at|when }}</dd>
@@ -71,6 +93,17 @@
     {% endif %}
   </section>
   {% if can_act %}
+  <section class="panel">
+    <h2>Priority</h2>
+    <form method="post" action="{{ base }}/remediation/{{ request.id }}/priority">
+      <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+      <div class="field">
+        <label for="request-priority">Priority</label>
+        <select id="request-priority" name="priority">{% for priority in priorities %}<option value="{{ priority }}"{% if *priority == request.priority %} selected{% endif %}>{{ priority|label }}</option>{% endfor %}</select>
+      </div>
+      <button type="submit" class="secondary">Save priority</button>
+    </form>
+  </section>
   <section class="panel">
     <h2>Owner and due date</h2>
     <form method="post" action="{{ base }}/remediation/{{ request.id }}/owner">

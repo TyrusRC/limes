@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Remediation rules - Limes{% endblock %}
+{% block content %}
+{% let is_open = !errors.is_empty() %}
+<header class="page-head">
+  <div>
+    <h1>Remediation rules</h1>
+    <p class="lede">A finding that opens or reopens and matches a rule is added to that rule's remediation request. Rules only group findings: they never resolve or verify anything.</p>
+  </div>
+  <div class="page-actions">
+    <a class="button secondary" href="{{ base }}/remediation">{% call ui::icon("wrench") %}{% endcall %}Requests</a>
+    {% call ui::opener("add-rule", "Add rule", "plus", "", is_open) %}{% endcall %}
+  </div>
+</header>
+{% include "_errors.html" %}
+{% call ui::drawer("add-rule", "Add a rule", is_open) %}
+<form method="post" action="{{ base }}/remediation-rules">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field"><label for="rr-name">Name</label><input id="rr-name" name="name" type="text" maxlength="100" required>
+    <p class="hint">Also the title of the requests the rule creates.</p></div>
+  <div class="field"><label for="rr-pattern">Definition id pattern</label><input id="rr-pattern" name="definition_pattern" type="text" maxlength="200">
+    <p class="hint">The whole id, with * for any text, for example cve:* or *:tls-*.</p></div>
+  <div class="field"><label for="rr-sev">Minimum severity</label>
+    <select id="rr-sev" name="min_severity"><option value="">Any</option><option value="0">Info</option><option value="1">Low</option><option value="2">Medium</option><option value="3">High</option><option value="4">Critical</option></select></div>
+  <div class="field"><label for="rr-category">Category</label>
+    <select id="rr-category" name="category"><option value="">Any</option>{% for category in categories %}<option value="{{ category }}">{{ category|label }}</option>{% endfor %}</select></div>
+  <div class="field"><label for="rr-tag">Asset tag</label>
+    <select id="rr-tag" name="tag_id"><option value="">Any</option>{% for tag in tags %}<option value="{{ tag.0 }}">{{ tag.1 }}</option>{% endfor %}</select></div>
+  <div class="field"><label for="rr-priority">Priority of the requests</label>
+    <select id="rr-priority" name="priority">{% for priority in priorities %}<option value="{{ priority }}"{% if *priority == "medium" %} selected{% endif %}>{{ priority|label }}</option>{% endfor %}</select></div>
+  <button type="submit">Add rule</button>
+</form>
+{% endcall %}
+{% if rules.is_empty() %}
+{% call ui::empty("wrench", "No remediation rule yet", "Without a rule, findings are grouped into requests by hand.") %}{% if !is_open %}<button type="button" popovertarget="add-rule">Add the first rule</button>{% endif %}{% endcall %}
+{% else %}
+<table>
+  <caption class="visually-hidden">Remediation rules</caption>
+  <thead><tr><th scope="col">Name</th><th scope="col">Matches</th><th scope="col">Priority</th><th scope="col">Current request</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+  <tbody>
+    {% for rule in rules %}
+    <tr>
+      <th scope="row">{{ rule.name }}</th>
+      <td>{{ rule.matches }}</td>
+      <td>{{ rule.priority|label }}</td>
+      <td>{% if let Some(request_id) = rule.request_id %}<a href="{{ base }}/remediation/{{ request_id }}">Request {{ request_id }}</a>{% else %}<span class="muted">None yet</span>{% endif %}</td>
+      <td><span class="state{% if rule.is_enabled %} state-good{% endif %}">{% if rule.is_enabled %}Enabled{% else %}Disabled{% endif %}</span></td>
+      <td>
+        <div class="row-actions">
+        <form class="inline-form" method="post" action="{{ base }}/remediation-rules/{{ rule.id }}/toggle">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit" class="secondary">{% if rule.is_enabled %}Disable{% else %}Enable{% endif %}<span class="visually-hidden"> {{ rule.name }}</span></button>
+        </form>
+        {% call ui::confirm(format!("delete-{}", rule.id), "Delete", "danger-outline", rule.name, format!("Delete the rule {}?", rule.name), "It stops grouping findings. The requests it made stay.", format!("{}/remediation-rules/{}/delete", self.base, rule.id), page.csrf_token) %}{% endcall %}
+        </div>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

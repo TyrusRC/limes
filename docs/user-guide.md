@@ -11,7 +11,7 @@ project's admin. Each member has one role in the project:
 |---|---|
 | `read_only` | Look at everything in the project. |
 | `standard` | Also add and tag assets, decide candidates, start and stop scans, waive findings, create and update remediation requests, write messages and notes. |
-| `admin` | Also manage members (Members page), read the audit log, turn automatic approval on or off (Review page), verify or close remediation requests. |
+| `admin` | Also manage members (Members page), read the audit log, turn automatic approval on or off (Review page), verify or close remediation requests, manage remediation rules. |
 
 A global admin acts as admin in every project. A project you are not a member of looks exactly like one that does
 not exist (404). A global admin creates local accounts under **Users** (Projects page, "Manage
@@ -123,7 +123,12 @@ remediation requests (by title or owner) in that project. It needs at least 2 ch
 ## Remediation
 On **Findings**, tick the findings that someone must fix, then fill in "Request remediation for the selected
 findings": a title, an owner (a project member, or a free-text name for someone without an account) and an optional
-due date. The request appears under **Remediation**, which you can filter by status.
+due date. The request appears under **Remediation**, which you can filter by status and sort by priority.
+
+Each request has a priority (`low`, `medium`, `high`, `urgent`; `medium` unless you or a rule set another). `standard`
+members can change it, and can add an open finding to a request or remove one on the request's page, unless the request
+is `resolved`, `verified` or `wont_fix`. To change the findings of a resolved request, first move it back to `open` or
+`in_progress`.
 
 A request's page lists its findings, a message thread and the owner and due date. Statuses are `open`, `in_progress`,
 `resolved`, `verified` and `wont_fix`:
@@ -133,6 +138,22 @@ A request's page lists its findings, a message thread and the owner and due date
 - An active request past its due date is highlighted as overdue.
 - When every finding in a request is fixed, the request shows **ready to verify**. Nothing changes by itself: a
   person still marks it resolved and an admin verifies it.
+
+### Remediation rules
+A project admin can have findings grouped automatically (**Remediation rules** under Settings). A rule has any of: a
+definition id pattern (the whole id, `*` standing for any text), a minimum severity, a category and an asset tag.
+Every criterion that is set must match. When a finding opens or reopens (new, seen again after it was fixed, or its
+waiver revoked) and matches, it is added to the rule's current request. A new request, named after the rule and with
+the rule's priority, is made when the rule has none that is `open` or `in_progress`, or when that one already holds
+200 findings. A finding that matches several rules is added to each of their requests.
+
+- Rules only group. They never change the status of a finding or of a request.
+- Findings that were already open when the rule was added are not grouped; add them by hand.
+- A waived finding is left out. A waiver that simply expires does not count as reopening.
+- The tag is checked against the tags the asset has at that moment, so a tag that a scan derives only after it found
+  the finding does not count for that finding.
+- A finding you removed by hand is added again if it is fixed and later reopens.
+- Deleting a rule keeps its requests. Deleting a tag deletes the rules that use it.
 
 ## Audit log
 Project admins find it under Settings: who did what in the project, newest first, with filters for the dates (UTC), the

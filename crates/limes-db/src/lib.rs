@@ -21,6 +21,7 @@ pub mod overview;
 pub mod page_watch;
 pub mod projects;
 pub mod remediation;
+pub mod remediation_rules;
 pub mod reports;
 pub mod retention;
 pub mod scan_identity;

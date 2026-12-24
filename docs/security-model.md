@@ -156,7 +156,9 @@ What is built, and how it is protected.
   database. Status moves follow a transition table enforced in code and by a database trigger. Standard members create
   and update requests; verifying or closing (won't fix) a request needs the project admin role. A request whose findings
   are all fixed only shows "ready to verify"; a person still verifies. Every create, status change, owner change,
-  message and note is an audit event.
+  message and note is an audit event. Remediation rules (project admin, at most 50 per project) only group findings
+  into requests: they change no status. The pattern is matched with `*` as the only wildcard, and each rule change,
+  automatic addition (no actor) and manual addition or removal is audited.
 - **Roles.** Per-project `read_only` < `standard` < `admin`, plus a global admin. Every route declares a policy and
   every project query is scoped by project; unauthorized access is denied by default.
 - **Audit.** `audit_events` is append-only (a database trigger refuses updates and deletes). Recorded: logins and

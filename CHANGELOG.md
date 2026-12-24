@@ -10,6 +10,11 @@ First release: attack-surface management for the root domains you own.
 
 ### Added
 
+#### Remediation rules
+- Project admins can add rules that group findings into remediation requests as they open or reopen, by definition id
+  pattern, minimum severity, category or asset tag. Rules never resolve or verify anything.
+- Remediation requests have a priority, and findings can be added to or removed from a request by hand.
+
 #### Scan levels
 - Light, standard, maximum and custom levels for a scan and for each root's scheduled scans; a level only closes what it
   looked for itself.
