@@ -2507,7 +2507,10 @@ async fn inventory_views_escape_scan_data_and_export_without_formulas(pool: PgPo
             (
                 "tls",
                 "443",
-                serde_json::json!({ "subject_cn": marker, "issuer_cn": "+cmd", "not_after": "2001-01-01T00:00:00Z" }),
+                serde_json::json!({
+                    "subject_cn": marker, "issuer_cn": "+cmd", "protocol": marker,
+                    "not_before": "2000-01-01T00:00:00Z", "not_after": "2001-01-01T00:00:00Z",
+                }),
             ),
             (
                 "ports",
@@ -2563,6 +2566,29 @@ async fn inventory_views_escape_scan_data_and_export_without_formulas(pool: PgPo
     )
     .await;
     assert!(services.contains("Expired") && services.contains("&#60;script&#62;"));
+
+    let certificates = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/assets/certificates")
+            .await,
+    )
+    .await;
+    assert!(
+        certificates.contains(">TLS version<")
+            && certificates.contains(">Valid from<")
+            && certificates.contains("2000-01-01"),
+        "{certificates}"
+    );
+    let certificates_csv = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/assets/certificates.csv")
+            .await,
+    )
+    .await;
+    assert!(
+        certificates_csv.contains("tls_version") && certificates_csv.contains("valid_from"),
+        "{certificates_csv}"
+    );
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]

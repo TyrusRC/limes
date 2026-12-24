@@ -350,6 +350,40 @@ async fn certificates_are_sorted_by_expiry_and_bad_dates_are_unknown(pool: PgPoo
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn certificates_show_the_tls_version_and_the_start_of_validity(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    let a = lab.host(lab.alpha, "a.example.com").await;
+    let starts = lab.date(-30).await;
+    let ends = lab.date(200).await;
+    lab.fact(
+        lab.alpha,
+        a,
+        "tls",
+        "443",
+        json!({ "protocol": "tls12", "not_before": starts, "not_after": ends }),
+    )
+    .await;
+    // A date that does not parse must leave the field unknown rather than fail the query.
+    lab.fact(
+        lab.alpha,
+        a,
+        "tls",
+        "444",
+        json!({ "protocol": "tls10", "not_before": "not a date", "not_after": ends }),
+    )
+    .await;
+    let rows = inventory::certificates(&lab.pool, lab.alpha, &CertificateFilter::default(), ALL)
+        .await
+        .unwrap();
+    let by_port: std::collections::HashMap<i32, _> =
+        rows.into_iter().map(|row| (row.port, row)).collect();
+    assert_eq!(by_port[&443].tls_version.as_deref(), Some("tls12"));
+    assert_eq!(by_port[&443].starts.as_deref(), Some(&starts[..10]));
+    assert_eq!(by_port[&444].tls_version.as_deref(), Some("tls10"));
+    assert_eq!(by_port[&444].starts, None);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn addresses_gather_hosts_and_ports_in_every_spelling(pool: PgPool) {
     let lab = Lab::new(pool).await;
     let a = lab.host(lab.alpha, "a.example.com").await;

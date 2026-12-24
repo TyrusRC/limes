@@ -53,10 +53,13 @@ const OBSERVED: &str = r"
         FROM facts WHERE kind = 'ports' AND port IS NOT NULL
     ), dated AS (
         SELECT asset_id, host, port, value ->> 'subject_cn' AS subject, value ->> 'issuer_cn' AS issuer,
-               value -> 'self_signed' = 'true' AS self_signed, last_seen,
+               value -> 'self_signed' = 'true' AS self_signed, value ->> 'protocol' AS tls_version, last_seen,
                CASE WHEN value ->> 'not_after' ~* '^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$'
                          AND pg_input_is_valid(value ->> 'not_after', 'timestamptz')
-                    THEN (value ->> 'not_after')::timestamptz END AS ends
+                    THEN (value ->> 'not_after')::timestamptz END AS ends,
+               CASE WHEN value ->> 'not_before' ~* '^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$'
+                         AND pg_input_is_valid(value ->> 'not_before', 'timestamptz')
+                    THEN (value ->> 'not_before')::timestamptz END AS starts
         FROM facts WHERE kind = 'tls' AND port IS NOT NULL
     ), certs AS (
         SELECT *, floor(extract(epoch FROM ends - now()) / 86400)::bigint AS days_left,
@@ -552,6 +555,10 @@ pub struct Certificate {
     pub subject: Option<String>,
     pub issuer: Option<String>,
     pub self_signed: bool,
+    /// As the scanner reported it, such as `tls12`; shapes vary by tool, so this is shown as given.
+    pub tls_version: Option<String>,
+    /// `YYYY-MM-DD`; `None` when the scanner reported no readable date.
+    pub starts: Option<String>,
     /// `YYYY-MM-DD`; `None` when the scanner reported no readable date.
     pub ends: Option<String>,
     pub days_left: Option<i64>,
@@ -568,7 +575,8 @@ pub async fn certificates(
 ) -> Result<Vec<Certificate>, DbError> {
     let sql = format!(
         "WITH {FACTS}, {OBSERVED}
-         SELECT asset_id, host, port, subject, issuer, COALESCE(self_signed, false) AS self_signed,
+         SELECT asset_id, host, port, subject, issuer, COALESCE(self_signed, false) AS self_signed, tls_version,
+                to_char(certs.starts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS starts,
                 to_char(certs.ends AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS ends, days_left, state,
                 to_char(certs.last_seen AT TIME ZONE 'UTC', {SEEN_FORMAT}) AS last_seen
          FROM certs
@@ -603,6 +611,8 @@ pub async fn certificates_csv(
             "subject",
             "issuer",
             "self_signed",
+            "tls_version",
+            "valid_from",
             "expires",
             "state",
             "last_seen",
@@ -616,6 +626,8 @@ pub async fn certificates_csv(
                     row.subject.unwrap_or_default(),
                     row.issuer.unwrap_or_default(),
                     row.self_signed.to_string(),
+                    row.tls_version.unwrap_or_default(),
+                    row.starts.unwrap_or_default(),
                     row.ends.unwrap_or_default(),
                     row.state,
                     row.last_seen,

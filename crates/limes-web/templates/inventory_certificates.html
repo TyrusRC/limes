@@ -33,7 +33,7 @@
 <p class="result-count">{{ links.range }}</p>
 <table>
   <caption class="visually-hidden">Certificates, the first to expire first</caption>
-  <thead><tr><th scope="col">Host</th><th scope="col">Port</th><th scope="col">Subject</th><th scope="col">Issuer</th><th scope="col">Expires</th><th scope="col">Last seen</th></tr></thead>
+  <thead><tr><th scope="col">Host</th><th scope="col">Port</th><th scope="col">Subject</th><th scope="col">Issuer</th><th scope="col">TLS version</th><th scope="col">Valid from</th><th scope="col">Expires</th><th scope="col">Last seen</th></tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>
@@ -41,6 +41,8 @@
       <td>{{ row.certificate.port }}</td>
       <td class="scan-text">{% if let Some(subject) = row.certificate.subject %}{{ subject }}{% endif %}</td>
       <td class="scan-text">{% if let Some(issuer) = row.certificate.issuer %}{{ issuer }}{% endif %}{% if row.certificate.self_signed %} <span class="badge nowrap">Self-signed</span>{% endif %}</td>
+      <td class="nowrap">{% if let Some(version) = row.certificate.tls_version %}{{ version }}{% endif %}</td>
+      <td class="nowrap">{% if let Some(starts) = row.certificate.starts %}{{ starts }}{% endif %}</td>
       <td>{% if !row.expiry.class.is_empty() %}<span class="{{ row.expiry.class }}">{{ row.expiry.text }}</span>{% else %}{{ row.expiry.text }}{% endif %}{% if let Some(ends) = &row.certificate.ends %} <span class="muted nowrap">{{ ends }}</span>{% endif %}</td>
       <td>{% call ui::when(row.certificate.last_seen) %}{% endcall %}</td>
     </tr>
