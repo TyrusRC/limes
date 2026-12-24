@@ -135,7 +135,10 @@ lifetime under 180 days or without a valid `max-age`, a Content-Security-Policy 
 suggests a session or login without `HttpOnly`.
 
 These read only the response the web probe already gets (the front page), so cookies set later, for instance at login,
-are not seen. Cookie values are never stored. Exposed files such as `.git/` are looked for by the nuclei step; the
+are not seen. Cookie values are never stored, and generated parts of cookie names are shown as `*`. A cookie finding
+closes only after a successful or redirecting answer that sets cookies with the flags; a refused probe or an answer
+without cookies leaves it open. A Content-Security-Policy too long to capture whole (over 16,384 characters) is not
+judged, and an open finding about it stays open. Exposed files such as `.git/` are looked for by the nuclei step; the
 templates that look for `.env` files are not in the shipped bundle, so those are not checked.
 
 ## Page change watch

@@ -587,7 +587,7 @@ fn present_but_weak_headers_are_flagged() {
         assert!(weak("content-security-policy", value).is_empty(), "{value}");
     }
     // A policy cut at the capture limit is not judged.
-    let cut = format!("img-src {}", "a".repeat(504));
+    let cut = format!("img-src {}", "a".repeat(503));
     assert!(weak("content-security-policy", &cut).is_empty());
     assert_eq!(
         weak("referrer-policy", "origin, unsafe-url"),
@@ -614,4 +614,58 @@ fn cookie_flags_are_checked_on_https_only() {
     assert_eq!(found[1].evidence["cookies"], json!(["theme"]));
     let plain = evaluate(&asset("a.example.com", vec![http("http:80", value)]));
     assert!(!ids(&plain).iter().any(|id| id.starts_with("web.cookie")));
+}
+
+#[test]
+fn cut_policies_and_unproven_cookies_are_held() {
+    let held = |value: Value| {
+        crate::unjudged(&asset("a.example.com", vec![http("https:443", value)]))
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>()
+    };
+    let cookies = ["web.cookie_no_secure", "web.cookie_no_httponly"];
+    assert!(held(json!({ "status": 302, "cookies": [] })).is_empty());
+    for value in [
+        json!({ "status": 200 }),
+        json!({ "status": 403, "cookies": [] }),
+        json!({ "cookies": [] }),
+    ] {
+        assert_eq!(held(value.clone()), cookies, "{value}");
+    }
+    let long = json!({ "status": 200, "cookies": [], "csp_truncated": true,
+        "headers": { "content-security-policy": "img-src x" } });
+    assert_eq!(
+        held(long.clone()),
+        ["web.csp_weak", "web.frame_options_missing"]
+    );
+    let found = evaluate(&asset("a.example.com", vec![http("https:443", long)]));
+    assert!(!ids(&found).contains(&"web.csp_weak"));
+    assert!(!ids(&found).contains(&"web.frame_options_missing"));
+}
+
+#[test]
+fn auth_counts_as_a_session_cookie_only_as_a_word() {
+    let names = [
+        "author",
+        "authority",
+        "x-auth",
+        "authtoken",
+        ".ASPXAUTH",
+        "user.auth_v2",
+    ];
+    let cookies: Vec<_> = names
+        .iter()
+        .map(|name| json!({ "name": name, "secure": true, "http_only": false }))
+        .collect();
+    let value = json!({ "status": 200, "cookies": cookies });
+    let found = evaluate(&asset("a.example.com", vec![http("https:443", value)]));
+    let finding = found
+        .iter()
+        .find(|finding| finding.definition_id == "web.cookie_no_httponly")
+        .unwrap();
+    assert_eq!(
+        finding.evidence["cookies"],
+        json!(["x-auth", "authtoken", ".ASPXAUTH", "user.auth_v2"])
+    );
 }

@@ -18,20 +18,24 @@ fn is_invisible_formatting(character: char) -> bool {
 /// Turns any whitespace into a single space, drops control and invisible characters, trims, and caps the
 /// result at `max_chars` characters.
 pub(crate) fn clean_text(raw: &str, max_chars: usize) -> String {
-    let cleaned: String = raw
-        .chars()
-        .filter_map(|character| {
-            if character.is_whitespace() {
-                Some(' ')
-            } else if character.is_control() || is_invisible_formatting(character) {
-                None
-            } else {
-                Some(character)
-            }
-        })
-        .take(max_chars)
-        .collect();
-    cleaned.trim().to_owned()
+    clean_text_flagged(raw, max_chars).0
+}
+
+/// [`clean_text`] that also says whether the cap cut anything off. The flag is taken before trimming, so it does not
+/// depend on the length of the result.
+pub(crate) fn clean_text_flagged(raw: &str, max_chars: usize) -> (String, bool) {
+    let mut characters = raw.chars().filter_map(|character| {
+        if character.is_whitespace() {
+            Some(' ')
+        } else if character.is_control() || is_invisible_formatting(character) {
+            None
+        } else {
+            Some(character)
+        }
+    });
+    let cleaned: String = characters.by_ref().take(max_chars).collect();
+    let cut = characters.next().is_some();
+    (cleaned.trim().to_owned(), cut)
 }
 
 /// Cleans every item, drops the ones that end up empty and keeps at most `MAX_ITEMS_PER_FIELD`.

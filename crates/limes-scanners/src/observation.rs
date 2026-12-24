@@ -66,10 +66,13 @@ pub struct HttpService {
     /// Allowlisted response headers (names lowercase with dashes). `None` when httpx reported no header block at
     /// all, so "not collected" is never mistaken for "no security headers".
     pub headers: Option<std::collections::BTreeMap<String, String>>,
+    /// The `Content-Security-Policy` in `headers` was cut at the capture limit, so it cannot be judged.
+    pub csp_truncated: bool,
     /// Names of the cookies the response set. Values are never read out of the header.
     pub cookie_names: Vec<String>,
-    /// Cookies the response set without `Secure` or `HttpOnly`.
-    pub weak_cookies: Vec<CookieFlags>,
+    /// Cookies the response set without `Secure` or `HttpOnly`. `None` when it set no cookie, `Some` and empty when
+    /// every cookie it set has both.
+    pub weak_cookies: Option<Vec<CookieFlags>>,
     /// The CDN, WAF or cloud provider httpx recognised from the address or CNAME, if any.
     pub cdn_name: Option<String>,
     /// `cdn`, `waf` or `cloud`: what `cdn_name` is, by the provider list httpx uses.

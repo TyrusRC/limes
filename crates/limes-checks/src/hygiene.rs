@@ -8,13 +8,14 @@ use serde_json::{Value, json};
 
 /// 180 days: the shortest lifetime common hardening guides accept.
 const MIN_HSTS_SECONDS: u64 = 15_552_000;
-/// The probe cuts header values at this length (`limes-scanners`); a cut policy cannot be judged.
-const CAPTURED_HEADER_CHARS: usize = 512;
+/// Facts stored before the probe wrote `csp_truncated` had every header cut at 512 characters, then trimmed.
+const OLD_CAPTURE_CHARS: usize = 511;
 
 /// Checks of one answered HTTPS service whose `headers` were captured.
 pub(crate) fn headers<'a>(
     location: &str,
     header: impl Fn(&str) -> Option<&'a str>,
+    csp_cut: bool,
     findings: &mut Vec<CheckFinding>,
 ) {
     let mut report = |id: &'static str, value: &str| {
@@ -31,7 +32,7 @@ pub(crate) fn headers<'a>(
         report("web.hsts_weak", value);
     }
     if let Some(value) = header("content-security-policy")
-        && value.chars().count() < CAPTURED_HEADER_CHARS
+        && !csp_cut
         // Several policies are all enforced, so one strict one is enough.
         && value.split(',').all(allows_any_script)
     {
@@ -42,6 +43,26 @@ pub(crate) fn headers<'a>(
     {
         report("web.referrer_policy_unsafe", value);
     }
+}
+
+/// Whether the stored policy is only the start of the real one.
+pub(crate) fn csp_is_cut(service: &Value) -> bool {
+    service
+        .get("csp_truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| {
+            service
+                .get("headers")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .any(|(name, value)| {
+                    name.eq_ignore_ascii_case("content-security-policy")
+                        && value
+                            .as_str()
+                            .is_some_and(|value| value.chars().count() >= OLD_CAPTURE_CHARS)
+                })
+        })
 }
 
 /// Browsers read the first header only; repeated ones arrive joined with a comma.
@@ -153,8 +174,22 @@ fn looks_like_session(name: &str) -> bool {
     if name.contains("csrf") || name.contains("xsrf") {
         return false;
     }
-    ["sess", "auth", "jwt"]
-        .iter()
-        .any(|part| name.contains(part))
-        || name.ends_with("sid")
+    // `auth` only as a whole word, or `author` and the like would count.
+    let auth = name.split(['_', '-', '.']).any(|token| {
+        [
+            "auth",
+            "authn",
+            "authorization",
+            "authtoken",
+            "authid",
+            "authkey",
+            "authcookie",
+            "authsid",
+            "aspxauth",
+            "oauth",
+            "oauthtoken",
+        ]
+        .contains(&token)
+    });
+    auth || ["sess", "jwt"].iter().any(|part| name.contains(part)) || name.ends_with("sid")
 }

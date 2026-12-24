@@ -50,7 +50,7 @@ pub(crate) fn redact_observation(redactor: &Redactor, observation: &mut Observat
             if let Some(headers) = service.headers.as_mut() {
                 headers.values_mut().for_each(clean);
             }
-            for cookie in &mut service.weak_cookies {
+            for cookie in service.weak_cookies.iter_mut().flatten() {
                 clean(&mut cookie.name);
             }
         }

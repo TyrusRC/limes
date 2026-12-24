@@ -587,3 +587,34 @@ async fn the_checks_tag_the_asset_and_drop_the_tag_with_the_fact(pool: PgPool) {
         .unwrap();
     assert!(names().await.is_empty());
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn findings_the_facts_cannot_judge_stay_open(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    let asset = lab.root;
+    let service = async |value: Value| {
+        fact(&lab, asset, "http", "https:443", value).await;
+        evaluate_checks(&lab.pool, lab.project, asset, CheckContext::default())
+            .await
+            .unwrap();
+        open_definitions(&lab, asset)
+            .await
+            .into_iter()
+            .filter(|id| id == "web.csp_weak" || id == "web.cookie_no_secure")
+            .collect::<Vec<_>>()
+    };
+    let both = ["web.cookie_no_secure", "web.csp_weak"];
+    let weak = json!({ "status": 200, "csp_truncated": false,
+        "headers": { "content-security-policy": "script-src *" },
+        "cookies": [{ "name": "a", "secure": false, "http_only": true }] });
+    assert_eq!(service(weak).await, both);
+    let blind = json!({ "status": 403, "cookies": [], "csp_truncated": true,
+        "headers": { "content-security-policy": "img-src x" } });
+    assert_eq!(service(blind).await, both);
+    let silent = json!({ "status": 200, "csp_truncated": true,
+        "headers": { "content-security-policy": "img-src x" } });
+    assert_eq!(service(silent).await, both);
+    let fixed = json!({ "status": 200, "cookies": [], "csp_truncated": false,
+        "headers": { "content-security-policy": "default-src 'self'" } });
+    assert!(service(fixed).await.is_empty());
+}

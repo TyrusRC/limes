@@ -526,6 +526,7 @@ fn http_value(service: &HttpService) -> Value {
     });
     if let (Some(headers), Some(object)) = (&service.headers, value.as_object_mut()) {
         object.insert("headers".to_owned(), json!(headers));
+        object.insert("csp_truncated".to_owned(), json!(service.csp_truncated));
     }
     // What the probe recognised at this service's address. Stored here and not in the `cdn` fact, which the dns
     // stage writes too.
@@ -545,14 +546,14 @@ fn http_value(service: &HttpService) -> Value {
             .collect();
         // Written even when empty: it also says that this probe collected what a WAF verdict needs.
         object.insert("edge_cookies".to_owned(), json!(cookies));
-        let weak: Vec<Value> = service
-            .weak_cookies
-            .iter()
-            .map(|cookie| {
-                json!({ "name": cookie.name, "secure": cookie.secure, "http_only": cookie.http_only })
-            })
-            .collect();
-        if !weak.is_empty() {
+        // Written, even when empty, only if the response set cookies: without them nothing is proven about flags.
+        if let Some(cookies) = &service.weak_cookies {
+            let weak: Vec<Value> = cookies
+                .iter()
+                .map(|cookie| {
+                    json!({ "name": cookie.name, "secure": cookie.secure, "http_only": cookie.http_only })
+                })
+                .collect();
             object.insert("cookies".to_owned(), json!(weak));
         }
     }
