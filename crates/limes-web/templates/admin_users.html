@@ -79,6 +79,7 @@
         {% call ui::confirm(format!("totp-{}", user.id), "Reset two-step sign-in", "danger-outline", format!("of {}", user.username), format!("Reset two-step sign-in of {}?", user.username), "Their authenticator app and recovery codes stop working. Until they set it up again, the password alone signs them in.", format!("/admin/users/{}/totp/reset", user.id), page.csrf_token) %}{% endcall %}
         {% endif %}
         {% if user.is_active %}
+        {% call ui::confirm(format!("signout-{}", user.id), "Sign out", "secondary", user.username, format!("Sign out {}?", user.username), "Every session of this user ends. Their password and API tokens keep working. They can sign in again with their password. To block access, disable the account instead.", format!("/admin/users/{}/sessions/end", user.id), page.csrf_token) %}{% endcall %}
         {% call ui::confirm(format!("disable-{}", user.id), "Disable", "danger-outline", user.username, format!("Disable {}?", user.username), "They are signed out everywhere and their API tokens are revoked for good. You can enable the account again.", format!("/admin/users/{}/disable", user.id), page.csrf_token) %}{% endcall %}
         {% else %}
         <form class="inline-form" method="post" action="/admin/users/{{ user.id }}/enable">

@@ -74,6 +74,7 @@ pub enum Flash {
     UserDisabled,
     UserEnabled,
     UserRoleChanged,
+    UserSignedOut,
     PasswordChanged,
     OtherSessionsEnded,
     TotpDisabled,
@@ -81,7 +82,7 @@ pub enum Flash {
     SlaSaved,
 }
 
-const ALL: [Flash; 50] = [
+const ALL: [Flash; 51] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -127,6 +128,7 @@ const ALL: [Flash; 50] = [
     Flash::UserDisabled,
     Flash::UserEnabled,
     Flash::UserRoleChanged,
+    Flash::UserSignedOut,
     Flash::PasswordChanged,
     Flash::OtherSessionsEnded,
     Flash::TotpDisabled,
@@ -182,6 +184,7 @@ impl Flash {
             Self::UserDisabled => "user_disabled",
             Self::UserEnabled => "user_enabled",
             Self::UserRoleChanged => "user_role_changed",
+            Self::UserSignedOut => "user_signed_out",
             Self::PasswordChanged => "password_changed",
             Self::OtherSessionsEnded => "other_sessions_ended",
             Self::TotpDisabled => "totp_disabled",
@@ -265,6 +268,7 @@ impl Flash {
             Self::UserRoleChanged => {
                 "The global role was saved. The user has to sign in again, and an unused password link no longer works."
             }
+            Self::UserSignedOut => "The user is signed out everywhere.",
             Self::PasswordChanged => "The password was changed and your other sessions were ended.",
             Self::OtherSessionsEnded => "Your other sessions were ended.",
             Self::TotpDisabled => "Two-step sign-in is off.",

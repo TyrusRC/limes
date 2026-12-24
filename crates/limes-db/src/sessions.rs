@@ -173,14 +173,19 @@ pub async fn delete(executor: impl PgExecutor<'_>, id_hash: &[u8]) -> Result<(),
 }
 
 /// Ends every session of a user (password change, deactivation, "log out everywhere"). Returns how many.
+/// Also ends the anonymous session of a sign-in still waiting for its TOTP code: that session has no
+/// `user_id` column, only `data->'totp'->>'user_id'`, so a plain `user_id` match would leave it alive.
 pub async fn delete_all_for_user(
     executor: impl PgExecutor<'_>,
     user_id: i64,
 ) -> Result<u64, DbError> {
-    let result = sqlx::query("DELETE FROM sessions WHERE user_id = $1")
-        .bind(user_id)
-        .execute(executor)
-        .await?;
+    let result = sqlx::query(
+        "DELETE FROM sessions WHERE user_id = $1 OR data->'totp'->>'user_id' = $2::text",
+    )
+    .bind(user_id)
+    .bind(user_id.to_string())
+    .execute(executor)
+    .await?;
     Ok(result.rows_affected())
 }
 

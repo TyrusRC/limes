@@ -92,7 +92,8 @@ What is built, and how it is protected.
   does `limes admin reset-password`. A link is void once the account's global role changes or a provider identity is
   linked to it. Whoever holds the link can set the password, so send it over a trusted
   channel. Disabling an account ends its sessions, revokes its API and MCP tokens for good and voids its link, in one
-  transaction, and enabling it repeats this so that nothing old revives; every request also re-checks that the account is active. An admin cannot disable, demote or reset
+  transaction, and enabling it repeats this so that nothing old revives; every request also re-checks that the account is active. An admin can also end every session of another
+  account without changing its password or tokens. An admin cannot disable, demote, sign out or reset
   themselves, and a database trigger refuses to disable or demote the last active global admin who can sign in (has a
   password or a linked provider identity), also when two admins act on each other at once. That check does not know
   `LIMES_LOCAL_LOGIN=false`: with the password form off, an admin with only a password still counts. The way back in is
@@ -149,7 +150,7 @@ What is built, and how it is protected.
 - **Roles.** Per-project `read_only` < `standard` < `admin`, plus a global admin. Every route declares a policy and
   every project query is scoped by project; unauthorized access is denied by default.
 - **Audit.** `audit_events` is append-only (a database trigger refuses updates and deletes). Recorded: logins and
-  failures (password and SSO), user creation, disabling, enabling and global role changes, password links and resets, API token creation, revocation and burning, MCP calls,
+  failures (password and SSO), user creation, disabling, enabling, signing out and global role changes, password links and resets, API token creation, revocation and burning, MCP calls,
   asset and scan changes, testing authorisations, automatic approval and what it approved, tags, finding waivers and reopening, remediation changes and notes, membership changes.
   Project admins read the events of their project, global admins those of the instance. The pages and their CSV export
   leave out the stored `detail` and the name typed in a failed sign-in unless it is a user's, and cells that would start

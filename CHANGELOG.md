@@ -70,7 +70,7 @@ First release: attack-surface management for the root domains you own.
 - Local accounts, optional OpenID Connect, per-user API tokens, a JSON API (`/api/v1`) and an MCP server (`/mcp` and
   stdio). The API, MCP and their write access are off by default.
 - A Users page for global administrators: create local users with a one-time link to set their password, disable and
-  enable them, set the global role and make password reset links, which also revoke the user's API tokens.
+  enable them, end their sessions, set the global role and make password reset links, which also revoke the user's API tokens.
 - An account page to change your own password and sign out your other sessions.
 - Optional two-step sign-in (TOTP) with recovery codes and a lock after ten wrong codes for local users, and `limes admin reset-totp`.
 - Optional mapping of an OpenID Connect groups claim to global administrator and project roles (off by default). Roles,

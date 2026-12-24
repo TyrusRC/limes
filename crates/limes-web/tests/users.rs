@@ -380,3 +380,86 @@ async fn the_pentester_role_is_shown_and_survives_an_unchanged_form(pool: PgPool
         Some("pentester")
     );
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_admin_ends_all_sessions_of_another_user_only(pool: PgPool) {
+    let (app, client, root) = setup(pool.clone()).await;
+    let bob = user(&pool, "bob", false).await;
+    let first = app.signed_in(bob).await;
+    let second = app.signed_in(bob).await;
+    let token = api_tokens::create(&pool, bob, "ci", TokenScope::Read, 30)
+        .await
+        .unwrap();
+    let uri = format!("/admin/users/{bob}/sessions/end");
+
+    // Without the CSRF token nothing happens.
+    let forged = Client {
+        cookie: client.cookie.clone(),
+        csrf: None,
+    };
+    assert_eq!(
+        app.post(&forged, &uri, &[]).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(app.get(&first, "/").await.status(), StatusCode::OK);
+
+    assert_eq!(
+        app.post(&client, &uri, &[]).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    for session in [&first, &second] {
+        assert_eq!(app.get(session, "/").await.status(), StatusCode::SEE_OTHER);
+    }
+    // The admin stays signed in, and the user's token and password keep working.
+    assert_eq!(app.get(&client, "/").await.status(), StatusCode::OK);
+    let verifier = TokenVerifier::default();
+    assert!(verifier.verify(&pool, &token.secret).await.is_ok());
+    assert_eq!(sign_in(&app, "bob", PASSWORD).await, StatusCode::SEE_OTHER);
+    assert_eq!(
+        audit(&pool, "user_sessions_ended").await,
+        [(Some(root), "bob".to_owned())]
+    );
+
+    let own = format!("/admin/users/{root}/sessions/end");
+    assert_eq!(
+        app.post(&client, &own, &[]).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        app.post(&client, "/admin/users/999999/sessions/end", &[])
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn link_attempts_are_rate_limited(pool: PgPool) {
+    let app = app(pool);
+    let page = text(app.get(&Client::default(), "/account/link").await).await;
+    let browser = Client {
+        cookie: None,
+        csrf: Some(csrf_from(&page)),
+    };
+    let mut limited = false;
+    for _ in 0..limes_web::rate_limit::LOGIN_REQUESTS_PER_WINDOW {
+        let response = app.get(&Client::default(), "/account/link").await;
+        if response.status() == StatusCode::TOO_MANY_REQUESTS {
+            limited = true;
+            break;
+        }
+    }
+    assert!(limited);
+    let response = app
+        .post(
+            &browser,
+            "/account/link",
+            &[
+                ("code", "guess"),
+                ("password", NEW_PASSWORD),
+                ("repeat", NEW_PASSWORD),
+            ],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+}

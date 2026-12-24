@@ -28,6 +28,7 @@ const TOTP_RESET_ACTION: &str = "totp_reset";
 const PASSWORD_CHANGED_ACTION: &str = "password_changed";
 const PASSWORD_CHECK_FAILED_ACTION: &str = "own_password_check_failure";
 const SESSIONS_ENDED_ACTION: &str = "other_sessions_ended";
+const USER_SESSIONS_ENDED_ACTION: &str = "user_sessions_ended";
 
 /// What an account may do across the whole instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -315,6 +316,23 @@ pub async fn reset_totp(pool: &PgPool, actor_id: i64, user_id: i64) -> Result<()
         Some(actor_id),
         None,
         TOTP_RESET_ACTION,
+        &account.username,
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+/// Ends every session of another account. Its password, API tokens and unused link are not touched.
+pub async fn end_sessions(pool: &PgPool, actor_id: i64, user_id: i64) -> Result<(), AccountError> {
+    let mut transaction = pool.begin().await?;
+    let account = other_account(&mut transaction, actor_id, user_id).await?;
+    sessions::delete_all_for_user(&mut *transaction, user_id).await?;
+    record_audit_event(
+        &mut *transaction,
+        Some(actor_id),
+        None,
+        USER_SESSIONS_ENDED_ACTION,
         &account.username,
     )
     .await?;
