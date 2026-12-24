@@ -41,7 +41,7 @@
   <caption class="visually-hidden">Findings that match, most severe first</caption>
   <thead><tr><th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Asset</th><th scope="col">Status</th></tr></thead>
   <tbody>
-    {% for row in hits.findings %}<tr><td>{% call ui::severity(row.severity) %}{% endcall %}</td><th scope="row"><a href="{{ base }}/findings/{{ row.id }}">{{ row.title }}</a></th><td>{{ row.asset }}<br><code class="muted">{{ row.location }}</code></td><td>{{ row.status|label }}</td></tr>
+    {% for row in hits.findings %}<tr><td>{% call ui::severity(row.severity) %}{% endcall %}</td><th scope="row"><a href="{{ base }}/findings/{{ row.id }}">{{ row.title }}</a>{% if row.manual %} <span class="pill">Manual</span>{% endif %}</th><td>{{ row.asset }}<br><code class="muted">{{ row.location }}</code></td><td>{{ row.status|label }}</td></tr>
     {% endfor %}
   </tbody>
 </table>

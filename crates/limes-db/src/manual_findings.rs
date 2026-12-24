@@ -127,20 +127,164 @@ fn text(value: &str) -> Option<String> {
 
 fn evidence(value: &str) -> Option<String> {
     let value = normalised(value).filter(|text| text.len() <= MAX_EVIDENCE_BYTES)?;
+    let is_curl = value.contains("curl");
     let lines: Vec<String> = value
         .lines()
-        .map(|line| match line.split_once(':') {
-            Some((header, _))
-                if SECRET_HEADERS
-                    .iter()
-                    .any(|name| header.trim().eq_ignore_ascii_case(name)) =>
-            {
-                format!("{header}: [removed]")
+        .map(|line| {
+            let line = redact_headers(line);
+            if is_curl {
+                redact_curl_flags(&line)
+            } else {
+                line
             }
-            _ => line.to_owned(),
         })
         .collect();
     Some(lines.join("\n"))
+}
+
+const REMOVED: &str = "[removed]";
+
+/// Where the quoted text starting at `from` ends: the next `quote` that is not escaped, else the end of the line.
+fn closing_quote(line: &str, from: usize, quote: char) -> usize {
+    let mut is_escaped = false;
+    for (at, c) in line[from..].char_indices() {
+        if c == quote && !is_escaped {
+            return from + at;
+        }
+        // A single-quoted shell string has no escapes.
+        is_escaped = c == '\\' && quote == '"' && !is_escaped;
+    }
+    line.len()
+}
+
+/// Removes the values of [`SECRET_HEADERS`]: a header line (also with the `>` and `<` of `curl -v`), a quoted
+/// header such as `-H 'Cookie: ...'`, and `-H` or `--header` without quotes.
+fn redact_headers(line: &str) -> String {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (colon, _) in line.match_indices(':') {
+        if colon < copied {
+            continue;
+        }
+        let before = line[..colon].trim_end();
+        let start = before
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .map_or(0, |at| {
+                at + before[at..].chars().next().map_or(1, char::len_utf8)
+            });
+        // `-HCookie:` has the flag attached to the name.
+        let start = start
+            + if before[start..].starts_with("-H") {
+                2
+            } else {
+                0
+            };
+        let name = &before[start..];
+        if !SECRET_HEADERS
+            .iter()
+            .any(|secret| name.eq_ignore_ascii_case(secret))
+        {
+            continue;
+        }
+        let lead = &line[..start];
+        let flag = lead.trim_end();
+        let is_header_line = lead
+            .chars()
+            .all(|c| c.is_whitespace() || matches!(c, '<' | '>'));
+        let end = if is_header_line {
+            line.len()
+        } else if let Some(quote @ ('\'' | '"')) = lead.chars().last() {
+            closing_quote(line, colon + 1, quote)
+        } else if lead.ends_with('[') {
+            // HTTP/2 lines of `curl -v`: `[cookie: ...]`.
+            line.rfind(']')
+                .filter(|end| *end > colon)
+                .unwrap_or(line.len())
+        } else if flag.ends_with("-H") || flag.ends_with("--header") || flag.ends_with("--header=")
+        {
+            line.len()
+        } else {
+            continue;
+        };
+        out.push_str(&line[copied..=colon]);
+        out.push(' ');
+        out.push_str(REMOVED);
+        copied = end;
+    }
+    out.push_str(&line[copied..]);
+    out
+}
+
+/// Removes the values of the curl flags that carry credentials: `-b`/`--cookie` with a `name=value` (not a cookie
+/// file) and `-u`/`--user` with a `name:password`.
+fn redact_curl_flags(line: &str) -> String {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (at, _) in line.match_indices('-') {
+        let starts_word = line[..at]
+            .chars()
+            .next_back()
+            .is_none_or(char::is_whitespace);
+        if at < copied || !starts_word {
+            continue;
+        }
+        let Some((value_at, marker)) = credential_flag(&line[at..]) else {
+            continue;
+        };
+        let rest = &line[at + value_at..];
+        let value = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '=');
+        let value = value.strip_prefix('$').unwrap_or(value);
+        let mut start = line.len() - value.len();
+        let end = match value.chars().next() {
+            Some(quote @ ('\'' | '"')) => {
+                start += 1;
+                closing_quote(line, start, quote)
+            }
+            _ => value
+                .find(char::is_whitespace)
+                .map_or(line.len(), |length| start + length),
+        };
+        if !line[start..end].contains(marker) {
+            continue;
+        }
+        out.push_str(&line[copied..start]);
+        out.push_str(REMOVED);
+        copied = end;
+    }
+    out.push_str(&line[copied..]);
+    out
+}
+
+/// For a word that starts with a credential flag: where its value begins, and the character that marks the value as
+/// a secret.
+fn credential_flag(word: &str) -> Option<(usize, char)> {
+    for (flag, marker) in [("--cookie", '='), ("--user", ':')] {
+        if let Some(rest) = word.strip_prefix(flag) {
+            return rest
+                .starts_with(|c: char| c.is_whitespace() || c == '=')
+                .then_some((flag.len(), marker));
+        }
+    }
+    let short = word.strip_prefix('-')?;
+    let letters = short
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(short.len());
+    let marker = |flag| match flag {
+        b'b' => Some('='),
+        b'u' => Some(':'),
+        _ => None,
+    };
+    let run = &short.as_bytes()[..letters];
+    // `-b value` and `-sb value`; then `-bvalue`.
+    let is_separate =
+        short[letters..].starts_with(|c: char| c.is_whitespace() || "'\"$".contains(c));
+    if is_separate && let Some(found) = run.last().copied().and_then(marker) {
+        return Some((1 + letters, found));
+    }
+    run.first()
+        .copied()
+        .and_then(marker)
+        .map(|found| (2, found))
 }
 
 fn is_web_url(url: &str) -> bool {
@@ -310,7 +454,7 @@ pub async fn resolve(
     Ok(true)
 }
 
-/// Opens a resolved manual finding again, as `regressed`. `false` when there is nothing of that kind to open.
+/// Opens a resolved manual finding again, as `regressed`. `first_seen` stays, so its SLA clock is not restarted. `false` when there is nothing of that kind to open.
 pub async fn reopen(
     pool: &PgPool,
     project_id: i64,
@@ -319,7 +463,7 @@ pub async fn reopen(
 ) -> Result<bool, DbError> {
     let mut transaction = pool.begin().await?;
     let opened = sqlx::query(
-        "UPDATE findings f SET status = 'regressed', fixed_at = NULL, first_seen = now(), last_seen = now(),
+        "UPDATE findings f SET status = 'regressed', fixed_at = NULL, last_seen = now(),
                 reopened_count = f.reopened_count + 1
          FROM finding_definitions d
          WHERE f.project_id = $1 AND f.id = $2 AND d.id = f.definition_id AND d.source = 'manual'
@@ -351,6 +495,22 @@ pub async fn reopen(
     .await?;
     transaction.commit().await?;
     Ok(true)
+}
+
+/// Open or regressed manual findings that no waiver covers. The score and its issue counts leave them out.
+pub async fn open_count(pool: &PgPool, project_id: i64) -> Result<i64, DbError> {
+    let sql = format!(
+        "SELECT count(*) FROM findings f
+         JOIN finding_definitions d ON d.id = f.definition_id
+         {lateral}
+         WHERE f.project_id = $1 AND d.source = 'manual' AND f.status IN ('open', 'regressed')
+           AND active_waiver.kind IS NULL",
+        lateral = crate::findings::waiver_lateral("now()")
+    );
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .fetch_one(pool)
+        .await?)
 }
 
 /// What a manual finding has beyond other findings.
@@ -415,6 +575,56 @@ mod tests {
             checked.request,
             "GET / HTTP/1.1\nAuthorization: [removed]\ncookie: [removed]\nHost: a.example"
         );
+    }
+
+    #[test]
+    fn credentials_in_curl_commands_and_verbose_output_are_not_kept() {
+        for (line, kept) in [
+            (
+                "> Authorization: Bearer s3cret",
+                "> Authorization: [removed]",
+            ),
+            ("< Set-Cookie: s=s3cret; Path=/", "< Set-Cookie: [removed]"),
+            (
+                "* [HTTP/2] [1] [cookie: s=s3cret]",
+                "* [HTTP/2] [1] [cookie: [removed]]",
+            ),
+            (
+                "curl -H 'Cookie: a=s3cret; b=2' https://a.example/",
+                "curl -H 'Cookie: [removed]' https://a.example/",
+            ),
+            (
+                r#"curl --header "Authorization: Bearer \"s3cret\"" -v"#,
+                r#"curl --header "Authorization: [removed]" -v"#,
+            ),
+            (
+                "curl -H'X-Api-Key: s3cret' --header=Proxy-Authorization:s3cret",
+                "curl -H'X-Api-Key: [removed]' --header=Proxy-Authorization: [removed]",
+            ),
+            ("curl -HCookie:s=s3cret", "curl -HCookie: [removed]"),
+            (
+                "curl -b 'sid=s3cret; t=1' --cookie sid=s3cret -bsid=s3cret",
+                "curl -b '[removed]' --cookie [removed] -b[removed]",
+            ),
+            (
+                "curl -sb sid=s3cret --cookie=$'sid=s3cret' -u admin:s3cret",
+                "curl -sb [removed] --cookie=$'[removed]' -u [removed]",
+            ),
+            (
+                "curl \\\n  -b \"sid=s3cret\"",
+                "curl \\\n  -b \"[removed]\"",
+            ),
+        ] {
+            assert_eq!(evidence(line).unwrap(), kept, "{line}");
+        }
+        for harmless in [
+            "curl -b cookies.txt -s https://a.example/?user=1",
+            "The session cookie: it has no Secure flag",
+            "Access-Control-Allow-Headers: authorization",
+            "sort -b a=1",
+        ] {
+            assert_eq!(evidence(harmless).unwrap(), harmless);
+        }
     }
 
     #[test]

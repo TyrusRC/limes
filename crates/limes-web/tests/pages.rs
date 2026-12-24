@@ -4487,3 +4487,121 @@ async fn a_manual_finding_is_resolved_only_by_a_person_and_never_scored(pool: Pg
         0
     );
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_full_manual_finding_form_fits_and_shows_as_manual(pool: PgPool) {
+    let lab = lab(pool).await;
+    let add = format!("/projects/alpha/assets/{}/findings", lab.ids.root);
+    let name = "\u{1F512}".repeat(200);
+    let long_text = "\u{1F512}".repeat(5000);
+    let url = format!("https://a.example/{}", "%".repeat(2048 - 18));
+    let references = vec![url.as_str(); 20].join("\r\n");
+    let evidence = format!("a{}a", "\r\n".repeat(7998));
+    let fields = [
+        ("name", name.as_str()),
+        ("severity", "high"),
+        ("description", long_text.as_str()),
+        ("remediation", long_text.as_str()),
+        ("location", url.as_str()),
+        ("cve", ""),
+        ("cwe", ""),
+        ("references", references.as_str()),
+        ("request", evidence.as_str()),
+        ("response", evidence.as_str()),
+    ];
+    let response = lab.app.post(&lab.standard, &add, &fields).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let path = location(&response);
+
+    let huge = "a".repeat(600 * 1024);
+    let response = lab
+        .app
+        .post(&lab.standard, &add, &[("description", &huge)])
+        .await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    // Every other form keeps the small limit.
+    let response = lab
+        .app
+        .post(
+            &lab.standard,
+            &format!("{path}/resolve"),
+            &[("note", &huge[..70 * 1024])],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // Reopening keeps the first-seen date, and writes one timeline event even with a waiver to revoke.
+    let id: i64 = path.rsplit('/').next().unwrap().parse().unwrap();
+    sqlx::query("UPDATE findings SET first_seen = now() - interval '100 days' WHERE id = $1")
+        .bind(id)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let response = lab
+        .app
+        .post(
+            &lab.standard,
+            &format!("{path}/resolve"),
+            &[("note", "done")],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    sqlx::query(
+        "INSERT INTO waivers (project_id, kind, scope, definition_id, finding_id, justification,
+                              requested_by,
+                              approver_id, approved_at, expires_at)
+         SELECT project_id, 'accepted_risk', 'finding', definition_id, id, 'known',
+                (SELECT id FROM users WHERE username = 'admin'),
+                (SELECT id FROM users WHERE username = 'admin'), now(),
+                now() + interval '1 day'
+         FROM findings WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    let response = lab
+        .app
+        .post(&lab.standard, &format!("{path}/reopen"), &[])
+        .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let (events, kept, revoked): (i64, bool, bool) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM change_events WHERE finding_id = f.id AND kind = 'finding.reopened'),
+                f.first_seen < now() - interval '99 days',
+                (SELECT bool_and(revoked_at IS NOT NULL) FROM waivers WHERE finding_id = f.id)
+         FROM findings f WHERE f.id = $1",
+    )
+    .bind(id)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!((events, kept, revoked), (1, true, true));
+
+    let search = text(
+        lab.app
+            .get(&lab.reader, "/projects/alpha/search?q=a.example")
+            .await,
+    )
+    .await;
+    assert!(search.contains(">Manual</span>"));
+    let snapshot = limes_db::reports::build_snapshot(&lab.pool, lab.project, "2026-12")
+        .await
+        .unwrap();
+    assert_eq!(snapshot.manual_open, 1);
+    assert!(snapshot.findings.iter().any(|f| f.manual));
+    limes_db::reports::store_report(&lab.pool, lab.project, "2026-12", &snapshot, None)
+        .await
+        .unwrap();
+    let report_id: i64 = sqlx::query_scalar("SELECT id FROM report_runs")
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    let report = text(
+        lab.app
+            .get(&lab.reader, &format!("/projects/alpha/reports/{report_id}"))
+            .await,
+    )
+    .await;
+    assert!(report.contains("Also open: 1 manual finding,"));
+    assert!(report.contains(">Manual</span>"));
+}

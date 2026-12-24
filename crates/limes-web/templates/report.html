@@ -14,6 +14,7 @@
   <p class="score">{{ score }} <span class="muted">of 950</span>{% if let Some(grade) = snapshot.grade %}, grade {{ grade }}{% endif %}</p>
   {% else %}<p class="score">Not assessed</p>{% endif %}
   <p>{{ snapshot.open_issues }} open issues. Coverage {{ snapshot.coverage_percent }}%.</p>
+  {% if snapshot.manual_open > 0 %}<p>Also open: {{ snapshot.manual_open }} manual finding{% if snapshot.manual_open != 1 %}s{% endif %}, recorded by a person and not part of the score or the counts above.</p>{% endif %}
   <table>
     <caption class="visually-hidden">Score per category</caption>
     <thead><tr><th scope="col">Category</th><th scope="col">Score</th><th scope="col">Open issues</th></tr></thead>
@@ -47,7 +48,7 @@
   <table>
     <caption>Findings{% if snapshot.findings_total > snapshot.findings.len() as i64 %} (first {{ snapshot.findings.len() }} of {{ snapshot.findings_total }}; export the CSV for all){% endif %}</caption>
     <thead><tr>{% call ui::sort_head("Severity", sort.head("severity")) %}{% endcall %}{% call ui::sort_head("Finding", sort.head("title")) %}{% endcall %}{% call ui::sort_head("Asset", sort.head("asset")) %}{% endcall %}{% call ui::sort_head("Status", sort.head("status")) %}{% endcall %}{% call ui::sort_head("First seen", sort.head("first_seen")) %}{% endcall %}</tr></thead>
-    <tbody>{% for f in snapshot.findings %}<tr><td>{{ f.severity|label }}</td><th scope="row">{{ f.title }}</th><td>{{ f.asset }}</td><td>{{ f.status|label }}</td><td>{{ f.first_seen|when }}</td></tr>{% endfor %}</tbody>
+    <tbody>{% for f in snapshot.findings %}<tr><td>{{ f.severity|label }}</td><th scope="row">{{ f.title }}{% if f.manual %} <span class="pill">Manual</span>{% endif %}</th><td>{{ f.asset }}</td><td>{{ f.status|label }}</td><td>{{ f.first_seen|when }}</td></tr>{% endfor %}</tbody>
   </table>
 </section>
 <section>

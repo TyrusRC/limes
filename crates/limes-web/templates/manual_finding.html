@@ -45,7 +45,7 @@
     <label for="manual-references">References (optional, one URL per line)</label>
     <textarea id="manual-references" name="references" rows="3">{{ draft.references }}</textarea>
   </div>
-  <p class="hint">Evidence is shown to every project member. Values of Authorization, Cookie, Set-Cookie and X-Api-Key header lines are removed; take out any other secret yourself. Each field holds up to 8000 bytes.</p>
+  <p class="hint">Evidence is shown to every project member. Values of Authorization, Cookie, Set-Cookie and X-Api-Key headers, and curl cookie and user options, are removed; take out any other secret yourself. Each field holds up to 8000 bytes.</p>
   <div class="field">
     <label for="manual-request">Request (optional)</label>
     <textarea id="manual-request" name="request" rows="6" maxlength="8000">{{ draft.request }}</textarea>

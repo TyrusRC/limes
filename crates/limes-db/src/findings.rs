@@ -1506,6 +1506,17 @@ pub async fn reopen_finding(
     finding_id: i64,
     actor_id: i64,
 ) -> Result<u64, DbError> {
+    revoke_finding_waivers(pool, project_id, finding_id, actor_id, true).await
+}
+
+/// [`reopen_finding`] with `record_event` false when the caller has already put the reopening on the timeline.
+pub async fn revoke_finding_waivers(
+    pool: &PgPool,
+    project_id: i64,
+    finding_id: i64,
+    actor_id: i64,
+    record_event: bool,
+) -> Result<u64, DbError> {
     let mut transaction = pool.begin().await?;
     // Each row says whether the revoked waiver was in force, so that only a finding that really reopens is grouped.
     let revoked: Vec<bool> = sqlx::query_scalar(
@@ -1522,7 +1533,7 @@ pub async fn reopen_finding(
         remediation_rules::apply_rules(&mut transaction, project_id, &[finding_id]).await?;
     }
     let revoked = revoked.len() as u64;
-    if revoked > 0 {
+    if revoked > 0 && record_event {
         record_finding_events(
             &mut transaction,
             project_id,

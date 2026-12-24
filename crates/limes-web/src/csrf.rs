@@ -141,8 +141,9 @@ async fn form_token_of(request: Request) -> Result<(Request, Option<String>), Re
         return Ok((request, None));
     }
     let (parts, body) = request.into_parts();
-    // The body is already capped by the body-limit layer; this limit is the same cap again.
-    let bytes = body::to_bytes(body, crate::MAX_REQUEST_BODY_BYTES)
+    // The body is already capped by the body limit; this is the same cap again.
+    let limit = crate::max_body_bytes(&parts.method, parts.uri.path());
+    let bytes = body::to_bytes(body, limit)
         .await
         .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE.into_response())?;
     let token = form_urlencoded::parse(&bytes)

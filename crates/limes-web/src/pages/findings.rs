@@ -395,10 +395,17 @@ pub async fn reopen(
         return Ok(views::not_found(principal.page()));
     }
     let project_id = scope.project().id;
-    let revoked =
-        findings::reopen_finding(&state.pool, project_id, finding_id, principal.user_id()).await?;
+    // The manual finding first: it records the timeline event, so revoking its waiver must not record another.
     let resolved =
         manual_findings::reopen(&state.pool, project_id, finding_id, principal.user_id()).await?;
+    let revoked = findings::revoke_finding_waivers(
+        &state.pool,
+        project_id,
+        finding_id,
+        principal.user_id(),
+        !resolved,
+    )
+    .await?;
     let notice = if revoked > 0 || resolved {
         findings::recompute_project_scores(&state.pool, project_id).await?;
         record_audit_event(

@@ -137,6 +137,7 @@ pub async fn get_project_context(
             "score": score.score, "grade": score.grade, "model_version": score.model_version,
             "coverage_permille": score.coverage_permille, "unscored_assets": score.unscored_assets,
             "open_issues": score.open_issues,
+            "open_manual_findings": limes_db::manual_findings::open_count(pool, project_id).await?,
         },
         "categories": score.categories.iter().map(|entry| json!({
             "category": entry.category, "score": entry.score, "open_issues": entry.open_issues,

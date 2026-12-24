@@ -22,7 +22,15 @@ mod views;
 
 use std::{sync::Arc, time::Duration};
 
-use axum::{Router, http::StatusCode, middleware};
+use axum::{
+    Router,
+    body::Body,
+    extract::Request,
+    http::{Method, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+};
+use http_body_util::Limited;
 use limes_auth::{
     GuardedTransport,
     client_ip::Cidr,
@@ -31,10 +39,7 @@ use limes_auth::{
 };
 use limes_crypto::LoginTokenSigner;
 use sqlx::PgPool;
-use tower_http::{
-    limit::RequestBodyLimitLayer,
-    timeout::{RequestBodyTimeoutLayer, TimeoutLayer},
-};
+use tower_http::timeout::{RequestBodyTimeoutLayer, TimeoutLayer};
 
 pub use policy::{Policy, Principal, ProjectScope};
 pub use routing::RouteInfo;
@@ -43,6 +48,8 @@ pub use sso_config::sso_setup;
 
 /// Request bodies above this size are rejected before any handler runs.
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
+/// The manual finding form is larger: all its fields full, URL-encoded, come to about 350 KiB.
+const MAX_MANUAL_FINDING_BODY_BYTES: usize = 512 * 1024;
 /// A request that has not been answered after this long is abandoned.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// A client that stalls this long while sending the body is dropped.
@@ -146,6 +153,32 @@ impl AppState {
     }
 }
 
+/// The body size a request may have.
+fn max_body_bytes(method: &Method, path: &str) -> usize {
+    let segments: Vec<&str> = path.split('/').collect();
+    match segments[..] {
+        ["", "projects", _, "assets", _, "findings"] if method == Method::POST => {
+            MAX_MANUAL_FINDING_BODY_BYTES
+        }
+        _ => MAX_REQUEST_BODY_BYTES,
+    }
+}
+
+/// Refuses a body that declares more than [`max_body_bytes`], and stops reading one that turns out to be larger.
+async fn limit_body(request: Request, next: Next) -> Response {
+    let limit = max_body_bytes(request.method(), request.uri().path());
+    let declared = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok());
+    if declared.is_some_and(|length| length > limit) {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    next.run(request.map(|body| Body::new(Limited::new(body, limit))))
+        .await
+}
+
 /// The full router together with the table of its routes and their policies.
 pub struct App {
     pub router: Router,
@@ -169,7 +202,7 @@ pub fn build(state: AppState) -> App {
         ))
         .layer(middleware::from_fn_with_state(state, session::load_session))
         .layer(RequestBodyTimeoutLayer::new(BODY_READ_TIMEOUT))
-        .layer(RequestBodyLimitLayer::new(MAX_REQUEST_BODY_BYTES))
+        .layer(middleware::from_fn(limit_body))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,
