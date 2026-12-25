@@ -11,6 +11,7 @@ use limes_jobs::{FailureKind, Job, NewJob, Queue};
 use limes_net::Resolve;
 use limes_render::client::{CaptureError, RendererClient};
 use limes_render::image;
+use limes_render::local::LocalRenderer;
 use sqlx::PgPool;
 
 use crate::error::PipelineError;
@@ -40,6 +41,15 @@ impl Capture for RendererClient {
         url: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, CaptureError>> + Send + 'a>> {
         Box::pin(RendererClient::capture(self, url))
+    }
+}
+
+impl Capture for LocalRenderer {
+    fn capture<'a>(
+        &'a self,
+        url: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, CaptureError>> + Send + 'a>> {
+        Box::pin(LocalRenderer::capture(self, url))
     }
 }
 
@@ -114,7 +124,7 @@ where
         };
         let outcome = match host {
             Ok(host) => {
-                let url = format!("{scheme}://{}:{port}/", host.name.as_str());
+                let url = format!("{scheme}://{}:{port}/", host.name);
                 match renderer.capture(&url).await {
                     Ok(bytes) => image::reencode(&bytes).map_err(|_| "the image was refused"),
                     Err(CaptureError::PageFailed) => Err("the page could not be loaded"),

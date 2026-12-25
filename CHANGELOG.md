@@ -21,6 +21,8 @@ First release: attack-surface management for the root domains you own.
 - Optional screenshots of web services, off by default and switched on per project, shown on the asset page and the
   services inventory. A separate renderer container with no secrets or database access runs the browser; its only way
   out is an egress proxy that refuses every non-public address. Compose profile `screenshots`.
+- A native install without the renderer container can name a local Obscura binary (`LIMES_SCREENSHOT_BROWSER`); it
+  runs in a bubblewrap sandbox with the same address filtering, and takes no picture where the sandbox is unavailable.
 
 #### Azure DevOps work items
 - Azure DevOps (Services or Server) integrations open one work item for each new finding that an alert rule matches,

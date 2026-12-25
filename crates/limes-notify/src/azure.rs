@@ -39,7 +39,9 @@ pub(crate) fn validate(config: &Value) -> Result<Value, &'static str> {
             .and_then(Value::as_str)
             .map_or("", str::trim)
     };
-    let url = vet_url(text("base_url")).map_err(|_| "Enter the organization URL.")?;
+    // A collection of an Azure DevOps Server may have a space in its name; the URL policy takes none unencoded.
+    let url = vet_url(&text("base_url").replace(' ', "%20"))
+        .map_err(|_| "Enter the organization URL.")?;
     if url.scheme() != "https" || url.query().is_some() || url.fragment().is_some() {
         return Err("The organization URL must be a plain https URL.");
     }

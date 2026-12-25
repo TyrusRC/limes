@@ -1,9 +1,9 @@
-//! The renderer service: `POST /capture {"url": ...}` answers with a PNG of that page. One browser process per
-//! capture, with a fresh profile in a temporary directory that is removed afterwards.
+//! The renderer service: `POST /capture {"url": ...}` answers with a PNG of that page. One browser process (Obscura)
+//! per capture, with a temporary directory that is removed afterwards.
 //!
-//! The browser is told (by a proxy auto-config) to load nothing but the host of the URL, through the egress proxy; a
-//! redirect or a resource elsewhere fails. That is a rule for the pages, not a wall: the walls are the container's
-//! network and the proxy.
+//! The browser's only proxy is a relay on loopback that passes requests for the host of the URL on to the egress proxy
+//! and drops everything else, so a redirect or a resource elsewhere fails. That is a rule for the pages, not a wall:
+//! the walls are the container's network and the egress proxy.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -15,21 +15,21 @@ use axum::http::{StatusCode, header::CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use limes_exec::{Limits, Outcome, Redactor, RunSpec};
+use limes_exec::{Limits, Outcome, Redactor, RunResult, RunSpec};
 use limes_scanners::Hostname;
 use serde::Deserialize;
+use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::{HEIGHT, MAX_CAPTURE_BYTES, WIDTH};
+use crate::{MAX_CAPTURE_BYTES, proxy};
 
 /// Browsers running at once; the container limits are sized for this.
-const CONCURRENT_CAPTURES: usize = 2;
-/// When the browser takes the picture although the page is still loading.
-const PAGE_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const CONCURRENT_CAPTURES: usize = 2;
 /// When the browser is killed.
-const PROCESS_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const PROCESS_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Renderer {
     browser: PathBuf,
@@ -68,7 +68,7 @@ struct CaptureRequest {
 }
 
 /// The URL and its host, if it is an http(s) URL of a host name with no credentials.
-fn page_url(raw: &str) -> Option<(Url, Hostname)> {
+pub(crate) fn page_url(raw: &str) -> Option<(Url, Hostname)> {
     let url = Url::parse(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
@@ -80,59 +80,23 @@ fn page_url(raw: &str) -> Option<(Url, Hostname)> {
     Some((url, host))
 }
 
-/// The arguments of one capture. `host` is a validated host name, so it is safe inside the script.
-fn browser_args(
-    proxy: &str,
-    host: &Hostname,
-    url: &Url,
-    profile: &str,
-    image: &str,
-) -> Vec<OsString> {
-    let script = format!(
-        "function FindProxyForURL(url, host) {{ return host === \"{}\" ? \"PROXY {proxy}\" : \"PROXY 0.0.0.0:1\"; }}",
-        host.as_str()
-    );
-    let mut args: Vec<String> = [
-        "--headless",
-        // The kernel features of the browser's own sandbox are not available in an unprivileged container; the
-        // container is the sandbox.
-        "--no-sandbox",
-        "--disable-gpu",
-        "--disable-dev-shm-usage",
-        "--disable-background-networking",
-        "--disable-component-update",
-        "--disable-sync",
-        "--disable-breakpad",
-        "--no-first-run",
-        "--mute-audio",
-        "--hide-scrollbars",
-        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+/// The arguments of one capture: everything goes to the proxy on the loopback `port`. `url` comes from
+/// [`page_url`], so it starts with its scheme and cannot be read as a flag.
+pub(crate) fn browser_args(port: u16, url: &Url, image: &str) -> Vec<OsString> {
+    [
+        "--proxy",
+        &format!("http://127.0.0.1:{port}"),
+        "fetch",
+        url.as_str(),
+        "--screenshot",
+        image,
+        // Seconds the page may take to load.
+        "--timeout",
+        "15",
     ]
     .into_iter()
-    .map(str::to_owned)
-    .collect();
-    args.push(format!("--user-data-dir={profile}"));
-    args.push(format!(
-        "--proxy-pac-url=data:application/x-ns-proxy-autoconfig,{}",
-        percent_encode(&script)
-    ));
-    args.push(format!("--window-size={WIDTH},{HEIGHT}"));
-    args.push(format!("--timeout={}", PAGE_TIMEOUT.as_millis()));
-    args.push(format!("--screenshot={image}"));
-    args.push(url.as_str().to_owned());
-    args.into_iter().map(OsString::from).collect()
-}
-
-fn percent_encode(text: &str) -> String {
-    text.bytes()
-        .map(|byte| {
-            if byte.is_ascii_alphanumeric() || b"-_.".contains(&byte) {
-                char::from(byte).to_string()
-            } else {
-                format!("%{byte:02X}")
-            }
-        })
-        .collect()
+    .map(OsString::from)
+    .collect()
 }
 
 async fn capture(
@@ -143,41 +107,38 @@ async fn capture(
     let Some((url, host)) = page_url(&request.url) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+    let Ok(_slot) = renderer.slots.acquire().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     match run(&renderer, &url, &host).await {
         Some(png) => ([(CONTENT_TYPE, "image/png")], png).into_response(),
         None => StatusCode::UNPROCESSABLE_ENTITY.into_response(),
     }
 }
 
-/// `None` when the page did not load or the browser did not finish.
+/// `None` when the page did not load or the browser did not finish. The child gets a fresh home and a cleared
+/// environment, and its process group is killed after [`PROCESS_TIMEOUT`].
 async fn run(renderer: &Renderer, url: &Url, host: &Hostname) -> Option<Vec<u8>> {
-    let _slot = renderer.slots.acquire().await.ok()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await.ok()?;
+    let port = listener.local_addr().ok()?.port();
+    // Dropping the set stops the relay.
+    let mut tasks = JoinSet::new();
+    tasks.spawn(proxy::relay(
+        listener,
+        Arc::from(renderer.proxy.as_str()),
+        Arc::from(host.as_str()),
+    ));
     let dir = tempfile::tempdir().ok()?;
     let image = dir.path().join("page.png");
-    let profile = dir.path().join("profile");
     let spec = RunSpec {
         program: renderer.browser.clone(),
-        args: browser_args(
-            &renderer.proxy,
-            host,
-            url,
-            profile.to_str()?,
-            image.to_str()?,
-        ),
+        args: browser_args(port, url, image.to_str()?),
         job_dir: dir.path().to_path_buf(),
         env: vec![("HOME".into(), dir.path().into())],
-        limits: Limits {
-            grace: Duration::from_secs(2),
-            max_output_bytes: 64 * 1024,
-            ..Limits::new(PROCESS_TIMEOUT)
-        },
+        limits: limits(PROCESS_TIMEOUT),
     };
-    let redactor = Arc::new(Redactor::new(std::iter::empty::<&str>()).ok()?);
-    let result = limes_exec::run(&spec, redactor, None, &CancellationToken::new())
-        .await
-        .inspect_err(|error| tracing::error!(%error, "the browser could not be run"))
-        .ok()?;
-    // A page that failed to load leaves no file, although the browser exits with success.
+    let result = execute(&spec).await?;
+    // A page that failed to load leaves no file.
     let size = tokio::fs::metadata(&image)
         .await
         .ok()
@@ -194,6 +155,23 @@ async fn run(renderer: &Renderer, url: &Url, host: &Hostname) -> Option<Vec<u8>>
             None
         }
     }
+}
+
+pub(crate) fn limits(timeout: Duration) -> Limits {
+    Limits {
+        grace: Duration::from_secs(2),
+        max_output_bytes: 64 * 1024,
+        ..Limits::new(timeout)
+    }
+}
+
+/// Runs the child; `None`, with the reason logged, when it could not be started.
+pub(crate) async fn execute(spec: &RunSpec) -> Option<RunResult> {
+    let redactor = Arc::new(Redactor::new(std::iter::empty::<&str>()).ok()?);
+    limes_exec::run(spec, redactor, None, &CancellationToken::new())
+        .await
+        .inspect_err(|error| tracing::error!(%error, "the browser could not be run"))
+        .ok()
 }
 
 #[cfg(test)]
@@ -217,19 +195,16 @@ mod tests {
     }
 
     #[test]
-    fn the_browser_loads_only_the_host_through_the_proxy() {
-        let (url, host) = page_url("https://www.example.com/").unwrap();
-        let args = browser_args("egress:3128", &host, &url, "/p", "/s.png");
-        let pac = args
-            .iter()
-            .filter_map(|arg| arg.to_str())
-            .find(|arg| arg.starts_with("--proxy-pac-url="))
-            .unwrap();
+    fn the_browser_gets_one_proxy_and_the_url_as_given() {
+        let (url, _) = page_url("https://www.example.com/").unwrap();
+        let args = browser_args(4000, &url, "/s.png");
+        assert_eq!(args[..2], ["--proxy", "http://127.0.0.1:4000"]);
+        assert!(args.iter().any(|arg| arg == "https://www.example.com/"));
         assert!(
-            pac.contains("www.example.com") && pac.contains("egress%3A3128"),
-            "{pac}"
+            !args
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains("private"))
         );
-        assert_eq!(args.last().unwrap(), "https://www.example.com/");
         assert!(Renderer::new("x".into(), "egress:3128\"; evil(); //:1").is_none());
     }
 }

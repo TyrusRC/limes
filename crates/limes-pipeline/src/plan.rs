@@ -597,10 +597,12 @@ fn nuclei_invocations(
                     },
                 )
             });
-            // Only a maximum scan, and only of a target inside the owned roots, tries default credentials.
+            // Only a maximum scan, and only of a target inside the owned roots, tries default credentials. Not of an
+            // address or network: the limit is per `host:port`, so the same service would be tried again by address.
             if protocol == ScanProtocol::Http
                 && input.scan_profile.level == ScanLevel::Maximum
                 && !input.targets.web_only
+                && !input.targets.root.is_address_kind()
             {
                 gated.push((index, batch, input_of_run, chunk.to_vec()));
             }

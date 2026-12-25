@@ -29,7 +29,8 @@ What is built, and how it is protected.
 - **WAF audit** (`waf.audit` jobs, per-project switch, off by default, changes and runs audited). The worker checks the
   switch, the asset's tier, the exclusion rules and the resolved addresses before each service. It uses the guarded
   client only, sends no header, body or credential, one fixed harmless query, one request per second, at most one run
-  an hour. Origin checks connect only to public addresses held as owned `ip` assets, with TLS verification on.
+  an hour. Origin checks connect only to public `ip` assets that are approved for scanning (as for an address target),
+  outside rejected or retired networks, with TLS verification on.
 - **Exclusion rules.** Per-project hostname, `*.` subdomain, address and range rules are read by the same gate and
   outrank tier and authorisation; a rule that cannot be read or parsed refuses the job. Name-based scanners resolve for
   themselves, so a host with any excluded address is dropped from their stages, and a partly excluded host never counts
@@ -108,7 +109,8 @@ What is built, and how it is protected.
 - **Templates with side effects.** `scripts/gated-templates.txt` is a short reviewed list of default-login templates
   (a failed login can lock an account). The image build puts them in `gated/`, outside every directory a level runs,
   and fails if one is missing or could contact another service. Only a `maximum` scan (started by a person or by a
-  schedule) runs them, never `light`, `standard` or `custom`, and never against a host outside the owned roots. Each
+  schedule) runs them, never `light`, `standard` or `custom`, and never against a host outside the owned roots or an
+  address or network target (the same service would be tried again by address). Each
   has its own nuclei run with that one file, `-retries 0`, only the `default-login` tag lifted, and the scan identity's
   non-secret headers only. The limit is one attempt per project, service (`host:port`) and template: the worker records it in
   `gated_template_runs` before nuclei starts, so a crash, retry or failed run never repeats it. The record is not part
@@ -248,8 +250,10 @@ input with a large attack surface, so it is assumed it **can be taken over** by 
   no scan identity or other secret is sent.
 - **What it holds.** Nothing to steal: no secret, no database address, no volume. Its container is non-root, with a
   read-only root, a size-capped `tmpfs`, all capabilities dropped, no-new-privileges and memory, CPU and process limits.
-  Chrome's own sandbox is off (`--no-sandbox`), because it needs kernel features an unprivileged container does not get:
-  the container is the sandbox. Each capture uses a new profile and process, killed with its group after 30 seconds.
+  The browser is [Obscura](https://github.com/h4ckf0r0day/obscura), pinned by version and SHA-256. It has **no
+  multi-process sandbox like Chromium's**: a page that exploits its JavaScript engine or renderer has the whole process.
+  The container is the only wall around it. Each capture uses a new process and home directory, killed with its group
+  after 30 seconds.
 - **Where it can go.** Its only network is `render`, which is internal (no route out) and holds only the worker, the
   renderer and the proxy. Neither the database nor the web service is on it. The worker listens on no port.
 - **Egress proxy.** A separate container, the only way to the internet. It applies the URL policy of `limes-net` (no
@@ -257,9 +261,11 @@ input with a large attack surface, so it is assumed it **can be taken over** by 
   loopback, link-local (which covers cloud metadata), carrier-grade NAT, IPv4-mapped, NAT64 or otherwise reserved, and
   connects to the address it checked, so DNS rebinding gains nothing. It forwards `CONNECT` and body-less `GET` and
   `HEAD`, one request per connection, refuses port 25, and caps time, bytes and connections.
-- **Only the host itself.** A proxy auto-config in the browser sends the page's own host to the proxy and everything
-  else nowhere, so a redirect or a resource elsewhere is not fetched. This binds pages, not a taken-over browser, which
-  can use the proxy to reach any public address. The project's exclusion rules are applied by the gate, not by the proxy.
+- **Only the host itself.** The browser's proxy is a relay on loopback that passes requests for the page's own host on
+  to the egress proxy and drops everything else, so a redirect or a resource elsewhere is not fetched. Obscura also
+  refuses private address literals itself; Limes does not rely on that. The relay binds pages, not a taken-over browser,
+  which can use the egress proxy to reach any public address. The project's exclusion rules are applied by the gate, not
+  by the proxy.
 - **What comes back.** The worker treats the answer as hostile: PNG only, at most 1280 by 800, size-capped, decoded and
   encoded again so that only pixels remain, then stored in the database (at most 1.5 MiB each, one per service). It is
   served only to members of the project, as `image/png` with `nosniff`, `private, no-store` and
@@ -270,6 +276,25 @@ input with a large attack surface, so it is assumed it **can be taken over** by 
   the renderer on a host of its own. On some Docker versions a container on an internal network can still reach services
   the host binds on that bridge's gateway address: do not bind unauthenticated services on all host addresses, or set
   the bridge option `gateway_mode_ipv4=isolated` (Docker 28). Pages see a visit from the proxy's address.
+
+### Without the renderer container
+
+`LIMES_SCREENSHOT_BROWSER` (off by default, ignored when `LIMES_RENDERER_URL` is set) runs the browser from the worker,
+inside a [bubblewrap](https://github.com/containers/bubblewrap) sandbox: `--unshare-all` (user, network, PID, IPC, UTS,
+cgroup), `--disable-userns`, `--die-with-parent`, `--new-session`, `--clearenv`, all capabilities dropped. It sees,
+read-only, the browser, the `limes` program, `/usr/lib`, fonts and public CA certificates, and writes only to a
+`tmpfs`. Limes' configuration, keys, the database socket, home directories and `/etc` beyond that are not there. The
+namespace has no network but its own loopback; the one way out is a unix socket to a filter in the worker that lives for
+one capture, applies the egress proxy's address rules and reaches the page's own host only. The picture comes back over
+a second socket. After 30 seconds the sandbox is killed.
+
+If bubblewrap or unprivileged user namespaces are unavailable, the capture fails; the browser is never run without the
+sandbox. Ubuntu 24.04 and later restrict unprivileged user namespaces with AppArmor
+(`kernel.apparmor_restrict_unprivileged_userns=1`), so `bwrap` needs a profile that grants `userns`; do not turn the
+restriction off for the whole system without weighing that.
+
+This is still weaker than the container: **a browser exploit that also breaks the kernel's namespace isolation reaches
+the Limes host** as the worker's user, and there is no memory or CPU limit unless the service manager sets one.
 
 ## Out of scope / not built
 - **Scanner isolation inside the container.** Scanners run as the same user as the worker, with no further sandbox or

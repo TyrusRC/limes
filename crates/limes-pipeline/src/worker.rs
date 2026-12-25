@@ -40,11 +40,26 @@ where
     ) -> Result<Self, PipelineError> {
         let tools = ToolPaths::new(&config.tools_dir)?;
         let worker_name = config.worker_name.clone();
-        let renderer = config
-            .renderer_url
-            .as_deref()
-            .and_then(limes_render::client::RendererClient::new)
-            .map(|client| Arc::new(client) as Arc<dyn crate::Capture>);
+        // A renderer container, where one is configured, is preferred over a browser on this host.
+        let renderer = match (&config.renderer_url, &config.screenshot_browser) {
+            (Some(url), _) => limes_render::client::RendererClient::new(url)
+                .map(|client| Arc::new(client) as Arc<dyn crate::Capture>),
+            (None, Some(browser)) => {
+                tracing::warn!(
+                    "screenshots run in a bubblewrap sandbox on this host, not in the renderer container \
+                     (docs/security-model.md)"
+                );
+                // The sandboxed half of a capture is this same program.
+                let helper = std::env::current_exe().ok();
+                helper.map(|helper| {
+                    Arc::new(limes_render::local::LocalRenderer::new(
+                        browser.clone(),
+                        helper,
+                    )) as Arc<dyn crate::Capture>
+                })
+            }
+            (None, None) => None,
+        };
         Ok(Self {
             env: Arc::new(Env {
                 pool,

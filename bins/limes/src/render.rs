@@ -1,4 +1,4 @@
-//! `limes renderer` and `limes egress-proxy`. Neither reads the configuration of the application: they must run with
+//! `limes renderer`, `limes egress-proxy` and the hidden `limes render-sandbox`. None reads the configuration of the application: they must run with
 //! no database address and no secret.
 
 use std::path::PathBuf;
@@ -25,10 +25,7 @@ async fn listen(name: &str, default: &str) -> Result<TcpListener, String> {
 }
 
 pub async fn renderer() -> Result<(), String> {
-    let browser = PathBuf::from(setting(
-        "LIMES_BROWSER",
-        "/opt/chrome/chrome-headless-shell",
-    ));
+    let browser = PathBuf::from(setting("LIMES_BROWSER", "/opt/obscura/obscura"));
     if !browser.is_file() {
         return Err("LIMES_BROWSER does not name a file".to_owned());
     }
@@ -39,6 +36,12 @@ pub async fn renderer() -> Result<(), String> {
     axum::serve(listener, server::router(renderer))
         .await
         .map_err(|error| error.to_string())
+}
+
+pub async fn sandbox(command: Vec<std::ffi::OsString>) -> Result<(), String> {
+    limes_render::sandbox::run_inside(&command)
+        .await
+        .map_err(|error| format!("the screenshot failed in the sandbox: {error}"))
 }
 
 pub async fn egress_proxy() -> Result<(), String> {

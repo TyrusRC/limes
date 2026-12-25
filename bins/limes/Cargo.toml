@@ -33,4 +33,6 @@ tracing-subscriber = { version = "0.3.24", features = ["json", "env-filter"] }
 workspace = true
 
 [dev-dependencies]
+tempfile = "3"
+tokio = { version = "1.54.2", features = ["io-util"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "migrate", "macros"] }

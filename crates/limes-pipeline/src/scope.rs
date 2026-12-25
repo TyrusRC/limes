@@ -181,7 +181,12 @@ pub async fn authorise_asset<R>(
 where
     R: Resolve + Send + Sync + 'static,
 {
-    let (_, web_only, mut candidates, rules) = load_candidates(pool, project_id, asset_id).await?;
+    let root = load_root(pool, project_id, asset_id).await?;
+    // One asset by its DNS name: addresses and networks have none.
+    if root.is_address_kind() {
+        return Err(ScopeRefusal::UnsupportedTarget);
+    }
+    let (_, web_only, mut candidates, rules) = load_candidates(pool, project_id, root).await?;
     if web_only && !stage.is_allowed_outside_roots() {
         return Err(ScopeRefusal::WebOnlyTarget);
     }

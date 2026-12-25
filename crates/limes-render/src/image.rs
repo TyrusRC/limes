@@ -42,11 +42,18 @@ pub fn reencode(bytes: &[u8]) -> Result<Screenshot, ImageRefused> {
     let mut rgb: Vec<u8> = match info.color_type {
         png::ColorType::Rgb => frame,
         png::ColorType::Rgba => frame
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| [p[0], p[1], p[2]])
             .collect(),
         png::ColorType::Grayscale => frame.iter().flat_map(|&v| [v; 3]).collect(),
-        png::ColorType::GrayscaleAlpha => frame.chunks_exact(2).flat_map(|p| [p[0]; 3]).collect(),
+        png::ColorType::GrayscaleAlpha => frame
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0]; 3])
+            .collect(),
         png::ColorType::Indexed => return Err(ImageRefused),
     };
     loop {

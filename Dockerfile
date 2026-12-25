@@ -56,34 +56,29 @@ RUN SUBFINDER_VERSION="$SUBFINDER_VERSION" SUBFINDER_SHA256="$SUBFINDER_SHA256" 
     NUCLEI_TEMPLATES_VERSION="$NUCLEI_TEMPLATES_VERSION" NUCLEI_TEMPLATES_SHA256="$NUCLEI_TEMPLATES_SHA256" \
     fetch-tools.sh /out/tools
 
-# The screenshot renderer (`--target renderer`, compose profile `screenshots`): the headless build of Chrome, pinned by
-# version and SHA-256. Google publishes no checksum file, so the value is the one of the archive as downloaded when the
-# version was chosen (docs/operations.md). linux/amd64 only.
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS chrome
-ARG CHROME_VERSION=159.0.8154.112
-ARG CHROME_SHA256=698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802
+# The screenshot renderer (`--target renderer`, compose profile `screenshots`): the Obscura headless browser, pinned
+# by version and SHA-256 (the release's SHA256SUMS). linux/amd64 only.
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS obscura
+ARG OBSCURA_VERSION=0.2.9
+ARG OBSCURA_SHA256=c96b3997f6a9993b113d3f680d4c0799583dace51bc6329803b34d9ec9c71b25
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl unzip \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
-RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/chrome.zip \
-        "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}/linux64/chrome-headless-shell-linux64.zip" \
-    && echo "${CHROME_SHA256}  /tmp/chrome.zip" | sha256sum -c - \
-    && unzip -q /tmp/chrome.zip -d /tmp \
-    && mv /tmp/chrome-headless-shell-linux64 /out
+RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/obscura.tar.gz \
+        "https://github.com/h4ckf0r0day/obscura/releases/download/v${OBSCURA_VERSION}/obscura-x86_64-linux.tar.gz" \
+    && echo "${OBSCURA_SHA256}  /tmp/obscura.tar.gz" | sha256sum -c - \
+    && mkdir /out \
+    && tar -xzf /tmp/obscura.tar.gz -C /out obscura
 
-# Only the browser and the service that drives it. The browser's libraries come from the distribution and, like
-# nmap's, are not pinned one by one.
+# Only the browser and the service that drives it.
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS renderer
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates fonts-liberation libasound2t64 \
-        libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libdbus-1-3 libexpat1 libgbm1 libglib2.0-0t64 \
-        libnspr4 libnss3 libudev1 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 \
-        libxrandr2 \
+    && apt-get install -y --no-install-recommends ca-certificates fonts-liberation \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --user-group --no-create-home --home-dir /nonexistent \
         --shell /usr/sbin/nologin limes
 COPY --from=build /out/limes /usr/local/bin/limes
-COPY --from=chrome /out /opt/chrome
+COPY --from=obscura /out /opt/obscura
 USER 10001:10001
 WORKDIR /tmp
 ENTRYPOINT ["/usr/local/bin/limes"]

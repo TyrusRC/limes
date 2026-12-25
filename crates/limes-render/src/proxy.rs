@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use limes_net::{Resolve, resolve_vetted, vet_url};
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use url::Host;
@@ -160,7 +160,7 @@ async fn read_head(stream: &mut (impl AsyncRead + Unpin)) -> Option<(String, Vec
     }
 }
 
-async fn reply(client: &mut TcpStream, status: u16) {
+async fn reply(client: &mut (impl AsyncWrite + Unpin), status: u16) {
     let text =
         format!("HTTP/1.1 {status} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     let _ = client.write_all(text.as_bytes()).await;
@@ -193,7 +193,10 @@ async fn connect<R: Resolve, D: Dial>(
     Err(502)
 }
 
-async fn handle<R: Resolve, D: Dial>(mut client: TcpStream, resolver: &R, dialer: &D) {
+async fn handle<S, R: Resolve, D: Dial>(mut client: S, resolver: &R, dialer: &D, only: Option<&str>)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let Ok(Some((head, early))) = timeout(HEAD_TIMEOUT, read_head(&mut client)).await else {
         return;
     };
@@ -201,6 +204,10 @@ async fn handle<R: Resolve, D: Dial>(mut client: TcpStream, resolver: &R, dialer
         Ok(request) => request,
         Err(status) => return reply(&mut client, status).await,
     };
+    // Dropped without an answer, so that the browser has no page to take a picture of.
+    if only.is_some_and(|host| request.authority.host != host) {
+        return;
+    }
     let mut upstream = match connect(resolver, dialer, &request.authority).await {
         Ok(upstream) => upstream,
         Err(status) => {
@@ -218,7 +225,7 @@ async fn handle<R: Resolve, D: Dial>(mut client: TcpStream, resolver: &R, dialer
             {
                 return;
             }
-            let (client_read, mut client_write) = client.into_split();
+            let (client_read, mut client_write) = tokio::io::split(client);
             let (upstream_read, mut upstream_write) = upstream.into_split();
             let mut sent = client_read.take(MAX_TRANSFER_BYTES);
             let mut received = upstream_read.take(MAX_TRANSFER_BYTES);
@@ -262,19 +269,83 @@ where
     R: Resolve + Send + Sync + 'static,
     D: Dial,
 {
-    let shared = Arc::new((resolver, dialer));
+    serve_shared(listener, Arc::new((resolver, dialer)), None).await
+}
+
+/// Where clients of a proxy come from.
+pub(crate) trait Accept: Send + 'static {
+    type Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static;
+    fn next(&mut self) -> impl Future<Output = io::Result<Self::Stream>> + Send;
+}
+
+impl Accept for TcpListener {
+    type Stream = TcpStream;
+    async fn next(&mut self) -> io::Result<TcpStream> {
+        Ok(self.accept().await?.0)
+    }
+}
+
+impl Accept for UnixListener {
+    type Stream = UnixStream;
+    async fn next(&mut self) -> io::Result<UnixStream> {
+        Ok(self.accept().await?.0)
+    }
+}
+
+/// [`serve`] over shared parts; with `only`, no other host is reached.
+pub(crate) async fn serve_shared<A, R, D>(
+    mut listener: A,
+    shared: Arc<(R, D)>,
+    only: Option<Arc<str>>,
+) -> io::Result<()>
+where
+    A: Accept,
+    R: Resolve + Send + Sync + 'static,
+    D: Dial,
+{
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
-        let (client, _) = listener.accept().await?;
+        let client = listener.next().await?;
         let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
             continue;
         };
         let shared = Arc::clone(&shared);
+        let only = only.clone();
         tokio::spawn(async move {
             let (resolver, dialer) = &*shared;
-            let _ = timeout(CONNECTION_TIMEOUT, handle(client, resolver, dialer)).await;
+            let _ = timeout(
+                CONNECTION_TIMEOUT,
+                handle(client, resolver, dialer, only.as_deref()),
+            )
+            .await;
             drop(permit);
         });
+    }
+}
+
+/// In the renderer container: passes the requests for one host on to the egress proxy at `upstream` and drops all
+/// others. The egress proxy applies the address rules and takes one request per connection.
+pub(crate) async fn relay(listener: TcpListener, upstream: Arc<str>, only: Arc<str>) {
+    while let Ok((mut client, _)) = listener.accept().await {
+        let (upstream, only) = (Arc::clone(&upstream), Arc::clone(&only));
+        tokio::spawn(timeout(CONNECTION_TIMEOUT, async move {
+            let Ok(Some((head, early))) = timeout(HEAD_TIMEOUT, read_head(&mut client)).await
+            else {
+                return;
+            };
+            if !parse(&head).is_ok_and(|request| *request.authority.host == *only) {
+                return;
+            }
+            let Ok(mut server) = TcpStream::connect(&*upstream).await else {
+                return;
+            };
+            let head = format!("{head}\r\n\r\n");
+            if server.write_all(head.as_bytes()).await.is_ok()
+                && server.write_all(&early).await.is_ok()
+            {
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+            }
+        }));
     }
 }
 
@@ -408,6 +479,46 @@ mod tests {
             *dialer.1.lock().unwrap(),
             ["93.184.216.34:8080".parse::<SocketAddr>().unwrap()]
         );
+    }
+
+    #[tokio::test]
+    async fn a_one_host_filter_drops_others_and_still_refuses_private_addresses() {
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dialer = Local(upstream.local_addr().unwrap(), Arc::default());
+        for (only, asked, expected) in [
+            ("public.example", "other.example", ""),
+            ("metadata.example", "metadata.example", "HTTP/1.1 403"),
+            ("127.0.0.1", "127.0.0.1", "HTTP/1.1 403"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let parts = Arc::new((Names(AtomicUsize::new(0)), dialer.clone()));
+            tokio::spawn(serve_shared(listener, parts, Some(Arc::from(only))));
+            let answer = ask(address, &get(&format!("http://{asked}/"))).await;
+            assert!(answer.starts_with(expected), "{asked}: {answer}");
+            assert_eq!(answer.is_empty(), expected.is_empty(), "{asked}: {answer}");
+        }
+        assert!(dialer.1.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_relay_passes_one_host_on_to_the_egress_proxy() {
+        let (egress, dialer) = proxy().await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(relay(
+            listener,
+            Arc::from(egress.to_string()),
+            Arc::from("public.example"),
+        ));
+        let passed = ask(address, &get("http://public.example/")).await;
+        assert!(passed.starts_with("HTTP/1.1 200"), "{passed}");
+        assert!(
+            ask(address, &get("http://rebind.example/"))
+                .await
+                .is_empty()
+        );
+        assert_eq!(dialer.1.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

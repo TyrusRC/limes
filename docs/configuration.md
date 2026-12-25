@@ -34,7 +34,8 @@ Add `--worker` to validate the worker settings too (with Compose: `docker compos
 | `LIMES_KEEP_FAILED_JOBS` | no | `false` | `1` keeps the scratch directory of a failed job for debugging. Every other job directory is deleted when the job ends, and directories older than 24 h are swept when the worker starts. |
 | `LIMES_CONTINUOUS_SCANS` | no | `true` | `false` stops all automatic (scheduled) scans; manual scans still run. |
 | `LIMES_SCAN_INTERVAL_DAYS` | no | `7` | Days between scheduled scans of a `standard` root (1 to 30). `1` scans daily. `crown_jewel` roots are always daily, `inactive` every 30 days. A change applies after the next scheduled scan of each root; setting its cadence again applies it at once. |
-| `LIMES_RENDERER_URL` | no | unset | `http://host:port` of the screenshot renderer. Unset: no screenshot is taken, whatever a project has switched on. See [Screenshots](#screenshots-worker-renderer-egress-proxy). |
+| `LIMES_SCREENSHOT_BROWSER` | no | unset | Absolute path of an Obscura binary that takes the screenshots when `LIMES_RENDERER_URL` is unset. Sandboxed with bubblewrap, see [Screenshots](#screenshots-worker-renderer-egress-proxy). |
+| `LIMES_RENDERER_URL` | no | unset | `http://host:port` of the screenshot renderer. Unset: no screenshot is taken (unless `LIMES_SCREENSHOT_BROWSER` is set), whatever a project has switched on. See [Screenshots](#screenshots-worker-renderer-egress-proxy). |
 | `HOSTNAME` | no | `local` | Only used to name the worker row. |
 
 ### Network scanning (groma, nmap)
@@ -148,12 +149,23 @@ environment file, then run `docker compose --profile screenshots up -d --build`.
 |---|---|---|---|
 | `limes renderer` (image target `renderer`) | `LIMES_RENDERER_BIND` | `0.0.0.0:3000` | Where it listens. Never publish this port. |
 | | `LIMES_RENDERER_PROXY` | `egress:3128` | The egress proxy, `host:port`. |
-| | `LIMES_BROWSER` | `/opt/chrome/chrome-headless-shell` | The browser. |
+| | `LIMES_BROWSER` | `/opt/obscura/obscura` | The browser (Obscura). |
 | `limes egress-proxy` | `LIMES_PROXY_BIND` | `0.0.0.0:3128` | Where it listens. Never publish this port. |
 
 Neither process reads the database address or a secret; do not give them any. `RENDERER_MEM` (1g) and
 `RENDERER_CPUS` (1.5) bound the renderer in Compose. If you deploy without Compose, keep the separation: the renderer's
 network must have no other way out than the proxy (see `docs/security-model.md`).
+
+### Without the renderer container (native install)
+
+With `LIMES_RENDERER_URL` unset, set `LIMES_SCREENSHOT_BROWSER` on the worker to the absolute path of the
+[Obscura](https://github.com/h4ckf0r0day/obscura) binary (the version pinned in `Dockerfile`; check its SHA-256). The
+worker then runs it for each picture inside a bubblewrap sandbox: new namespaces, so no network of its own, a read-only
+view of the system libraries, certificates and fonts, an empty temporary directory, a cleared environment and a 30
+second limit. Its only way out is a filter that applies the egress proxy's address rules. It needs `/usr/bin/bwrap`
+0.8 or later and unprivileged user namespaces; without them no picture is taken, there is no unsandboxed fallback. On
+Ubuntu 24.04 and later AppArmor restricts user namespaces: allow them for `bwrap` with an AppArmor profile
+(`docs/security-model.md`).
 
 ## Locations of addresses (web)
 

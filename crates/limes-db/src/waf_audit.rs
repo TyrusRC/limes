@@ -83,7 +83,8 @@ pub async fn request(pool: &PgPool, project_id: i64, actor: i64) -> Result<Reque
     job.payload = serde_json::json!({});
     job.dedupe_key = Some(format!("{WAF_AUDIT_KIND}:{project_id}"));
     if limes_jobs::enqueue(&mut *transaction, &job)
-        .await?
+        .await
+        .map_err(|limes_jobs::JobsError::Database(error)| error)?
         .is_none()
     {
         return Ok(Request::TooSoon);
@@ -100,13 +101,19 @@ pub async fn request(pool: &PgPool, project_id: i64, actor: i64) -> Result<Reque
     Ok(Request::Queued)
 }
 
-/// The addresses a person added or accepted as owned. Candidates, rejected, retired and co-brand addresses never.
+/// The addresses approved for scanning, by the rule of [`crate::scans::is_approved_address`]: owned, authorised for
+/// testing, not retired and, when a network scan found it, still covered by an approved network.
 pub async fn owned_addresses(pool: &PgPool, project_id: i64) -> Result<Vec<String>, DbError> {
     Ok(sqlx::query_scalar(
-        "SELECT value FROM assets
-         WHERE project_id = $1 AND kind = 'ip' AND scope_tier IN ('owned_root', 'owned_host')
-           AND state <> 'retired'
-         ORDER BY id LIMIT 500",
+        "SELECT a.value FROM assets a
+         WHERE a.project_id = $1 AND a.kind = 'ip' AND a.scope_tier = 'owned_host'
+           AND a.active_authorized AND a.state <> 'retired'
+           AND (NOT a.derived_from_network OR EXISTS (
+                SELECT 1 FROM assets n
+                WHERE n.project_id = $1 AND n.kind = 'cidr' AND n.scope_tier = 'owned_host'
+                  AND n.active_authorized AND n.state <> 'retired'
+                  AND CASE WHEN n.kind = 'cidr' THEN a.value::inet <<= n.value::inet ELSE false END))
+         ORDER BY a.id LIMIT 500",
     )
     .bind(project_id)
     .fetch_all(pool)

@@ -155,7 +155,7 @@ A scan also has a level, set when you start it and, per target, for its schedule
 
 A `maximum` scan also tries the default password of a few common admin panels (`scripts/gated-templates.txt`). Because
 a failed login can lock an account, each of these checks runs once per service: later scans list it under **Skipped
-checks** on the run page. If it found something, fix it and resolve every finding it produced with a note; the next
+checks** on the run page. Address and network targets do not get these checks. If it found something, fix it and resolve every finding it produced with a note; the next
 `maximum` scan then runs the check once more, and a match reopens the finding as `regressed`. A check that found nothing does not run
 again on that service. If a run stopped, failed or could not read the result, its page lists the check as "attempted,
 result unknown": verify that service yourself.
@@ -224,8 +224,8 @@ at per run (those audited longest ago first).
 **A WAF in detect-only mode cannot be proven from outside.** "Not blocked" does not mean there is no WAF, and
 "blocked" (status 403, 406, 501 or 999) says nothing about other requests.
 
-Where a WAF or CDN is in front of a host under an owned root domain, up to 10 addresses the project holds as owned
-assets are asked for that host. Confidence is high when the address completes a verified TLS handshake for the name
+Where a WAF or CDN is in front of a host under an owned root domain, up to 10 owned addresses that are approved for
+scanning are asked for that host. Confidence is high when the address completes a verified TLS handshake for the name
 and serves the same page, medium for the same page over plain http, and low for the certificate alone. An origin
 with a certificate that does not verify (for example one issued only for the CDN) is not found. Network ranges are not
 expanded: add the address itself as an asset.
@@ -251,7 +251,8 @@ service (`http` or `https` and port, as found by the web probe) of the assets th
 the picture about once a week; a failed attempt is repeated after six hours and keeps the earlier picture. They show
 on the asset page and, as thumbnails, under Assets, Services, to members of the project only.
 
-The server operator must also run the renderer (`docs/configuration.md`, "Screenshots"); without it nothing is taken.
+The server operator must also run the renderer, or name a local Obscura binary (`docs/configuration.md`, "Screenshots");
+without either nothing is taken.
 
 A screenshot is taken only if the asset passes the same checks as a web probe at that moment (approval, exclusion
 rules, public addresses). Only the host itself is loaded: a redirect to another host gives no picture, and images,

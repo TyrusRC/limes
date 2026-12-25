@@ -5,7 +5,7 @@ use std::fmt::Display;
 use askama::{Result, Values, filter_fn};
 
 /// Stored names whose words are not simply the name with spaces.
-const NAMES: [(&str, &str); 56] = [
+const NAMES: [(&str, &str); 57] = [
     // Assets.
     ("ip", "IP address"),
     ("cidr", "Network (CIDR)"),

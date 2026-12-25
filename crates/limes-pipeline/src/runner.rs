@@ -387,6 +387,7 @@ where
             nuclei: None,
             vigil: None,
             unchecked_ports: BTreeSet::new(),
+            gated_completed: Vec::new(),
         });
     }
     if info.stage == Stage::Dns {

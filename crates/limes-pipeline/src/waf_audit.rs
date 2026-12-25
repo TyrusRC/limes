@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use limes_checks::waf::{self, BlockOutcome, Reply, Verdict};
 use limes_core::ip::is_public_ip;
-use limes_core::scope_exclusion::{is_excluded_address, is_excluded_host};
+use limes_core::scope_exclusion::{Cidr, is_excluded_address, is_excluded_host};
 use limes_db::inventory::{self, WebFront};
 use limes_db::{scans, scope_rules, waf_audit};
 use limes_jobs::{FailureKind, Job};
@@ -246,6 +246,14 @@ async fn find_origins(
     pause: Duration,
 ) -> Result<Vec<Value>, PipelineError> {
     let rules = scope_rules::active_rules(pool, project_id).await?;
+    // Addresses inside a network a person rejected or retired are left out, as in a scan of a larger network.
+    let mut connection = pool.acquire().await?;
+    let ruled_out: Vec<Cidr> = scans::ruled_out_addresses(&mut connection, project_id)
+        .await?
+        .iter()
+        .filter_map(|value| value.parse().ok())
+        .collect();
+    drop(connection);
     let candidates: Vec<IpAddr> = waf_audit::owned_addresses(pool, project_id)
         .await?
         .iter()
@@ -254,6 +262,7 @@ async fn find_origins(
             is_public_ip(*address)
                 && !gate.addresses.contains(address)
                 && !is_excluded_address(&rules, *address)
+                && !ruled_out.iter().any(|range| range.contains(*address))
         })
         .take(MAX_ORIGIN_ADDRESSES)
         .collect();
