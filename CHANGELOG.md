@@ -10,6 +10,10 @@ First release: attack-surface management for the root domains you own.
 
 ### Added
 
+#### Default-login checks
+- Maximum scans try default passwords on a few common admin panels, once per service until a person resolves the
+  finding. The run page lists the checks skipped by this limit.
+
 #### Workers and scan tools
 - A Workers page shows each worker's version, queues, slots, last report, stale or offline state, running jobs and the
   jobs that failed on it in the last 7 days. An auditor sees a job's project and error only for projects they belong to.

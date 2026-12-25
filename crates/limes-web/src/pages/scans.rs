@@ -12,7 +12,7 @@ use limes_core::role::Role;
 use limes_core::scan_level::ScanProfile;
 use limes_db::{
     assets::{self, AssetFilter},
-    record_audit_event,
+    gated, record_audit_event,
     scans::{self, CommandLogRow, RunFilter, RunMode, RunStatus, RunTrigger, ScanError, ScanJob},
 };
 use limes_pipeline::{PipelineError, Stage, retry_failed_step, start_run, total_steps};
@@ -159,6 +159,8 @@ struct RunStatusFragment {
     started_at: String,
     finished_at: String,
     jobs: Vec<JobView>,
+    /// Checks with side effects this run left out: service and template id.
+    skipped: Vec<(String, String)>,
     is_active: bool,
     can_stop: bool,
     poll_seconds: u8,
@@ -561,7 +563,9 @@ async fn load_status(
     } else {
         String::new()
     };
+    let skipped = gated::skipped(&state.pool, project_id, run_id).await?;
     Ok(Some(RunStatusFragment {
+        skipped,
         progress,
         retry_stage,
         csrf_token: principal.page().csrf_token,

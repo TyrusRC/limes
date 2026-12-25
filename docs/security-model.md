@@ -85,12 +85,24 @@ What is built, and how it is protected.
   short list in `scripts/allowed-templates.txt`: reviewed official templates that only `GET` a fixed list of dotenv
   paths on the probed service, each pinned by SHA-256 so a changed file stops the build. Destructive templates
   (they change or run something on the target, try default logins, flood or fuzz) are excluded by id and tag at every
-  level and custom selection: the image build removes them (`scripts/intrusive-templates.awk`,
+  level and custom selection (the one exception is the reviewed list under "Templates with side effects"): the image build removes them (`scripts/intrusive-templates.awk`,
   `scripts/denied-templates.txt`), and nuclei is given the same tags and ids. The list may not be complete. The rules read tags and
   request text, so a template that writes through an ordinary `POST` and says nothing about it can pass; add its id to
   the list. Not covered: a template
   that builds an `@Host:` annotation at run time, from an answer of the scanned service or with an encoding function.
   The scope gate runs again before each batch of services. Findings on hosts outside the scope are dropped.
+- **Templates with side effects.** `scripts/gated-templates.txt` is a short reviewed list of default-login templates
+  (a failed login can lock an account). The image build puts them in `gated/`, outside every directory a level runs,
+  and fails if one is missing or could contact another service. Only a `maximum` scan (started by a person or by a
+  schedule) runs them, never `light`, `standard` or `custom`, and never against a host outside the owned roots. Each
+  has its own nuclei run with that one file, `-retries 0`, only the `default-login` tag lifted, and no scan identity
+  secrets. The limit is one attempt per project, service (`host:port`) and template: the worker records it in
+  `gated_template_runs` before nuclei starts, so a crash, retry or failed run never repeats it. The record is not part
+  of coverage: a scan that skips a check never closes its finding, and no scan closes a finding of these templates at
+  all. Only a person resolving that finding (with a note, audited) allows one more run; waiving it does not. A check
+  that found nothing, or whose result was lost because the run stopped, is not run again on that service. Two names
+  for one server count as two services. The run page lists what was skipped. Templates that write to the target stay
+  excluded.
 - **DNS and TLS templates.** `scripts/protocol-templates.awk` keeps a `dns` template only if every query is for the
   target name or a name below it (no resolver list, no trace), and an `ssl` template only if it connects to exactly the
   host and port given. A `dns` run asks the worker's resolvers about the host names that pass the tier and exclusion

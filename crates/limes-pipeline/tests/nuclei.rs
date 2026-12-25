@@ -768,3 +768,86 @@ async fn a_name_without_an_address_gets_the_dns_templates_only(pool: PgPool) {
         assert!(!read(list).contains("mail.example.com"), "{list}");
     }
 }
+
+const GATED: &str = "grafana-default-login";
+
+/// Puts a gated template into the bundle and a fake nuclei that logs each gated run and then does `then`.
+fn gated_bundle(lab: &Lab, then: &str) {
+    let gated = lab.tools_dir().join("nuclei-templates/gated");
+    std::fs::create_dir_all(&gated).unwrap();
+    std::fs::write(gated.join(format!("{GATED}.yaml")), "id: x\n").unwrap();
+    let log = lab.tools_dir().join("gated.log");
+    lab.tool(
+        "nuclei",
+        &format!(
+            "case \"$*\" in */gated/*) echo run >> '{}'\n{then};; esac\nexit 0",
+            log.display()
+        ),
+    );
+}
+
+fn gated_runs(lab: &Lab) -> usize {
+    std::fs::read_to_string(lab.tools_dir().join("gated.log")).map_or(0, |log| log.lines().count())
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_gated_template_runs_once_until_a_person_resolves_its_finding(pool: PgPool) {
+    let lab = lab(pool).await;
+    let found = format!(
+        r#"{{"template-id":"{GATED}","template":"gated/{GATED}.yaml","info":{{"name":"Default login","severity":"high"}},"matched-at":"{SERVICE}/login"}}"#
+    );
+    gated_bundle(&lab, &format!("echo '{found}'"));
+    let worker = worker(&lab);
+    let finding = || async {
+        sqlx::query_as::<_, (i64, String)>(
+            "SELECT id, status FROM findings WHERE evidence ->> 'id' = $1",
+        )
+        .bind(GATED)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap()
+    };
+
+    scan_level(&lab, &worker, ScanLevel::Standard).await;
+    assert_eq!(gated_runs(&lab), 0);
+    scan_level(&lab, &worker, ScanLevel::Maximum).await;
+    let first = gated_runs(&lab);
+    assert!(first > 0);
+    let (id, status) = finding().await;
+    assert_eq!(status, "open");
+
+    // Skipped: nothing runs, the finding stays as it is and the run says what it left out.
+    scan_level(&lab, &worker, ScanLevel::Maximum).await;
+    assert_eq!(gated_runs(&lab), first);
+    assert_eq!(finding().await.1, "open");
+    let skipped: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM gated_template_skips WHERE template_id = $1")
+            .bind(GATED)
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+    assert!(skipped > 0);
+
+    let resolved =
+        limes_db::manual_findings::resolve(&lab.pool, lab.project, id, lab.user, "changed it")
+            .await
+            .unwrap();
+    assert!(resolved);
+    scan_level(&lab, &worker, ScanLevel::Maximum).await;
+    assert_eq!(gated_runs(&lab), first + 1);
+    assert_eq!(finding().await.1, "regressed");
+    scan_level(&lab, &worker, ScanLevel::Maximum).await;
+    assert_eq!(gated_runs(&lab), first + 1);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_gated_run_that_fails_is_not_repeated(pool: PgPool) {
+    let lab = lab(pool).await;
+    gated_bundle(&lab, "exit 1");
+    let worker = worker(&lab);
+    scan_level(&lab, &worker, ScanLevel::Maximum).await;
+    let first = gated_runs(&lab);
+    assert!(first > 0);
+    scan_level(&lab, &worker, ScanLevel::Maximum).await;
+    assert_eq!(gated_runs(&lab), first);
+}

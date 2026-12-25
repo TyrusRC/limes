@@ -12,6 +12,7 @@ pub mod briefing;
 pub mod dashboard;
 mod error;
 pub mod findings;
+pub mod gated;
 pub mod graph_view;
 pub mod intel;
 pub mod inventory;

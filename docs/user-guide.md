@@ -145,6 +145,12 @@ A scan also has a level, set when you start it and, per target, for its schedule
   checks of each port where TLS was seen (certificates, protocol versions, weak ciphers). It takes much longer.
 - `custom`: `maximum` narrowed by protocol (HTTP, DNS, SSL), severity and tag.
 
+A `maximum` scan also tries the default password of a few common admin panels (`scripts/gated-templates.txt`). Because
+a failed login can lock an account, each of these checks runs once per service: later scans list it under **Skipped
+checks** on the run page. If it found something, fix it and resolve the finding with a note; the next `maximum` scan
+then runs the check once more, and a match reopens the finding as `regressed`. A check that found nothing does not run
+again on that service.
+
 Raw network and javascript templates of nuclei are not run at any level. A host outside your root domains gets the web
 checks only. A scan closes only what it asked again: a `standard` scan leaves DNS and TLS findings as they are, a port
 that was closed or no longer speaks TLS keeps its findings open (a server that now refuses an old TLS version or weak

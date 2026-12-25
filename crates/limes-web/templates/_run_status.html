@@ -24,6 +24,19 @@
     </form>
     {% endif %}
   </section>
+  {% if !skipped.is_empty() %}
+  <h2>Skipped checks</h2>
+  <p class="muted">These checks try default credentials, so each runs once per service. They run again after a person resolves the finding they produced.</p>
+  <table>
+    <caption class="visually-hidden">Checks skipped by the once-per-service limit</caption>
+    <thead><tr><th scope="col">Service</th><th scope="col">Check</th></tr></thead>
+    <tbody>
+      {% for (service, template) in skipped %}
+      <tr><td>{{ service }}</td><td><code>{{ template }}</code></td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
   <h2>Steps</h2>
   {% if jobs.is_empty() %}
   <p class="muted">No step has been planned.</p>

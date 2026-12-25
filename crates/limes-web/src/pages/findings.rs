@@ -234,6 +234,8 @@ async fn render_detail(
     let timeline = findings::finding_timeline(&state.pool, scope.project().id, finding_id).await?;
     let claims = findings::list_claims(&state.pool, scope.project().id, finding_id).await?;
     let is_manual = finding.source == "manual";
+    let by_gated_template =
+        limes_db::gated::produced(&state.pool, scope.project().id, finding_id).await?;
     // A manual finding is never proven fixed by a scan, so no re-check or claim is offered.
     let recheck_asset_id = if is_manual {
         None
@@ -293,7 +295,7 @@ async fn render_detail(
             resolutions,
             // A waived finding can still be resolved: the stored status is what counts.
             can_resolve: can_act
-                && is_manual
+                && (is_manual || by_gated_template)
                 && matches!(finding.status.as_str(), "open" | "regressed"),
             recheck_asset_id,
             accept_page,
@@ -553,7 +555,7 @@ pub async fn claim_fix(
     ))
 }
 
-/// Closes a manual finding with a note; the only way one is marked fixed.
+/// Closes a manual finding, or one of a gated template, with a note; the only way one is marked fixed.
 pub async fn resolve(
     State(state): State<AppState>,
     principal: Principal,

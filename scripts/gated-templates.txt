@@ -1,0 +1,13 @@
+# Reviewed templates with side effects (they log in with default credentials, which can lock an account). The image
+# build ships each in the bundle's `gated/` folder; only a maximum scan runs one, once per service until a person
+# resolves its finding (docs/security-model.md). Each line is an id and its path in the pinned nuclei-templates.
+# Add one only after reading it: signed, asks only the service it is given, one or two credential pairs, writes nothing.
+activemq-default-login http/default-logins/activemq/activemq-default-login.yaml
+ambari-default-login http/default-logins/ambari/ambari-default-login.yaml
+apisix-default-login http/default-logins/apache/apisix-default-login.yaml
+grafana-default-login http/default-logins/grafana/grafana-default-login.yaml
+jenkins-weak-password http/default-logins/jenkins/jenkins-default.yaml
+nacos-default-login http/default-logins/nacos/nacos-default-login.yaml
+nexus-default-login http/default-logins/nexus/nexus-default-login.yaml
+rabbitmq-default-login http/default-logins/rabbitmq/rabbitmq-default-login.yaml
+zabbix-default-login http/default-logins/zabbix/zabbix-default-login.yaml

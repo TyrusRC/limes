@@ -8,17 +8,18 @@ use crate::nuclei_stage::template_directories;
 use crate::scope::VettedTargets;
 use crate::sink::IdentityHeader;
 use crate::stage::Stage;
-use limes_core::scan_level::{ScanProfile, ScanProtocol};
+use limes_core::scan_level::{ScanLevel, ScanProfile, ScanProtocol};
 use limes_db::scans::StageUrl;
 use limes_exec::SecretFiles;
 use limes_scanners::CrawlDepth;
 use limes_scanners::{
-    DnsxInput, FilePath, GauInput, GromaInput, Header, Headers, Host, Hostname, HttpxInput,
-    HttpxTargets, InlineHeaders, IpAddress, KatanaInput, NmapInput, NucleiInput, Observation,
-    ParseError, PortList, PortSpec, Scope, SubfinderInput, Url, VigilInput, VigilProfile,
-    build_dnsx_argv, build_gau_argv, build_groma_argv, build_httpx_argv, build_katana_argv,
-    build_nmap_argv, build_nuclei_argv, build_subfinder_argv, build_vigil_argv, parse_dnsx_line,
-    parse_gau_line, parse_httpx_line, parse_katana_line, parse_subfinder_line, redacted_httpx_argv,
+    DnsxInput, FilePath, GATED_DIRECTORY, GauInput, GromaInput, Header, Headers, Host, Hostname,
+    HttpxInput, HttpxTargets, InlineHeaders, IpAddress, KatanaInput, NmapInput, NucleiInput,
+    Observation, ParseError, PortList, PortSpec, Scope, SubfinderInput, Url, VigilInput,
+    VigilProfile, build_dnsx_argv, build_gau_argv, build_groma_argv, build_httpx_argv,
+    build_katana_argv, build_nmap_argv, build_nuclei_argv, build_subfinder_argv, build_vigil_argv,
+    gated_ids, parse_dnsx_line, parse_gau_line, parse_httpx_line, parse_katana_line,
+    parse_subfinder_line, redacted_httpx_argv,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
@@ -118,6 +119,8 @@ pub struct Invocation {
 /// The targets of one nuclei run. The runner vets their hosts again and writes the list just before the run.
 #[derive(Debug, Clone)]
 pub struct ServiceBatch {
+    /// The template with side effects this run is for; the runner records it for each service before the run.
+    pub gated: Option<&'static str>,
     pub urls_file: PathBuf,
     pub protocol: ScanProtocol,
     /// The lines of the list: service URLs (`http`), host names (`dns`) or `host:port` (`ssl`).
@@ -510,6 +513,7 @@ fn nuclei_invocations(
     }
 
     let mut invocations = Vec::new();
+    let mut gated = Vec::new();
     for (protocol, index, lines, headers_file) in runs {
         let name = protocol.as_str();
         for (batch, chunk) in lines.chunks(NUCLEI_BATCH_SERVICES).enumerate() {
@@ -519,7 +523,7 @@ fn nuclei_invocations(
             let urls_file = input
                 .job_dir
                 .join(format!("urls-{name}-{index}-{batch}.txt"));
-            let argv = build_nuclei_argv(&NucleiInput {
+            let input_of_run = NucleiInput {
                 protocol: name,
                 urls_file: FilePath::parse(&urls_file).map_err(invalid)?,
                 templates_dir: templates_dir.clone(),
@@ -530,10 +534,13 @@ fn nuclei_invocations(
                 resolvers_file: resolvers_file.clone(),
                 headers_file: headers_file.clone(),
                 rate: input.nuclei_rate,
-            });
+                gated: None,
+            };
+            let argv = build_nuclei_argv(&input_of_run);
             invocations.push(Invocation {
                 report_file: Some(error_log),
                 batch: Some(ServiceBatch {
+                    gated: None,
                     urls_file,
                     protocol,
                     services: chunk.to_vec(),
@@ -552,6 +559,61 @@ fn nuclei_invocations(
                     } else {
                         target_scope.clone()
                     },
+                )
+            });
+            // Only a maximum scan, and only of a target inside the owned roots, tries default credentials.
+            if protocol == ScanProtocol::Http
+                && input.scan_profile.level == ScanLevel::Maximum
+                && !input.targets.web_only
+            {
+                gated.push((index, batch, input_of_run, chunk.to_vec()));
+            }
+        }
+    }
+    // Last, so that a run that stops early has not used them up. No identity secrets go with them: a login by the
+    // scan identity would look like a default password that works.
+    for (index, batch, plain_run, services) in gated {
+        for id in gated_ids() {
+            let file = input
+                .nuclei_templates_dir
+                .join(GATED_DIRECTORY)
+                .join(format!("{id}.yaml"));
+            if !file.is_file() {
+                continue;
+            }
+            let error_log = input
+                .job_dir
+                .join(format!("nuclei-errors-{id}-{index}-{batch}.jsonl"));
+            let urls_file = input.job_dir.join(format!("urls-{id}-{index}-{batch}.txt"));
+            let headers_file = if input.identity_groups[index]
+                .headers
+                .iter()
+                .any(|header| header.is_secret)
+            {
+                None
+            } else {
+                plain_run.headers_file.clone()
+            };
+            let argv = build_nuclei_argv(&NucleiInput {
+                urls_file: FilePath::parse(&urls_file).map_err(invalid)?,
+                error_log: FilePath::parse(&error_log).map_err(invalid)?,
+                headers_file,
+                gated: Some(id),
+                ..plain_run.clone()
+            });
+            invocations.push(Invocation {
+                report_file: Some(error_log),
+                batch: Some(ServiceBatch {
+                    gated: Some(id),
+                    urls_file,
+                    protocol: ScanProtocol::Http,
+                    services: services.clone(),
+                }),
+                ..plain(
+                    Tool::Nuclei,
+                    argv,
+                    Parser::NucleiReport,
+                    target_scope.clone(),
                 )
             });
         }

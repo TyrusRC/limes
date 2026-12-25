@@ -8,6 +8,7 @@ use limes_db::DbError;
 use limes_db::findings::{
     self, FindingChange, NewDefinition, Observation as FindingObservation, RecordedFinding,
 };
+use limes_db::gated;
 use limes_db::remediation_rules;
 use limes_scanners::{EngineIdentity, NetworkDetail, Observation, Severity as ScannerSeverity};
 use serde_json::{Map, Value, json};
@@ -413,6 +414,14 @@ async fn store_web(
             },
         )
         .await?;
+        gated::link_finding(
+            transaction,
+            batch.project_id,
+            &format!("{host}:{port}"),
+            incoming.id,
+            recorded.id,
+        )
+        .await?;
         written.add(recorded);
         return Ok(());
     }
@@ -461,6 +470,16 @@ async fn store_web(
     )
     .await?;
     findings::record_sighting(transaction, batch.project_id, recorded.id, batch.run_id).await?;
+    if source == Source::Nuclei {
+        gated::link_finding(
+            transaction,
+            batch.project_id,
+            &format!("{host}:{port}"),
+            incoming.id,
+            recorded.id,
+        )
+        .await?;
+    }
     written.add(recorded);
     Ok(())
 }

@@ -35,6 +35,7 @@ use tokio_util::sync::CancellationToken;
 const LINE_CHANNEL_CAPACITY: usize = 1024;
 use crate::job_dirs::{job_dir_path, remove_job_dir};
 use crate::nuclei_stage;
+use limes_db::gated;
 
 const JOB_DIR_MODE: u32 = 0o700;
 /// Largest report file read back from a tool (the same bound as a streamed document).
@@ -427,15 +428,17 @@ where
     // nuclei fails when it is left without a template, which a selection can do to one protocol.
     invocations.retain(|invocation| {
         invocation.batch.as_ref().is_none_or(|batch| {
-            nuclei_templates
-                .ids
-                .iter()
-                .any(|(protocol, _)| *protocol == batch.protocol)
+            batch.gated.is_some()
+                || nuclei_templates
+                    .ids
+                    .iter()
+                    .any(|(protocol, _)| *protocol == batch.protocol)
         })
     });
     let planned_services: BTreeSet<String> = invocations
         .iter()
         .filter_map(|invocation| invocation.batch.as_ref())
+        .filter(|batch| batch.gated.is_none())
         .flat_map(|batch| nuclei_stage::service_keys(batch.protocol, &batch.services))
         .collect();
     // Tool output that may quote the identity headers goes when the stage ends, on every path including a panic.
@@ -569,6 +572,15 @@ where
                 )?;
             }
         }
+        // Gated runs come last. A stage that is about to fail stores nothing, so it must not use one up.
+        if !has_finished_batch
+            && invocation
+                .batch
+                .as_ref()
+                .is_some_and(|batch| batch.gated.is_some())
+        {
+            continue;
+        }
         let invocation = &invocation;
         if !pending.observations.is_empty() {
             apply_pending(env, info, &mut pending).await?;
@@ -584,7 +596,24 @@ where
                     nuclei_stage::service_keys(batch.protocol, &batch.services),
                 )
             });
-            untested_services.extend(refused);
+            if batch.gated.is_none() {
+                untested_services.extend(refused);
+            }
+            let allowed = match batch.gated {
+                // Recorded before the tool starts, so that nothing that happens later can run it again.
+                Some(template) => {
+                    // A run that is being stopped must not use it up.
+                    if control.token.is_cancelled() {
+                        continue;
+                    }
+                    let allowed = claim_gated(env, info, template, allowed).await?;
+                    if allowed.is_empty() {
+                        continue;
+                    }
+                    allowed
+                }
+                None => allowed,
+            };
             if allowed.is_empty() {
                 batch_failure = Some(Finish::failed(
                     "scope_refused: the services no longer pass the scope gate",
@@ -646,6 +675,10 @@ where
                     }
                     Ok(Report::Nuclei(mut found, errors)) => {
                         has_finished_batch = true;
+                        let is_gated = invocation
+                            .batch
+                            .as_ref()
+                            .is_some_and(|batch| batch.gated.is_some());
                         crate::observation_redaction::redact_observations(&redactor, &mut found);
                         for observation in found {
                             if matches!(observation, Observation::Finding { .. }) {
@@ -655,6 +688,9 @@ where
                                 // fact on ingest, not a finding.
                                 pending.observations.push(observation);
                             }
+                        }
+                        if is_gated {
+                            continue;
                         }
                         nuclei_errors.given_up.extend(errors.given_up);
                         nuclei_errors.failed.extend(errors.failed);
@@ -708,6 +744,9 @@ where
                         let error = "the scanner report could not be read";
                         if let Some(batch) = &invocation.batch {
                             tracing::warn!(run_id = info.run_id, error, "nuclei batch failed");
+                            if batch.gated.is_some() {
+                                continue;
+                            }
                             untested_services.extend(nuclei_stage::service_keys(
                                 batch.protocol,
                                 &batch.services,
@@ -738,9 +777,11 @@ where
                 // A stop, a lost lease or a shutdown ends the job; a failed or timed-out batch does not.
                 (Some(batch), Finish::Failed { error, .. }) if !control.token.is_cancelled() => {
                     tracing::warn!(run_id = info.run_id, %error, "nuclei batch failed");
-                    untested_services
-                        .extend(nuclei_stage::service_keys(batch.protocol, &batch.services));
-                    batch_failure = Some(*finish);
+                    if batch.gated.is_none() {
+                        untested_services
+                            .extend(nuclei_stage::service_keys(batch.protocol, &batch.services));
+                        batch_failure = Some(*finish);
+                    }
                 }
                 _ => return Ok(*finish),
             },
@@ -812,6 +853,27 @@ where
         vigil: vigil.map(Box::new),
         unchecked_ports,
     })
+}
+
+/// The lines of a target list whose service may still take this gated template, which is recorded as run on each;
+/// the others are recorded as skipped by the run.
+async fn claim_gated<R>(
+    env: &Env<R>,
+    info: &JobInfo,
+    template: &str,
+    lines: Vec<String>,
+) -> Result<Vec<String>, PipelineError> {
+    let mut claimed = Vec::new();
+    for line in lines {
+        let keys = nuclei_stage::service_keys(ScanProtocol::Http, std::slice::from_ref(&line));
+        let Some(service) = keys.first() else {
+            continue;
+        };
+        if gated::claim(&env.pool, info.project_id, info.run_id, service, template).await? {
+            claimed.push(line);
+        }
+    }
+    Ok(claimed)
 }
 
 /// The dns stage: record lookups through the guarded resolver, no tool.
