@@ -2,6 +2,8 @@ version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
+    # No version bump pull requests; security updates and alerts still arrive.
+    open-pull-requests-limit: 0
     schedule: { interval: weekly }
     ignore:
       # openidconnect still depends on rsa 0.9; bumping only our test helper to 0.10 adds a second copy and no
@@ -13,4 +15,6 @@ updates:
       - dependency-name: sha2
   - package-ecosystem: github-actions
     directory: /
+    # No version bump pull requests; security updates and alerts still arrive.
+    open-pull-requests-limit: 0
     schedule: { interval: weekly }
