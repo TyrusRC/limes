@@ -2,7 +2,7 @@
 {% import "_ui.html" as ui %}
 {% block title %}Scans - Limes{% endblock %}
 {% block content %}
-{% let has_target = !roots.is_empty() || !hosts.is_empty() %}
+{% let has_target = !roots.is_empty() || !hosts.is_empty() || !networks.is_empty() %}
 {% let is_open = !errors.is_empty() %}
 <header class="page-head">
   <div>
@@ -21,8 +21,9 @@
     <select id="scan-asset" name="asset_id" aria-describedby="target-hint">
       {% if !roots.is_empty() %}<optgroup label="Root domains">{% for root in roots %}<option value="{{ root.id }}"{% if root.id == selected %} selected{% endif %}>{{ root.value }}</option>{% endfor %}</optgroup>{% endif %}
       {% if !hosts.is_empty() %}<optgroup label="Hosts outside your root domains">{% for host in hosts %}<option value="{{ host.id }}"{% if host.id == selected %} selected{% endif %}>{{ host.value }}</option>{% endfor %}</optgroup>{% endif %}
+      {% if !networks.is_empty() %}<optgroup label="Addresses and networks">{% for network in networks %}<option value="{{ network.id }}"{% if network.id == selected %} selected{% endif %}>{{ network.value }}</option>{% endfor %}</optgroup>{% endif %}
     </select>
-    <p id="target-hint" class="hint">A host outside your root domains is tested as a web site only: no port scan and no search for subdomains.</p>
+    <p id="target-hint" class="hint">A host outside your root domains is tested as a web site only: no port scan and no search for subdomains. An address or network gets a port scan, then web probes and checks on what is open; crawl, web vulnerability and CVE template scans do not run.</p>
   </div>
   <div class="field">
     <label for="scan-mode">Type</label>

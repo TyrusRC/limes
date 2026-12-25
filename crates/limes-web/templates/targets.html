@@ -5,7 +5,7 @@
 <header class="page-head">
   <div>
     <h1>Targets</h1>
-    <p class="lede">The root domains and networks of this project, with what lies under each. A host under two targets is counted in both.</p>
+    <p class="lede">The root domains, networks and addresses of this project, with what lies under each. A host under two targets is counted in both.</p>
   </div>
   {% if can_act %}<div class="page-actions"><a class="button" href="{{ base }}/assets#add-asset">{% call ui::icon("plus") %}{% endcall %}Add target</a></div>{% endif %}
 </header>
@@ -23,7 +23,7 @@
 {% if is_first_page && subsidiary.is_some() %}
 {% call ui::empty("search", "No targets in this subsidiary", "Assign a subsidiary on the page of a target.") %}<a class="button secondary" href="{{ base }}/targets">All targets</a>{% endcall %}
 {% else if is_first_page %}
-{% call ui::empty("globe", "No targets yet", "A target is a root domain or a network you own. Scans start from your root domains.") %}{% if can_act %}<a class="button" href="{{ base }}/assets#add-asset">Add your first domain</a>{% endif %}{% endcall %}
+{% call ui::empty("globe", "No targets yet", "A target is a root domain, public network or public address you own. Scans start from them.") %}{% if can_act %}<a class="button" href="{{ base }}/assets#add-asset">Add your first domain</a>{% endif %}{% endcall %}
 {% else %}
 {% call ui::empty("search", "No more targets", "This page is past the last target.") %}<a class="button secondary" href="{{ base }}/targets{% if let Some(unit) = subsidiary %}?subsidiary={{ unit }}{% endif %}">First page</a>{% endcall %}
 {% endif %}

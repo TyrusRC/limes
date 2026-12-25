@@ -138,7 +138,7 @@ where
         let mut lookups = JoinSet::new();
         for host in pending.by_ref().take(ADDRESS_LOOKUP_CONCURRENCY) {
             let resolver = Arc::clone(resolver);
-            let (asset_id, name) = (host.asset_id, host.name.as_str().to_owned());
+            let (asset_id, name) = (host.asset_id, host.name.to_string());
             lookups.spawn(async move {
                 let answer =
                     tokio::time::timeout(ADDRESS_LOOKUP_TIMEOUT, resolver.lookup(&name)).await;

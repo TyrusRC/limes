@@ -81,7 +81,8 @@ struct DueRoot {
 }
 
 /// Creates a run, in the root's own `scheduled_mode` (`asm` unless a root opted into `full` or `check`), for every
-/// owned root, and every host outside the owned roots that may be tested, whose `next_scan_at` has passed (or was
+/// owned root, every approved address or network whose schedule a person turned on, and every host outside the owned
+/// roots that may be tested, whose `next_scan_at` has passed (or was
 /// never set), oldest first,
 /// skipping roots with a run in flight and projects at their in-flight cap, and moves `next_scan_at` forward by
 /// the cadence tier. "Due" is measured from the start of the run, as in the old scheduler. Cadence runs use the
@@ -111,6 +112,10 @@ pub async fn enqueue_due_scans(
                    AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = t.project_id AND p.archived_at IS NOT NULL)
                    AND (t.next_scan_at IS NULL OR t.next_scan_at <= to_timestamp($1))
                    AND ((t.kind = 'root_domain' AND t.scope_tier = 'owned_root')
+                        OR (t.kind IN ('ip', 'cidr') AND t.scope_tier = 'owned_host' AND t.active_authorized
+                            AND CASE WHEN t.kind IN ('ip', 'cidr')
+                                THEN masklen(t.value::inet) >= CASE family(t.value::inet) WHEN 4 THEN 24 ELSE 120 END
+                                ELSE false END)
                         OR (t.kind = 'hostname'
                             AND (t.scope_tier = 'owned_host' OR (t.scope_tier = 'co_brand' AND t.active_authorized))
                             AND NOT is_under_owned_root(t.project_id, t.value)))

@@ -96,7 +96,7 @@ pub async fn start_scan(
         Err(ScanError::NotFound) => return Err(ToolFailure::NotFound),
         Err(ScanError::NotScannableRoot) => {
             return Err(ToolFailure::Invalid(
-                "a scan starts from an owned root domain or an authorised host outside your root domains",
+                "a scan starts from an owned root domain, an authorised host outside your root domains, or an approved public address or network of at most a /24 (IPv4) or /120 (IPv6)",
             ));
         }
         Err(ScanError::RunInFlight) => return Err(RUN_IN_FLIGHT),

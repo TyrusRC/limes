@@ -156,7 +156,7 @@ pub struct PlanInput<'a> {
 /// Hosts that share one effective identity. A group without headers is a plain run.
 #[derive(Debug, Clone, Default)]
 pub struct IdentityGroup {
-    pub host_names: Vec<Hostname>,
+    pub host_names: Vec<Host>,
     pub headers: Vec<IdentityHeader>,
 }
 
@@ -209,6 +209,10 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
         Stage::NmapFallback => nmap_invocations(input, &target_scope),
         Stage::Probe => {
             let mut invocations = Vec::new();
+            // Nothing was found on any address of the target.
+            if input.targets.hosts.is_empty() {
+                return Ok(invocations);
+            }
             for (index, group) in input.identity_groups.iter().enumerate() {
                 if group.host_names.is_empty() && index > 0 {
                     continue;
@@ -335,17 +339,25 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
 /// Each host by name, which httpx probes on 80 and 443, then `name:port` for its other open ports. Only the vetted
 /// names appear, so a target stays in scope whatever the stored ports say.
 fn probe_targets<'a>(
-    names: &'a [Hostname],
+    names: &'a [Host],
     web_ports: &'a BTreeMap<String, Vec<u16>>,
 ) -> impl Iterator<Item = String> + 'a {
     let others = names.iter().flat_map(|name| {
         web_ports
-            .get(name.as_str())
+            .get(&name.to_string())
             .into_iter()
             .flatten()
-            .map(move |port| format!("{name}:{port}"))
+            .map(move |port| format!("{}:{port}", url_authority(name)))
     });
-    names.iter().map(ToString::to_string).chain(others)
+    names.iter().map(url_authority).chain(others)
+}
+
+/// The host as it stands in a URL: an IPv6 address in brackets.
+fn url_authority(host: &Host) -> String {
+    match host {
+        Host::Address(address) if address.as_ip().is_ipv6() => format!("[{address}]"),
+        other => other.to_string(),
+    }
 }
 
 /// `base.ext` for the first group and `base-N.ext` for the others, so one file name never serves two identities.
@@ -778,21 +790,20 @@ fn default_port_urls_if_secret(urls: Vec<Url>, headers: &[IdentityHeader]) -> Ve
         .collect()
 }
 
-fn vetted_urls(names: &[Hostname], urls: &[StageUrl]) -> Vec<Url> {
-    let allowed: HashSet<&str> = names.iter().map(Hostname::as_str).collect();
+fn vetted_urls(names: &[Host], urls: &[StageUrl]) -> Vec<Url> {
+    let allowed: HashSet<String> = names.iter().map(ToString::to_string).collect();
     let mut seen = HashSet::new();
     urls.iter()
         .filter_map(|candidate| {
             let url = Url::parse(&candidate.url).ok()?;
             let parts = UrlParts::parse(url.as_str())?;
-            (allowed.contains(parts.host.as_str()) && seen.insert(url.as_str().to_owned()))
-                .then_some(url)
+            (allowed.contains(&parts.host) && seen.insert(url.as_str().to_owned())).then_some(url)
         })
         .collect()
 }
 
 /// The root URL of every probed service of the named hosts, once per scheme, host and port.
-pub(crate) fn service_urls_of(names: &[Hostname], urls: &[StageUrl]) -> Vec<Url> {
+pub(crate) fn service_urls_of(names: &[Host], urls: &[StageUrl]) -> Vec<Url> {
     let roots: BTreeSet<String> = vetted_urls(names, urls)
         .iter()
         .filter_map(|url| UrlParts::parse(url.as_str()))
@@ -875,7 +886,7 @@ mod service_url_tests {
             denied: false,
         })
         .to_vec();
-        let names = [Hostname::parse("app.example.com").unwrap()];
+        let names = [Host::Name(Hostname::parse("app.example.com").unwrap())];
         let found: Vec<String> = service_urls_of(&names, &urls)
             .iter()
             .map(ToString::to_string)

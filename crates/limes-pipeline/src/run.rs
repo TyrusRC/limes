@@ -2,7 +2,7 @@
 //! job and its queue row appear together or not at all (the outbox rule of plan 4.4).
 
 use crate::error::PipelineError;
-use crate::stage::{OptionalStages, Stage, first_stage_for, next_stage_for};
+use crate::stage::{OptionalStages, Reach, Stage, first_stage_for, next_stage_for};
 use limes_db::scans::{self, RunMode, RunTrigger, ScanError};
 use limes_jobs::{NewJob, Queue};
 use serde::{Deserialize, Serialize};
@@ -60,9 +60,9 @@ pub async fn retry_failed_step(
     if stage == Stage::NmapFallback {
         stage = Stage::Network;
     }
-    let web_only = scans::is_web_only(connection, project_id, &root.value).await?;
-    if web_only && !stage.is_allowed_outside_roots() {
-        stage = next_stage_for(mode, stage, OptionalStages::default(), true)
+    let reach = reach_of(connection, project_id, root.id).await?;
+    if !reach.allows(stage) {
+        stage = next_stage_for(mode, stage, OptionalStages::default(), reach)
             .ok_or(ScanError::NotRetryable)?;
     }
     let profile = scans::run_profile(&mut *connection, project_id, run_id).await?;
@@ -110,29 +110,38 @@ pub async fn start_run(
         initiated_by,
     )
     .await?;
-    let web_only = is_web_only(connection, project_id, root_asset_id).await?;
+    let reach = reach_of(connection, project_id, root_asset_id).await?;
     enqueue_stage(
         connection,
         project_id,
         run_id,
         root_asset_id,
-        first_stage_for(mode, web_only),
+        first_stage_for(mode, reach),
         priority_for(trigger.as_str()),
     )
     .await?;
     Ok(run_id)
 }
 
-/// Whether the run of this asset is limited to web testing. An asset that is gone counts as limited.
-pub(crate) async fn is_web_only(
+/// What a run of this asset may do. An asset that is gone counts as limited to web testing.
+pub(crate) async fn reach_of(
     connection: &mut PgConnection,
     project_id: i64,
     root_asset_id: i64,
-) -> Result<bool, PipelineError> {
-    match scans::find_scan_asset(connection, project_id, root_asset_id).await? {
-        Some(root) => Ok(scans::is_web_only(connection, project_id, &root.value).await?),
-        None => Ok(true),
+) -> Result<Reach, PipelineError> {
+    let Some(root) = scans::find_scan_asset(connection, project_id, root_asset_id).await? else {
+        return Ok(Reach::WebOnly);
+    };
+    if root.is_address_kind() {
+        return Ok(Reach::Addresses);
     }
+    Ok(
+        if scans::is_web_only(connection, project_id, &root.value).await? {
+            Reach::WebOnly
+        } else {
+            Reach::Full
+        },
+    )
 }
 
 /// Adds the stage's domain record and its queue job.

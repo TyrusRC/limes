@@ -6,8 +6,8 @@ use crate::config::{ToolPaths, WorkerConfig};
 use crate::error::PipelineError;
 use crate::ingest::{IngestContext, Removal};
 use crate::plan::{self, IdentityGroup, Invocation, PlanInput};
-use crate::run::{StagePayload, enqueue_stage, is_web_only, priority_for};
-use crate::scope::{self, ScopeRefusal, VettedTargets};
+use crate::run::{StagePayload, enqueue_stage, priority_for, reach_of};
+use crate::scope::{self, NO_ASSET, ScopeRefusal, VettedTargets};
 use crate::sink::{FindingBatch, FindingSink, IdentityProvider, NucleiCoverage, VigilCoverage};
 use crate::stage::{OptionalStages, Stage, next_stage_for};
 use crate::stream::{self, StreamSettings, Streamed};
@@ -372,6 +372,19 @@ where
     } else {
         targets
     };
+    // An address run after the port scan with nothing found on any address: no tool has anything to do.
+    if targets.root.is_address_kind() && targets.hosts.is_empty() {
+        return Ok(Finish::Succeeded {
+            pending: Pending::empty(),
+            findings: Vec::new(),
+            covered_asset_ids: Vec::new(),
+            tested_asset_ids: Vec::new(),
+            started_epoch: database_epoch(&env.pool).await?,
+            nuclei: None,
+            vigil: None,
+            unchecked_ports: BTreeSet::new(),
+        });
+    }
     if info.stage == Stage::Dns {
         return run_dns(env, info, &targets, control).await;
     }
@@ -397,7 +410,10 @@ where
     let tls_ports = load_tls_ports(env, info, &targets).await?;
     let nuclei_templates_dir = env.tools.nuclei_templates_dir();
     let dns_hosts = dns_targets.map(|targets| targets.hosts).unwrap_or_default();
-    let dns_names: Vec<_> = dns_hosts.iter().map(|host| host.name.clone()).collect();
+    let dns_names: Vec<_> = dns_hosts
+        .iter()
+        .filter_map(|host| host.name.name().cloned())
+        .collect();
     let plan_input = PlanInput {
         stage: info.stage,
         targets: &targets,
@@ -818,6 +834,27 @@ where
     if let Some(failure) = batch_failure.filter(|_| !has_finished_batch) {
         return Ok(failure);
     }
+    let mut targets = targets;
+    if targets.root.is_address_kind() && info.stage == Stage::Network {
+        // Storing what was found creates the assets of addresses seen for the first time, which the findings and
+        // the coverage below are recorded on. An address with nothing found on it has none and nothing to close.
+        apply_pending(env, info, &mut pending).await?;
+        let values: Vec<String> = targets
+            .hosts
+            .iter()
+            .map(|host| host.name.to_string())
+            .collect();
+        let mut connection = env.pool.acquire().await?;
+        let ids: HashMap<String, i64> =
+            scans::address_asset_ids(&mut connection, info.project_id, &values)
+                .await?
+                .into_iter()
+                .collect();
+        for host in &mut targets.hosts {
+            host.asset_id = ids.get(&host.name.to_string()).copied().unwrap_or(NO_ASSET);
+        }
+        targets.hosts.retain(|host| host.asset_id != NO_ASSET);
+    }
     // A host groma reported as incomplete was not fully assessed: nothing is removed or closed on it. The same
     // holds for a network scan of an address where no port answered at all: a firewall or rate limit that drops
     // the probes looks exactly like closed ports, and groma reports it as filtered, not as a gap.
@@ -854,7 +891,7 @@ where
                     && host.addresses.iter().all(proven)
                     && vigil
                         .as_ref()
-                        .is_none_or(|coverage| coverage.tested_any_of(host.name.as_str()))
+                        .is_none_or(|coverage| coverage.tested_any_of(&host.name.to_string()))
             })
             .map(|host| host.asset_id)
             .collect();
@@ -1729,7 +1766,7 @@ async fn complete_job<R>(
         gated_completed,
     )
     .await?;
-    let web_only = is_web_only(&mut transaction, info.project_id, info.asset_id).await?;
+    let reach = reach_of(&mut transaction, info.project_id, info.asset_id).await?;
     if run.run_status() != RunStatus::Cancelling
         && let Some(next) = next_stage_for(
             info.mode,
@@ -1738,7 +1775,7 @@ async fn complete_job<R>(
                 nmap_fallback: env.config.nmap_fallback,
                 nuclei: env.config.nuclei,
             },
-            web_only,
+            reach,
         )
     {
         enqueue_stage(

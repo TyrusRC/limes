@@ -204,7 +204,8 @@ where
     };
     let (allowed, refused): (Vec<String>, Vec<String>) =
         batch.services.iter().cloned().partition(|line| {
-            host_of(line).is_some_and(|host| vetted.iter().any(|found| found.name.as_str() == host))
+            host_of(line)
+                .is_some_and(|host| vetted.iter().any(|found| found.name.to_string() == host))
         });
     let refused = service_keys(batch.protocol, &refused);
     Ok((allowed, refused))
@@ -237,12 +238,12 @@ pub(crate) fn coverage(
             .filter_map(|parts| service_key(ScanProtocol::Http, &parts.host, Some(parts.port))),
     );
     for host in hosts {
-        let name = host.name.as_str();
+        let name = host.name.to_string();
         let is_of_host = |service: &&String| {
             let target = service
                 .split_once("://")
                 .map_or(service.as_str(), |(_, rest)| rest);
-            target.split_once(':').map_or(target, |(host, _)| host) == name
+            target.split_once(':').map_or(target, |(host, _)| host) == name.as_str()
         };
         let is_web = |service: &String| !service.contains("://");
         let mut services: BTreeSet<String> = planned.iter().filter(is_of_host).cloned().collect();

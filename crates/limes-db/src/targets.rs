@@ -8,7 +8,7 @@ use sqlx::PgPool;
 
 use crate::{DbError, findings::waiver_lateral};
 
-/// A root domain or network, with its newest run.
+/// A root domain, network or declared address, with its newest run.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Target {
     pub id: i64,
@@ -17,10 +17,11 @@ pub struct Target {
     pub state: String,
     pub cadence_tier: String,
     pub next_scan_at: Option<String>,
-    /// The scheduler starts scans of it: an active owned root domain of a project that is not archived, with a
-    /// cadence. Networks are never scheduled.
+    /// The scheduler starts scans of it: an active owned root domain, or an approved address or network, of a project
+    /// that is not archived, with a cadence.
     pub is_scheduled: bool,
-    /// Whether a scan of it can be started at all, that is, it is an owned root domain.
+    /// Whether a scan of it can be started at all: an owned root domain, or an approved address or network of at most
+    /// a /24 or /120.
     pub is_scannable: bool,
     /// When the newest run that ended with a result finished.
     pub last_scan_at: Option<String>,
@@ -31,10 +32,18 @@ pub struct Target {
 /// `$1` is the project.
 const TARGETS: &str = "
     SELECT t.id, t.kind, t.value, t.state, t.cadence_tier, t.next_scan_at::text AS next_scan_at,
-           t.kind = 'root_domain' AND t.scope_tier = 'owned_root' AND t.state = 'active' AND t.cadence_tier <> 'off'
+           (t.kind = 'root_domain' AND t.scope_tier = 'owned_root'
+                   OR t.kind IN ('ip', 'cidr') AND t.scope_tier = 'owned_host' AND t.active_authorized)
+               AND t.state = 'active' AND t.cadence_tier <> 'off'
                AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = t.project_id AND p.archived_at IS NOT NULL)
                AS is_scheduled,
-           t.kind = 'root_domain' AND t.scope_tier = 'owned_root' AS is_scannable,
+           t.kind = 'root_domain' AND t.scope_tier = 'owned_root'
+               OR t.kind IN ('ip', 'cidr') AND t.scope_tier = 'owned_host' AND t.active_authorized
+                  AND t.state <> 'retired'
+                  AND CASE WHEN t.kind IN ('ip', 'cidr')
+                      THEN masklen(t.value::inet) >= CASE family(t.value::inet) WHEN 4 THEN 24 ELSE 120 END
+                      ELSE false END
+               AS is_scannable,
            (SELECT r.finished_at::text FROM scan_runs r
             WHERE r.project_id = t.project_id AND r.root_asset_id = t.id AND r.status IN ('succeeded', 'partial')
             ORDER BY r.id DESC LIMIT 1) AS last_scan_at,
@@ -45,7 +54,7 @@ const TARGETS: &str = "
         WHERE r.project_id = t.project_id AND r.root_asset_id = t.id
         ORDER BY r.id DESC LIMIT 1
     ) newest ON true
-    WHERE t.project_id = $1 AND t.kind IN ('root_domain', 'cidr') AND t.scope_tier NOT IN ('candidate', 'rejected')";
+    WHERE t.project_id = $1 AND t.kind IN ('root_domain', 'ip', 'cidr') AND NOT t.derived_from_network AND t.scope_tier NOT IN ('candidate', 'rejected')";
 
 /// One page of targets by name. `after_id` is the last target of the page before, or 0 for the first page. With a
 /// subsidiary, only the roots that belong to it.

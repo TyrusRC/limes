@@ -61,7 +61,7 @@ pub use sink::{
     LoggingFindingSink, NoIdentity, NucleiCoverage, SinkError, VigilCoverage,
 };
 pub use stage::{
-    OptionalStages, Stage, first_stage, first_stage_for, next_stage, next_stage_after,
+    OptionalStages, Reach, Stage, first_stage, first_stage_for, next_stage, next_stage_after,
     next_stage_for, stages_for, total_steps,
 };
 pub use worker::Worker;

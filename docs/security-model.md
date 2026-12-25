@@ -8,7 +8,7 @@ What is built, and how it is protected.
   `2000::/3` is accepted. Connections are pinned to the vetted address, redirects are not followed, TLS
   verification is always on.
 - **Scope gate.** Before each scan stage the worker re-checks the assets: they must be in the project, have a
-  scannable scope tier, be a domain or host, and resolve to public addresses only. Any failure, including a DNS
+  scannable scope tier and, for names, resolve to public addresses only. Any failure, including a DNS
   error, refuses the job (fail closed). Active scanners never follow a redirect to another host: httpx runs with `-fhr`
   (same host only, never `-fr`) and katana with `-dr`, with or without secret headers; tests assert both argv forms.
   Residual risk: the tools resolve names themselves, so DNS rebinding between the gate's check and the tool's own
@@ -16,6 +16,16 @@ What is built, and how it is protected.
   (block private, loopback, link-local and cloud-metadata ranges). The Compose file keeps the worker on a separate
   network from the web service; it only reaches postgres. Scanners run as subprocesses with argument arrays, an explicit environment
   and absolute binary paths.
+- **Address and network targets.** Only an address or network a person declared or accepted as owned (`owned_host`,
+  authorised for testing, not retired) is scanned; what the API or MCP adds stays a candidate until a person accepts it.
+  This is read again at every stage, for manual and scheduled runs, so rejecting it stops a run. A network is at most a
+  /24 (IPv4) or /120 (IPv6), and every address in it must be public (private, loopback, link-local and metadata,
+  reserved and multicast ranges are refused). Exclusion rules apply per address, as do addresses or sub-networks a
+  person rejected or retired. Only the port stages (network, nmap fallback), web probe and checks run; the scanners are
+  given the vetted addresses. An address found by a network scan can be scanned only while an approved network covers
+  it. Nothing is removed or closed on an address that was left out, did not answer the port scan or was not reported
+  completely. Project secret headers are not sent to addresses (a secret set on that asset is). Scheduled scans of
+  addresses and networks are off until a person turns one on.
 - **Exclusion rules.** Per-project hostname, `*.` subdomain, address and range rules are read by the same gate and
   outrank tier and authorisation; a rule that cannot be read or parsed refuses the job. Name-based scanners resolve for
   themselves, so a host with any excluded address is dropped from their stages, and a partly excluded host never counts

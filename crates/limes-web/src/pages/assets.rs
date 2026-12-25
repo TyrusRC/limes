@@ -714,7 +714,11 @@ async fn render_detail(
         .collect();
     let can_scan = scope.role().allows(limes_core::role::Role::Standard)
         && ((asset.scope_tier == "owned_root" && asset.kind == "root_domain")
-            || (is_web_only && (is_active_authorized || asset.scope_tier == "owned_host")));
+            || (is_web_only && (is_active_authorized || asset.scope_tier == "owned_host"))
+            || (matches!(asset.kind.as_str(), "ip" | "cidr")
+                && asset.scope_tier == "owned_host"
+                && is_active_authorized
+                && limes_core::asset::scan_addresses(&asset.value).is_ok()));
     let notes =
         remediation::list_notes(&state.pool, project_id, NoteTarget::Asset(asset_id)).await?;
     let asset_tags = tags::for_asset(&state.pool, project_id, asset_id).await?;

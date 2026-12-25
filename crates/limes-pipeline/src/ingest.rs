@@ -83,7 +83,11 @@ pub async fn apply_batch(
                 let key = format!("{protocol}:{port}");
                 let value = port_value(*address, service.as_ref());
                 for name in hosts_of_port(context, host, *address) {
-                    let asset_id = host_asset(connection, context, &name, &mut stats).await?;
+                    let Some(asset_id) =
+                        target_asset(connection, context, &name, &mut stats).await?
+                    else {
+                        continue;
+                    };
                     fact(
                         connection, context, asset_id, "ports", &key, &value, &mut stats,
                     )
@@ -106,7 +110,11 @@ pub async fn apply_batch(
                     "address": address.to_string(),
                 });
                 for asset_name in hosts_of_port(context, host, *address) {
-                    let asset_id = host_asset(connection, context, &asset_name, &mut stats).await?;
+                    let Some(asset_id) =
+                        target_asset(connection, context, &asset_name, &mut stats).await?
+                    else {
+                        continue;
+                    };
                     fact(
                         connection, context, asset_id, "tech", &key, &value, &mut stats,
                     )
@@ -117,10 +125,15 @@ pub async fn apply_batch(
                 let Some(parts) = UrlParts::parse(&service.url) else {
                     continue;
                 };
-                if parts.host_is_address {
+                // A URL with an address as its host is stored only in a run that targets that address.
+                if parts.host_is_address && !is_address_target(context, &parts.host) {
                     continue;
                 }
-                let asset_id = host_asset(connection, context, &parts.host, &mut stats).await?;
+                let Some(asset_id) =
+                    target_asset(connection, context, &parts.host, &mut stats).await?
+                else {
+                    continue;
+                };
                 let key = format!("{}:{}", parts.scheme, parts.port);
                 fact(
                     connection,
@@ -419,6 +432,35 @@ fn hosts_of_port(context: &IngestContext<'_>, host: &str, address: IpAddr) -> Ve
     } else {
         vec![host.to_owned()]
     }
+}
+
+/// Whether the run targets this address itself (as opposed to a name that resolves to it).
+fn is_address_target(context: &IngestContext<'_>, host: &str) -> bool {
+    host.parse::<IpAddr>().is_ok_and(|address| {
+        context.address_hosts.get(&address).is_some_and(|names| {
+            names
+                .iter()
+                .any(|name| name.parse::<IpAddr>() == Ok(address))
+        })
+    })
+}
+
+/// The asset of a scanned target: a host name, or in an address run the address. `None` for an address that no
+/// approved network covers any more.
+async fn target_asset(
+    connection: &mut PgConnection,
+    context: &IngestContext<'_>,
+    target: &str,
+    stats: &mut BatchStats,
+) -> Result<Option<i64>, PipelineError> {
+    let Ok(address) = target.parse::<IpAddr>() else {
+        return Ok(Some(host_asset(connection, context, target, stats).await?));
+    };
+    let found = assets::record_address(connection, context.project_id, address).await?;
+    Ok(found.map(|(asset_id, is_new)| {
+        stats.assets_created += u64::from(is_new);
+        asset_id
+    }))
 }
 
 async fn host_asset(

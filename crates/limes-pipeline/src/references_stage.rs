@@ -167,11 +167,13 @@ where
         if let Some(target) = cname.and_then(|cname| cname["target"].as_str())
             && let Some(provider) = takeover::provider_for(target)
             && takeover::can_fingerprint(provider)
-            && may_connect(resolver.as_ref(), host.name.as_str(), &exclusions).await
+            && may_connect(resolver.as_ref(), &host.name.to_string(), &exclusions).await
         {
             // Without the identity the request cannot be made as agreed, so it is not made.
             let page = match identity.headers(project_id, host.asset_id).await {
-                Ok(headers) => front_page(probe, host.name.as_str(), &headers, &exclusions).await,
+                Ok(headers) => {
+                    front_page(probe, &host.name.to_string(), &headers, &exclusions).await
+                }
                 Err(error) => {
                     tracing::warn!(%error, "no scan identity, so the provider page was not read");
                     None

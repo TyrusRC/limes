@@ -79,13 +79,19 @@ waits. It is off by default; turning it on also approves the waiting names it co
 
 ## Targets
 
-**Targets** lists the root domains and networks of the project. Each counts what lies under it: a root domain has the
+**Targets** lists the root domains, networks and declared addresses of the project. Each counts what lies under it: a root domain has the
 host names below it, a network has the addresses and networks inside it. Candidates, rejected and retired assets are
 left out, and a host under two targets (a root domain below another one) is counted in both.
 
 Open a target to see its latest runs, what needs attention, the issues to fix first and the recent changes. The counts
 link to the asset, service and finding lists limited to that target, and "All changes here" to its changes. The schedule shown there is changed on the target's asset
-page. Networks are not scanned on a schedule. A target cannot be deleted here.
+page. A target cannot be deleted here.
+
+A public address or network you declare can be scanned like a root domain: an IPv4 network of at most a /24, or an IPv6
+network of at most a /120 (split larger ones). It gets a port scan, then web probes and checks on the addresses and
+ports found open; subdomain discovery, DNS lookups, crawling, the web vulnerability scan and the CVE templates do not
+run. Every address something is found on becomes an asset. Exclusion rules apply address by address, and an address
+you reject is left out. Its schedule is off until you turn it on on its asset page.
 
 ## Subsidiaries
 
@@ -116,7 +122,8 @@ of it could reach within 1 to 4 hops. Every finding and asset page links to it. 
 score. Anyone with the `read_only` role can open it.
 
 ## Scans
-Scans, then pick a target (an owned root domain, or an authorised host outside them) and a mode:
+Scans, then pick a target (an owned root domain, an authorised host outside them, or a public address or network of
+yours, see Targets) and a mode:
 - `asm`: discovery, DNS, network (groma), web probing, checks and known CVEs (nuclei).
 - `full`: `asm` plus crawling and the web vulnerability scan, before the known CVEs.
 - `check`: only re-probe known web services and re-run the checks.
