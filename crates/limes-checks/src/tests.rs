@@ -669,3 +669,33 @@ fn auth_counts_as_a_session_cookie_only_as_a_word() {
         json!(["x-auth", "authtoken", ".ASPXAUTH", "user.auth_v2"])
     );
 }
+
+#[test]
+fn a_version_in_the_server_headers_is_reported_once_for_information() {
+    let found = |headers: Value| -> Vec<CheckFinding> {
+        let facts = vec![http(
+            "https:443",
+            json!({ "status": 200, "headers": headers }),
+        )];
+        evaluate(&asset("www.example.com", facts))
+            .into_iter()
+            .filter(|finding| finding.definition_id == "web.version_disclosed")
+            .collect()
+    };
+    let findings = found(json!({ "server": "nginx/1.18.0", "x-powered-by": "PHP/8.1.2" }));
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].severity, Severity::Info);
+    assert_eq!(
+        findings[0].evidence["value"],
+        "server: nginx/1.18.0; x-powered-by: PHP/8.1.2"
+    );
+    for quiet in [
+        json!({ "server": "nginx" }),
+        json!({ "server": "cloudflare", "x-powered-by": "Express" }),
+        json!({ "server": "Apache/2 (Unix)" }),
+        json!({ "server": "proxy/a.1" }),
+        json!({}),
+    ] {
+        assert!(found(quiet.clone()).is_empty(), "{quiet}");
+    }
+}

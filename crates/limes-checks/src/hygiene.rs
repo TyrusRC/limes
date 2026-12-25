@@ -1,4 +1,4 @@
-//! Headers that are present but protect little, and cookies without protective flags. Reads only what the probe
+//! Headers that are present but protect little or tell too much, and cookies without protective flags. Reads only what the probe
 //! already captured.
 
 use crate::CheckFinding;
@@ -43,6 +43,28 @@ pub(crate) fn headers<'a>(
     {
         report("web.referrer_policy_unsafe", value);
     }
+    let disclosed: Vec<String> = ["server", "x-powered-by"]
+        .into_iter()
+        .filter_map(|name| {
+            let value = header(name)?;
+            names_a_version(value).then(|| format!("{name}: {value}"))
+        })
+        .collect();
+    if !disclosed.is_empty() {
+        report("web.version_disclosed", &disclosed.join("; "));
+    }
+}
+
+/// Whether a product token carries a dotted version, such as `nginx/1.18.0`. A bare name or a major number alone
+/// says too little to report.
+fn names_a_version(value: &str) -> bool {
+    value.split('/').skip(1).any(|after| {
+        let rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
+        rest.len() < after.len()
+            && rest
+                .strip_prefix('.')
+                .is_some_and(|minor| minor.starts_with(|c: char| c.is_ascii_digit()))
+    })
 }
 
 /// Whether the stored policy is only the start of the real one.

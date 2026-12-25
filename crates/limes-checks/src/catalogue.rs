@@ -323,6 +323,16 @@ pub static DEFINITIONS: &[Definition] = &[
         default_severity: Low,
     },
     Definition {
+        id: "web.version_disclosed",
+        category: Category::Website,
+        labels: &[],
+        title: "The server tells which software version it runs",
+        description: "The Server or X-Powered-By header names a product with its version number.",
+        why_it_matters: "An attacker can look up known weaknesses of that version without probing for them.",
+        remediation: "Remove the version from the Server header and do not send X-Powered-By.",
+        default_severity: Info,
+    },
+    Definition {
         id: "web.cookie_no_secure",
         category: Category::Website,
         labels: &[],
