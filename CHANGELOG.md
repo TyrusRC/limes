@@ -14,6 +14,11 @@ First release: attack-surface management for the root domains you own.
 - Maximum scans try default passwords on a few common admin panels, once per service until a person resolves the
   finding. The run page lists the checks skipped by this limit.
 
+#### Screenshots
+- Optional screenshots of web services, off by default and switched on per project, shown on the asset page and the
+  services inventory. A separate renderer container with no secrets or database access runs the browser; its only way
+  out is an egress proxy that refuses every non-public address. Compose profile `screenshots`.
+
 #### Workers and scan tools
 - A Workers page shows each worker's version, queues, slots, last report, stale or offline state, running jobs and the
   jobs that failed on it in the last 7 days. An auditor sees a job's project and error only for projects they belong to.

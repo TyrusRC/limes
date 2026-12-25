@@ -92,6 +92,8 @@ pub(crate) struct Env<R> {
     pub identity: Arc<dyn IdentityProvider>,
     pub findings: Arc<dyn FindingSink>,
     pub pages: Arc<dyn crate::PageProbe>,
+    /// `None` when no renderer is configured: screenshot jobs are then neither queued nor claimed.
+    pub renderer: Option<Arc<dyn crate::Capture>>,
     pub worker_name: String,
 }
 
@@ -172,6 +174,12 @@ where
     }
     if crate::retention::is_retention_kind(&job.kind) {
         crate::retention::run_retention_job(&env.pool, &env.worker_name, &job).await;
+        return;
+    }
+    if job.kind == crate::screenshots::SCREENSHOT_JOB_KIND
+        && let Some(renderer) = &env.renderer
+    {
+        crate::screenshots::run_screenshot_job(env, renderer, &job).await;
         return;
     }
     if job.kind == limes_graph::EVALUATE_JOB_KIND {

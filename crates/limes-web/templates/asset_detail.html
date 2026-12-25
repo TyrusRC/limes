@@ -95,6 +95,18 @@
 </table>
 {% endif %}
 
+{% if !screenshots.is_empty() %}
+<div class="section-head"><h2>Screenshots</h2></div>
+<div class="shots">
+  {% for shot in screenshots %}
+  <figure class="shot">
+    {% if shot.has_image %}<a href="{{ base }}/screenshots/{{ shot.id }}"><img src="{{ base }}/screenshots/{{ shot.id }}" alt="Screenshot of {{ asset.value }}, {{ shot.service }}" loading="lazy"{% if let Some(width) = shot.width %} width="{{ width }}"{% endif %}{% if let Some(height) = shot.height %} height="{{ height }}"{% endif %}></a>{% endif %}
+    <figcaption><code>{{ shot.service }}</code>{% if let Some(at) = &shot.captured_at %} <span class="muted">{{ at }}</span>{% endif %}{% if let Some(error) = &shot.error %} <span class="muted">Last attempt: {{ error }}.</span>{% endif %}</figcaption>
+  </figure>
+  {% endfor %}
+</div>
+{% endif %}
+
 <details class="fold" id="facts">
   <summary><h2>Facts</h2><span class="muted">{{ facts.len() }} observed</span>{% call ui::icon("chevron-down") %}{% endcall %}</summary>
   <div>

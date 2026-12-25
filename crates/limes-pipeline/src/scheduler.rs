@@ -31,6 +31,8 @@ pub struct SchedulerOptions {
     pub monitor_jobs_per_project: i64,
     pub ct_interval: Duration,
     pub dns_interval: Duration,
+    /// Queue due screenshots: only a worker with a renderer does.
+    pub screenshots: bool,
 }
 
 impl Default for SchedulerOptions {
@@ -39,6 +41,7 @@ impl Default for SchedulerOptions {
             max_new_runs: 20,
             per_project_runs_in_flight: 4,
             continuous_scans: true,
+            screenshots: false,
             standard_interval_days: STANDARD_INTERVAL_DAYS,
             max_monitor_jobs: 50,
             monitor_jobs_per_project: 2,
@@ -275,6 +278,15 @@ pub(crate) async fn housekeeping_loop(
             }
             Ok(_) => {}
             Err(error) => tracing::error!(%error, "scheduling monitor jobs failed"),
+        }
+        if options.screenshots && options.continuous_scans {
+            match crate::screenshots::enqueue_due_screenshots(&pool).await {
+                Ok(jobs) if !jobs.is_empty() => {
+                    tracing::info!(jobs = jobs.len(), "queued due screenshots");
+                }
+                Ok(_) => {}
+                Err(error) => tracing::error!(%error, "scheduling screenshots failed"),
+            }
         }
         match crate::retention::enqueue_retention_sweep(&pool).await {
             Ok(Some(job_id)) => tracing::info!(job_id, "queued the retention sweep"),

@@ -40,6 +40,11 @@ where
     ) -> Result<Self, PipelineError> {
         let tools = ToolPaths::new(&config.tools_dir)?;
         let worker_name = config.worker_name.clone();
+        let renderer = config
+            .renderer_url
+            .as_deref()
+            .and_then(limes_render::client::RendererClient::new)
+            .map(|client| Arc::new(client) as Arc<dyn crate::Capture>);
         Ok(Self {
             env: Arc::new(Env {
                 pool,
@@ -49,6 +54,7 @@ where
                 identity,
                 findings,
                 pages: Arc::new(crate::SystemPageProbe),
+                renderer,
                 worker_name,
             }),
         })
@@ -59,6 +65,15 @@ where
     pub fn with_page_probe(mut self, pages: Arc<dyn crate::PageProbe>) -> Self {
         if let Some(env) = Arc::get_mut(&mut self.env) {
             env.pages = pages;
+        }
+        self
+    }
+
+    /// Replaces how screenshots are taken, so a test needs no renderer. Call before the worker runs.
+    #[must_use]
+    pub fn with_renderer(mut self, renderer: Arc<dyn crate::Capture>) -> Self {
+        if let Some(env) = Arc::get_mut(&mut self.env) {
+            env.renderer = Some(renderer);
         }
         self
     }
@@ -137,6 +152,7 @@ where
             SchedulerOptions {
                 standard_interval_days: i64::from(env.config.scan_interval_days),
                 continuous_scans: env.config.continuous_scans,
+                screenshots: env.renderer.is_some(),
                 monitor_jobs_per_project: env.config.monitor.jobs_per_project,
                 ct_interval: env.config.monitor.ct_interval,
                 dns_interval: env.config.monitor.dns_interval,
@@ -236,11 +252,14 @@ async fn claim<R>(env: &Env<R>, batch: i64) -> Result<Vec<Job>, PipelineError> {
         options.batch = remaining;
         options.per_project_cap = env.config.monitor.jobs_per_project;
         // Alert and report jobs on this queue belong to the notify worker.
-        let kinds = [
+        let mut kinds = vec![
             monitoring::CT_KIND,
             monitoring::DNS_KIND,
             crate::retention::RETENTION_JOB_KIND,
         ];
+        if env.renderer.is_some() {
+            kinds.push(crate::screenshots::SCREENSHOT_JOB_KIND);
+        }
         jobs.extend(limes_jobs::claim_kinds(&env.pool, Queue::Io, &kinds, &options).await?);
     }
     Ok(jobs)

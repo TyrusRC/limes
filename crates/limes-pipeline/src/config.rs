@@ -121,6 +121,9 @@ pub struct WorkerConfig {
     pub vuln_intel: bool,
     /// Keep the directory of a failed job for debugging (`LIMES_KEEP_FAILED_JOBS=1`, default off).
     pub keep_failed_jobs: bool,
+    /// The screenshot renderer, `http://host:port` (`LIMES_RENDERER_URL`). `None`, the default, takes none, whatever
+    /// a project has switched on.
+    pub renderer_url: Option<String>,
     /// Intervals, caps and the Cert Spotter settings of the monitor jobs.
     pub monitor: MonitorConfig,
 }
@@ -164,6 +167,7 @@ impl WorkerConfig {
             groma_cache_dir: None,
             vuln_intel: true,
             keep_failed_jobs: false,
+            renderer_url: None,
             monitor: MonitorConfig::default(),
         }
     }
@@ -284,6 +288,16 @@ impl WorkerConfig {
         }
         config.keep_failed_jobs = lookup("LIMES_KEEP_FAILED_JOBS")
             .is_some_and(|value| matches!(value.trim(), "1" | "true"));
+        if let Some(text) = lookup("LIMES_RENDERER_URL").filter(|text| !text.trim().is_empty()) {
+            let url = text.trim();
+            if limes_render::client::RendererClient::new(url).is_none() {
+                return Err(ConfigError::Invalid(
+                    "LIMES_RENDERER_URL",
+                    "expected http://host:port",
+                ));
+            }
+            config.renderer_url = Some(url.to_owned());
+        }
         config.monitor = load_monitor(&lookup, absolute)?;
         if let Some(days) = number_setting(&lookup, "LIMES_SCAN_INTERVAL_DAYS", (1, 30))? {
             config.scan_interval_days = days;

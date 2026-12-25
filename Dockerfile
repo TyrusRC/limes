@@ -56,6 +56,40 @@ RUN SUBFINDER_VERSION="$SUBFINDER_VERSION" SUBFINDER_SHA256="$SUBFINDER_SHA256" 
     NUCLEI_TEMPLATES_VERSION="$NUCLEI_TEMPLATES_VERSION" NUCLEI_TEMPLATES_SHA256="$NUCLEI_TEMPLATES_SHA256" \
     fetch-tools.sh /out/tools
 
+# The screenshot renderer (`--target renderer`, compose profile `screenshots`): the headless build of Chrome, pinned by
+# version and SHA-256. Google publishes no checksum file, so the value is the one of the archive as downloaded when the
+# version was chosen (docs/operations.md). linux/amd64 only.
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS chrome
+ARG CHROME_VERSION=159.0.8154.112
+ARG CHROME_SHA256=698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl unzip \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/chrome.zip \
+        "https://storage.googleapis.com/chrome-for-testing-public/${CHROME_VERSION}/linux64/chrome-headless-shell-linux64.zip" \
+    && echo "${CHROME_SHA256}  /tmp/chrome.zip" | sha256sum -c - \
+    && unzip -q /tmp/chrome.zip -d /tmp \
+    && mv /tmp/chrome-headless-shell-linux64 /out
+
+# Only the browser and the service that drives it. The browser's libraries come from the distribution and, like
+# nmap's, are not pinned one by one.
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS renderer
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates fonts-liberation libasound2t64 \
+        libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libdbus-1-3 libexpat1 libgbm1 libglib2.0-0t64 \
+        libnspr4 libnss3 libudev1 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 \
+        libxrandr2 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --user-group --no-create-home --home-dir /nonexistent \
+        --shell /usr/sbin/nologin limes
+COPY --from=build /out/limes /usr/local/bin/limes
+COPY --from=chrome /out /opt/chrome
+USER 10001:10001
+WORKDIR /tmp
+ENTRYPOINT ["/usr/local/bin/limes"]
+CMD ["renderer"]
+
+# The application image. It is last so that a build without `--target` makes it.
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 # ca-certificates: TLS verification for outbound requests. nmap: the optional fallback that identifies services groma
 # could not (`LIMES_NMAP_FALLBACK`); it is the distribution package of the pinned base image, linked into the tools

@@ -1,0 +1,428 @@
+//! The egress proxy of the renderer. It is a forward proxy that only reaches public addresses: it resolves the name
+//! itself, refuses the name if **any** answer is not public, and connects to an address it checked, so a name that
+//! changes its answer between check and use (DNS rebinding) gains nothing. It speaks `CONNECT` and plain `GET` and
+//! `HEAD`; request bodies are not forwarded, and one client connection carries one request.
+
+use std::future::Future;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use limes_net::{Resolve, resolve_vetted, vet_url};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
+use tokio::time::timeout;
+use url::Host;
+
+const MAX_HEAD_BYTES: usize = 32 * 1024;
+const MAX_CONNECTIONS: usize = 128;
+/// Bytes one connection may move in either direction.
+const MAX_TRANSFER_BYTES: u64 = 20 * 1024 * 1024;
+const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
+const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(45);
+/// Mail submission between servers: nothing a web page needs, and what a misused renderer would want.
+const REFUSED_PORTS: [u16; 1] = [25];
+
+/// Opens the upstream connection; a trait so the rules can be tested without leaving the machine.
+pub trait Dial: Send + Sync + 'static {
+    fn dial(&self, address: SocketAddr) -> impl Future<Output = io::Result<TcpStream>> + Send;
+}
+
+pub struct SystemDialer;
+
+impl Dial for SystemDialer {
+    fn dial(&self, address: SocketAddr) -> impl Future<Output = io::Result<TcpStream>> + Send {
+        TcpStream::connect(address)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Request {
+    authority: Target,
+    /// `None` for `CONNECT`; otherwise the head to send upstream.
+    forward: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Target {
+    host: String,
+    literal: Option<IpAddr>,
+    port: u16,
+}
+
+/// The host and port of `authority`, refused unless the URL policy of `limes-net` allows it.
+fn target(authority: &str) -> Option<Target> {
+    if authority.contains(['/', '?', '#', '@']) {
+        return None;
+    }
+    let url = vet_url(&format!("http://{authority}/")).ok()?;
+    let port = url.port_or_known_default()?;
+    if REFUSED_PORTS.contains(&port) {
+        return None;
+    }
+    let (host, literal) = match url.host()? {
+        Host::Domain(name) => (name.to_owned(), None),
+        Host::Ipv4(address) => (address.to_string(), Some(IpAddr::V4(address))),
+        Host::Ipv6(address) => (address.to_string(), Some(IpAddr::V6(address))),
+    };
+    Some(Target {
+        host,
+        literal,
+        port,
+    })
+}
+
+/// Reads the request head into the request to make, or the status to answer with.
+fn parse(head: &str) -> Result<Request, u16> {
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next().unwrap_or_default().split(' ');
+    let (Some(method), Some(uri), Some(version), None) =
+        (first.next(), first.next(), first.next(), first.next())
+    else {
+        return Err(400);
+    };
+    if !version.starts_with("HTTP/1.") {
+        return Err(400);
+    }
+    if method == "CONNECT" {
+        // The port is required: without it `vet_url` would assume 80.
+        let has_port = uri
+            .rsplit_once(':')
+            .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+        let authority = has_port.then(|| target(uri)).flatten().ok_or(403_u16)?;
+        return Ok(Request {
+            authority,
+            forward: None,
+        });
+    }
+    if method != "GET" && method != "HEAD" {
+        return Err(405);
+    }
+    let rest = uri.strip_prefix("http://").ok_or(400_u16)?;
+    let (authority_text, path) = match rest.find(['/', '?']) {
+        Some(at) => rest.split_at(at),
+        None => (rest, "/"),
+    };
+    let authority = target(authority_text).ok_or(403_u16)?;
+    let slash = if path.starts_with('/') { "" } else { "/" };
+    let mut forward = format!(
+        "{method} {slash}{path} HTTP/1.1\r\nHost: {authority_text}\r\nConnection: close\r\n"
+    );
+    for line in lines.filter(|line| !line.is_empty()) {
+        let (name, _) = line.split_once(':').ok_or(400_u16)?;
+        if line.contains(['\r', '\n', '\0']) || name.is_empty() || name.contains([' ', '\t']) {
+            return Err(400);
+        }
+        let name = name.to_ascii_lowercase();
+        let dropped = name.starts_with("proxy-")
+            || matches!(
+                name.as_str(),
+                "host"
+                    | "connection"
+                    | "keep-alive"
+                    | "content-length"
+                    | "transfer-encoding"
+                    | "upgrade"
+                    | "te"
+                    | "trailer"
+                    | "expect"
+            );
+        if !dropped {
+            forward.push_str(line);
+            forward.push_str("\r\n");
+        }
+    }
+    forward.push_str("\r\n");
+    Ok(Request {
+        authority,
+        forward: Some(forward),
+    })
+}
+
+/// Reads up to and including the blank line. Returns the head and whatever was read past it.
+async fn read_head(stream: &mut (impl AsyncRead + Unpin)) -> Option<(String, Vec<u8>)> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0; 4096];
+    loop {
+        if let Some(at) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            let rest = buffer.split_off(at + 4);
+            buffer.truncate(at);
+            return Some((String::from_utf8(buffer).ok()?, rest));
+        }
+        let read = stream.read(&mut chunk).await.ok()?;
+        if read == 0 || buffer.len() + read > MAX_HEAD_BYTES {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+}
+
+async fn reply(client: &mut TcpStream, status: u16) {
+    let text =
+        format!("HTTP/1.1 {status} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let _ = client.write_all(text.as_bytes()).await;
+    let _ = client.shutdown().await;
+}
+
+/// Connects to a checked address of the target.
+async fn connect<R: Resolve, D: Dial>(
+    resolver: &R,
+    dialer: &D,
+    target: &Target,
+) -> Result<TcpStream, u16> {
+    // A literal was already checked by the URL policy.
+    let addresses = match target.literal {
+        Some(address) => vec![address],
+        None => resolve_vetted(resolver, &target.host)
+            .await
+            .map_err(|_| 403_u16)?,
+    };
+    for address in addresses {
+        if let Ok(Ok(stream)) = timeout(
+            DIAL_TIMEOUT,
+            dialer.dial(SocketAddr::new(address, target.port)),
+        )
+        .await
+        {
+            return Ok(stream);
+        }
+    }
+    Err(502)
+}
+
+async fn handle<R: Resolve, D: Dial>(mut client: TcpStream, resolver: &R, dialer: &D) {
+    let Ok(Some((head, early))) = timeout(HEAD_TIMEOUT, read_head(&mut client)).await else {
+        return;
+    };
+    let request = match parse(&head) {
+        Ok(request) => request,
+        Err(status) => return reply(&mut client, status).await,
+    };
+    let mut upstream = match connect(resolver, dialer, &request.authority).await {
+        Ok(upstream) => upstream,
+        Err(status) => {
+            tracing::info!(host = %request.authority.host, port = request.authority.port, status, "refused");
+            return reply(&mut client, status).await;
+        }
+    };
+    match request.forward {
+        None => {
+            if client
+                .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                .await
+                .is_err()
+                || upstream.write_all(&early).await.is_err()
+            {
+                return;
+            }
+            let (client_read, mut client_write) = client.into_split();
+            let (upstream_read, mut upstream_write) = upstream.into_split();
+            let mut sent = client_read.take(MAX_TRANSFER_BYTES);
+            let mut received = upstream_read.take(MAX_TRANSFER_BYTES);
+            // Either end closing ends the tunnel.
+            tokio::select! {
+                _ = tokio::io::copy(&mut sent, &mut upstream_write) => {}
+                _ = tokio::io::copy(&mut received, &mut client_write) => {}
+            }
+        }
+        Some(forward) => {
+            if upstream.write_all(forward.as_bytes()).await.is_err() {
+                return;
+            }
+            // The client must not put a second request, for another host, on this connection.
+            let Some((response, body)) = read_head(&mut upstream).await else {
+                return reply(&mut client, 502).await;
+            };
+            let mut head = String::new();
+            for line in response.split("\r\n") {
+                let lower = line.to_ascii_lowercase();
+                if !lower.starts_with("connection:") && !lower.starts_with("keep-alive:") {
+                    head.push_str(line);
+                    head.push_str("\r\n");
+                }
+            }
+            head.push_str("Connection: close\r\n\r\n");
+            if client.write_all(head.as_bytes()).await.is_err()
+                || client.write_all(&body).await.is_err()
+            {
+                return;
+            }
+            let _ = tokio::io::copy(&mut upstream.take(MAX_TRANSFER_BYTES), &mut client).await;
+            let _ = client.shutdown().await;
+        }
+    }
+}
+
+/// Serves until the listener fails.
+pub async fn serve<R, D>(listener: TcpListener, resolver: R, dialer: D) -> io::Result<()>
+where
+    R: Resolve + Send + Sync + 'static,
+    D: Dial,
+{
+    let shared = Arc::new((resolver, dialer));
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    loop {
+        let (client, _) = listener.accept().await?;
+        let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
+            continue;
+        };
+        let shared = Arc::clone(&shared);
+        tokio::spawn(async move {
+            let (resolver, dialer) = &*shared;
+            let _ = timeout(CONNECTION_TIMEOUT, handle(client, resolver, dialer)).await;
+            drop(permit);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// `public.example` is public; `rebind.example` turns private after its first answer; `mixed.example` has both.
+    struct Names(AtomicUsize);
+
+    impl Resolve for Names {
+        async fn lookup(&self, host: &str) -> io::Result<Vec<IpAddr>> {
+            let addresses: &[&str] = match host {
+                "public.example" => &["93.184.216.34"],
+                "mixed.example" => &["93.184.216.34", "10.0.0.1"],
+                "metadata.example" => &["169.254.169.254"],
+                "rebind.example" if self.0.fetch_add(1, Ordering::SeqCst) == 0 => {
+                    &["93.184.216.34"]
+                }
+                "rebind.example" => &["127.0.0.1"],
+                _ => return Err(io::Error::from(io::ErrorKind::NotFound)),
+            };
+            Ok(addresses.iter().map(|text| text.parse().unwrap()).collect())
+        }
+    }
+
+    /// Records what was dialled and answers from a local server instead.
+    #[derive(Clone)]
+    struct Local(SocketAddr, Arc<Mutex<Vec<SocketAddr>>>);
+
+    impl Dial for Local {
+        fn dial(&self, address: SocketAddr) -> impl Future<Output = io::Result<TcpStream>> + Send {
+            self.1.lock().unwrap().push(address);
+            TcpStream::connect(self.0)
+        }
+    }
+
+    /// A proxy and an upstream that echoes the request head it got as the body of its answer.
+    async fn proxy() -> (SocketAddr, Local) {
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dialer = Local(upstream.local_addr().unwrap(), Arc::default());
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = upstream.accept().await.unwrap();
+                let (head, _) = read_head(&mut stream).await.unwrap();
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: {}\r\n\r\n{head}",
+                    head.len()
+                );
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(serve(listener, Names(AtomicUsize::new(0)), dialer.clone()));
+        (address, dialer)
+    }
+
+    async fn ask(proxy: SocketAddr, request: &str) -> String {
+        let mut stream = TcpStream::connect(proxy).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = [0; 2048];
+        let mut text = String::new();
+        loop {
+            let read = timeout(Duration::from_millis(500), stream.read(&mut answer)).await;
+            match read {
+                Ok(Ok(read)) if read > 0 => {
+                    text.push_str(&String::from_utf8_lossy(&answer[..read]))
+                }
+                _ => return text,
+            }
+        }
+    }
+
+    fn get(url: &str) -> String {
+        format!(
+            "GET {url} HTTP/1.1\r\nHost: ignored\r\nProxy-Authorization: x\r\nAccept: */*\r\n\r\n"
+        )
+    }
+
+    #[tokio::test]
+    async fn non_public_targets_are_refused_before_any_connection() {
+        let (proxy, dialer) = proxy().await;
+        for host in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "192.168.0.1",
+            "172.16.0.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "2130706433",
+            "0x7f.1",
+            "[::1]",
+            "[fe80::1]",
+            "[fd00:ec2::254]",
+            "[::ffff:127.0.0.1]",
+            "localhost",
+            "postgres",
+            "metadata.google.internal",
+            "mixed.example",
+            "metadata.example",
+            "nope.example",
+            "user@public.example",
+        ] {
+            let tunnel = ask(proxy, &format!("CONNECT {host}:443 HTTP/1.1\r\n\r\n")).await;
+            assert!(tunnel.starts_with("HTTP/1.1 403"), "{host}: {tunnel}");
+            let plain = ask(proxy, &get(&format!("http://{host}/"))).await;
+            assert!(plain.starts_with("HTTP/1.1 403"), "{host}: {plain}");
+        }
+        let mail = ask(proxy, "CONNECT public.example:25 HTTP/1.1\r\n\r\n").await;
+        assert!(mail.starts_with("HTTP/1.1 403"));
+        let post = ask(proxy, "POST http://public.example/ HTTP/1.1\r\n\r\n").await;
+        assert!(post.starts_with("HTTP/1.1 405"));
+        assert!(dialer.1.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_name_that_turns_private_is_refused_and_the_checked_address_is_dialled() {
+        let (proxy, dialer) = proxy().await;
+        let first = ask(proxy, &get("http://rebind.example:8080/a?b=1")).await;
+        assert!(first.starts_with("HTTP/1.1 200"), "{first}");
+        assert!(first.contains("Connection: close") && !first.contains("keep-alive"));
+        assert!(first.contains("GET /a?b=1 HTTP/1.1\r\nHost: rebind.example:8080\r\n"));
+        assert!(first.contains("Accept: */*") && !first.contains("Proxy-Authorization"));
+        let second = ask(proxy, &get("http://rebind.example:8080/")).await;
+        assert!(second.starts_with("HTTP/1.1 403"), "{second}");
+        assert_eq!(
+            *dialer.1.lock().unwrap(),
+            ["93.184.216.34:8080".parse::<SocketAddr>().unwrap()]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_public_tunnel_is_opened() {
+        let (proxy, dialer) = proxy().await;
+        let answer = ask(
+            proxy,
+            "CONNECT public.example:443 HTTP/1.1\r\n\r\nping\r\n\r\n",
+        )
+        .await;
+        assert!(
+            answer.starts_with("HTTP/1.1 200 Connection established"),
+            "{answer}"
+        );
+        assert!(answer.contains("ping"), "{answer}");
+        assert_eq!(dialer.1.lock().unwrap()[0].port(), 443);
+    }
+}

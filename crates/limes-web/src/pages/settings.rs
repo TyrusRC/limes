@@ -2,7 +2,7 @@
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
-use limes_db::{projects, record_audit_event, scans};
+use limes_db::{projects, record_audit_event, scans, screenshots};
 use serde::Deserialize;
 
 use super::support::base_url;
@@ -23,29 +23,59 @@ struct SettingsPage {
     base: String,
     name: String,
     is_archived: bool,
+    screenshots: bool,
     errors: Vec<String>,
 }
 
-fn render(
+async fn render(
+    state: &AppState,
     principal: &Principal,
     scope: &ProjectScope,
     status: StatusCode,
     errors: Vec<String>,
-) -> Response {
-    views::render(
+) -> Result<Response, AppError> {
+    Ok(views::render(
         status,
         &SettingsPage {
             page: principal.page_in(scope, Section::Settings),
             base: base_url(scope),
             name: scope.project().name.clone(),
             is_archived: scope.project().is_archived,
+            screenshots: screenshots::setting(&state.pool, scope.project().id).await?,
             errors,
         },
-    )
+    ))
 }
 
-pub async fn page(principal: Principal, scope: ProjectScope) -> Response {
-    render(&principal, &scope, StatusCode::OK, Vec::new())
+pub async fn page(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+) -> Result<Response, AppError> {
+    render(&state, &principal, &scope, StatusCode::OK, Vec::new()).await
+}
+
+#[derive(Deserialize)]
+pub struct ScreenshotsForm {
+    /// The checkbox: absent when unticked.
+    enabled: Option<String>,
+}
+
+pub async fn set_screenshots(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppForm(form): AppForm<ScreenshotsForm>,
+) -> Result<Response, AppError> {
+    screenshots::set_enabled(
+        &state.pool,
+        scope.project().id,
+        &scope.project().slug,
+        principal.user_id(),
+        form.enabled.is_some(),
+    )
+    .await?;
+    Ok(back(&state, &scope, Flash::ScreenshotsSaved))
 }
 
 async fn audit(
@@ -86,12 +116,14 @@ pub async fn rename(
     AppForm(form): AppForm<NameForm>,
 ) -> Result<Response, AppError> {
     let Some(name) = clean_project_name(&form.name) else {
-        return Ok(render(
+        return render(
+            &state,
             &principal,
             &scope,
             StatusCode::UNPROCESSABLE_ENTITY,
             vec!["Enter a project name of up to 200 characters.".to_owned()],
-        ));
+        )
+        .await;
     };
     projects::rename(&state.pool, scope.project().id, name).await?;
     audit(&state, &principal, &scope, "project_renamed").await?;
@@ -143,12 +175,14 @@ pub async fn delete(
     AppForm(form): AppForm<DeleteForm>,
 ) -> Result<Response, AppError> {
     if form.confirm.trim() != scope.project().name {
-        return Ok(render(
+        return render(
+            &state,
             &principal,
             &scope,
             StatusCode::UNPROCESSABLE_ENTITY,
             vec!["The project was not deleted: the name typed did not match.".to_owned()],
-        ));
+        )
+        .await;
     }
     stop_runs(&state, scope.project().id).await?;
     projects::delete(&state.pool, scope.project(), principal.user_id()).await?;

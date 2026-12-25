@@ -143,6 +143,31 @@ where
     })
 }
 
+/// The gate for one host asset and nothing under it: the same rules as [`authorise`], without resolving every name
+/// below a root domain to look at one of them.
+pub async fn authorise_asset<R>(
+    pool: &PgPool,
+    resolver: &Arc<R>,
+    project_id: i64,
+    asset_id: i64,
+    stage: Stage,
+) -> Result<VettedHost, ScopeRefusal>
+where
+    R: Resolve + Send + Sync + 'static,
+{
+    let (_, web_only, mut candidates, rules) = load_candidates(pool, project_id, asset_id).await?;
+    if web_only && !stage.is_allowed_outside_roots() {
+        return Err(ScopeRefusal::WebOnlyTarget);
+    }
+    candidates.retain(|(id, _)| *id == asset_id);
+    let (mut hosts, was_excluded) = vet_addresses(resolver, candidates, &rules, stage).await;
+    hosts.pop().ok_or(if was_excluded {
+        ScopeRefusal::Excluded
+    } else {
+        ScopeRefusal::NoVettedTargets
+    })
+}
+
 /// Applies the gate for an active stage again to `names`, which [`authorise`] let through earlier in the same job: a
 /// job can outlast a DNS change or a decision about an asset. Returns the hosts that still pass, possibly none.
 pub async fn reauthorise<R>(

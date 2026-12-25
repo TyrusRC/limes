@@ -32,6 +32,7 @@ pub mod retention;
 pub mod scan_identity;
 pub mod scans;
 pub mod scope_rules;
+pub mod screenshots;
 pub mod sessions;
 pub mod siem;
 pub mod sla;

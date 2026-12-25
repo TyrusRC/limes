@@ -224,6 +224,39 @@ What is built, and how it is protected.
 - **Container.** Non-root, read-only root filesystem, all capabilities dropped, no-new-privileges, no Python or
   shell tooling beyond the base image, Postgres not published to the host, HTTP bound to loopback by default.
 
+## Screenshots
+
+Optional (the `screenshots` compose profile), off per project by default. The browser is the part that reads hostile
+input with a large attack surface, so it is assumed it **can be taken over** by a page.
+
+- **What is sent to it.** Only `scheme://name:port/` built from the asset's name and its probed services, after the
+  same scope gate as a web probe, checked again before each page. No text a server supplied becomes part of a URL, and
+  no scan identity or other secret is sent.
+- **What it holds.** Nothing to steal: no secret, no database address, no volume. Its container is non-root, with a
+  read-only root, a size-capped `tmpfs`, all capabilities dropped, no-new-privileges and memory, CPU and process limits.
+  Chrome's own sandbox is off (`--no-sandbox`), because it needs kernel features an unprivileged container does not get:
+  the container is the sandbox. Each capture uses a new profile and process, killed with its group after 30 seconds.
+- **Where it can go.** Its only network is `render`, which is internal (no route out) and holds only the worker, the
+  renderer and the proxy. Neither the database nor the web service is on it. The worker listens on no port.
+- **Egress proxy.** A separate container, the only way to the internet. It applies the URL policy of `limes-net` (no
+  internal names, no non-public literal in any notation), resolves names itself, refuses a name if any answer is private,
+  loopback, link-local (which covers cloud metadata), carrier-grade NAT, IPv4-mapped, NAT64 or otherwise reserved, and
+  connects to the address it checked, so DNS rebinding gains nothing. It forwards `CONNECT` and body-less `GET` and
+  `HEAD`, one request per connection, refuses port 25, and caps time, bytes and connections.
+- **Only the host itself.** A proxy auto-config in the browser sends the page's own host to the proxy and everything
+  else nowhere, so a redirect or a resource elsewhere is not fetched. This binds pages, not a taken-over browser, which
+  can use the proxy to reach any public address. The project's exclusion rules are applied by the gate, not by the proxy.
+- **What comes back.** The worker treats the answer as hostile: PNG only, at most 1280 by 800, size-capped, decoded and
+  encoded again so that only pixels remain, then stored in the database (at most 1.5 MiB each, one per service). It is
+  served only to members of the project, as `image/png` with `nosniff`, `private, no-store` and
+  `Cross-Origin-Resource-Policy: same-origin`.
+- **Residual risks.** A taken-over renderer can return a false picture, reach public addresses through the proxy
+  (including the public address of your own server, from that address) and talk to the worker's network interface. A
+  browser or kernel flaw that escapes the container is not contained by Limes: keep the pinned browser current, or run
+  the renderer on a host of its own. On some Docker versions a container on an internal network can still reach services
+  the host binds on that bridge's gateway address: do not bind unauthenticated services on all host addresses, or set
+  the bridge option `gateway_mode_ipv4=isolated` (Docker 28). Pages see a visit from the proxy's address.
+
 ## Out of scope / not built
 - **Scanner isolation inside the container.** Scanners run as the same user as the worker, with no further sandbox or
   per-process resource limits (the container limits are the bound). Assume a compromised scanner can read what the

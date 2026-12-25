@@ -33,6 +33,7 @@ mod run;
 mod runner;
 mod scheduler;
 pub mod scope;
+mod screenshots;
 mod sink;
 mod stage;
 mod stream;
@@ -54,6 +55,7 @@ pub use runner::JobControl;
 pub use scheduler::{
     SchedulerOptions, enqueue_due_monitoring, enqueue_due_scans, reap_expired_leases,
 };
+pub use screenshots::{Capture, SCREENSHOT_JOB_KIND, enqueue_due_screenshots};
 pub use sink::{
     BoxFuture, FindingBatch, FindingSink, IdentityError, IdentityHeader, IdentityProvider,
     LoggingFindingSink, NoIdentity, NucleiCoverage, SinkError, VigilCoverage,

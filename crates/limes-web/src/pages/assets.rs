@@ -12,6 +12,7 @@ use limes_core::{
     asset::{self, AssetError, AssetKind},
     tag::{self as tag_rules, TagError},
 };
+use limes_db::screenshots;
 use limes_db::{
     DbError,
     assets::{self, Asset, AssetFilter, CandidateDecision, Fact, FactVersion},
@@ -251,6 +252,7 @@ struct BestFix {
 #[derive(Template)]
 #[template(path = "asset_detail.html")]
 struct AssetPage {
+    screenshots: Vec<screenshots::Listed>,
     page: Page,
     base: String,
     asset: Asset,
@@ -692,6 +694,7 @@ async fn render_detail(
     };
     let facts = assets::facts(&state.pool, project_id, asset_id).await?;
     let history = assets::fact_history(&state.pool, project_id, asset_id).await?;
+    let screenshots = screenshots::for_assets(&state.pool, project_id, &[asset_id]).await?;
     let filter = FindingFilter {
         asset_id: Some(asset_id),
         unresolved_only: true,
@@ -759,6 +762,7 @@ async fn render_detail(
                 })
                 .collect(),
             history: history.into_iter().map(version_row).collect(),
+            screenshots,
             notes,
             tags: asset_tags,
             addable_tags,

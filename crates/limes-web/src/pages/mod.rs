@@ -36,6 +36,7 @@ mod roots;
 mod scan_identity;
 mod scan_level;
 mod scans;
+mod screenshots;
 mod search;
 mod settings;
 mod siem;
@@ -187,6 +188,11 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/projects/{slug}/assets/{asset_id}",
             read_only,
             assets::show,
+        )
+        .get(
+            "/projects/{slug}/screenshots/{screenshot_id}",
+            read_only,
+            screenshots::show,
         )
         .post(
             "/projects/{slug}/assets/{asset_id}/accept",
@@ -411,6 +417,11 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/projects/{slug}/settings",
             Policy::ProjectRole(Role::Admin),
             settings::page,
+        )
+        .post(
+            "/projects/{slug}/settings/screenshots",
+            Policy::ProjectRole(Role::Admin),
+            settings::set_screenshots,
         )
         .post(
             "/projects/{slug}/settings/name",

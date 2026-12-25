@@ -11,6 +11,7 @@ use limes_db::inventory::{
     ServiceFilter, Slice, Technology, TechnologyFilter, WebFront,
 };
 use limes_db::{reports::csv_cell, targets};
+use limes_db::screenshots;
 use serde::Deserialize;
 
 use super::{
@@ -444,6 +445,7 @@ impl ServiceHeads {
 
 struct ServiceRow {
     service: Service,
+    screenshot: Option<i64>,
     expiry: Option<Expiry>,
 }
 
@@ -453,6 +455,7 @@ struct ServicesPage {
     page: Page,
     base: String,
     rows: Vec<ServiceRow>,
+    has_screenshots: bool,
     filters: Filters,
     links: Links,
     heads: ServiceHeads,
@@ -487,14 +490,30 @@ pub async fn services(
     };
     let base = base_url(&scope);
     let heads = ServiceHeads::new(&filters, &format!("{base}/assets/services"));
+    let asset_ids: Vec<i64> = rows.iter().map(|row| row.asset_id).collect();
+    let shots: BTreeMap<(i64, String), i64> =
+        screenshots::for_assets(&state.pool, scope.project().id, &asset_ids)
+            .await?
+            .into_iter()
+            .filter(|shot| shot.has_image)
+            .map(|shot| ((shot.asset_id, shot.service), shot.id))
+            .collect();
     Ok(views::render(
         StatusCode::OK,
         &ServicesPage {
             page: principal.page_in(&scope, Section::Assets),
             links: Links::around(&base, "services", &filters, &mut rows),
+            has_screenshots: !shots.is_empty(),
             rows: rows
                 .into_iter()
                 .map(|service| ServiceRow {
+                    screenshot: service
+                        .service
+                        .as_ref()
+                        .and_then(|scheme| {
+                            shots.get(&(service.asset_id, format!("{scheme}:{}", service.port)))
+                        })
+                        .copied(),
                     expiry: service
                         .certificate_state
                         .as_deref()

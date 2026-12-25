@@ -33,6 +33,7 @@ Project admins find **Project** under Settings.
 - **Archive** takes the project off the project lists (the start page shows it under "Archived projects" to its admins),
   stops the scans that are running and starts no new scan, monitoring check or scheduled report. The data is kept; open
   the project from the start page to read it or restore it.
+- **Screenshots** turns the pictures of web services on or off (see [Screenshots](#screenshots)).
 - **Delete** asks you to type the project name. It removes the project with its assets, findings, scans, reports,
   settings and members and cannot be undone. The instance audit log records it; earlier audit events stay there.
   Scanner output files on the worker are removed by the worker's usual clean-up.
@@ -217,6 +218,20 @@ stops answering, its open finding closes and the next page seen there becomes th
 
 Limits: only the page at the root URL is compared; a redirect to another host is not followed, so not compared; a
 page without a changed title is not reported; an error or block page served as `200` can be reported.
+
+## Screenshots
+Off by default. A project admin turns it on under Settings, Project. Limes then pictures the front page of each web
+service (`http` or `https` and port, as found by the web probe) of the assets that may be actively tested, and renews
+the picture about once a week; a failed attempt is repeated after six hours and keeps the earlier picture. They show
+on the asset page and, as thumbnails, under Assets, Services, to members of the project only.
+
+The server operator must also run the renderer (`docs/configuration.md`, "Screenshots"); without it nothing is taken.
+
+A screenshot is taken only if the asset passes the same checks as a web probe at that moment (approval, exclusion
+rules, public addresses). Only the host itself is loaded: a redirect to another host gives no picture, and images,
+styles or scripts served from elsewhere (a CDN) are missing from it. A site with a certificate the browser does not
+trust gives no picture either. The browser does not send the scan identity. A picture can show whatever the page
+shows without signing in, including data that should not be public.
 
 ## Search
 The search box at the top of every project page finds assets, findings (by title, location, asset or CVE) and
