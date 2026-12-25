@@ -33,6 +33,20 @@ First release: attack-surface management for the root domains you own.
   checks on what is open. Scheduled scans of them are off until turned on.
   A project admin confirms each address or network before it is scanned, those added before the upgrade included.
 
+#### Native install
+- Releases also carry static (musl) `limes` binaries for x86_64 and aarch64 Linux, with `SHA256SUMS` and build
+  provenance, and an install test on clean Debian and Ubuntu containers.
+- `scripts/install.sh` installs that binary on Debian or Ubuntu (amd64) without Docker or compiling, with the
+  distribution's PostgreSQL and hardened systemd units; `scripts/uninstall.sh` removes it and keeps the data
+  (`docs/native-install.md`).
+
+#### Native install check
+- `limes doctor` checks a native install: configuration, secret file permissions, database and migrations, scan tool
+  versions, work directory and, as optional, bubblewrap. It prints a fix for each problem and fails only on required
+  ones.
+- The web pages' CSS, scripts, icons and font are part of the binary, so it runs without the source tree.
+- PostgreSQL 15 or later is accepted.
+
 #### Workers and scan tools
 - A Workers page shows each worker's version, queues, slots, last report, stale or offline state, running jobs and the
   jobs that failed on it in the last 7 days. An auditor sees a job's project and error only for projects they belong to.

@@ -37,6 +37,7 @@ mod screenshots;
 mod sink;
 mod stage;
 mod stream;
+pub mod tool_check;
 mod vigil_findings;
 pub mod waf_audit;
 mod worker;

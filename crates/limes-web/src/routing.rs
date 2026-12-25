@@ -2,17 +2,16 @@
 //! [`PolicyRouter::get`] / [`PolicyRouter::post`] with a [`Policy`], and every route is recorded in a table that
 //! tests walk. `docs/ARCHITECTURE-PLAN.md` section 7, invariant 1.
 
+use crate::{
+    AppState,
+    policy::{Guard, Policy, enforce},
+    static_files,
+};
 use axum::{
     Router,
     handler::Handler,
     middleware,
     routing::{get as get_method, post as post_method},
-};
-use tower_http::services::ServeDir;
-
-use crate::{
-    AppState,
-    policy::{Guard, Policy, enforce},
 };
 
 /// One registered route.
@@ -75,11 +74,12 @@ impl PolicyRouter {
         self
     }
 
-    /// Serves a directory of static files, which are public by nature.
-    pub fn public_static_files(mut self, url_prefix: &str, directory: &str) -> Self {
-        self.router = self
-            .router
-            .nest_service(url_prefix, ServeDir::new(directory));
+    /// Serves the embedded static files, which are public by nature.
+    pub fn public_static_files(mut self, url_prefix: &str) -> Self {
+        self.router = self.router.route(
+            &format!("{url_prefix}/{{*file}}"),
+            get_method(static_files::serve),
+        );
         self.record("GET", &format!("{url_prefix}/{{file}}"), Policy::Public);
         self
     }

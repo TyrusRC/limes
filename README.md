@@ -40,6 +40,15 @@ Scan pipeline: `discovery (subfinder) -> resolve and DNS records (dnsx) -> netwo
 are closed only where the scan covered them, and the score is recomputed. The design is in
 `docs/ARCHITECTURE-PLAN.md`.
 
+## Install
+Two ways, Docker is optional:
+- **Docker Compose** (below): builds from a checkout or runs a signed image (`docs/releases.md`).
+- **Native** on Debian or Ubuntu, without Docker or compiling (amd64, needs a published release; `docs/native-install.md`), from a checkout of the release tag:
+  ```
+  sudo scripts/install.sh
+  sudo limesctl admin create-user --username admin --global-admin
+  ```
+
 ## Quickstart (Docker Compose)
 ```
 git clone <this repository> limes && cd limes
@@ -117,6 +126,7 @@ Contributions need a DCO sign-off and the license grant in `CONTRIBUTING.md`.
 - `docs/user-guide.md`: a tour of projects, assets, scans, findings, remediation and tokens
 - `docs/configuration.md`: every environment variable
 - `docs/operations.md`: logs, backup and restore, upgrades, pinned versions, retention
+- `docs/native-install.md`: install without Docker, upgrade and uninstall
 - `docs/web-deployment.md`: reverse proxy and TLS notes
 - `docs/releases.md`: install a released image, verify its signature and SBOM, upgrade (changes: `CHANGELOG.md`)
 - `docs/security-model.md`: the protections and how they work

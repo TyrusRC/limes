@@ -1,4 +1,5 @@
 mod admin;
+mod doctor;
 mod mcp;
 mod migrate;
 mod notify;
@@ -33,6 +34,8 @@ enum Command {
         #[arg(long)]
         worker: bool,
     },
+    /// Check a native install: configuration, permissions, database, scan tools and work directory.
+    Doctor,
     /// Run the web server.
     Serve,
     /// Serve MCP over stdin and stdout as the owner of the API token in `LIMES_MCP_TOKEN`.
@@ -107,6 +110,7 @@ fn main() -> ExitCode {
     match Cli::parse().command {
         Command::CheckConfig { worker } => check_config(worker),
         Command::Migrate => run_blocking(run_migrate()),
+        Command::Doctor => run_blocking(doctor::run()),
         Command::Admin { command } => run_blocking(run_admin(command)),
         Command::Serve => run_blocking(serve::run()),
         Command::Mcp => run_blocking(mcp::run()),

@@ -55,11 +55,9 @@ const OBSERVED: &str = r"
         SELECT asset_id, host, port, value ->> 'subject_cn' AS subject, value ->> 'issuer_cn' AS issuer,
                value -> 'self_signed' = 'true' AS self_signed, value ->> 'protocol' AS tls_version, last_seen,
                CASE WHEN value ->> 'not_after' ~* '^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$'
-                         AND pg_input_is_valid(value ->> 'not_after', 'timestamptz')
-                    THEN (value ->> 'not_after')::timestamptz END AS ends,
+                    THEN limes_try_timestamptz(value ->> 'not_after') END AS ends,
                CASE WHEN value ->> 'not_before' ~* '^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$'
-                         AND pg_input_is_valid(value ->> 'not_before', 'timestamptz')
-                    THEN (value ->> 'not_before')::timestamptz END AS starts
+                    THEN limes_try_timestamptz(value ->> 'not_before') END AS starts
         FROM facts WHERE kind = 'tls' AND port IS NOT NULL
     ), certs AS (
         SELECT *, floor(extract(epoch FROM ends - now()) / 86400)::bigint AS days_left,
@@ -795,8 +793,8 @@ fn named_addresses() -> String {
              SELECT id, value, value, NULL, NULL, last_seen FROM assets
              WHERE project_id = $1 AND kind = 'ip' AND scope_tier NOT IN ('candidate', 'rejected')
                AND state <> 'retired'
-         ), parsed AS (
-             SELECT *, CASE WHEN pg_input_is_valid(address, 'inet') THEN host(address::inet)::inet END AS ip
+         ), parsed AS MATERIALIZED (
+             SELECT *, host(limes_try_inet(address))::inet AS ip
              FROM named
          )"
     )
