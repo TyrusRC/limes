@@ -132,12 +132,13 @@ mapfile -t network_paths < <(awk '{ print $2 }' <<<"${network_entries}")
   -f "$(dirname "${network_list}")/intrusive-templates.awk" "${network_paths[@]}")" ]] \
   || { echo "error: a reviewed network template is of an excluded kind" >&2; exit 1; }
 # The custom templates: web ones only, which ask nothing but the probed service.
-find "${custom}/templates" -type f -name '*.yaml' -print0 \
-  | LC_ALL=C xargs -0 awk -f "$(dirname "$0")/unsafe-templates.awk" >>"${work}/dropped-templates"
 # Whatever changes or runs something on a target never ships otherwise.
-find "${parts[@]/#/${templates}/}" "${custom}/templates" -type f -name '*.yaml' -print0 \
-  | LC_ALL=C xargs -0 awk -v ids="$(dirname "$0")/denied-templates.txt" -f "$(dirname "$0")/intrusive-templates.awk" \
-    >>"${work}/dropped-templates"
+{
+  find "${custom}/templates" -type f -name '*.yaml' -print0 \
+    | LC_ALL=C xargs -0 awk -f "$(dirname "$0")/unsafe-templates.awk"
+  find "${parts[@]/#/${templates}/}" "${custom}/templates" -type f -name '*.yaml' -print0 \
+    | LC_ALL=C xargs -0 awk -v ids="$(dirname "$0")/denied-templates.txt" -f "$(dirname "$0")/intrusive-templates.awk"
+} >>"${work}/dropped-templates"
 sed -nE "s#^ *- *((http|dns|ssl)/[A-Za-z0-9/_.-]*\.yaml) *\$#${templates}/\1#p" "${templates}/.nuclei-ignore" >>"${work}/dropped-templates"
 xargs -r rm -f -- <"${work}/dropped-templates"
 bundle="${DESTINATION}/nuclei-templates"
@@ -163,7 +164,7 @@ done | sort | uniq -d)"
 if [[ -n "${duplicate}" ]]; then echo "error: template ids used by two protocols: ${duplicate}" >&2; exit 1; fi
 cp -r "${gated}" "${bundle}/"
 # A finding names only its template's id, so a custom template must not share one with an official one.
-ids_of() { find "$@" -type f -name '*.yaml' -exec sed -n 's/^id: *//p' {} + | tr 'A-Z' 'a-z' | sort -u; }
+ids_of() { find "$@" -type f -name '*.yaml' -exec sed -n 's/^id: *//p' {} + | tr '[:upper:]' '[:lower:]' | sort -u; }
 duplicate="$(comm -12 <(ids_of "${bundle}/custom") <(ids_of "${bundle}/http" "${bundle}/gated" "${bundle}/network" "${bundle}/dns" "${bundle}/ssl"))"
 if [[ -n "${duplicate}" ]]; then echo "error: custom template ids already used: ${duplicate}" >&2; exit 1; fi
 cp "${templates}/LICENSE.md" "${bundle}/"
