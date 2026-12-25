@@ -46,3 +46,6 @@ ssrf-waf-bypass-ip-encoding
 path-traversal-waf-bypass-encoding
 nginx-alias-traversal-misconfiguration
 xxe-error-disclosure
+# Read WEB-INF files and reach an admin config dump by path traversal.
+owasp-wstg-conf-09-web-inf-exposure
+envoy-admin-traversal-stats
