@@ -2570,7 +2570,7 @@ async fn a_pasted_list_gets_one_result_per_line_and_is_capped(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let html = text(response).await;
     assert!(
-        html.contains("4 added, 3 not accepted, 8 lines read."),
+        html.contains("2 added, 5 not accepted, 8 lines read."),
         "{html}"
     );
     assert!(html.contains("<td>9</td>") && !html.contains("<td>2</td>"));
@@ -2578,15 +2578,16 @@ async fn a_pasted_list_gets_one_result_per_line_and_is_capped(pool: PgPool) {
         html.contains("Web testing is authorised.") && html.contains("Already in the inventory.")
     );
     assert!(!html.contains("<script>x"));
+    assert!(html.contains("Only a project admin can authorise scanning"));
     assert_eq!(
         count(
             &lab.pool,
             "SELECT count(*) FROM asset_tags l JOIN tags t ON t.id = l.tag_id WHERE t.name = 'cobrand'"
         )
         .await,
-        4
+        2
     );
-    assert_eq!(audit_targets(&lab.pool, "asset_added").await.len(), 4);
+    assert_eq!(audit_targets(&lab.pool, "asset_added").await.len(), 2);
 
     let roots = text(
         bulk(&[
@@ -4903,4 +4904,35 @@ async fn a_target_is_assigned_to_a_subsidiary_and_the_lists_filter_by_it(pool: P
     )
     .await;
     assert!(summary.contains("Europe"), "{summary}");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn only_a_project_admin_authorises_scanning_an_address(pool: PgPool) {
+    use limes_db::assets;
+
+    let lab = lab(pool).await;
+    let network = assets::add_manual(
+        &lab.pool,
+        lab.project,
+        AssetKind::Cidr,
+        "93.184.216.0/24",
+        lab.other_admin,
+    )
+    .await
+    .unwrap()
+    .id;
+    let testing = format!("/projects/alpha/assets/{network}/active-testing");
+    let confirmed = [("action", "authorise"), ("confirm", "yes")];
+    let refused = lab.app.post(&lab.standard, &testing, &confirmed).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let authorised = assets::active_authorized(&lab.pool, lab.project, network).await;
+    assert_eq!(authorised.unwrap(), Some(false));
+    let accepted = lab.app.post(&lab.admin, &testing, &confirmed).await;
+    assert_eq!(accepted.status(), StatusCode::SEE_OTHER);
+    let authorised = assets::active_authorized(&lab.pool, lab.project, network).await;
+    assert_eq!(authorised.unwrap(), Some(true));
+    assert_eq!(
+        audit_targets(&lab.pool, "active_testing_authorised").await,
+        [network.to_string()]
+    );
 }

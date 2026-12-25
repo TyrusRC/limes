@@ -2,6 +2,7 @@
 //! the [`crate::sandbox`]. Its only way out is a unix socket served by this process for one capture, which applies the
 //! address rules of [`crate::proxy`] and reaches the page's own host only.
 
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +16,7 @@ use tokio::task::JoinSet;
 
 use crate::MAX_CAPTURE_BYTES;
 use crate::client::CaptureError;
-use crate::proxy::{self, Dial, SystemDialer};
+use crate::proxy::{self, Allowed, Dial, SystemDialer};
 use crate::sandbox::{self, Mounts};
 use crate::server;
 
@@ -72,7 +73,8 @@ where
         self
     }
 
-    pub async fn capture(&self, url: &str) -> Result<Vec<u8>, CaptureError> {
+    /// A picture of `url`, reaching only `addresses` (those the scope gate vetted).
+    pub async fn capture(&self, url: &str, addresses: &[IpAddr]) -> Result<Vec<u8>, CaptureError> {
         let (url, host) = server::page_url(url).ok_or(CaptureError::PageFailed)?;
         let _slot = self
             .slots
@@ -95,7 +97,12 @@ where
         tasks.spawn(proxy::serve_shared(
             UnixListener::bind(&proxy_socket).map_err(unavailable)?,
             Arc::clone(&self.network),
-            Some(Arc::from(host.as_str())),
+            Some(Arc::new(Allowed::new(
+                host.as_str(),
+                url.port_or_known_default()
+                    .ok_or(CaptureError::PageFailed)?,
+                addresses,
+            ))),
         ));
         let results = UnixListener::bind(&result_socket).map_err(unavailable)?;
         let picture = tokio::spawn(async move {

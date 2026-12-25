@@ -129,6 +129,17 @@ pub async fn add_target(
             asset.scope_tier = tier.to_owned();
         }
     }
+    if may_test && matches!(kind, AssetKind::Ip | AssetKind::Cidr) {
+        let changed = sqlx::query(
+            "UPDATE assets SET active_authorized = true
+             WHERE project_id = $1 AND id = $2 AND scope_tier = 'owned_host' AND NOT active_authorized",
+        )
+        .bind(project_id)
+        .bind(asset.id)
+        .execute(&mut *transaction)
+        .await?;
+        testing_authorised = changed.rows_affected() == 1;
+    }
     let auto_approved = if kind == AssetKind::RootDomain && created {
         approve_covered_candidates(&mut transaction, project_id).await?
     } else {
@@ -242,7 +253,8 @@ async fn insert_asset(
     tier: &str,
     added_by: i64,
 ) -> Result<(Asset, bool), DbError> {
-    let authorised = tier != "candidate";
+    // An address or network waits for a project admin's confirmation that it may be scanned.
+    let authorised = tier != "candidate" && !matches!(kind, AssetKind::Ip | AssetKind::Cidr);
     let inserted: Option<Asset> = sqlx::query_as(
         "INSERT INTO assets (project_id, kind, value, scope_tier, active_authorized, added_by, cadence_tier)
          VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $2 IN ('ip', 'cidr') THEN 'off' ELSE 'standard' END)
@@ -261,9 +273,9 @@ async fn insert_asset(
         return Ok((asset, true));
     }
     // A person who declares an address that a network scan found makes it their own.
-    if authorised && kind == AssetKind::Ip {
+    if tier != "candidate" && kind == AssetKind::Ip {
         sqlx::query(
-            "UPDATE assets SET derived_from_network = false, added_by = $3
+            "UPDATE assets SET derived_from_network = false, active_authorized = false, added_by = $3
              WHERE project_id = $1 AND kind = 'ip' AND value = $2 AND derived_from_network",
         )
         .bind(project_id)
@@ -1072,8 +1084,9 @@ pub async fn active_authorized(
     )
 }
 
-/// Authorises or revokes active testing of a `co_brand` asset. Any other tier is left alone and answers `false`:
-/// owned assets are tested by definition, candidates and rejected assets never.
+/// Authorises or revokes active testing of a `co_brand` asset or of an owned address or network. Anything else is left
+/// alone and answers `false`: owned names are tested by definition, candidates and rejected assets never. Who may
+/// authorise is the caller's to check (a project admin for addresses and networks).
 pub async fn set_active_authorized(
     pool: &PgPool,
     project_id: i64,
@@ -1082,7 +1095,8 @@ pub async fn set_active_authorized(
 ) -> Result<bool, DbError> {
     let result = sqlx::query(
         "UPDATE assets SET active_authorized = $3
-         WHERE project_id = $1 AND id = $2 AND scope_tier = 'co_brand'",
+         WHERE project_id = $1 AND id = $2
+           AND (scope_tier = 'co_brand' OR (kind IN ('ip', 'cidr') AND scope_tier = 'owned_host'))",
     )
     .bind(project_id)
     .bind(asset_id)
@@ -1205,7 +1219,8 @@ pub async fn decide_candidates(
         BulkDecision::Reject => ("rejected", false),
     };
     Ok(sqlx::query_scalar(
-        "UPDATE assets SET scope_tier = $3, active_authorized = $4, decision_reason = $5
+        "UPDATE assets SET scope_tier = $3, active_authorized = $4 AND kind NOT IN ('ip', 'cidr'),
+                decision_reason = $5
          WHERE project_id = $1 AND id = ANY($2) AND scope_tier = 'candidate'
          RETURNING id",
     )

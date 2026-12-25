@@ -39,8 +39,36 @@ impl Dial for SystemDialer {
     }
 }
 
+/// The request header by which the renderer's relay narrows the egress proxy to the addresses the scope gate vetted.
+/// It can only narrow: every address still has to pass the proxy's own rules.
+const PIN_HEADER: &str = "proxy-limes-addresses";
+
+/// What one capture may reach: the page's own host, on the service's port, 80 or 443, at the addresses the scope gate
+/// vetted, which already honours the project's exclusions.
+pub(crate) struct Allowed {
+    host: String,
+    ports: [u16; 3],
+    addresses: Vec<IpAddr>,
+}
+
+impl Allowed {
+    pub(crate) fn new(host: &str, service_port: u16, addresses: &[IpAddr]) -> Self {
+        Self {
+            host: host.to_owned(),
+            ports: [service_port, 80, 443],
+            addresses: addresses.to_vec(),
+        }
+    }
+
+    fn permits(&self, target: &Target) -> bool {
+        target.host == self.host && self.ports.contains(&target.port)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Request {
+    /// The addresses of [`PIN_HEADER`].
+    pin: Option<Vec<IpAddr>>,
     authority: Target,
     /// `None` for `CONNECT`; otherwise the head to send upstream.
     forward: Option<String>,
@@ -87,6 +115,15 @@ fn parse(head: &str) -> Result<Request, u16> {
     if !version.starts_with("HTTP/1.") {
         return Err(400);
     }
+    let pin = lines
+        .clone()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case(PIN_HEADER))
+        .map(|(_, list)| {
+            list.split(',')
+                .filter_map(|text| text.trim().parse().ok())
+                .collect()
+        });
     if method == "CONNECT" {
         // The port is required: without it `vet_url` would assume 80.
         let has_port = uri
@@ -94,6 +131,7 @@ fn parse(head: &str) -> Result<Request, u16> {
             .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
         let authority = has_port.then(|| target(uri)).flatten().ok_or(403_u16)?;
         return Ok(Request {
+            pin,
             authority,
             forward: None,
         });
@@ -137,6 +175,7 @@ fn parse(head: &str) -> Result<Request, u16> {
     }
     forward.push_str("\r\n");
     Ok(Request {
+        pin,
         authority,
         forward: Some(forward),
     })
@@ -172,6 +211,7 @@ async fn connect<R: Resolve, D: Dial>(
     resolver: &R,
     dialer: &D,
     target: &Target,
+    pin: Option<&[IpAddr]>,
 ) -> Result<TcpStream, u16> {
     // A literal was already checked by the URL policy.
     let addresses = match target.literal {
@@ -180,6 +220,13 @@ async fn connect<R: Resolve, D: Dial>(
             .await
             .map_err(|_| 403_u16)?,
     };
+    let mut addresses = addresses;
+    if let Some(pin) = pin {
+        addresses.retain(|address| pin.contains(address));
+        if addresses.is_empty() {
+            return Err(403);
+        }
+    }
     for address in addresses {
         if let Ok(Ok(stream)) = timeout(
             DIAL_TIMEOUT,
@@ -193,8 +240,12 @@ async fn connect<R: Resolve, D: Dial>(
     Err(502)
 }
 
-async fn handle<S, R: Resolve, D: Dial>(mut client: S, resolver: &R, dialer: &D, only: Option<&str>)
-where
+async fn handle<S, R: Resolve, D: Dial>(
+    mut client: S,
+    resolver: &R,
+    dialer: &D,
+    only: Option<&Allowed>,
+) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let Ok(Some((head, early))) = timeout(HEAD_TIMEOUT, read_head(&mut client)).await else {
@@ -205,10 +256,11 @@ where
         Err(status) => return reply(&mut client, status).await,
     };
     // Dropped without an answer, so that the browser has no page to take a picture of.
-    if only.is_some_and(|host| request.authority.host != host) {
+    if only.is_some_and(|allowed| !allowed.permits(&request.authority)) {
         return;
     }
-    let mut upstream = match connect(resolver, dialer, &request.authority).await {
+    let pin = only.map_or(request.pin.as_deref(), |allowed| Some(&allowed.addresses));
+    let mut upstream = match connect(resolver, dialer, &request.authority, pin).await {
         Ok(upstream) => upstream,
         Err(status) => {
             tracing::info!(host = %request.authority.host, port = request.authority.port, status, "refused");
@@ -296,7 +348,7 @@ impl Accept for UnixListener {
 pub(crate) async fn serve_shared<A, R, D>(
     mut listener: A,
     shared: Arc<(R, D)>,
-    only: Option<Arc<str>>,
+    only: Option<Arc<Allowed>>,
 ) -> io::Result<()>
 where
     A: Accept,
@@ -323,9 +375,10 @@ where
     }
 }
 
-/// In the renderer container: passes the requests for one host on to the egress proxy at `upstream` and drops all
-/// others. The egress proxy applies the address rules and takes one request per connection.
-pub(crate) async fn relay(listener: TcpListener, upstream: Arc<str>, only: Arc<str>) {
+/// In the renderer container: passes what `only` permits on to the egress proxy at `upstream`, with the vetted
+/// addresses, and drops everything else. The egress proxy applies the address rules and takes one request per
+/// connection.
+pub(crate) async fn relay(listener: TcpListener, upstream: Arc<str>, only: Arc<Allowed>) {
     while let Ok((mut client, _)) = listener.accept().await {
         let (upstream, only) = (Arc::clone(&upstream), Arc::clone(&only));
         tokio::spawn(timeout(CONNECTION_TIMEOUT, async move {
@@ -333,13 +386,13 @@ pub(crate) async fn relay(listener: TcpListener, upstream: Arc<str>, only: Arc<s
             else {
                 return;
             };
-            if !parse(&head).is_ok_and(|request| *request.authority.host == *only) {
+            if !parse(&head).is_ok_and(|request| only.permits(&request.authority)) {
                 return;
             }
             let Ok(mut server) = TcpStream::connect(&*upstream).await else {
                 return;
             };
-            let head = format!("{head}\r\n\r\n");
+            let head = pinned(&head, &only.addresses);
             if server.write_all(head.as_bytes()).await.is_ok()
                 && server.write_all(&early).await.is_ok()
             {
@@ -347,6 +400,28 @@ pub(crate) async fn relay(listener: TcpListener, upstream: Arc<str>, only: Arc<s
             }
         }));
     }
+}
+
+/// `head` with [`PIN_HEADER`] naming `addresses`, in place of any the browser sent.
+fn pinned(head: &str, addresses: &[IpAddr]) -> String {
+    let mut lines = head.split("\r\n");
+    let list: Vec<String> = addresses.iter().map(ToString::to_string).collect();
+    let mut out = format!(
+        "{}\r\n{PIN_HEADER}: {}\r\n",
+        lines.next().unwrap_or_default(),
+        list.join(",")
+    );
+    for line in lines {
+        let is_pin = line
+            .split_once(':')
+            .is_some_and(|(name, _)| name.eq_ignore_ascii_case(PIN_HEADER));
+        if !is_pin && !line.is_empty() {
+            out.push_str(line);
+            out.push_str("\r\n");
+        }
+    }
+    out.push_str("\r\n");
+    out
 }
 
 #[cfg(test)]
@@ -481,19 +556,35 @@ mod tests {
         );
     }
 
+    fn allowed(host: &str, address: &str) -> Arc<Allowed> {
+        Arc::new(Allowed::new(host, 8443, &[address.parse().unwrap()]))
+    }
+
     #[tokio::test]
-    async fn a_one_host_filter_drops_others_and_still_refuses_private_addresses() {
+    async fn a_one_host_filter_holds_the_host_the_ports_and_the_vetted_addresses() {
         let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let dialer = Local(upstream.local_addr().unwrap(), Arc::default());
-        for (only, asked, expected) in [
-            ("public.example", "other.example", ""),
-            ("metadata.example", "metadata.example", "HTTP/1.1 403"),
-            ("127.0.0.1", "127.0.0.1", "HTTP/1.1 403"),
+        for (host, pin, asked, expected) in [
+            ("public.example", "93.184.216.34", "other.example", ""),
+            ("public.example", "93.184.216.34", "public.example:22", ""),
+            (
+                "public.example",
+                "93.184.216.35",
+                "public.example:8443",
+                "HTTP/1.1 403",
+            ),
+            (
+                "metadata.example",
+                "169.254.169.254",
+                "metadata.example",
+                "HTTP/1.1 403",
+            ),
+            ("127.0.0.1", "127.0.0.1", "127.0.0.1", "HTTP/1.1 403"),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let parts = Arc::new((Names(AtomicUsize::new(0)), dialer.clone()));
-            tokio::spawn(serve_shared(listener, parts, Some(Arc::from(only))));
+            tokio::spawn(serve_shared(listener, parts, Some(allowed(host, pin))));
             let answer = ask(address, &get(&format!("http://{asked}/"))).await;
             assert!(answer.starts_with(expected), "{asked}: {answer}");
             assert_eq!(answer.is_empty(), expected.is_empty(), "{asked}: {answer}");
@@ -502,22 +593,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_relay_passes_one_host_on_to_the_egress_proxy() {
+    async fn the_relay_passes_on_its_own_pin_which_the_egress_proxy_holds_to() {
         let (egress, dialer) = proxy().await;
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(relay(
-            listener,
-            Arc::from(egress.to_string()),
-            Arc::from("public.example"),
-        ));
-        let passed = ask(address, &get("http://public.example/")).await;
-        assert!(passed.starts_with("HTTP/1.1 200"), "{passed}");
-        assert!(
-            ask(address, &get("http://rebind.example/"))
-                .await
-                .is_empty()
-        );
+        for (pin, expected) in [
+            ("93.184.216.35", "HTTP/1.1 403"),
+            ("93.184.216.34", "HTTP/1.1 200"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(relay(
+                listener,
+                Arc::from(egress.to_string()),
+                allowed("public.example", pin),
+            ));
+            // A pin of the browser's own does not count.
+            let request = "GET http://public.example/ HTTP/1.1\r\nProxy-Limes-Addresses: 93.184.216.34\r\n\r\n";
+            let answer = ask(address, request).await;
+            assert!(answer.starts_with(expected), "{pin}: {answer}");
+            assert!(
+                ask(address, &get("http://rebind.example/"))
+                    .await
+                    .is_empty()
+            );
+        }
         assert_eq!(dialer.1.lock().unwrap().len(), 1);
     }
 

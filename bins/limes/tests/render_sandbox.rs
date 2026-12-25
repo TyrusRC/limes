@@ -1,12 +1,15 @@
 //! The native screenshot sandbox, with a shell script in the browser's place. Where bubblewrap or unprivileged user
 //! namespaces are missing (some CI runners), the tests that need them say so and pass: there the renderer refuses.
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use limes_render::client::CaptureError;
 use limes_render::local::LocalRenderer;
+
+const PUBLIC: [IpAddr; 1] = [IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))];
 
 const HELPER: &str = env!("CARGO_BIN_EXE_limes");
 
@@ -68,7 +71,7 @@ try() {{ (exec 3<>"/dev/tcp/$1/$2") 2>/dev/null && echo "$1 open" || echo "$1 re
     );
     let seen = LocalRenderer::new(script(dir.path(), &body), HELPER.into())
         .with_read_only("/usr/bin".into())
-        .capture("https://public.example/")
+        .capture("https://public.example/", &PUBLIC)
         .await
         .unwrap();
     let seen = String::from_utf8(seen).unwrap();
@@ -99,7 +102,7 @@ async fn a_browser_that_does_not_end_is_killed() {
     let shot = LocalRenderer::new(browser, HELPER.into())
         .with_read_only("/usr/bin".into())
         .with_limits("/usr/bin/bwrap".into(), Duration::from_secs(1))
-        .capture("https://public.example/")
+        .capture("https://public.example/", &PUBLIC)
         .await;
     assert_eq!(shot, Err(CaptureError::PageFailed));
     assert!(started.elapsed() < Duration::from_secs(20));
@@ -113,7 +116,7 @@ async fn without_a_working_sandbox_the_browser_is_not_run() {
     for bwrap in ["/nonexistent/bwrap", "/usr/bin/false"] {
         let shot = LocalRenderer::new(browser.clone(), HELPER.into())
             .with_limits(bwrap.into(), Duration::from_secs(10))
-            .capture("https://public.example/")
+            .capture("https://public.example/", &PUBLIC)
             .await;
         assert!(shot.is_err(), "{bwrap}");
     }

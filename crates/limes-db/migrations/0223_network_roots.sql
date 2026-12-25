@@ -7,6 +7,10 @@ ALTER TABLE assets ADD COLUMN derived_from_network boolean NOT NULL DEFAULT fals
 -- Addresses and networks were never scheduled. Keep it that way for what exists: a person turns a schedule on.
 UPDATE assets SET cadence_tier = 'off' WHERE kind IN ('ip', 'cidr');
 
+-- Nor does an upgrade make them scannable: what exists was added before an address could be a scan target. A project
+-- admin confirms each one.
+UPDATE assets SET active_authorized = false WHERE kind IN ('ip', 'cidr');
+
 -- A declared single address is a target of its own, like a network. Keep the two functions in step.
 CREATE OR REPLACE FUNCTION target_members(project bigint) RETURNS TABLE (target_id bigint, asset_id bigint)
 LANGUAGE sql STABLE AS $$

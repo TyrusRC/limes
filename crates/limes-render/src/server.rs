@@ -6,6 +6,7 @@
 //! the walls are the container's network and the egress proxy.
 
 use std::ffi::OsString;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +25,8 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::{MAX_CAPTURE_BYTES, proxy};
+use crate::MAX_CAPTURE_BYTES;
+use crate::proxy::{self, Allowed};
 
 /// Browsers running at once; the container limits are sized for this.
 pub(crate) const CONCURRENT_CAPTURES: usize = 2;
@@ -65,6 +67,8 @@ pub fn router(renderer: Renderer) -> Router {
 #[derive(Deserialize)]
 struct CaptureRequest {
     url: String,
+    /// The addresses the worker's scope gate vetted; nothing else is reached.
+    addresses: Vec<IpAddr>,
 }
 
 /// The URL and its host, if it is an http(s) URL of a host name with no credentials.
@@ -104,13 +108,14 @@ async fn capture(
     // `Json` requires the JSON content type, so a page in the browser cannot post here without a preflight.
     Json(request): Json<CaptureRequest>,
 ) -> Response {
-    let Some((url, host)) = page_url(&request.url) else {
+    let page = page_url(&request.url).filter(|_| !request.addresses.is_empty());
+    let Some((url, host)) = page else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let Ok(_slot) = renderer.slots.acquire().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    match run(&renderer, &url, &host).await {
+    match run(&renderer, &url, &host, &request.addresses).await {
         Some(png) => ([(CONTENT_TYPE, "image/png")], png).into_response(),
         None => StatusCode::UNPROCESSABLE_ENTITY.into_response(),
     }
@@ -118,7 +123,12 @@ async fn capture(
 
 /// `None` when the page did not load or the browser did not finish. The child gets a fresh home and a cleared
 /// environment, and its process group is killed after [`PROCESS_TIMEOUT`].
-async fn run(renderer: &Renderer, url: &Url, host: &Hostname) -> Option<Vec<u8>> {
+async fn run(
+    renderer: &Renderer,
+    url: &Url,
+    host: &Hostname,
+    addresses: &[IpAddr],
+) -> Option<Vec<u8>> {
     let listener = TcpListener::bind("127.0.0.1:0").await.ok()?;
     let port = listener.local_addr().ok()?.port();
     // Dropping the set stops the relay.
@@ -126,7 +136,11 @@ async fn run(renderer: &Renderer, url: &Url, host: &Hostname) -> Option<Vec<u8>>
     tasks.spawn(proxy::relay(
         listener,
         Arc::from(renderer.proxy.as_str()),
-        Arc::from(host.as_str()),
+        Arc::new(Allowed::new(
+            host.as_str(),
+            url.port_or_known_default()?,
+            addresses,
+        )),
     ));
     let dir = tempfile::tempdir().ok()?;
     let image = dir.path().join("page.png");

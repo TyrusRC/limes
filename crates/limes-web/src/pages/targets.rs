@@ -45,6 +45,8 @@ pub(super) struct Adder<'a> {
     pub state: &'a AppState,
     pub user_id: i64,
     pub project_id: i64,
+    /// Only a project admin may confirm that an address or network may be scanned.
+    pub is_admin: bool,
 }
 
 impl Adder<'_> {
@@ -98,6 +100,12 @@ impl Adder<'_> {
     ) -> Result<Result<Outcome, String>, AppError> {
         if let Err(error) = asset::normalise(kind, value) {
             return Ok(Err(asset_error_message(&error)));
+        }
+        if may_test && !self.is_admin && matches!(kind, AssetKind::Ip | AssetKind::Cidr) {
+            return Ok(Err(
+                "Only a project admin can authorise scanning of an address or network. Nothing was added."
+                    .to_owned(),
+            ));
         }
         let added = match assets::add_target(
             &self.state.pool,
@@ -277,6 +285,7 @@ pub async fn add_bulk(
         state: &state,
         user_id: principal.user_id(),
         project_id: scope.project().id,
+        is_admin: scope.role().allows(limes_core::role::Role::Admin),
     };
     let category = match adder.category(&form.category).await? {
         Ok(category) => category,

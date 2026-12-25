@@ -14,6 +14,9 @@ CREATE TABLE waf_audits (
     outcome    text        NOT NULL CHECK (outcome IN ('blocked', 'not_blocked', 'inconclusive')),
     note       text        NOT NULL CHECK (length(note) <= 200),
     origins    jsonb       NOT NULL DEFAULT '[]',
+    -- Of the owned addresses that could have answered, how many were asked.
+    origins_checked integer NOT NULL DEFAULT 0,
+    origins_total   integer NOT NULL DEFAULT 0,
     checked_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (asset_id, service),
     FOREIGN KEY (project_id, asset_id) REFERENCES assets (project_id, id) ON DELETE CASCADE

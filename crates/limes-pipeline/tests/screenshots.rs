@@ -36,7 +36,9 @@ impl Capture for Camera {
     fn capture<'a>(
         &'a self,
         url: &'a str,
+        addresses: &'a [std::net::IpAddr],
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, CaptureError>> + Send + 'a>> {
+        assert!(!addresses.is_empty(), "no vetted address");
         self.asked.lock().unwrap().push(url.to_owned());
         let answer = self.answer.clone();
         Box::pin(async move { answer })
@@ -157,4 +159,30 @@ async fn the_scope_gate_and_the_switch_are_checked_when_the_job_runs(pool: PgPoo
             .unwrap()
     );
     assert!(camera.asked().is_empty());
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_ninth_service_gets_its_turn_and_nothing_is_queued_forever(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    for port in 9001..=9009 {
+        sqlx::query(
+            "INSERT INTO asset_facts (project_id, asset_id, kind, key, value, value_hash, source)
+             VALUES ($1, $2, 'http', $3, '{}', decode(repeat('00', 32), 'hex'), 'httpx')",
+        )
+        .bind(lab.project)
+        .bind(lab.root)
+        .bind(format!("https:{port}"))
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    }
+    switch(&lab, true).await;
+    let camera = Camera::new(Ok(pixel()));
+    let worker = worker(&lab, FakeResolver::public(), &camera);
+    for _ in 0..2 {
+        assert_eq!(enqueue_due_screenshots(&lab.pool).await.unwrap().len(), 1);
+        assert!(worker.claim_and_process_one().await.unwrap());
+    }
+    assert_eq!(camera.asked().len(), 9);
+    assert!(enqueue_due_screenshots(&lab.pool).await.unwrap().is_empty());
 }

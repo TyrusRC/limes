@@ -196,9 +196,13 @@ async fn audit_service(
             project_id,
             front.asset_id,
             &front.key,
-            BlockOutcome::Inconclusive.as_str(),
-            "The service did not answer the normal requests",
-            &json!([]),
+            &waf_audit::Outcome {
+                outcome: BlockOutcome::Inconclusive.as_str(),
+                note: "The service did not answer the normal requests",
+                origins: &json!([]),
+                origins_checked: 0,
+                origins_total: 0,
+            },
         )
         .await?;
         return Ok(());
@@ -217,22 +221,43 @@ async fn audit_service(
     // With nothing in front there is nothing to go around.
     let fronted = outcome == BlockOutcome::Blocked
         || matches!(verdict, Verdict::Confirmed | Verdict::EdgeOnly);
-    let origins = if fronted && gate.owned && first.status == 200 {
-        find_origins(pool, transport, project_id, url, gate, &first, pause).await?
+    let search = if fronted && gate.owned && first.status == 200 {
+        find_origins(
+            pool,
+            transport,
+            project_id,
+            (url, front.port),
+            gate,
+            &first,
+            pause,
+        )
+        .await?
     } else {
-        Vec::new()
+        Origins::default()
     };
     waf_audit::save(
         pool,
         project_id,
         front.asset_id,
         &front.key,
-        outcome.as_str(),
-        &note,
-        &Value::Array(origins),
+        &waf_audit::Outcome {
+            outcome: outcome.as_str(),
+            note: &note,
+            origins: &Value::Array(search.found),
+            origins_checked: search.checked,
+            origins_total: search.total,
+        },
     )
     .await?;
     Ok(())
+}
+
+/// What the search for an origin found and how far it looked.
+#[derive(Default)]
+struct Origins {
+    found: Vec<Value>,
+    checked: i32,
+    total: i32,
 }
 
 /// The owned addresses, other than the ones the name resolves to, that answer for it.
@@ -240,21 +265,29 @@ async fn find_origins(
     pool: &PgPool,
     transport: &dyn AuditTransport,
     project_id: i64,
-    url: &str,
+    (url, port): (&str, i32),
     gate: &Gate,
     baseline: &Reply,
     pause: Duration,
-) -> Result<Vec<Value>, PipelineError> {
+) -> Result<Origins, PipelineError> {
     let rules = scope_rules::active_rules(pool, project_id).await?;
     // Addresses inside a network a person rejected or retired are left out, as in a scan of a larger network.
     let mut connection = pool.acquire().await?;
-    let ruled_out: Vec<Cidr> = scans::ruled_out_addresses(&mut connection, project_id)
+    let ruled_out: Result<Vec<Cidr>, _> = scans::ruled_out_addresses(&mut connection, project_id)
         .await?
         .iter()
-        .filter_map(|value| value.parse().ok())
+        .map(|value| value.parse())
         .collect();
     drop(connection);
-    let candidates: Vec<IpAddr> = waf_audit::owned_addresses(pool, project_id)
+    // Without knowing what a person ruled out, no address is asked.
+    let Ok(ruled_out) = ruled_out else {
+        tracing::warn!(
+            project_id,
+            "a ruled-out address cannot be read: no origin is looked for"
+        );
+        return Ok(Origins::default());
+    };
+    let candidates: Vec<IpAddr> = waf_audit::owned_addresses(pool, project_id, port)
         .await?
         .iter()
         .filter_map(|value| value.parse().ok())
@@ -264,13 +297,15 @@ async fn find_origins(
                 && !is_excluded_address(&rules, *address)
                 && !ruled_out.iter().any(|range| range.contains(*address))
         })
-        .take(MAX_ORIGIN_ADDRESSES)
         .collect();
+    let total = i32::try_from(candidates.len()).unwrap_or(i32::MAX);
+    let mut checked = 0;
     let mut found = Vec::new();
-    for address in candidates {
+    for address in candidates.into_iter().take(MAX_ORIGIN_ADDRESSES) {
         if !waf_audit::enabled(pool, project_id).await? {
             break;
         }
+        checked += 1;
         let Some(reply) = send(transport, url, address, pause).await else {
             continue;
         };
@@ -286,5 +321,9 @@ async fn find_origins(
             }));
         }
     }
-    Ok(found)
+    Ok(Origins {
+        found,
+        checked,
+        total,
+    })
 }

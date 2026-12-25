@@ -17,7 +17,10 @@ What is built, and how it is protected.
   network from the web service; it only reaches postgres. Scanners run as subprocesses with argument arrays, an explicit environment
   and absolute binary paths.
 - **Address and network targets.** Only an address or network a person declared or accepted as owned (`owned_host`,
-  authorised for testing, not retired) is scanned; what the API or MCP adds stays a candidate until a person accepts it.
+  not retired) **and a project admin confirmed Limes may scan** is scanned. Adding, accepting or upgrading alone does
+  not authorise one, and what the API or MCP adds stays a candidate until a person accepts it. Scans of an address or
+  network honour **address and range exclusions only**: an excluded hostname that resolves to a scanned address does not
+  keep that address out, so exclude the address.
   This is read again at every stage, for manual and scheduled runs, so rejecting it stops a run. A network is at most a
   /24 (IPv4) or /120 (IPv6), and every address in it must be public (private, loopback, link-local and metadata,
   reserved and multicast ranges are refused). Exclusion rules apply per address, as do addresses or sub-networks a
@@ -261,6 +264,9 @@ input with a large attack surface, so it is assumed it **can be taken over** by 
   loopback, link-local (which covers cloud metadata), carrier-grade NAT, IPv4-mapped, NAT64 or otherwise reserved, and
   connects to the address it checked, so DNS rebinding gains nothing. It forwards `CONNECT` and body-less `GET` and
   `HEAD`, one request per connection, refuses port 25, and caps time, bytes and connections.
+- **Only the vetted addresses.** The worker sends the addresses the scope gate vetted with the URL. Only the service's
+  port, 80 and 443 are passed, and the egress proxy connects only to those addresses, so a name that has moved into an
+  excluded or unvetted range gives no picture.
 - **Only the host itself.** The browser's proxy is a relay on loopback that passes requests for the page's own host on
   to the egress proxy and drops everything else, so a redirect or a resource elsewhere is not fetched. Obscura also
   refuses private address literals itself; Limes does not rely on that. The relay binds pages, not a taken-over browser,
@@ -294,7 +300,9 @@ sandbox. Ubuntu 24.04 and later restrict unprivileged user namespaces with AppAr
 restriction off for the whole system without weighing that.
 
 This is still weaker than the container: **a browser exploit that also breaks the kernel's namespace isolation reaches
-the Limes host** as the worker's user, and there is no memory or CPU limit unless the service manager sets one.
+the Limes host** as the worker's user. **Limes sets no memory, CPU or process limit on this browser**: a hostile page
+can use up the worker host's memory or start processes until the 30 seconds end. Set the limits on the worker's
+service (for systemd, `MemoryMax=`, `CPUQuota=` and `TasksMax=`), or use the container.
 
 ## Out of scope / not built
 - **Scanner isolation inside the container.** Scanners run as the same user as the worker, with no further sandbox or

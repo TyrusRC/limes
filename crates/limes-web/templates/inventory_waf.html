@@ -77,7 +77,7 @@
         <td class="nowrap">{{ row.result.service }}</td>
         <td>{{ row.outcome }}</td>
         <td>{{ row.result.note }}</td>
-        <td>{% for origin in row.origins %}{{ origin.address }} ({{ origin.confidence }} confidence)<br>{% endfor %}</td>
+        <td>{% for origin in row.origins %}{{ origin.address }} ({{ origin.confidence }} confidence)<br>{% endfor %}{% if row.result.origins_total > 0 %}<span class="hint">{{ row.result.origins_checked }} of {{ row.result.origins_total }} addresses checked</span>{% endif %}</td>
         <td class="nowrap">{{ row.result.checked_at }}</td>
       </tr>
       {% endfor %}

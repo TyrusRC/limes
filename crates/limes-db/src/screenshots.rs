@@ -97,21 +97,28 @@ pub async fn due(pool: &PgPool, limit: i64) -> Result<Vec<(i64, i64)>, DbError> 
     .await?)
 }
 
-/// The web services of an asset, as `scheme:port`.
-pub async fn services(
+/// The web services of an asset, as `scheme:port`, whose screenshot is missing or old: never tried first, then the
+/// longest ago. The same rule as [`due`], so a job always makes progress on what queued it.
+pub async fn stale_services(
     pool: &PgPool,
     project_id: i64,
     asset_id: i64,
     limit: i64,
 ) -> Result<Vec<String>, DbError> {
     Ok(sqlx::query_scalar(
-        "SELECT key FROM asset_facts
-         WHERE project_id = $1 AND asset_id = $2 AND kind = 'http' AND key ~ $3 ORDER BY key LIMIT $4",
+        "SELECT f.key FROM asset_facts f
+         LEFT JOIN screenshots s ON s.asset_id = f.asset_id AND s.service = f.key
+         WHERE f.project_id = $1 AND f.asset_id = $2 AND f.kind = 'http' AND f.key ~ $3
+           AND (s.id IS NULL OR s.attempted_at <= now() - CASE WHEN s.error IS NULL THEN make_interval(days => $5)
+                                                               ELSE make_interval(hours => $6) END)
+         ORDER BY s.attempted_at NULLS FIRST, f.key LIMIT $4",
     )
     .bind(project_id)
     .bind(asset_id)
     .bind(SERVICE_KEY)
     .bind(limit)
+    .bind(RENEW_DAYS)
+    .bind(RETRY_HOURS)
     .fetch_all(pool)
     .await?)
 }

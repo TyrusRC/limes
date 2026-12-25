@@ -3,6 +3,7 @@
 //! its probed services, never from anything a server said.
 
 use std::future::Future;
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -32,6 +33,7 @@ pub trait Capture: Send + Sync {
     fn capture<'a>(
         &'a self,
         url: &'a str,
+        addresses: &'a [IpAddr],
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, CaptureError>> + Send + 'a>>;
 }
 
@@ -39,8 +41,9 @@ impl Capture for RendererClient {
     fn capture<'a>(
         &'a self,
         url: &'a str,
+        addresses: &'a [IpAddr],
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, CaptureError>> + Send + 'a>> {
-        Box::pin(RendererClient::capture(self, url))
+        Box::pin(RendererClient::capture(self, url, addresses))
     }
 }
 
@@ -48,8 +51,9 @@ impl Capture for LocalRenderer {
     fn capture<'a>(
         &'a self,
         url: &'a str,
+        addresses: &'a [IpAddr],
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, CaptureError>> + Send + 'a>> {
-        Box::pin(LocalRenderer::capture(self, url))
+        Box::pin(LocalRenderer::capture(self, url, addresses))
     }
 }
 
@@ -110,7 +114,7 @@ where
         .ok_or(PipelineError::InvalidPayload)?;
     let project_id = job.project_id;
     for service in
-        screenshots::services(&env.pool, project_id, asset_id, SERVICES_PER_ASSET).await?
+        screenshots::stale_services(&env.pool, project_id, asset_id, SERVICES_PER_ASSET).await?
     {
         // Asked before each page: the switch, the asset's approval, the rules and DNS can all change during a job.
         if !screenshots::is_enabled(&env.pool, project_id).await? {
@@ -125,7 +129,7 @@ where
         let outcome = match host {
             Ok(host) => {
                 let url = format!("{scheme}://{}:{port}/", host.name);
-                match renderer.capture(&url).await {
+                match renderer.capture(&url, &host.addresses).await {
                     Ok(bytes) => image::reencode(&bytes).map_err(|_| "the image was refused"),
                     Err(CaptureError::PageFailed) => Err("the page could not be loaded"),
                     Err(CaptureError::Unavailable) => Err("the renderer did not answer"),

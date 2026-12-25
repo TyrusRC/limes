@@ -1,6 +1,7 @@
 //! The worker's side: asks the renderer for one capture. The renderer's address is set by the operator and is inside
 //! the deployment, so this is deliberately not the guarded client; it follows no redirect and reads a capped answer.
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use reqwest::{Client, StatusCode, Url, header::CONTENT_TYPE, redirect::Policy};
@@ -43,12 +44,12 @@ impl RendererClient {
         })
     }
 
-    pub async fn capture(&self, url: &str) -> Result<Vec<u8>, CaptureError> {
+    pub async fn capture(&self, url: &str, addresses: &[IpAddr]) -> Result<Vec<u8>, CaptureError> {
         let mut response = self
             .client
             .post(self.endpoint.clone())
             .header(CONTENT_TYPE, "application/json")
-            .body(serde_json::json!({ "url": url }).to_string())
+            .body(serde_json::json!({ "url": url, "addresses": addresses }).to_string())
             .send()
             .await
             .map_err(|_| CaptureError::Unavailable)?;

@@ -128,6 +128,10 @@ yours, see Targets) and a mode:
 - `full`: `asm` plus crawling and the web vulnerability scan, before the known CVEs.
 - `check`: only re-probe known web services and re-run the checks.
 
+An address or network is scanned only after a project admin confirms that you may scan it (the box when adding it, or
+**Authorise active testing** on its page); after an upgrade, existing ones wait for that confirmation. Exclude
+addresses or ranges to leave them out: hostname exclusions do not apply to scans of addresses.
+
 For a host outside your root domains the discovery and network steps are left out.
 
 Only one scan per target runs at a time. The run page shows each stage and its status, refreshes while it runs, and

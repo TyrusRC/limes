@@ -31,6 +31,7 @@ First release: attack-surface management for the root domains you own.
 #### Network targets
 - Owned public addresses and networks (up to a /24, or /120 for IPv6) can be scanned: a port scan, then web probes and
   checks on what is open. Scheduled scans of them are off until turned on.
+  A project admin confirms each address or network before it is scanned, those added before the upgrade included.
 
 #### Workers and scan tools
 - A Workers page shows each worker's version, queues, slots, last report, stale or offline state, running jobs and the

@@ -279,7 +279,9 @@ struct AssetPage {
     can_scan: bool,
     can_decide: bool,
     can_manage: bool,
-    is_co_brand: bool,
+    /// Active testing of this asset is a person's to authorise and revoke.
+    has_testing_switch: bool,
+    may_authorise: bool,
     is_active_authorized: bool,
     /// A host outside the owned roots, which scans only test as a web site.
     is_web_only: bool,
@@ -530,6 +532,7 @@ pub async fn add(
         state: &state,
         user_id: principal.user_id(),
         project_id: scope.project().id,
+        is_admin: scope.role().allows(limes_core::role::Role::Admin),
     };
     let category = match adder.category(&form.category).await? {
         Ok(category) => category,
@@ -745,7 +748,11 @@ async fn render_detail(
             page: principal.page_in(scope, Section::Assets),
             base: base_url(scope),
             can_manage: scope.role().allows(limes_core::role::Role::Standard),
-            is_co_brand: asset.scope_tier == "co_brand",
+            has_testing_switch: asset.scope_tier == "co_brand"
+                || (matches!(asset.kind.as_str(), "ip" | "cidr")
+                    && asset.scope_tier == "owned_host"),
+            may_authorise: !matches!(asset.kind.as_str(), "ip" | "cidr")
+                || scope.role().allows(limes_core::role::Role::Admin),
             is_active_authorized,
             is_web_only,
             cadence_tiers: &assets::CADENCE_TIERS,
@@ -943,6 +950,12 @@ pub async fn active_testing(
             errors,
         )
         .await;
+    }
+    let is_address = assets::find(&state.pool, project_id, asset_id)
+        .await?
+        .is_some_and(|asset| matches!(asset.kind.as_str(), "ip" | "cidr"));
+    if authorise && is_address && !scope.role().allows(limes_core::role::Role::Admin) {
+        return Ok(views::forbidden(principal.page()));
     }
     let changed =
         assets::set_active_authorized(&state.pool, project_id, asset_id, authorise).await?;

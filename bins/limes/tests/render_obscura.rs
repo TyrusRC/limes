@@ -2,7 +2,7 @@
 //! `LIMES_SCREENSHOT_BROWSER=/path/to/obscura cargo test -p limes --test render_obscura -- --ignored`.
 
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use limes_net::Resolve;
@@ -10,6 +10,8 @@ use limes_render::local::LocalRenderer;
 use limes_render::proxy::Dial;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+
+const PUBLIC: [IpAddr; 1] = [IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))];
 
 /// `public.example` is public, `private.example` is not.
 struct Names;
@@ -66,17 +68,20 @@ async fn a_public_page_is_pictured_and_private_addresses_are_refused() {
         Names,
         dialer.clone(),
     );
-    let shot = renderer.capture("http://public.example/").await.unwrap();
+    let shot = renderer
+        .capture("http://public.example/", &PUBLIC)
+        .await
+        .unwrap();
     assert!(limes_render::image::reencode(&shot).is_ok());
     assert!(!dialer.1.lock().unwrap().is_empty());
     assert!(
         renderer
-            .capture("http://public.example/away")
+            .capture("http://public.example/away", &PUBLIC)
             .await
             .is_err()
     );
     dialer.1.lock().unwrap().clear();
     // The filter answers 403; whatever the browser shows for that, nothing is dialled.
-    let _ = renderer.capture("http://private.example/").await;
+    let _ = renderer.capture("http://private.example/", &PUBLIC).await;
     assert!(dialer.1.lock().unwrap().is_empty());
 }
