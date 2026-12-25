@@ -10,10 +10,10 @@
   <link rel="preload" href="/static/inter/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/static/archivo/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
   <meta name="theme-color" content="#17382f">
-  <link rel="stylesheet" href="/static/app.css">
-  <script src="/static/rail.js"></script>
-  <script src="/static/htmx.min.js" defer></script>
-  <script src="/static/app.js" defer></script>
+  <link rel="stylesheet" href="{{ crate::static_files::url("app.css") }}">
+  <script src="{{ crate::static_files::url("rail.js") }}"></script>
+  <script src="{{ crate::static_files::url("htmx.min.js") }}" defer></script>
+  <script src="{{ crate::static_files::url("app.js") }}" defer></script>
 </head>
 <body{% if !page.csrf_token.is_empty() %} hx-headers='{"X-CSRF-Token":"{{ page.csrf_token }}"}'{% endif %}>
   <a class="skip-link" href="#main">Skip to content</a>

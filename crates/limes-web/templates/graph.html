@@ -40,7 +40,7 @@
     <aside class="map-panel" aria-live="polite"></aside>
   </div>
 </div>
-<script src="/static/map.js" defer></script>
+<script src="{{ crate::static_files::url("map.js") }}" defer></script>
 <noscript><p class="note">The map needs JavaScript. The lists below do not.</p></noscript>
 {% else %}
 {% call ui::empty("route", "Nothing to draw yet", "Run a scan, or pick an asset above.") %}<a class="button secondary" href="{{ base }}/scans">Go to Scans</a>{% endcall %}

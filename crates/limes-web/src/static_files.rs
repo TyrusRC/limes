@@ -34,15 +34,29 @@ const ASSETS: &[Asset] = &[
     asset!("README.md", "text/markdown; charset=utf-8"),
     asset!("app.css", "text/css; charset=utf-8"),
     asset!("app.js", "text/javascript; charset=utf-8"),
+    asset!("archivo/LICENSE.txt", "text/plain; charset=utf-8"),
+    asset!("archivo/archivo-latin-ext.woff2", "font/woff2"),
+    asset!("archivo/archivo-latin.woff2", "font/woff2"),
+    asset!("archivo/archivo-vietnamese.woff2", "font/woff2"),
     asset!("favicon.svg", "image/svg+xml"),
     asset!("htmx.min.js", "text/javascript; charset=utf-8"),
-    asset!("icons.svg", "image/svg+xml"),
     asset!("inter/InterVariable.woff2", "font/woff2"),
     asset!("inter/LICENSE.txt", "text/plain; charset=utf-8"),
     asset!("lucide-LICENSE.txt", "text/plain; charset=utf-8"),
     asset!("map.js", "text/javascript; charset=utf-8"),
     asset!("rail.js", "text/javascript; charset=utf-8"),
 ];
+
+/// The address of an asset for a page. It changes with the file, so a browser never styles a new page with an
+/// old cached file.
+pub(crate) fn url(path: &str) -> String {
+    let body = ASSETS
+        .iter()
+        .find(|asset| asset.path == path)
+        .map_or(&[][..], |asset| asset.body);
+    let version = entity_tag(body);
+    format!("/static/{path}?v={}", &version[1..13])
+}
 
 fn entity_tag(body: &[u8]) -> String {
     let digest = Sha256::digest(body);
