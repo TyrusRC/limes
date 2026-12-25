@@ -9,6 +9,9 @@ Notable changes for people who run or use Limes. The format follows
 First release: attack-surface management for the root domains you own.
 
 ### Added
+- WAF audit (off by default, per project): two normal requests and one harmless attack-looking query string per web
+  service show whether it is blocked, and owned addresses are checked for answering directly for a host behind a WAF
+  or CDN. A WAF in detect-only mode cannot be proven from outside.
 
 #### Default-login checks
 - Maximum scans try default passwords on a few common admin panels, once per service until a person resolves the

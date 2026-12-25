@@ -6,12 +6,13 @@ use std::collections::BTreeMap;
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
 use limes_checks::waf::{self, Assessment};
+use limes_core::role::Role;
 use limes_db::inventory::{
     self, Address, AddressFilter, Certificate, CertificateFilter, Port, PortFilter, Service,
     ServiceFilter, Slice, Technology, TechnologyFilter, WebFront,
 };
-use limes_db::{reports::csv_cell, targets};
 use limes_db::screenshots;
+use limes_db::{reports::csv_cell, targets, waf_audit};
 use serde::Deserialize;
 
 use super::{
@@ -21,8 +22,9 @@ use super::{
 use crate::{
     AppState,
     error::AppError,
-    extract::AppQuery,
+    extract::{AppForm, AppQuery},
     filters,
+    flash::{self, Flash},
     geo::{self, Attribution, Location},
     policy::{Principal, ProjectScope},
     views::{self, Page, Section},
@@ -1120,6 +1122,68 @@ fn matches(row: &FrontRow, filters: &Filters) -> bool {
                 .any(|vendor| vendor.contains(&search)))
 }
 
+/// An owned address that answered for a host directly.
+#[derive(Deserialize)]
+struct Origin {
+    address: String,
+    confidence: String,
+}
+
+struct AuditRow {
+    result: waf_audit::AuditResult,
+    outcome: &'static str,
+    origins: Vec<Origin>,
+}
+
+fn outcome_label(outcome: &str) -> &'static str {
+    match outcome {
+        "blocked" => "Test request blocked",
+        "not_blocked" => "Test request not blocked",
+        _ => "Inconclusive",
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AuditSwitchForm {
+    /// `on` or `off`.
+    enabled: String,
+}
+
+pub async fn waf_audit_switch(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppForm(form): AppForm<AuditSwitchForm>,
+) -> Result<Response, AppError> {
+    let on = choice(Some(form.enabled.as_str()), &["on", "off"])?
+        .ok_or(AppError::BadRequest(StatusCode::BAD_REQUEST))?
+        == "on";
+    waf_audit::set_enabled(&state.pool, scope.project().id, principal.user_id(), on).await?;
+    Ok(flash::redirect(
+        &format!("{}/assets/waf", base_url(&scope)),
+        Flash::WafAuditSaved,
+        state.config.cookie_secure,
+    ))
+}
+
+pub async fn waf_audit_run(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+) -> Result<Response, AppError> {
+    let asked = waf_audit::request(&state.pool, scope.project().id, principal.user_id()).await?;
+    let notice = if asked == waf_audit::Request::Queued {
+        Flash::WafAuditQueued
+    } else {
+        Flash::WafAuditNotQueued
+    };
+    Ok(flash::redirect(
+        &format!("{}/assets/waf", base_url(&scope)),
+        notice,
+        state.config.cookie_secure,
+    ))
+}
+
 #[derive(Template)]
 #[template(path = "inventory_waf.html")]
 struct WafPage {
@@ -1130,6 +1194,10 @@ struct WafPage {
     filters: Filters,
     links: Links,
     verdicts: &'static [Choice],
+    audit_on: bool,
+    can_manage: bool,
+    can_run: bool,
+    audits: Vec<AuditRow>,
 }
 
 pub async fn waf_page(
@@ -1159,6 +1227,16 @@ pub async fn waf_page(
         .skip(slice.offset as usize)
         .take(slice.limit as usize)
         .collect();
+    let audits = waf_audit::results(&state.pool, scope.project().id)
+        .await?
+        .into_iter()
+        .map(|result| AuditRow {
+            outcome: outcome_label(&result.outcome),
+            origins: serde_json::from_value(result.origins.clone()).unwrap_or_default(),
+            result,
+        })
+        .collect();
+    let audit_on = waf_audit::enabled(&state.pool, scope.project().id).await?;
     Ok(views::render(
         StatusCode::OK,
         &WafPage {
@@ -1169,6 +1247,10 @@ pub async fn waf_page(
             base,
             filters,
             verdicts: &VERDICTS,
+            audit_on,
+            can_manage: scope.role().allows(Role::Admin),
+            can_run: scope.role().allows(Role::Standard),
+            audits,
         },
     ))
 }

@@ -256,6 +256,7 @@ async fn claim<R>(env: &Env<R>, batch: i64) -> Result<Vec<Job>, PipelineError> {
             monitoring::CT_KIND,
             monitoring::DNS_KIND,
             crate::retention::RETENTION_JOB_KIND,
+            limes_db::waf_audit::WAF_AUDIT_KIND,
         ];
         if env.renderer.is_some() {
             kinds.push(crate::screenshots::SCREENSHOT_JOB_KIND);

@@ -152,6 +152,16 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             read_only,
             inventory::waf_csv,
         )
+        .post(
+            "/projects/{slug}/assets/waf/audit",
+            standard,
+            inventory::waf_audit_run,
+        )
+        .post(
+            "/projects/{slug}/assets/waf/audit-switch",
+            Policy::ProjectRole(Role::Admin),
+            inventory::waf_audit_switch,
+        )
         .get("/projects/{slug}/assets/ports", read_only, inventory::ports)
         .get(
             "/projects/{slug}/assets/ports.csv",

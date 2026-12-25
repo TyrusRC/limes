@@ -38,6 +38,7 @@ mod sink;
 mod stage;
 mod stream;
 mod vigil_findings;
+pub mod waf_audit;
 mod worker;
 
 pub use checks::{

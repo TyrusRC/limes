@@ -8,6 +8,7 @@
 
 use crate::facts::{text, texts};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
@@ -247,8 +248,139 @@ pub fn cnames<'a>(target: Option<&'a Value>, resolution: Option<&'a Value>) -> V
     cnames
 }
 
+// --- The opt-in audit -------------------------------------------------------------------------------------------
+
+/// The only test input the audit sends: a query that looks like script injection to a rule set and does nothing. It
+/// names no real parameter, carries no code that could act, and is not varied to get past a filter.
+pub const AUDIT_QUERY: &str = "limes_waf_audit=%3Cscript%3Elimes-waf-test%3C%2Fscript%3E";
+
+/// One answer, as far as the audit reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockOutcome {
+    Blocked,
+    NotBlocked,
+    Inconclusive,
+}
+
+impl BlockOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Blocked => "blocked",
+            Self::NotBlocked => "not_blocked",
+            Self::Inconclusive => "inconclusive",
+        }
+    }
+}
+
+/// Fewer distinct words than this say too little to call two pages the same.
+const MIN_WORDS: usize = 20;
+
+fn words(body: &[u8]) -> BTreeSet<&[u8]> {
+    body.split(|byte| !byte.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// Whether two bodies are the same page: at least nine in ten of their distinct words are shared, which leaves room
+/// for a token or a time that changes on every request. Short pages never match.
+pub fn same_page(left: &[u8], right: &[u8]) -> bool {
+    let (left, right) = (words(left), words(right));
+    let shared = left.intersection(&right).count();
+    let all = left.len() + right.len() - shared;
+    shared >= MIN_WORDS && shared * 10 >= all * 9
+}
+
+/// What the test request shows, against two normal requests. `attack` is `None` when it got no answer.
+pub fn judge_block(
+    first: &Reply,
+    second: &Reply,
+    attack: Option<&Reply>,
+) -> (BlockOutcome, String) {
+    use BlockOutcome::{Blocked, Inconclusive, NotBlocked};
+    if first.status != second.status || !(200..300).contains(&first.status) {
+        let note = "The normal requests did not both return the page";
+        return (Inconclusive, note.to_owned());
+    }
+    let Some(attack) = attack else {
+        let note = "The test request got no answer";
+        return (Inconclusive, note.to_owned());
+    };
+    let status = attack.status;
+    if matches!(status, 403 | 406 | 501 | 999) {
+        return (Blocked, format!("The test request was refused ({status})"));
+    }
+    if status != first.status {
+        let note = format!("The test request was answered with status {status}");
+        return (Inconclusive, note);
+    }
+    // A block page can come with status 200; only a stable page can show that.
+    if same_page(&first.body, &second.body) && !same_page(&first.body, &attack.body) {
+        let note = "The test request got a different page";
+        return (Inconclusive, note.to_owned());
+    }
+    (
+        NotBlocked,
+        "The test request was answered as usual".to_owned(),
+    )
+}
+
+/// How sure an address is the origin behind a host. `certificate`: it completed a verified TLS handshake for the
+/// name; `content`: it served the same page. Both are needed for `high`.
+pub fn origin_confidence(certificate: bool, content: bool) -> Option<&'static str> {
+    match (certificate, content) {
+        (true, true) => Some("high"),
+        (false, true) => Some("medium"),
+        (true, false) => Some("low"),
+        (false, false) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    fn reply(status: u16, body: &str) -> Reply {
+        Reply {
+            status,
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    fn page(extra: &str) -> String {
+        let words: Vec<String> = (0..40).map(|index| format!("word{index}")).collect();
+        format!("{} {extra}", words.join(" "))
+    }
+
+    #[test]
+    fn a_block_needs_a_page_that_normally_answers() {
+        let ok = reply(200, &page("a"));
+        let judge = |attack: Reply| judge_block(&ok, &ok, Some(&attack)).0;
+        assert_eq!(judge(reply(403, "no")), BlockOutcome::Blocked);
+        assert_eq!(judge(reply(200, &page("b"))), BlockOutcome::NotBlocked);
+        assert_eq!(judge(reply(200, "denied")), BlockOutcome::Inconclusive);
+        assert_eq!(judge(reply(429, "slow")), BlockOutcome::Inconclusive);
+        assert_eq!(judge_block(&ok, &ok, None).0, BlockOutcome::Inconclusive);
+        let refused = reply(403, "no");
+        assert_eq!(
+            judge_block(&refused, &refused, Some(&refused)).0,
+            BlockOutcome::Inconclusive
+        );
+    }
+
+    #[test]
+    fn high_confidence_needs_certificate_and_content() {
+        assert_eq!(origin_confidence(true, true), Some("high"));
+        assert_eq!(origin_confidence(true, false), Some("low"));
+        assert_eq!(origin_confidence(false, true), Some("medium"));
+        assert_eq!(origin_confidence(false, false), None);
+        assert!(same_page(page("x").as_bytes(), page("y").as_bytes()));
+        assert!(!same_page(b"Welcome", b"Welcome"));
+    }
+
     use super::*;
 
     fn http(headers: Value) -> Value {

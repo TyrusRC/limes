@@ -211,6 +211,25 @@ without cookies leaves it open. A Content-Security-Policy too long to capture wh
 judged, and an open finding about it stays open. Exposed files such as `.git/` are looked for by the nuclei step; the
 templates that look for `.env` files are not in the shipped bundle, so those are not checked.
 
+## WAF audit
+On the WAF view (under Assets) a project admin can switch the audit on; it is off by default. A standard member or
+higher can then run it, at most once an hour. Use it only on services you are authorised to test.
+
+For each web service of a host that may be actively tested (owned, or co-brand with active testing authorised) and is
+not excluded, it sends two normal requests for `/` and, if both return the page, one more with the query
+`limes_waf_audit=<script>limes-waf-test</script>`. That is not an exploit and it is not varied to get past a filter.
+Requests go one at a time, one second apart, without the project's scan identity, and at most 50 services are looked
+at per run (those audited longest ago first).
+
+**A WAF in detect-only mode cannot be proven from outside.** "Not blocked" does not mean there is no WAF, and
+"blocked" (status 403, 406, 501 or 999) says nothing about other requests.
+
+Where a WAF or CDN is in front of a host under an owned root domain, up to 10 addresses the project holds as owned
+assets are asked for that host. Confidence is high when the address completes a verified TLS handshake for the name
+and serves the same page, medium for the same page over plain http, and low for the certificate alone. An origin
+with a certificate that does not verify (for example one issued only for the CDN) is not found. Network ranges are not
+expanded: add the address itself as an asset.
+
 ## Page change watch
 Limes remembers the title and a fingerprint of the content of each web page it probes. The first page seen is the
 accepted version. When both the title and most of the content differ from it, the finding "The page was replaced"

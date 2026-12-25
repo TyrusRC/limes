@@ -42,6 +42,7 @@ pub mod tags;
 pub mod targets;
 pub mod totp;
 pub mod users;
+pub mod waf_audit;
 
 pub use audit::{record_audit_event, record_audit_event_with_detail};
 pub use error::DbError;

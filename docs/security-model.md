@@ -26,6 +26,10 @@ What is built, and how it is protected.
   it. Nothing is removed or closed on an address that was left out, did not answer the port scan or was not reported
   completely. Project secret headers are not sent to addresses (a secret set on that asset is). Scheduled scans of
   addresses and networks are off until a person turns one on.
+- **WAF audit** (`waf.audit` jobs, per-project switch, off by default, changes and runs audited). The worker checks the
+  switch, the asset's tier, the exclusion rules and the resolved addresses before each service. It uses the guarded
+  client only, sends no header, body or credential, one fixed harmless query, one request per second, at most one run
+  an hour. Origin checks connect only to public addresses held as owned `ip` assets, with TLS verification on.
 - **Exclusion rules.** Per-project hostname, `*.` subdomain, address and range rules are read by the same gate and
   outrank tier and authorisation; a rule that cannot be read or parsed refuses the job. Name-based scanners resolve for
   themselves, so a host with any excluded address is dropped from their stages, and a partly excluded host never counts

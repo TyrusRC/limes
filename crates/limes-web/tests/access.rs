@@ -516,6 +516,12 @@ impl Fixture {
             alpha("GET", "/projects/{slug}/assets/services.csv", vec![]),
             alpha("GET", "/projects/{slug}/assets/waf", vec![]),
             alpha("GET", "/projects/{slug}/assets/waf.csv", vec![]),
+            alpha("POST", "/projects/{slug}/assets/waf/audit", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/assets/waf/audit-switch",
+                vec![("enabled", "off".into())],
+            ),
             alpha("GET", "/projects/{slug}/assets/ports", vec![]),
             alpha("GET", "/projects/{slug}/assets/ports.csv", vec![]),
             alpha("GET", "/projects/{slug}/assets/technologies", vec![]),
