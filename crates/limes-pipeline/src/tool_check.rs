@@ -183,7 +183,7 @@ mod tests {
     #[test]
     fn every_tool_has_a_pinned_upstream_version() {
         for tool in Tool::ALL {
-            let version = pinned_version(tool).expect(tool.binary_name());
+            let version = pinned_version(tool).unwrap_or_else(|| panic!("{}", tool.binary_name()));
             assert_eq!(first_version(version), Some(version));
         }
     }
