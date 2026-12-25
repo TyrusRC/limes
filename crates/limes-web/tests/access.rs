@@ -152,7 +152,7 @@ async fn fixture(pool: PgPool) -> Fixture {
         beta: seed_project(&pool, beta, other).await,
     };
     let alerts = seed_alerts(&pool, alpha, admin).await;
-    // Both projects are in one portfolio, so every signed-in actor of the matrix sees it.
+    // Both projects are in one portfolio, so every member of either sees it. The auditor is a member of neither.
     assert!(
         limes_db::subsidiaries::create(&pool, alpha, "Unit", admin)
             .await
@@ -992,7 +992,14 @@ async fn access_matrix_over_role_route_and_method(pool: PgPool) {
                 .map(str::to_owned);
             let status = response.status();
             let got = classify(status, location.as_deref());
-            let wanted = expected(policy, actor, spec.method);
+            let mut wanted = expected(policy, actor, spec.method);
+            // A portfolio is visible only through its projects, and the auditor has access to none.
+            if spec.method == "GET"
+                && spec.template == "/portfolios/{portfolio_id}"
+                && matches!(actor, Actor::Auditor)
+            {
+                wanted = Outcome::NotFound;
+            }
             // Public routes may answer 401/404 on their own terms (bad credentials), so only gate-level
             // answers are compared for the others.
             if policy == Policy::Public {
