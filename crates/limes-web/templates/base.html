@@ -8,6 +8,8 @@
   <title>{% block title %}Limes{% endblock %}</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="preload" href="/static/inter/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/archivo/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <meta name="theme-color" content="#17382f">
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/rail.js"></script>
   <script src="/static/htmx.min.js" defer></script>
@@ -51,7 +53,7 @@
     <nav class="section-nav" aria-label="Limes">
       <ul>
         <li><a href="/"{% if page.here == "projects" %} aria-current="page"{% endif %} title="Projects">{% call ui::icon("layout-dashboard") %}{% endcall %}<span class="nav-label">Projects</span></a></li>
-        <li><a href="/portfolios"{% if page.here == "portfolios" %} aria-current="page"{% endif %} title="Portfolios">{% call ui::icon("folder") %}{% endcall %}<span class="nav-label">Portfolios</span></a></li>
+        <li><a href="/portfolios"{% if page.here == "portfolios" %} aria-current="page"{% endif %} title="Portfolios">{% call ui::icon("layers") %}{% endcall %}<span class="nav-label">Portfolios</span></a></li>
         {% if page.reads_instance %}
         <li class="nav-heading">Administration</li>
         <li><a href="/admin/workers"{% if page.here == "workers" %} aria-current="page"{% endif %} title="Workers">{% call ui::icon("activity") %}{% endcall %}<span class="nav-label">Workers</span></a></li>
@@ -61,7 +63,7 @@
         <li><a href="/admin/users"{% if page.here == "users" %} aria-current="page"{% endif %} title="Users">{% call ui::icon("users") %}{% endcall %}<span class="nav-label">Users</span></a></li>
         <li><a href="/admin/sso"{% if page.here == "sso" %} aria-current="page"{% endif %} title="Single sign-on">{% call ui::icon("fingerprint") %}{% endcall %}<span class="nav-label">Single sign-on</span></a></li>
         <li><a href="/admin/system"{% if page.here == "system" %} aria-current="page"{% endif %} title="System">{% call ui::icon("server") %}{% endcall %}<span class="nav-label">System</span></a></li>
-        <li><a href="/admin/siem"{% if page.here == "siem" %} aria-current="page"{% endif %} title="SIEM export">{% call ui::icon("scroll-text") %}{% endcall %}<span class="nav-label">SIEM export</span></a></li>
+        <li><a href="/admin/siem"{% if page.here == "siem" %} aria-current="page"{% endif %} title="SIEM export">{% call ui::icon("send") %}{% endcall %}<span class="nav-label">SIEM export</span></a></li>
         <li><a href="/admin/audit"{% if page.here == "audit" %} aria-current="page"{% endif %} title="Audit log">{% call ui::icon("scroll-text") %}{% endcall %}<span class="nav-label">Audit log</span></a></li>
         {% endif %}
         <li class="nav-heading">You</li>
@@ -87,19 +89,28 @@
         </ul>
         <form method="post" action="/logout">
           <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
-          <button type="submit" class="quiet">Sign out</button>
+          <button type="submit" class="quiet">{% call ui::icon("log-out") %}{% endcall %}Sign out</button>
         </form>
       </div>
     </details>
   </div>
   {% else %}
   <div class="app app-plain">
-  <header class="topbar"><a class="brand" href="/">Limes</a></header>
+  <aside class="frontier">
+    <a class="brand" href="/">Limes</a>
+    <p class="frontier-text">The limes was the edge of the Roman world, watched from tower to tower. This one is the edge of yours.</p>
+    {% include "_frontier.html" %}
+  </aside>
   {% endif %}
   <main id="main" tabindex="-1">
     {% if page.no_worker %}<div class="system-warning" role="status">{% call ui::icon("triangle-alert") %}{% endcall %}<span><strong>No worker is running.</strong> Scans, monitoring and reports wait until one starts.{% if page.is_global_admin %} <a href="/admin/system">System status</a>{% endif %}</span></div>{% endif %}
     {% if let Some(project) = page.project %}{% if project.is_archived %}<div class="system-warning" role="status">{% call ui::icon("triangle-alert") %}{% endcall %}<span><strong>This project is archived.</strong> It is not listed and starts no scan.</span></div>{% endif %}{% endif %}
     {% if let Some(flash) = page.flash %}<div class="flash {{ flash.kind().css_class() }}" role="status">{{ flash.text() }}{% if let Some(project) = page.project %}{% if let Some((text, path)) = flash.next_step() %} <a href="/projects/{{ project.slug }}{{ path }}">{{ text }}</a>{% endif %}{% endif %}</div>{% endif %}
+    {% if let Some(project) = page.project %}{% if !project.settings.is_empty() %}
+    <nav class="tabs settings-tabs" aria-label="Settings">
+      <ul>{% for item in project.settings %}<li><a href="{{ item.href }}"{% if item.is_current %} aria-current="page"{% endif %} title="{{ item.label }}">{% call ui::icon(item.icon) %}{% endcall %}{{ item.label }}</a></li>{% endfor %}</ul>
+    </nav>
+    {% endif %}{% endif %}
     {% block content %}{% endblock %}
   </main>
   </div>

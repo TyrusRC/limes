@@ -9,6 +9,9 @@ Notable changes for people who run or use Limes. The format follows
 First release: attack-surface management for the root domains you own.
 
 ### Added
+- A new look, in light and dark: the rating as a wall raised up to the score, severity marks that read without colour, and
+  motion that is off when the system asks for less of it. The overview puts what is exploited first and marks it, an
+  empty project shows only its first step, and one Settings link leads to all project settings.
 - WAF audit (off by default, per project): two normal requests and one harmless attack-looking query string per web
   service show whether it is blocked, and owned addresses are checked for answering directly for a host behind a WAF
   or CDN. A WAF in detect-only mode cannot be proven from outside.

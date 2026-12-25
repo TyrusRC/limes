@@ -1,13 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="7" fill="#0f2a20"/>
-  <circle cx="16" cy="16" r="11.5" fill="#b6e34a"/>
-  <circle cx="16" cy="16" r="9.3" fill="#f3fbd9"/>
-  <g fill="#8fc42a">
-    <path d="M16 14.6 12.9 9.2a7.8 7.8 0 0 1 6.2 0Z"/>
-    <path d="M16 14.6 12.9 9.2a7.8 7.8 0 0 1 6.2 0Z" transform="rotate(60 16 16)"/>
-    <path d="M16 14.6 12.9 9.2a7.8 7.8 0 0 1 6.2 0Z" transform="rotate(120 16 16)"/>
-    <path d="M16 14.6 12.9 9.2a7.8 7.8 0 0 1 6.2 0Z" transform="rotate(180 16 16)"/>
-    <path d="M16 14.6 12.9 9.2a7.8 7.8 0 0 1 6.2 0Z" transform="rotate(240 16 16)"/>
-    <path d="M16 14.6 12.9 9.2a7.8 7.8 0 0 1 6.2 0Z" transform="rotate(300 16 16)"/>
+  <path fill="#c5e63b" d="M4 16a12 12 0 0 1 24 0v13a1.5 1.5 0 0 1-1.5 1.5h-21A1.5 1.5 0 0 1 4 29Z"/>
+  <g fill="#17382f">
+    <path d="M14.15 14.63L6.64 14.58A9.4 9.4 0 0 1 8.80 9.36Z"/>
+    <path d="M15.23 13.55L9.96 8.20A9.4 9.4 0 0 1 15.18 6.04Z"/>
+    <path d="M16.77 13.55L16.82 6.04A9.4 9.4 0 0 1 22.04 8.20Z"/>
+    <path d="M17.85 14.63L23.20 9.36A9.4 9.4 0 0 1 25.36 14.58Z"/>
+    <path d="M7 19h18v2.6H7zM7 24.4h18V27H7z"/>
   </g>
 </svg>

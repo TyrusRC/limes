@@ -29,8 +29,10 @@
     <button type="submit" class="secondary">Save</button>
   </form>
 </section>
-<section class="panel">
-  <h2>Archive</h2>
+<section class="panel danger-zone" aria-labelledby="end-heading">
+<h2 id="end-heading">Take this project out of use</h2>
+<section>
+  <h3>Archive</h3>
   {% if is_archived %}
   <p>This project is archived: it is not listed and starts no scan. Its data is kept.</p>
   <form method="post" action="{{ base }}/settings/restore">
@@ -42,11 +44,12 @@
   {% call ui::confirm("archive-project", "Archive", "secondary", "this project", "Archive this project?", "Scans that are running are stopped. You can restore the project later.", format!("{}/settings/archive", self.base), page.csrf_token) %}{% endcall %}
   {% endif %}
 </section>
-<section class="panel">
-  <h2>Delete</h2>
+<section>
+  <h3>Delete</h3>
   <p>Deletes the project with its assets, findings, scans, reports, settings and members. This cannot be undone. The deletion is recorded in the instance audit log.</p>
   {% call ui::confirm("delete-project", "Delete", "danger-outline", "this project", "Delete this project and all its data?", "This cannot be undone.", format!("{}/settings/delete", self.base), page.csrf_token) %}
   <div class="field"><label for="p-confirm">Type the project name, {{ name }}, to confirm</label><input id="p-confirm" name="confirm" type="text" maxlength="200" required autocomplete="off"></div>
   {% endcall %}
+</section>
 </section>
 {% endblock %}

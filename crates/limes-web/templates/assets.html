@@ -12,8 +12,6 @@
   <div class="page-actions">
     {% if !rows.is_empty() %}<a class="button secondary" href="{{ base }}/reports/assets.csv?{{ filter_query }}">{% call ui::icon("download") %}{% endcall %}Export CSV</a>{% endif %}
     {% if can_act %}
-    {% call ui::opener("new-tag-form", "New tag", "tag", "secondary", tag_failed) %}{% endcall %}
-    {% call ui::opener("add-assets", "Add several", "plus", "secondary", false) %}{% endcall %}
     {% call ui::opener("add-asset", "Add asset", "plus", "", add_failed) %}{% endcall %}
     {% endif %}
   </div>
@@ -23,6 +21,7 @@
 {% include "_errors.html" %}
 {% if can_act %}
 {% call ui::drawer("add-asset", "Add an asset", add_failed) %}
+<p class="muted">A list to paste? <button type="button" class="link" popovertarget="add-assets">Add several assets at once</button></p>
 <form method="post" action="{{ base }}/assets">
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
   <div class="field">
@@ -115,6 +114,7 @@
         <label for="filter-tag">Category or tag</label>
         <select id="filter-tag" name="tag"><option value="">Any</option>{% for option in tags %}<option value="{{ option.name }}"{% if option.name == filters.tag %} selected{% endif %}>{{ option.name }} ({{ option.asset_count }})</option>{% endfor %}</select>
       </div>
+      {% if can_act %}{% call ui::opener("new-tag-form", "New tag", "tag", "secondary", tag_failed) %}{% endcall %}{% endif %}
     </div>
   </details>
   <button type="submit" class="secondary">Apply filters</button>

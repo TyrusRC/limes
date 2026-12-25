@@ -10,6 +10,7 @@ mod extract;
 mod filters;
 mod flash;
 pub mod geo;
+mod icons;
 mod pages;
 pub mod policy;
 pub mod rate_limit;

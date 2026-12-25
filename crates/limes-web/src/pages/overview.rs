@@ -66,6 +66,8 @@ pub struct FixRow {
     pub asset_gain: u32,
     pub href: String,
     pub manual: bool,
+    /// An open finding of this issue has a CVE that attackers use now.
+    pub exploited: bool,
 }
 
 pub struct HostRow {
@@ -352,10 +354,12 @@ fn delta(history: &[SnapshotRow]) -> Option<Delta> {
 async fn fix_first(state: &AppState, project_id: i64, base: &str) -> Result<Vec<FixRow>, AppError> {
     let mut groups = findings::list_issue_groups(&state.pool, project_id).await?;
     let gains = overview::issue_gains(&state.pool, project_id).await?;
+    let exploited = dashboard::exploited_definitions(&state.pool, project_id).await?;
     let gain = |id: &str| gains.get(id).copied();
     groups.sort_by_key(|group| {
         let gain = gain(&group.definition_id);
         std::cmp::Reverse((
+            exploited.contains(&group.definition_id),
             group.worst_severity,
             gain.map_or(0, |gain| gain.project),
             gain.map_or(0, |gain| gain.assets),
@@ -373,6 +377,7 @@ async fn fix_first(state: &AppState, project_id: i64, base: &str) -> Result<Vec<
                 "{base}/findings?{}",
                 query_string(&[("definition", &group.definition_id)])
             ),
+            exploited: exploited.contains(&group.definition_id),
             title: group.title,
             manual: group.manual,
         })
@@ -466,32 +471,8 @@ pub async fn show(
     let overdue = dashboard::overdue_findings(pool, project_id).await?;
     let urgent = counts[3] + counts[4];
     let targets = dashboard::target_problems(pool, project_id, None).await?;
+    // The counts beside this list (exploited, severe, certificates) are not repeated in it.
     let mut attention: Vec<Item> = [
-        (
-            "Findings with an actively exploited CVE",
-            exploited,
-            findings_link("exploitation", "kev"),
-        ),
-        (
-            "Critical findings",
-            counts[4],
-            findings_link("severity", "critical"),
-        ),
-        (
-            "High findings",
-            counts[3],
-            findings_link("severity", "high"),
-        ),
-        (
-            "Expired certificates",
-            certificates.expired,
-            certificates_link("expired"),
-        ),
-        (
-            "Certificates expiring within 30 days",
-            certificates.within_30_days,
-            certificates_link("30_days"),
-        ),
         (
             "Findings past their SLA due date",
             overdue,
@@ -562,14 +543,19 @@ pub async fn show(
     );
     let certificate_bars = scale(
         [
-            ("Expired", certificates.expired, "expired", "fill-high"),
+            ("Expired", certificates.expired, "expired", "fill-critical"),
             (
                 "Within 30 days",
                 certificates.within_30_days,
                 "30_days",
+                "fill-high",
+            ),
+            (
+                "31 to 90 days",
+                certificates.within_90_days,
+                "90_days",
                 "fill-medium",
             ),
-            ("31 to 90 days", certificates.within_90_days, "90_days", ""),
             ("Later", certificates.later, "later", ""),
         ]
         .into_iter()
