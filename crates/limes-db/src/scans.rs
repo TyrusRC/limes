@@ -929,6 +929,93 @@ macro_rules! scan_asset_columns {
     };
 }
 
+impl ScanAsset {
+    /// A single address or a network, scanned by address and never by name.
+    pub fn is_address_kind(&self) -> bool {
+        matches!(self.kind.as_str(), "ip" | "cidr")
+    }
+}
+
+/// The approval rule for scanning an address or network, read at the time of use: an active `owned_host` that is
+/// authorised for testing and that a person declared. An address a network scan found counts only while an approved
+/// network of the project covers it.
+pub async fn is_approved_address(
+    connection: &mut PgConnection,
+    project_id: i64,
+    asset_id: i64,
+) -> Result<bool, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM assets a
+         WHERE a.project_id = $1 AND a.id = $2 AND a.kind IN ('ip', 'cidr') AND a.scope_tier = 'owned_host'
+           AND a.active_authorized AND a.state <> 'retired'
+           AND (NOT a.derived_from_network OR EXISTS (
+                SELECT 1 FROM assets n
+                WHERE n.project_id = $1 AND n.kind = 'cidr' AND n.scope_tier = 'owned_host'
+                  AND n.active_authorized AND n.state <> 'retired'
+                  AND CASE WHEN n.kind = 'cidr' AND a.kind = 'ip' THEN a.value::inet <<= n.value::inet
+                      ELSE false END)))",
+    )
+    .bind(project_id)
+    .bind(asset_id)
+    .fetch_one(connection)
+    .await?)
+}
+
+/// Addresses and networks of the project that a person ruled out (rejected, retired, or monitored without testing).
+/// A scan of a larger network leaves them out.
+pub async fn ruled_out_addresses(
+    connection: &mut PgConnection,
+    project_id: i64,
+) -> Result<Vec<String>, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT value FROM assets
+         WHERE project_id = $1 AND kind IN ('ip', 'cidr')
+           AND (scope_tier = 'rejected' OR state = 'retired' OR (scope_tier = 'co_brand' AND NOT active_authorized))",
+    )
+    .bind(project_id)
+    .fetch_all(connection)
+    .await?)
+}
+
+/// The `ip` assets among `addresses`, as (value, id).
+pub async fn address_asset_ids(
+    connection: &mut PgConnection,
+    project_id: i64,
+    addresses: &[String],
+) -> Result<Vec<(String, i64)>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT value, id FROM assets WHERE project_id = $1 AND kind = 'ip' AND value = ANY($2)",
+    )
+    .bind(project_id)
+    .bind(addresses)
+    .fetch_all(connection)
+    .await?)
+}
+
+/// Declared addresses and networks that can be scanned as they are, by value.
+pub async fn address_targets(
+    pool: &PgPool,
+    project_id: i64,
+    limit: i64,
+) -> Result<Vec<ScanAsset>, ScanError> {
+    let assets: Vec<ScanAsset> = sqlx::query_as(concat!(
+        "SELECT ",
+        scan_asset_columns!(),
+        " FROM assets
+         WHERE project_id = $1 AND kind IN ('ip', 'cidr') AND scope_tier = 'owned_host' AND active_authorized
+           AND state <> 'retired' AND NOT derived_from_network
+         ORDER BY value LIMIT $2"
+    ))
+    .bind(project_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(assets
+        .into_iter()
+        .filter(|asset| limes_core::asset::scan_addresses(&asset.value).is_ok())
+        .collect())
+}
+
 /// Whether scans may only test the web service of this name. That holds for every name outside the owned roots of the
 /// project, and for names on a shared hosting platform even when an old root covers them: the addresses behind them
 /// belong to someone else, so there is no port scan, and neither is there a search for names below them.
@@ -1075,7 +1162,8 @@ pub async fn list_command_logs(
 }
 
 /// The one rule for starting a scan, shared by the web form, the API and MCP: the asset must be an owned root domain,
-/// or a host outside the owned roots that may be actively tested, with no run in flight. The unique index
+/// a host outside the owned roots that may be actively tested, or an approved public address or network (at most a /24
+/// or /120), with no run in flight. The unique index
 /// `scan_runs_one_active_per_root` backs the check against a racing start.
 pub async fn ensure_can_start_run(
     connection: &mut PgConnection,
@@ -1094,11 +1182,14 @@ pub async fn ensure_can_start_run(
         .await?
         .ok_or(ScanError::NotFound)?;
     let is_owned_root = root.kind == "root_domain" && root.scope_tier == "owned_root";
+    let is_address = root.is_address_kind()
+        && limes_core::asset::scan_addresses(&root.value).is_ok()
+        && is_approved_address(connection, project_id, root.id).await?;
     let is_standalone = !is_owned_root
         && root.kind == "hostname"
         && root.is_actively_scannable()
         && is_web_only(connection, project_id, &root.value).await?;
-    if !is_owned_root && !is_standalone {
+    if !is_owned_root && !is_standalone && !is_address {
         return Err(ScanError::NotScannableRoot);
     }
     let in_flight: bool = sqlx::query_scalar(

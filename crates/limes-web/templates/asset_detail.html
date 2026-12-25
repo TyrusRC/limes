@@ -95,6 +95,18 @@
 </table>
 {% endif %}
 
+{% if !screenshots.is_empty() %}
+<div class="section-head"><h2>Screenshots</h2></div>
+<div class="shots">
+  {% for shot in screenshots %}
+  <figure class="shot">
+    {% if shot.has_image %}<a href="{{ base }}/screenshots/{{ shot.id }}"><img src="{{ base }}/screenshots/{{ shot.id }}" alt="Screenshot of {{ asset.value }}, {{ shot.service }}" loading="lazy"{% if let Some(width) = shot.width %} width="{{ width }}"{% endif %}{% if let Some(height) = shot.height %} height="{{ height }}"{% endif %}></a>{% endif %}
+    <figcaption><code>{{ shot.service }}</code>{% if let Some(at) = &shot.captured_at %} <span class="muted">{{ at }}</span>{% endif %}{% if let Some(error) = &shot.error %} <span class="muted">Last attempt: {{ error }}.</span>{% endif %}</figcaption>
+  </figure>
+  {% endfor %}
+</div>
+{% endif %}
+
 <details class="fold" id="facts">
   <summary><h2>Facts</h2><span class="muted">{{ facts.len() }} observed</span>{% call ui::icon("chevron-down") %}{% endcall %}</summary>
   <div>
@@ -195,11 +207,13 @@
       <dt>Next scheduled scan</dt>
       <dd>{% if asset.cadence_tier == "off" %}Paused{% else if let Some(next) = asset.next_scan_at %}{% call ui::when(next) %}{% endcall %}{% else %}Due now{% endif %}</dd>
     </dl>
-    {% if is_co_brand %}
+    {% if has_testing_switch %}
     <h3>Active testing</h3>
     {% if is_active_authorized %}
     <p>Active testing is authorised for this asset.</p>
     {% call ui::confirm("revoke-testing", "Revoke active testing", "danger-outline", "", "Revoke active testing?", "Scans stop sending traffic to this asset. It stays in the inventory and is still monitored.", format!("{}/assets/{}/active-testing", self.base, self.asset.id), page.csrf_token) %}<input type="hidden" name="action" value="revoke">{% endcall %}
+    {% else if !may_authorise %}
+    <p>This asset is not actively tested. A project admin can authorise it.</p>
     {% else %}
     <p>This asset is monitored but not actively tested. Authorising lets scans send traffic to it.</p>
     <form method="post" action="{{ base }}/assets/{{ asset.id }}/active-testing">

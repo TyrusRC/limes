@@ -129,6 +129,17 @@ pub async fn add_target(
             asset.scope_tier = tier.to_owned();
         }
     }
+    if may_test && matches!(kind, AssetKind::Ip | AssetKind::Cidr) {
+        let changed = sqlx::query(
+            "UPDATE assets SET active_authorized = true
+             WHERE project_id = $1 AND id = $2 AND scope_tier = 'owned_host' AND NOT active_authorized",
+        )
+        .bind(project_id)
+        .bind(asset.id)
+        .execute(&mut *transaction)
+        .await?;
+        testing_authorised = changed.rows_affected() == 1;
+    }
     let auto_approved = if kind == AssetKind::RootDomain && created {
         approve_covered_candidates(&mut transaction, project_id).await?
     } else {
@@ -242,10 +253,11 @@ async fn insert_asset(
     tier: &str,
     added_by: i64,
 ) -> Result<(Asset, bool), DbError> {
-    let authorised = tier != "candidate";
+    // An address or network waits for a project admin's confirmation that it may be scanned.
+    let authorised = tier != "candidate" && !matches!(kind, AssetKind::Ip | AssetKind::Cidr);
     let inserted: Option<Asset> = sqlx::query_as(
-        "INSERT INTO assets (project_id, kind, value, scope_tier, active_authorized, added_by)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        "INSERT INTO assets (project_id, kind, value, scope_tier, active_authorized, added_by, cadence_tier)
+         VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $2 IN ('ip', 'cidr') THEN 'off' ELSE 'standard' END)
          ON CONFLICT (project_id, kind, value) DO NOTHING
          RETURNING id, kind, value, scope_tier, state, cadence_tier, scheduled_mode, next_scan_at::text AS next_scan_at, first_seen::text AS first_seen, last_seen::text AS last_seen",
     )
@@ -259,6 +271,18 @@ async fn insert_asset(
     .await?;
     if let Some(asset) = inserted {
         return Ok((asset, true));
+    }
+    // A person who declares an address that a network scan found makes it their own.
+    if tier != "candidate" && kind == AssetKind::Ip {
+        sqlx::query(
+            "UPDATE assets SET derived_from_network = false, active_authorized = false, added_by = $3
+             WHERE project_id = $1 AND kind = 'ip' AND value = $2 AND derived_from_network",
+        )
+        .bind(project_id)
+        .bind(value)
+        .bind(added_by)
+        .execute(&mut *connection)
+        .await?;
     }
     let existing = sqlx::query_as(
         "SELECT id, kind, value, scope_tier, state, cadence_tier, scheduled_mode, next_scan_at::text AS next_scan_at, first_seen::text AS first_seen, last_seen::text AS last_seen
@@ -425,6 +449,67 @@ pub async fn record_discovered_host(
         scope_tier,
         created: false,
     })
+}
+
+/// Records an address that a scan of an approved network found something on, and returns its asset. An existing asset
+/// keeps its tier. `None` when no approved network of the project covers an address that is not an asset yet. Runs in
+/// the caller's transaction.
+pub async fn record_address(
+    connection: &mut PgConnection,
+    project_id: i64,
+    address: std::net::IpAddr,
+) -> Result<Option<(i64, bool)>, DbError> {
+    let value = address.to_string();
+    let known: Option<i64> = sqlx::query_scalar(
+        "UPDATE assets SET last_seen = now(),
+                state = CASE WHEN state IN ('missing', 'stale') THEN 'active' ELSE state END,
+                missed_count = CASE WHEN state IN ('missing', 'stale') THEN 0 ELSE missed_count END
+         WHERE project_id = $1 AND kind = 'ip' AND value = $2
+         RETURNING id",
+    )
+    .bind(project_id)
+    .bind(&value)
+    .fetch_optional(&mut *connection)
+    .await?;
+    if let Some(id) = known {
+        return Ok(Some((id, false)));
+    }
+    let network: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM assets
+         WHERE project_id = $1 AND kind = 'cidr' AND scope_tier = 'owned_host' AND active_authorized
+           AND state <> 'retired'
+           AND CASE WHEN kind = 'cidr' THEN $2::inet <<= value::inet ELSE false END
+         ORDER BY id LIMIT 1",
+    )
+    .bind(project_id)
+    .bind(&value)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some(network) = network else {
+        return Ok(None);
+    };
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO assets (project_id, kind, value, parent_id, scope_tier, active_authorized, cadence_tier,
+                             derived_from_network)
+         VALUES ($1, 'ip', $2, $3, 'owned_host', true, 'off', true)
+         ON CONFLICT (project_id, kind, value) DO UPDATE SET last_seen = now()
+         RETURNING id",
+    )
+    .bind(project_id)
+    .bind(&value)
+    .bind(network)
+    .fetch_one(&mut *connection)
+    .await?;
+    sqlx::query(
+        "INSERT INTO change_events (project_id, kind, asset_id, title, detail)
+         VALUES ($1, 'asset_discovered', $2, $3, jsonb_build_object('scope_tier', 'owned_host'))",
+    )
+    .bind(project_id)
+    .bind(id)
+    .bind(&value)
+    .execute(connection)
+    .await?;
+    Ok(Some((id, true)))
 }
 
 /// Pages of assets of one project, oldest first, after `after_id` (keyset paging, stable while rows change).
@@ -999,8 +1084,9 @@ pub async fn active_authorized(
     )
 }
 
-/// Authorises or revokes active testing of a `co_brand` asset. Any other tier is left alone and answers `false`:
-/// owned assets are tested by definition, candidates and rejected assets never.
+/// Authorises or revokes active testing of a `co_brand` asset or of an owned address or network. Anything else is left
+/// alone and answers `false`: owned names are tested by definition, candidates and rejected assets never. Who may
+/// authorise is the caller's to check (a project admin for addresses and networks).
 pub async fn set_active_authorized(
     pool: &PgPool,
     project_id: i64,
@@ -1009,7 +1095,8 @@ pub async fn set_active_authorized(
 ) -> Result<bool, DbError> {
     let result = sqlx::query(
         "UPDATE assets SET active_authorized = $3
-         WHERE project_id = $1 AND id = $2 AND scope_tier = 'co_brand'",
+         WHERE project_id = $1 AND id = $2
+           AND (scope_tier = 'co_brand' OR (kind IN ('ip', 'cidr') AND scope_tier = 'owned_host'))",
     )
     .bind(project_id)
     .bind(asset_id)
@@ -1132,7 +1219,8 @@ pub async fn decide_candidates(
         BulkDecision::Reject => ("rejected", false),
     };
     Ok(sqlx::query_scalar(
-        "UPDATE assets SET scope_tier = $3, active_authorized = $4, decision_reason = $5
+        "UPDATE assets SET scope_tier = $3, active_authorized = $4 AND kind NOT IN ('ip', 'cidr'),
+                decision_reason = $5
          WHERE project_id = $1 AND id = ANY($2) AND scope_tier = 'candidate'
          RETURNING id",
     )

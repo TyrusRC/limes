@@ -1,0 +1,26 @@
+[package]
+name = "limes-render"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = "0.8.9"
+limes-core = { version = "0.1.0", path = "../limes-core" }
+limes-exec = { version = "0.1.0", path = "../limes-exec" }
+limes-net = { version = "0.1.0", path = "../limes-net" }
+limes-scanners = { version = "0.1.0", path = "../limes-scanners" }
+png = "0.18"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror.workspace = true
+tokio = { version = "1.54.2", features = ["rt", "macros", "net", "time", "sync", "io-util", "fs", "process"] }
+tokio-util = "0.7"
+tracing = "0.1.45"
+url = "2.5.9"

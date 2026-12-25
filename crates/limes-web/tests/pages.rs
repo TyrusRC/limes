@@ -759,6 +759,42 @@ async fn accepting_a_new_page_closes_the_finding_and_a_reader_may_not(pool: PgPo
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_finding_of_a_gated_template_takes_no_fix_claim(pool: PgPool) {
+    let lab = lab(pool).await;
+    let (service, template) = ("app.example.com:443", "panel-default-login");
+    assert!(
+        limes_db::gated::claim(&lab.pool, lab.project, lab.ids.run, service, template)
+            .await
+            .unwrap()
+    );
+    let mut connection = lab.pool.acquire().await.unwrap();
+    limes_db::gated::link_finding(
+        &mut connection,
+        lab.project,
+        service,
+        template,
+        lab.ids.finding,
+    )
+    .await
+    .unwrap();
+    drop(connection);
+    let path = format!("/projects/alpha/findings/{}", lab.ids.finding);
+    let detail = text(lab.app.get(&lab.standard, &path).await).await;
+    assert!(detail.contains("Resolve this finding"));
+    assert!(!detail.contains("Claim this is fixed") && !detail.contains("Re-check this asset"));
+    let claim = lab
+        .app
+        .post(
+            &lab.standard,
+            &format!("{path}/claim-fix"),
+            &[("note", "x")],
+        )
+        .await;
+    assert_eq!(claim.status(), StatusCode::CONFLICT);
+    assert!(text(claim).await.contains("Resolve it with a note"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn claiming_a_fix_records_it_but_never_closes_the_finding(pool: PgPool) {
     let lab = lab(pool).await;
     let path = format!("/projects/alpha/findings/{}", lab.ids.finding);
@@ -2534,7 +2570,7 @@ async fn a_pasted_list_gets_one_result_per_line_and_is_capped(pool: PgPool) {
     assert_eq!(response.status(), StatusCode::OK);
     let html = text(response).await;
     assert!(
-        html.contains("4 added, 3 not accepted, 8 lines read."),
+        html.contains("2 added, 5 not accepted, 8 lines read."),
         "{html}"
     );
     assert!(html.contains("<td>9</td>") && !html.contains("<td>2</td>"));
@@ -2542,15 +2578,16 @@ async fn a_pasted_list_gets_one_result_per_line_and_is_capped(pool: PgPool) {
         html.contains("Web testing is authorised.") && html.contains("Already in the inventory.")
     );
     assert!(!html.contains("<script>x"));
+    assert!(html.contains("Only a project admin can authorise scanning"));
     assert_eq!(
         count(
             &lab.pool,
             "SELECT count(*) FROM asset_tags l JOIN tags t ON t.id = l.tag_id WHERE t.name = 'cobrand'"
         )
         .await,
-        4
+        2
     );
-    assert_eq!(audit_targets(&lab.pool, "asset_added").await.len(), 4);
+    assert_eq!(audit_targets(&lab.pool, "asset_added").await.len(), 2);
 
     let roots = text(
         bulk(&[
@@ -4867,4 +4904,35 @@ async fn a_target_is_assigned_to_a_subsidiary_and_the_lists_filter_by_it(pool: P
     )
     .await;
     assert!(summary.contains("Europe"), "{summary}");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn only_a_project_admin_authorises_scanning_an_address(pool: PgPool) {
+    use limes_db::assets;
+
+    let lab = lab(pool).await;
+    let network = assets::add_manual(
+        &lab.pool,
+        lab.project,
+        AssetKind::Cidr,
+        "93.184.216.0/24",
+        lab.other_admin,
+    )
+    .await
+    .unwrap()
+    .id;
+    let testing = format!("/projects/alpha/assets/{network}/active-testing");
+    let confirmed = [("action", "authorise"), ("confirm", "yes")];
+    let refused = lab.app.post(&lab.standard, &testing, &confirmed).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let authorised = assets::active_authorized(&lab.pool, lab.project, network).await;
+    assert_eq!(authorised.unwrap(), Some(false));
+    let accepted = lab.app.post(&lab.admin, &testing, &confirmed).await;
+    assert_eq!(accepted.status(), StatusCode::SEE_OTHER);
+    let authorised = assets::active_authorized(&lab.pool, lab.project, network).await;
+    assert_eq!(authorised.unwrap(), Some(true));
+    assert_eq!(
+        audit_targets(&lab.pool, "active_testing_authorised").await,
+        [network.to_string()]
+    );
 }

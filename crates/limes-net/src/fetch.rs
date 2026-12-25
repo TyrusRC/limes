@@ -1,4 +1,5 @@
 use crate::{NetError, SystemResolver, host_matches_allowlist, resolve_vetted, vet_url};
+use limes_core::ip::is_public_ip;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, LOCATION, RETRY_AFTER};
 use reqwest::redirect::Policy;
 use std::net::{IpAddr, SocketAddr};
@@ -112,6 +113,25 @@ async fn pinned_request_unbounded(
     }
     let address = *addresses.first().ok_or(NetError::DnsFailure)?;
     fetch_pinned(&url, address, limits, headers, body).await
+}
+
+/// GET `raw_url` with the connection pinned to `address` instead of what the URL's name resolves to: for asking
+/// whether a server answers for a name it is not published under. The address must be public. The URL is vetted as
+/// for [`pinned_get`], TLS is verified against the URL's name, and no header or body can be given.
+pub async fn pinned_get_at(
+    raw_url: &str,
+    address: IpAddr,
+    limits: &FetchLimits,
+) -> Result<Fetched, NetError> {
+    let url = vet_url(raw_url)?;
+    // A literal address in the URL would be connected to as written, whatever the pin says.
+    if !matches!(url.host(), Some(Host::Domain(_))) {
+        return Err(NetError::UrlRefused("a host name is required"));
+    }
+    if !is_public_ip(address) {
+        return Err(NetError::UrlRefused("address not allowed"));
+    }
+    fetch_pinned(&url, address, limits, &[], None).await
 }
 
 /// Like [`pinned_get`] for fixed third-party APIs: https on the default port only, and the host must be exactly one
@@ -438,6 +458,23 @@ mod tests {
             );
         }
         assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_chosen_address_must_be_public_and_the_url_a_name() {
+        let limits = FetchLimits::default();
+        for (url, address) in [
+            ("http://target.example/", "127.0.0.1"),
+            ("http://target.example/", "10.0.0.1"),
+            ("http://target.example/", "169.254.169.254"),
+            ("http://93.184.216.34/", "93.184.216.34"),
+        ] {
+            let result = pinned_get_at(url, address.parse().unwrap(), &limits).await;
+            assert!(
+                matches!(result, Err(NetError::UrlRefused(_))),
+                "{url} {address}"
+            );
+        }
     }
 
     #[tokio::test]

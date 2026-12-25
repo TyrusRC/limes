@@ -8,7 +8,7 @@ What is built, and how it is protected.
   `2000::/3` is accepted. Connections are pinned to the vetted address, redirects are not followed, TLS
   verification is always on.
 - **Scope gate.** Before each scan stage the worker re-checks the assets: they must be in the project, have a
-  scannable scope tier, be a domain or host, and resolve to public addresses only. Any failure, including a DNS
+  scannable scope tier and, for names, resolve to public addresses only. Any failure, including a DNS
   error, refuses the job (fail closed). Active scanners never follow a redirect to another host: httpx runs with `-fhr`
   (same host only, never `-fr`) and katana with `-dr`, with or without secret headers; tests assert both argv forms.
   Residual risk: the tools resolve names themselves, so DNS rebinding between the gate's check and the tool's own
@@ -16,6 +16,24 @@ What is built, and how it is protected.
   (block private, loopback, link-local and cloud-metadata ranges). The Compose file keeps the worker on a separate
   network from the web service; it only reaches postgres. Scanners run as subprocesses with argument arrays, an explicit environment
   and absolute binary paths.
+- **Address and network targets.** Only an address or network a person declared or accepted as owned (`owned_host`,
+  not retired) **and a project admin confirmed Limes may scan** is scanned. Adding, accepting or upgrading alone does
+  not authorise one, and what the API or MCP adds stays a candidate until a person accepts it. Scans of an address or
+  network honour **address and range exclusions only**: an excluded hostname that resolves to a scanned address does not
+  keep that address out, so exclude the address.
+  This is read again at every stage, for manual and scheduled runs, so rejecting it stops a run. A network is at most a
+  /24 (IPv4) or /120 (IPv6), and every address in it must be public (private, loopback, link-local and metadata,
+  reserved and multicast ranges are refused). Exclusion rules apply per address, as do addresses or sub-networks a
+  person rejected or retired. Only the port stages (network, nmap fallback), web probe and checks run; the scanners are
+  given the vetted addresses. An address found by a network scan can be scanned only while an approved network covers
+  it. Nothing is removed or closed on an address that was left out, did not answer the port scan or was not reported
+  completely. Project secret headers are not sent to addresses (a secret set on that asset is). Scheduled scans of
+  addresses and networks are off until a person turns one on.
+- **WAF audit** (`waf.audit` jobs, per-project switch, off by default, changes and runs audited). The worker checks the
+  switch, the asset's tier, the exclusion rules and the resolved addresses before each service. It uses the guarded
+  client only, sends no header, body or credential, one fixed harmless query, one request per second, at most one run
+  an hour. Origin checks connect only to public `ip` assets that are approved for scanning (as for an address target),
+  outside rejected or retired networks, with TLS verification on.
 - **Exclusion rules.** Per-project hostname, `*.` subdomain, address and range rules are read by the same gate and
   outrank tier and authorisation; a rule that cannot be read or parsed refuses the job. Name-based scanners resolve for
   themselves, so a host with any excluded address is dropped from their stages, and a partly excluded host never counts
@@ -85,12 +103,27 @@ What is built, and how it is protected.
   short list in `scripts/allowed-templates.txt`: reviewed official templates that only `GET` a fixed list of dotenv
   paths on the probed service, each pinned by SHA-256 so a changed file stops the build. Destructive templates
   (they change or run something on the target, try default logins, flood or fuzz) are excluded by id and tag at every
-  level and custom selection: the image build removes them (`scripts/intrusive-templates.awk`,
+  level and custom selection (the one exception is the reviewed list under "Templates with side effects"): the image build removes them (`scripts/intrusive-templates.awk`,
   `scripts/denied-templates.txt`), and nuclei is given the same tags and ids. The list may not be complete. The rules read tags and
   request text, so a template that writes through an ordinary `POST` and says nothing about it can pass; add its id to
   the list. Not covered: a template
   that builds an `@Host:` annotation at run time, from an answer of the scanned service or with an encoding function.
   The scope gate runs again before each batch of services. Findings on hosts outside the scope are dropped.
+- **Templates with side effects.** `scripts/gated-templates.txt` is a short reviewed list of default-login templates
+  (a failed login can lock an account). The image build puts them in `gated/`, outside every directory a level runs,
+  and fails if one is missing or could contact another service. Only a `maximum` scan (started by a person or by a
+  schedule) runs them, never `light`, `standard` or `custom`, and never against a host outside the owned roots or an
+  address or network target (the same service would be tried again by address). Each
+  has its own nuclei run with that one file, `-retries 0`, only the `default-login` tag lifted, and the scan identity's
+  non-secret headers only. The limit is one attempt per project, service (`host:port`) and template: the worker records it in
+  `gated_template_runs` before nuclei starts, so a crash, retry or failed run never repeats it. The record is not part
+  of coverage: a scan that skips a check never closes its finding, and no scan closes a finding of these templates at
+  all. Only a person resolving every finding of
+  that attempt (with a note, audited) allows one more run; waiving does not. No fix claim or re-check is offered for
+  them. A run that stopped, failed or could not read the result lists the check as "attempted, result unknown". A check
+  that found nothing, or whose result was lost because the run stopped, is not run again on that service. Two names
+  for one server count as two services. The run page lists what was skipped. Templates that write to the target stay
+  excluded.
 - **DNS and TLS templates.** `scripts/protocol-templates.awk` keeps a `dns` template only if every query is for the
   target name or a name below it (no resolver list, no trace), and an `ssl` template only if it connects to exactly the
   host and port given. A `dns` run asks the worker's resolvers about the host names that pass the tier and exclusion
@@ -210,6 +243,67 @@ What is built, and how it is protected.
 - **Container.** Non-root, read-only root filesystem, all capabilities dropped, no-new-privileges, no Python or
   shell tooling beyond the base image, Postgres not published to the host, HTTP bound to loopback by default.
 
+## Screenshots
+
+Optional (the `screenshots` compose profile), off per project by default. The browser is the part that reads hostile
+input with a large attack surface, so it is assumed it **can be taken over** by a page.
+
+- **What is sent to it.** Only `scheme://name:port/` built from the asset's name and its probed services, after the
+  same scope gate as a web probe, checked again before each page. No text a server supplied becomes part of a URL, and
+  no scan identity or other secret is sent.
+- **What it holds.** Nothing to steal: no secret, no database address, no volume. Its container is non-root, with a
+  read-only root, a size-capped `tmpfs`, all capabilities dropped, no-new-privileges and memory, CPU and process limits.
+  The browser is [Obscura](https://github.com/h4ckf0r0day/obscura), pinned by version and SHA-256. It has **no
+  multi-process sandbox like Chromium's**: a page that exploits its JavaScript engine or renderer has the whole process.
+  The container is the only wall around it. Each capture uses a new process and home directory, killed with its group
+  after 30 seconds.
+- **Where it can go.** Its only network is `render`, which is internal (no route out) and holds only the worker, the
+  renderer and the proxy. Neither the database nor the web service is on it. The worker listens on no port.
+- **Egress proxy.** A separate container, the only way to the internet. It applies the URL policy of `limes-net` (no
+  internal names, no non-public literal in any notation), resolves names itself, refuses a name if any answer is private,
+  loopback, link-local (which covers cloud metadata), carrier-grade NAT, IPv4-mapped, NAT64 or otherwise reserved, and
+  connects to the address it checked, so DNS rebinding gains nothing. It forwards `CONNECT` and body-less `GET` and
+  `HEAD`, one request per connection, refuses port 25, and caps time, bytes and connections.
+- **Only the vetted addresses.** The worker sends the addresses the scope gate vetted with the URL. Only the service's
+  port, 80 and 443 are passed, and the egress proxy connects only to those addresses, so a name that has moved into an
+  excluded or unvetted range gives no picture.
+- **Only the host itself.** The browser's proxy is a relay on loopback that passes requests for the page's own host on
+  to the egress proxy and drops everything else, so a redirect or a resource elsewhere is not fetched. Obscura also
+  refuses private address literals itself; Limes does not rely on that. The relay binds pages, not a taken-over browser,
+  which can use the egress proxy to reach any public address. The project's exclusion rules are applied by the gate, not
+  by the proxy.
+- **What comes back.** The worker treats the answer as hostile: PNG only, at most 1280 by 800, size-capped, decoded and
+  encoded again so that only pixels remain, then stored in the database (at most 1.5 MiB each, one per service). It is
+  served only to members of the project, as `image/png` with `nosniff`, `private, no-store` and
+  `Cross-Origin-Resource-Policy: same-origin`.
+- **Residual risks.** A taken-over renderer can return a false picture, reach public addresses through the proxy
+  (including the public address of your own server, from that address) and talk to the worker's network interface. A
+  browser or kernel flaw that escapes the container is not contained by Limes: keep the pinned browser current, or run
+  the renderer on a host of its own. On some Docker versions a container on an internal network can still reach services
+  the host binds on that bridge's gateway address: do not bind unauthenticated services on all host addresses, or set
+  the bridge option `gateway_mode_ipv4=isolated` (Docker 28). Pages see a visit from the proxy's address.
+
+### Without the renderer container
+
+`LIMES_SCREENSHOT_BROWSER` (off by default, ignored when `LIMES_RENDERER_URL` is set) runs the browser from the worker,
+inside a [bubblewrap](https://github.com/containers/bubblewrap) sandbox: `--unshare-all` (user, network, PID, IPC, UTS,
+cgroup), `--disable-userns`, `--die-with-parent`, `--new-session`, `--clearenv`, all capabilities dropped. It sees,
+read-only, the browser, the `limes` program, `/usr/lib`, fonts and public CA certificates, and writes only to a
+`tmpfs`. Limes' configuration, keys, the database socket, home directories and `/etc` beyond that are not there. The
+namespace has no network but its own loopback; the one way out is a unix socket to a filter in the worker that lives for
+one capture, applies the egress proxy's address rules and reaches the page's own host only. The picture comes back over
+a second socket. After 30 seconds the sandbox is killed.
+
+If bubblewrap or unprivileged user namespaces are unavailable, the capture fails; the browser is never run without the
+sandbox. Ubuntu 24.04 and later restrict unprivileged user namespaces with AppArmor
+(`kernel.apparmor_restrict_unprivileged_userns=1`), so `bwrap` needs a profile that grants `userns`; do not turn the
+restriction off for the whole system without weighing that.
+
+This is still weaker than the container: **a browser exploit that also breaks the kernel's namespace isolation reaches
+the Limes host** as the worker's user. **Limes sets no memory, CPU or process limit on this browser**: a hostile page
+can use up the worker host's memory or start processes until the 30 seconds end. Set the limits on the worker's
+service (for systemd, `MemoryMax=`, `CPUQuota=` and `TasksMax=`), or use the container.
+
 ## Out of scope / not built
 - **Scanner isolation inside the container.** Scanners run as the same user as the worker, with no further sandbox or
   per-process resource limits (the container limits are the bound). Assume a compromised scanner can read what the
@@ -228,10 +322,13 @@ Scan targets are third-party systems: only scan assets you are authorised to tes
 
 ## Issue trackers
 
-GitHub and GitLab requests go through the same guarded client as every other integration, so a self-hosted server
+GitHub, GitLab and Azure DevOps requests go through the same guarded client as every other integration, so a self-hosted server
 must be on a public https address. The access token is sealed like other integration secrets. An edit that changes
 where a secret is sent (webhook URL, server, repository, project) requires the secret again. Issue links shown in
 Limes are built from the configured server and the issue number, never copied from the tracker's reply.
+
+Azure DevOps renders a work item's description as HTML, so every value put into it is escaped. Its lookup query (WIQL)
+holds only the random reference, quoted, and names the project through `@project`; no other input enters a query.
 
 ## Verifying alert webhooks
 

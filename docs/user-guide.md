@@ -33,6 +33,7 @@ Project admins find **Project** under Settings.
 - **Archive** takes the project off the project lists (the start page shows it under "Archived projects" to its admins),
   stops the scans that are running and starts no new scan, monitoring check or scheduled report. The data is kept; open
   the project from the start page to read it or restore it.
+- **Screenshots** turns the pictures of web services on or off (see [Screenshots](#screenshots)).
 - **Delete** asks you to type the project name. It removes the project with its assets, findings, scans, reports,
   settings and members and cannot be undone. The instance audit log records it; earlier audit events stay there.
   Scanner output files on the worker are removed by the worker's usual clean-up.
@@ -78,13 +79,19 @@ waits. It is off by default; turning it on also approves the waiting names it co
 
 ## Targets
 
-**Targets** lists the root domains and networks of the project. Each counts what lies under it: a root domain has the
+**Targets** lists the root domains, networks and declared addresses of the project. Each counts what lies under it: a root domain has the
 host names below it, a network has the addresses and networks inside it. Candidates, rejected and retired assets are
 left out, and a host under two targets (a root domain below another one) is counted in both.
 
 Open a target to see its latest runs, what needs attention, the issues to fix first and the recent changes. The counts
 link to the asset, service and finding lists limited to that target, and "All changes here" to its changes. The schedule shown there is changed on the target's asset
-page. Networks are not scanned on a schedule. A target cannot be deleted here.
+page. A target cannot be deleted here.
+
+A public address or network you declare can be scanned like a root domain: an IPv4 network of at most a /24, or an IPv6
+network of at most a /120 (split larger ones). It gets a port scan, then web probes and checks on the addresses and
+ports found open; subdomain discovery, DNS lookups, crawling, the web vulnerability scan and the CVE templates do not
+run. Every address something is found on becomes an asset. Exclusion rules apply address by address, and an address
+you reject is left out. Its schedule is off until you turn it on on its asset page.
 
 ## Subsidiaries
 
@@ -115,10 +122,15 @@ of it could reach within 1 to 4 hops. Every finding and asset page links to it. 
 score. Anyone with the `read_only` role can open it.
 
 ## Scans
-Scans, then pick a target (an owned root domain, or an authorised host outside them) and a mode:
+Scans, then pick a target (an owned root domain, an authorised host outside them, or a public address or network of
+yours, see Targets) and a mode:
 - `asm`: discovery, DNS, network (groma), web probing, checks and known CVEs (nuclei).
 - `full`: `asm` plus crawling and the web vulnerability scan, before the known CVEs.
 - `check`: only re-probe known web services and re-run the checks.
+
+An address or network is scanned only after a project admin confirms that you may scan it (the box when adding it, or
+**Authorise active testing** on its page); after an upgrade, existing ones wait for that confirmation. Exclude
+addresses or ranges to leave them out: hostname exclusions do not apply to scans of addresses.
 
 For a host outside your root domains the discovery and network steps are left out.
 
@@ -144,6 +156,13 @@ A scan also has a level, set when you start it and, per target, for its schedule
 - `maximum`: every vetted web check, DNS checks of each host name (records, e-mail records, signs of takeover) and TLS
   checks of each port where TLS was seen (certificates, protocol versions, weak ciphers). It takes much longer.
 - `custom`: `maximum` narrowed by protocol (HTTP, DNS, SSL), severity and tag.
+
+A `maximum` scan also tries the default password of a few common admin panels (`scripts/gated-templates.txt`). Because
+a failed login can lock an account, each of these checks runs once per service: later scans list it under **Skipped
+checks** on the run page. Address and network targets do not get these checks. If it found something, fix it and resolve every finding it produced with a note; the next
+`maximum` scan then runs the check once more, and a match reopens the finding as `regressed`. A check that found nothing does not run
+again on that service. If a run stopped, failed or could not read the result, its page lists the check as "attempted,
+result unknown": verify that service yourself.
 
 Raw network and javascript templates of nuclei are not run at any level. A host outside your root domains gets the web
 checks only. A scan closes only what it asked again: a `standard` scan leaves DNS and TLS findings as they are, a port
@@ -196,6 +215,25 @@ without cookies leaves it open. A Content-Security-Policy too long to capture wh
 judged, and an open finding about it stays open. Exposed files such as `.git/` are looked for by the nuclei step; the
 templates that look for `.env` files are not in the shipped bundle, so those are not checked.
 
+## WAF audit
+On the WAF view (under Assets) a project admin can switch the audit on; it is off by default. A standard member or
+higher can then run it, at most once an hour. Use it only on services you are authorised to test.
+
+For each web service of a host that may be actively tested (owned, or co-brand with active testing authorised) and is
+not excluded, it sends two normal requests for `/` and, if both return the page, one more with the query
+`limes_waf_audit=<script>limes-waf-test</script>`. That is not an exploit and it is not varied to get past a filter.
+Requests go one at a time, one second apart, without the project's scan identity, and at most 50 services are looked
+at per run (those audited longest ago first).
+
+**A WAF in detect-only mode cannot be proven from outside.** "Not blocked" does not mean there is no WAF, and
+"blocked" (status 403, 406, 501 or 999) says nothing about other requests.
+
+Where a WAF or CDN is in front of a host under an owned root domain, up to 10 owned addresses that are approved for
+scanning are asked for that host. Confidence is high when the address completes a verified TLS handshake for the name
+and serves the same page, medium for the same page over plain http, and low for the certificate alone. An origin
+with a certificate that does not verify (for example one issued only for the CDN) is not found. Network ranges are not
+expanded: add the address itself as an asset.
+
 ## Page change watch
 Limes remembers the title and a fingerprint of the content of each web page it probes. The first page seen is the
 accepted version. When both the title and most of the content differ from it, the finding "The page was replaced"
@@ -210,6 +248,21 @@ stops answering, its open finding closes and the next page seen there becomes th
 
 Limits: only the page at the root URL is compared; a redirect to another host is not followed, so not compared; a
 page without a changed title is not reported; an error or block page served as `200` can be reported.
+
+## Screenshots
+Off by default. A project admin turns it on under Settings, Project. Limes then pictures the front page of each web
+service (`http` or `https` and port, as found by the web probe) of the assets that may be actively tested, and renews
+the picture about once a week; a failed attempt is repeated after six hours and keeps the earlier picture. They show
+on the asset page and, as thumbnails, under Assets, Services, to members of the project only.
+
+The server operator must also run the renderer, or name a local Obscura binary (`docs/configuration.md`, "Screenshots");
+without either nothing is taken.
+
+A screenshot is taken only if the asset passes the same checks as a web probe at that moment (approval, exclusion
+rules, public addresses). Only the host itself is loaded: a redirect to another host gives no picture, and images,
+styles or scripts served from elsewhere (a CDN) are missing from it. A site with a certificate the browser does not
+trust gives no picture either. The browser does not send the scan identity. A picture can show whatever the page
+shows without signing in, including data that should not be public.
 
 ## Search
 The search box at the top of every project page finds assets, findings (by title, location, asset or CVE) and
@@ -256,7 +309,8 @@ A project admin connects destinations under Integrations and then adds alert rul
 until both exist. Secrets are stored encrypted and never shown again.
 
 **Edit** changes an integration without typing its secret again. The secret is needed again when the destination
-changes: a webhook's endpoint URL, a Jira site or project key, or a GitHub or GitLab server, repository or project.
+changes: a webhook's endpoint URL, a Jira site or project key, a GitHub or GitLab server, repository or project, or an Azure DevOps
+organization URL or project.
 For Slack and Teams the webhook URL is both the destination and the secret, so leave it empty to keep it.
 
 ### GitHub and GitLab issues
@@ -278,6 +332,24 @@ At most 60 issues an hour are opened per integration; the rest wait, and any sti
 At most 1440 can wait per integration; findings beyond that get no issue. When GitHub or GitLab limits the rate,
 Limes waits as long as it asks. A plain "403 Forbidden" is final: check the token's permissions.
 A finding whose issue could not be opened is not tried again; its page names the integration and the error code.
+
+### Azure DevOps work items
+
+An Azure DevOps integration works like the GitHub and GitLab ones above: one work item for each new finding, the same
+hourly and backlog limits, the same rate-limit waiting, and Limes does not close or update work items.
+
+- Organization URL: `https://dev.azure.com/<organization>`, or for Azure DevOps Server (2020 or later) the collection
+  address, such as `https://devops.example.com/tfs/DefaultCollection`. It must be a public https address.
+- Project: its name. Use a private project.
+- Work item type: `Issue` when left empty (the Basic and Agile processes have it); Scrum and CMMI projects need another,
+  such as `Bug`. For `Bug` the text is also put in Repro Steps.
+- Area path: optional, such as `Security\Web`.
+- A personal access token with the **Work Items (read and write)** scope. Tokens expire: edit the integration to
+  enter a new one.
+- **Send test** reads the work item type with the token. It creates nothing, so it does not prove the token may write.
+
+The work item's title ends with `[limes-ref:...]`. A retry searches the project for it, so that a lost reply does not
+create a second work item: leave it in the title.
 
 ## Workers and scan tools
 Global administrators and auditors see **Workers** and **Scan tools** in the sidebar outside a project. Both only read.

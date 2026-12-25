@@ -71,6 +71,8 @@ struct IntegrationsPage {
     issue_type_value: String,
     recipients_value: String,
     repository_value: String,
+    project_value: String,
+    area_path_value: String,
     /// The integration being edited; 0 when the form adds one.
     editing: i64,
     /// Where an edited webhook sends now (its full URL is never shown).
@@ -88,6 +90,7 @@ fn kind_hint(kind: IntegrationKind) -> &'static str {
         IntegrationKind::Webhook => "A signed JSON request to your own endpoint",
         IntegrationKind::Github => "A GitHub issue for each new finding",
         IntegrationKind::Gitlab => "A GitLab issue for each new finding",
+        IntegrationKind::AzureDevops => "An Azure DevOps work item for each new finding",
     }
 }
 
@@ -101,6 +104,8 @@ struct Draft {
     issue_type: String,
     recipients: String,
     repository: String,
+    project: String,
+    area_path: String,
     editing: i64,
     current_host: String,
 }
@@ -112,6 +117,11 @@ fn target_of(kind: &str, config: &Value) -> String {
         "webhook" => text("host").to_owned(),
         "jira" => format!("{} ({})", host_of(text("base_url")), text("project_key")),
         "github" | "gitlab" => format!("{}/{}", host_of(text("base_url")), text("repository")),
+        "azure_devops" => format!(
+            "{}/{}",
+            text("base_url").trim_start_matches("https://"),
+            text("project")
+        ),
         "email" => config
             .get("recipients")
             .and_then(Value::as_array)
@@ -191,6 +201,8 @@ async fn render_integrations(
             issue_type_value: draft.issue_type,
             recipients_value: draft.recipients,
             repository_value: draft.repository,
+            project_value: draft.project,
+            area_path_value: draft.area_path,
             editing: draft.editing,
             current_host: draft.current_host,
             errors,
@@ -247,6 +259,10 @@ pub struct NewIntegration {
     #[serde(default)]
     repository: String,
     #[serde(default)]
+    project: String,
+    #[serde(default)]
+    area_path: String,
+    #[serde(default)]
     secret: String,
 }
 
@@ -270,6 +286,12 @@ fn raw_config(kind: IntegrationKind, form: &NewIntegration) -> Value {
         IntegrationKind::Github | IntegrationKind::Gitlab => {
             json!({ "base_url": form.url, "repository": form.repository })
         }
+        IntegrationKind::AzureDevops => json!({
+            "base_url": form.url,
+            "project": form.project,
+            "work_item_type": form.issue_type,
+            "area_path": form.area_path,
+        }),
     }
 }
 
@@ -283,6 +305,8 @@ fn submitted(kind: Option<IntegrationKind>, form: &NewIntegration) -> Draft {
         issue_type: form.issue_type.clone(),
         recipients: form.recipients.clone(),
         repository: form.repository.clone(),
+        project: form.project.clone(),
+        area_path: form.area_path.clone(),
         ..Draft::default()
     }
 }
@@ -419,7 +443,13 @@ pub async fn edit_integration(
         name: found.name.clone(),
         url: text("base_url"),
         project_key: text("project_key"),
-        issue_type: text("issue_type"),
+        issue_type: if kind == IntegrationKind::AzureDevops {
+            text("work_item_type")
+        } else {
+            text("issue_type")
+        },
+        project: text("project"),
+        area_path: text("area_path"),
         recipients: if kind == IntegrationKind::Email {
             target_of(&found.kind, &found.config)
         } else {
@@ -441,8 +471,8 @@ pub async fn edit_integration(
 }
 
 /// Where the stored secret is sent: changing it asks for the secret again.
-fn destination(config: &Value) -> [Option<&Value>; 3] {
-    ["base_url", "project_key", "repository"].map(|key| config.get(key))
+fn destination(config: &Value) -> [Option<&Value>; 4] {
+    ["base_url", "project_key", "repository", "project"].map(|key| config.get(key))
 }
 
 /// What an edit stores: the plain settings and, when it changes, the text to seal with the text for its tail.
@@ -914,7 +944,7 @@ pub async fn create_rule(
                     && IntegrationKind::parse(&i.kind).is_some_and(IntegrationKind::is_tracker)
             });
         if is_tracker {
-            return refuse("GitHub and GitLab open one issue per finding: choose immediate.").await;
+            return refuse("Issue trackers open one issue per finding: choose immediate.").await;
         }
     }
     let rule = NewRule {

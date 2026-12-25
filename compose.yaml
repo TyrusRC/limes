@@ -89,8 +89,9 @@ services:
   worker:
     <<: *limes
     command: ["worker"]
-    # The worker only needs postgres, so it is kept off the network the web service is on.
-    networks: [scan]
+    # The worker only needs postgres (and the screenshot renderer), so it is kept off the network the web service is
+    # on.
+    networks: [scan, render]
     environment:
       <<: *limes-env
       LIMES_SCAN_SLOTS: ${LIMES_SCAN_SLOTS:-2}
@@ -101,6 +102,8 @@ services:
       LIMES_NUCLEI_RATE: ${LIMES_NUCLEI_RATE:-50}
       LIMES_VULN_INTEL: ${LIMES_VULN_INTEL:-true}
       LIMES_GROMA_PORTS: ${LIMES_GROMA_PORTS:-}
+      # Screenshots are off while this is empty. With `--profile screenshots`: http://renderer:3000
+      LIMES_RENDERER_URL: ${LIMES_RENDERER_URL:-}
       LIMES_PUBLIC_URL: ${LIMES_PUBLIC_URL:-}
       # Email alerts are off without a host (docs/configuration.md, "Setting up email").
       LIMES_SMTP_HOST: ${LIMES_SMTP_HOST:-}
@@ -116,6 +119,48 @@ services:
       migrate: {condition: service_completed_successfully}
     mem_limit: ${WORKER_MEM:-4g}
     pids_limit: 1024
+
+  # Screenshots of web services: `docker compose --profile screenshots up -d` with LIMES_RENDERER_URL set, then
+  # switch them on per project (docs/user-guide.md). The renderer runs a browser over other people's pages: it gets
+  # nothing to steal, no database network and no route to the internet of its own. Its only way out is `egress`, which
+  # refuses every non-public address.
+  renderer:
+    profiles: [screenshots]
+    image: ${LIMES_RENDERER_IMAGE:-limes-renderer:local}
+    build: {context: ., target: renderer}
+    restart: unless-stopped
+    command: ["renderer"]
+    environment:
+      LIMES_LOG: ${LIMES_LOG:-info}
+      LIMES_RENDERER_PROXY: egress:3128
+    networks: [render]
+    read_only: true
+    tmpfs:
+      - /tmp:uid=10001,gid=10001,mode=0700,size=256m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    mem_limit: ${RENDERER_MEM:-1g}
+    memswap_limit: ${RENDERER_MEM:-1g}
+    cpus: ${RENDERER_CPUS:-1.5}
+    pids_limit: 256
+    depends_on: [egress]
+
+  egress:
+    profiles: [screenshots]
+    image: ${LIMES_IMAGE:-limes:local}
+    build: .
+    restart: unless-stopped
+    command: ["egress-proxy"]
+    environment:
+      LIMES_LOG: ${LIMES_LOG:-info}
+    networks: [render, egress]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
 
   # Optional HTTPS: `docker compose --profile tls up -d`. Set LIMES_DOMAIN, LIMES_ALLOWED_HOSTS and
   # LIMES_COOKIE_SECURE=true, and LIMES_TRUSTED_PROXIES to the backend subnet (see docs/configuration.md).
@@ -142,6 +187,11 @@ services:
 networks:
   backend:
   scan:
+  # Worker, renderer and egress proxy. Internal: no route out of the host.
+  render:
+    internal: true
+  # Only the egress proxy.
+  egress:
 
 volumes:
   postgres_data:

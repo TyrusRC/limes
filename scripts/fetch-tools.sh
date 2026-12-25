@@ -93,7 +93,18 @@ for protocol in "${protocols[@]}"; do
       >>"${work}/dropped-templates"
 done
 parts+=("${protocols[@]}")
-# Whatever changes or runs something on a target never ships.
+# The reviewed templates with side effects go to their own folder, which no level's directories include
+# (gated-templates.txt). Each must still be there under its id and ask only the service it is given.
+gated="${work}/gated"
+mkdir -p "${gated}"
+while read -r id path; do
+  [[ -z "${id}" || "${id}" == "#"* ]] && continue
+  grep -qx "id: ${id}" "${templates}/${path}" || { echo "error: gated template ${id} is not at ${path}" >&2; exit 1; }
+  [[ -z "$(LC_ALL=C awk -f "$(dirname "$0")/unsafe-templates.awk" "${templates}/${path}")" ]] \
+    || { echo "error: gated template ${id} could contact another service" >&2; exit 1; }
+  cp "${templates}/${path}" "${gated}/${id}.yaml"
+done <"$(dirname "$0")/gated-templates.txt"
+# Whatever changes or runs something on a target never ships otherwise.
 find "${parts[@]/#/${templates}/}" -type f -name '*.yaml' -print0 \
   | LC_ALL=C xargs -0 awk -v ids="$(dirname "$0")/denied-templates.txt" -f "$(dirname "$0")/intrusive-templates.awk" \
     >>"${work}/dropped-templates"
@@ -109,6 +120,7 @@ duplicate="$(for protocol in http "${protocols[@]}"; do
   find "${bundle}/${protocol}" -type f -name '*.yaml' -exec sed -n 's/^id: *//p' {} + | tr 'A-Z' 'a-z' | sort -u
 done | sort | uniq -d)"
 if [[ -n "${duplicate}" ]]; then echo "error: template ids used by two protocols: ${duplicate}" >&2; exit 1; fi
+cp -r "${gated}" "${bundle}/"
 cp "${templates}/LICENSE.md" "${bundle}/"
 grep -rhoE 'helpers/(payloads|wordlists)/[A-Za-z0-9_.-]+' "${bundle}" | sort -u | while read -r helper; do
   if [[ -f "${templates}/${helper}" ]]; then install -D -m 0644 "${templates}/${helper}" "${bundle}/${helper}"; fi

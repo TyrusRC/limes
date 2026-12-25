@@ -50,6 +50,12 @@ pub const EXCLUDED_TAGS: [&str; 18] = [
 ];
 /// The id list the image build uses, embedded so that a bundle built without it still runs none of these.
 const DENIED_TEMPLATES: &str = include_str!("../../../scripts/denied-templates.txt");
+/// The reviewed templates with side effects, one `id path` per line. The image build puts each in `gated/`, outside
+/// every directory a level runs; the worker names one only after recording that it is about to run it.
+const GATED_TEMPLATES: &str = include_str!("../../../scripts/gated-templates.txt");
+pub const GATED_DIRECTORY: &str = "gated";
+/// The one excluded tag a gated run lifts.
+const GATED_TAG: &str = "default-login";
 const CONCURRENCY: u32 = 10;
 /// Errors after which nuclei stops testing a host.
 const MAX_HOST_ERRORS: usize = 30;
@@ -108,6 +114,16 @@ pub struct NucleiInput {
     pub headers_file: Option<FilePath>,
     /// Requests per second over the whole run.
     pub rate: u32,
+    /// Run only this template of [`gated_ids`], instead of `directories`.
+    pub gated: Option<&'static str>,
+}
+
+/// The ids of the templates with side effects that a maximum scan may run, once per service.
+pub fn gated_ids() -> impl Iterator<Item = &'static str> {
+    GATED_TEMPLATES
+        .lines()
+        .filter_map(|line| line.split('#').next())
+        .filter_map(|line| line.split_whitespace().next())
 }
 
 fn denied_ids() -> impl Iterator<Item = &'static str> {
@@ -120,9 +136,19 @@ fn denied_ids() -> impl Iterator<Item = &'static str> {
 
 pub fn build_argv(input: &NucleiInput) -> Vec<OsString> {
     let mut argv = Argv::new().option("-l", &input.urls_file);
-    for part in &input.directories {
-        argv = argv.option("-t", format!("{}/{part}", input.templates_dir));
+    if let Some(id) = input.gated {
+        let file = format!("{}/{GATED_DIRECTORY}/{id}.yaml", input.templates_dir);
+        // A retried login is a second attempt against the account.
+        argv = argv.option("-t", file).option("-retries", 0);
+    } else {
+        for part in &input.directories {
+            argv = argv.option("-t", format!("{}/{part}", input.templates_dir));
+        }
     }
+    let excluded: Vec<&str> = EXCLUDED_TAGS
+        .into_iter()
+        .filter(|tag| input.gated.is_none() || *tag != GATED_TAG)
+        .collect();
     let list = |values: &[String]| (!values.is_empty()).then(|| values.join(","));
     argv.option_if_some("-s", list(&input.severities).as_ref())
         .option_if_some("-tags", list(&input.tags).as_ref())
@@ -135,7 +161,7 @@ pub fn build_argv(input: &NucleiInput) -> Vec<OsString> {
         .flag("-dc")
         .flag("-lna")
         .option("-pt", input.protocol)
-        .option("-etags", EXCLUDED_TAGS.join(","))
+        .option("-etags", excluded.join(","))
         .option("-eid", denied_ids().collect::<Vec<_>>().join(","))
         .option("-rl", input.rate)
         .option("-c", CONCURRENCY)
@@ -514,7 +540,33 @@ mod tests {
             resolvers_file: Some(path("/work/resolvers.txt")),
             headers_file: Some(path("/work/secrets/nuclei-headers")),
             rate: 50,
+            gated: None,
         }
+    }
+
+    #[test]
+    fn a_gated_run_takes_one_template_and_lifts_only_the_default_login_tag() {
+        let id = gated_ids().next().unwrap();
+        let argv: Vec<String> = build_argv(&NucleiInput {
+            gated: Some(id),
+            ..input()
+        })
+        .into_iter()
+        .map(|argument| argument.into_string().unwrap())
+        .collect();
+        let after = |flag: &str| {
+            let at = argv.iter().position(|argument| argument == flag).unwrap();
+            argv[at + 1].clone()
+        };
+        assert_eq!(argv.iter().filter(|argument| *argument == "-t").count(), 1);
+        assert_eq!(after("-t"), format!("/opt/templates/gated/{id}.yaml"));
+        assert_eq!(after("-retries"), "0");
+        let excluded = after("-etags");
+        assert!(!excluded.split(',').any(|tag| tag == "default-login"));
+        assert_eq!(excluded.split(',').count(), EXCLUDED_TAGS.len() - 1);
+        // The list never lifts an exclusion by id, and no level's directories hold these.
+        assert!(gated_ids().all(|id| !denied_ids().any(|denied| denied.eq_ignore_ascii_case(id))));
+        assert!(!TEMPLATE_SUBDIRECTORIES.contains(&GATED_DIRECTORY));
     }
 
     #[test]

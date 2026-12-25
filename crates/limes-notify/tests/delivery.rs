@@ -951,3 +951,101 @@ async fn a_tracker_backlog_is_capped_and_deferred_by_position(pool: PgPool) {
         Outcome::Deferred(300 + 2 * 3600)
     );
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn azure_devops_gets_one_work_item_per_new_finding_even_when_a_reply_is_lost(pool: PgPool) {
+    let s = setup(&pool).await;
+    let config = json!({"base_url": "https://dev.azure.com/acme", "project": "Web Shop",
+        "work_item_type": "Bug", "area_path": "Web Shop\\Edge"});
+    let config = limes_notify::validate_config(IntegrationKind::AzureDevops, &config).unwrap();
+    let id = make_integration(
+        &pool,
+        &s,
+        IntegrationKind::AzureDevops,
+        config,
+        Some("pat-token"),
+    )
+    .await;
+    rule_for(&pool, &s, id, "immediate").await;
+    let finding = new_finding(&pool, s.project).await;
+    finding_event(&pool, s.project, finding, "finding.regressed").await;
+    let delivery: i64 = sqlx::query_scalar("SELECT id FROM deliveries")
+        .fetch_one(&pool)
+        .await
+        .expect("only the new finding is queued");
+
+    let recorder = Arc::new(Recorder::default());
+    let deps = deps(&pool, &recorder);
+    *recorder.replies.lock().unwrap() = vec![(200, "garbled".into())];
+    let first = deliver(&deps, delivery, false).await.unwrap();
+    assert_eq!(first, Outcome::Retry("bad_reply"));
+    let (url, headers, body) = recorder.requests.lock().unwrap()[0].clone();
+    assert_eq!(
+        url,
+        "https://dev.azure.com/acme/Web%20Shop/_apis/wit/workitems/$Bug?api-version=6.0"
+    );
+    assert!(headers.contains(&("content-type".into(), "application/json-patch+json".into())));
+    // Base64 of ":pat-token".
+    assert!(headers.contains(&("authorization".into(), "Basic OnBhdC10b2tlbg==".into())));
+    assert!(!body.contains("EVIDENCE") && !body.contains("pat-token"));
+    assert!(
+        body.contains("System.AreaPath") && body.contains("Microsoft.VSTS.TCM.ReproSteps"),
+        "{body}"
+    );
+
+    let listing = json!({"workItems": [{"id": 12, "url": "https://evil.example/"}]});
+    *recorder.replies.lock().unwrap() = vec![(200, listing.to_string())];
+    assert_eq!(
+        deliver(&deps, delivery, false).await.unwrap(),
+        Outcome::Sent
+    );
+    let requests = recorder.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "no second work item");
+    assert_eq!(
+        requests[1].0,
+        "https://dev.azure.com/acme/Web%20Shop/_apis/wit/wiql?$top=1&api-version=6.0"
+    );
+    assert!(requests[1].2.contains("CONTAINS 'limes-ref:"));
+    assert_eq!(
+        alerts::finding_issue_urls(&pool, s.project, finding)
+            .await
+            .unwrap(),
+        ["https://dev.azure.com/acme/Web%20Shop/_workitems/edit/12"]
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn azure_devops_waits_out_a_rate_limit_and_stops_at_a_bad_token(pool: PgPool) {
+    let s = setup(&pool).await;
+    let config = json!({"base_url": "https://dev.azure.com/acme", "project": "Sec",
+        "work_item_type": "Issue", "area_path": ""});
+    let id = make_integration(
+        &pool,
+        &s,
+        IntegrationKind::AzureDevops,
+        config,
+        Some("pat-token"),
+    )
+    .await;
+    rule_for(&pool, &s, id, "immediate").await;
+    new_finding(&pool, s.project).await;
+    let delivery: i64 = sqlx::query_scalar("SELECT id FROM deliveries")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let deps = deps(&pool, &recorder);
+    *recorder.limit_headers.lock().unwrap() = (Some(900), None);
+    *recorder.replies.lock().unwrap() = vec![(429, "{}".into())];
+    assert_eq!(
+        deliver(&deps, delivery, false).await.unwrap(),
+        Outcome::Deferred(900)
+    );
+    *recorder.limit_headers.lock().unwrap() = (None, None);
+    // The lookup of the retry meets the sign-in page.
+    *recorder.replies.lock().unwrap() = vec![(203, "<html>".into())];
+    assert_eq!(
+        deliver(&deps, delivery, false).await.unwrap(),
+        Outcome::Failed("http_401")
+    );
+}

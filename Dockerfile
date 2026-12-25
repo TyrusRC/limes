@@ -44,7 +44,7 @@ ARG NUCLEI_TEMPLATES_SHA256=403b5f3f23386ff59f044f374206125f75d8f777af844c53af12
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl unzip \
     && rm -rf /var/lib/apt/lists/*
-COPY scripts/fetch-tools.sh scripts/unsafe-templates.awk scripts/intrusive-templates.awk scripts/protocol-templates.awk scripts/denied-templates.txt scripts/allow-templates.sh scripts/allowed-templates.txt /usr/local/bin/
+COPY scripts/fetch-tools.sh scripts/unsafe-templates.awk scripts/intrusive-templates.awk scripts/protocol-templates.awk scripts/denied-templates.txt scripts/allow-templates.sh scripts/allowed-templates.txt scripts/gated-templates.txt /usr/local/bin/
 RUN SUBFINDER_VERSION="$SUBFINDER_VERSION" SUBFINDER_SHA256="$SUBFINDER_SHA256" \
     DNSX_VERSION="$DNSX_VERSION" DNSX_SHA256="$DNSX_SHA256" \
     HTTPX_VERSION="$HTTPX_VERSION" HTTPX_SHA256="$HTTPX_SHA256" \
@@ -56,6 +56,35 @@ RUN SUBFINDER_VERSION="$SUBFINDER_VERSION" SUBFINDER_SHA256="$SUBFINDER_SHA256" 
     NUCLEI_TEMPLATES_VERSION="$NUCLEI_TEMPLATES_VERSION" NUCLEI_TEMPLATES_SHA256="$NUCLEI_TEMPLATES_SHA256" \
     fetch-tools.sh /out/tools
 
+# The screenshot renderer (`--target renderer`, compose profile `screenshots`): the Obscura headless browser, pinned
+# by version and SHA-256 (the release's SHA256SUMS). linux/amd64 only.
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS obscura
+ARG OBSCURA_VERSION=0.2.9
+ARG OBSCURA_SHA256=c96b3997f6a9993b113d3f680d4c0799583dace51bc6329803b34d9ec9c71b25
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/obscura.tar.gz \
+        "https://github.com/h4ckf0r0day/obscura/releases/download/v${OBSCURA_VERSION}/obscura-x86_64-linux.tar.gz" \
+    && echo "${OBSCURA_SHA256}  /tmp/obscura.tar.gz" | sha256sum -c - \
+    && mkdir /out \
+    && tar -xzf /tmp/obscura.tar.gz -C /out obscura
+
+# Only the browser and the service that drives it.
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS renderer
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates fonts-liberation \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --user-group --no-create-home --home-dir /nonexistent \
+        --shell /usr/sbin/nologin limes
+COPY --from=build /out/limes /usr/local/bin/limes
+COPY --from=obscura /out /opt/obscura
+USER 10001:10001
+WORKDIR /tmp
+ENTRYPOINT ["/usr/local/bin/limes"]
+CMD ["renderer"]
+
+# The application image. It is last so that a build without `--target` makes it.
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 # ca-certificates: TLS verification for outbound requests. nmap: the optional fallback that identifies services groma
 # could not (`LIMES_NMAP_FALLBACK`); it is the distribution package of the pinned base image, linked into the tools

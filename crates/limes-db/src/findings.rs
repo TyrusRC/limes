@@ -929,6 +929,8 @@ pub async fn recheck_target(
                       AND right(a.value, length(r.value) + 1) = '.' || r.value
                     ORDER BY length(r.value) DESC LIMIT 1))
             WHEN a.kind = 'hostname' AND a.scope_tier = 'co_brand' AND a.active_authorized THEN a.id
+            WHEN a.kind IN ('ip', 'cidr') AND a.scope_tier = 'owned_host' AND a.active_authorized THEN
+                CASE WHEN a.derived_from_network THEN a.parent_id ELSE a.id END
          END
          FROM assets a WHERE a.project_id = $1 AND a.id = $2 AND a.state <> 'retired'",
     )

@@ -14,7 +14,8 @@ mod url_policy;
 pub use allowlist::host_matches_allowlist;
 pub use error::NetError;
 pub use fetch::{
-    FetchLimits, Fetched, allowlisted_get, pinned_get, pinned_get_unless, pinned_post,
+    FetchLimits, Fetched, allowlisted_get, pinned_get, pinned_get_at, pinned_get_unless,
+    pinned_post,
 };
 pub use records::{MAX_RECORD_CHARS, MAX_RECORDS, RecordAnswer, RecordKind, SystemRecordResolver};
 pub use resolve::{Resolve, SystemResolver, resolve_vetted};

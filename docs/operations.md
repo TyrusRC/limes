@@ -47,6 +47,10 @@ For an installation that runs a released image instead of building from source, 
   fixed port). After a bump of nuclei, also check that an `ssl` run with the dead proxy still fetches no URL from a
   certificate (`docs/security-model.md`). After a bump of nuclei, compare `nuclei -h` with the flags in
   `crates/limes-scanners/src/nuclei.rs`.
+- Screenshot browser: `OBSCURA_VERSION` and `OBSCURA_SHA256` in `Dockerfile`, the `obscura-x86_64-linux.tar.gz` line
+  of the release's `SHA256SUMS` (github.com/h4ckf0r0day/obscura). The browser has no sandbox of its own and is young:
+  read the release notes, and after a bump check again that every request goes to `--proxy` (run
+  `cargo test -p limes --test render_obscura -- --ignored`, see that file). A native install uses the same release.
 - Rust: `rust-toolchain.toml` and the `rust:` tag in `Dockerfile` must match.
 
 ## Retention

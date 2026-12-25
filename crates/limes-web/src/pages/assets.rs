@@ -12,6 +12,7 @@ use limes_core::{
     asset::{self, AssetError, AssetKind},
     tag::{self as tag_rules, TagError},
 };
+use limes_db::screenshots;
 use limes_db::{
     DbError,
     assets::{self, Asset, AssetFilter, CandidateDecision, Fact, FactVersion},
@@ -251,6 +252,7 @@ struct BestFix {
 #[derive(Template)]
 #[template(path = "asset_detail.html")]
 struct AssetPage {
+    screenshots: Vec<screenshots::Listed>,
     page: Page,
     base: String,
     asset: Asset,
@@ -277,7 +279,9 @@ struct AssetPage {
     can_scan: bool,
     can_decide: bool,
     can_manage: bool,
-    is_co_brand: bool,
+    /// Active testing of this asset is a person's to authorise and revoke.
+    has_testing_switch: bool,
+    may_authorise: bool,
     is_active_authorized: bool,
     /// A host outside the owned roots, which scans only test as a web site.
     is_web_only: bool,
@@ -528,6 +532,7 @@ pub async fn add(
         state: &state,
         user_id: principal.user_id(),
         project_id: scope.project().id,
+        is_admin: scope.role().allows(limes_core::role::Role::Admin),
     };
     let category = match adder.category(&form.category).await? {
         Ok(category) => category,
@@ -692,6 +697,7 @@ async fn render_detail(
     };
     let facts = assets::facts(&state.pool, project_id, asset_id).await?;
     let history = assets::fact_history(&state.pool, project_id, asset_id).await?;
+    let screenshots = screenshots::for_assets(&state.pool, project_id, &[asset_id]).await?;
     let filter = FindingFilter {
         asset_id: Some(asset_id),
         unresolved_only: true,
@@ -711,7 +717,11 @@ async fn render_detail(
         .collect();
     let can_scan = scope.role().allows(limes_core::role::Role::Standard)
         && ((asset.scope_tier == "owned_root" && asset.kind == "root_domain")
-            || (is_web_only && (is_active_authorized || asset.scope_tier == "owned_host")));
+            || (is_web_only && (is_active_authorized || asset.scope_tier == "owned_host"))
+            || (matches!(asset.kind.as_str(), "ip" | "cidr")
+                && asset.scope_tier == "owned_host"
+                && is_active_authorized
+                && limes_core::asset::scan_addresses(&asset.value).is_ok()));
     let notes =
         remediation::list_notes(&state.pool, project_id, NoteTarget::Asset(asset_id)).await?;
     let asset_tags = tags::for_asset(&state.pool, project_id, asset_id).await?;
@@ -738,7 +748,11 @@ async fn render_detail(
             page: principal.page_in(scope, Section::Assets),
             base: base_url(scope),
             can_manage: scope.role().allows(limes_core::role::Role::Standard),
-            is_co_brand: asset.scope_tier == "co_brand",
+            has_testing_switch: asset.scope_tier == "co_brand"
+                || (matches!(asset.kind.as_str(), "ip" | "cidr")
+                    && asset.scope_tier == "owned_host"),
+            may_authorise: !matches!(asset.kind.as_str(), "ip" | "cidr")
+                || scope.role().allows(limes_core::role::Role::Admin),
             is_active_authorized,
             is_web_only,
             cadence_tiers: &assets::CADENCE_TIERS,
@@ -759,6 +773,7 @@ async fn render_detail(
                 })
                 .collect(),
             history: history.into_iter().map(version_row).collect(),
+            screenshots,
             notes,
             tags: asset_tags,
             addable_tags,
@@ -935,6 +950,12 @@ pub async fn active_testing(
             errors,
         )
         .await;
+    }
+    let is_address = assets::find(&state.pool, project_id, asset_id)
+        .await?
+        .is_some_and(|asset| matches!(asset.kind.as_str(), "ip" | "cidr"));
+    if authorise && is_address && !scope.role().allows(limes_core::role::Role::Admin) {
+        return Ok(views::forbidden(principal.page()));
     }
     let changed =
         assets::set_active_authorized(&state.pool, project_id, asset_id, authorise).await?;

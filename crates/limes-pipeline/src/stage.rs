@@ -121,10 +121,40 @@ impl Stage {
         }
     }
 
+    /// Whether the stage may run for an address or network: port scan, then probe and checks on what is open. The
+    /// other stages search or test by name.
+    pub fn is_allowed_on_addresses(self) -> bool {
+        matches!(
+            self,
+            Self::Network | Self::NmapFallback | Self::Probe | Self::Checks
+        )
+    }
+
     /// Whether the output of a stopped or failed stage is still ingested. A half-run vulnerability scan
     /// must not be able to "fix" anything, so its findings are only submitted when the stage succeeds.
     pub fn keeps_partial_output(self) -> bool {
         !matches!(self, Self::Dast | Self::Nuclei)
+    }
+}
+
+/// What kind of target a run has, which limits its stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// An owned root domain and the hosts under it.
+    Full,
+    /// A host outside the owned roots: tested as a web site only.
+    WebOnly,
+    /// A public address or network the project owns.
+    Addresses,
+}
+
+impl Reach {
+    pub fn allows(self, stage: Stage) -> bool {
+        match self {
+            Self::Full => true,
+            Self::WebOnly => stage.is_allowed_outside_roots(),
+            Self::Addresses => stage.is_allowed_on_addresses(),
+        }
     }
 }
 
@@ -173,25 +203,25 @@ pub fn next_stage_after(mode: RunMode, stage: Stage, optional: OptionalStages) -
     stages.get(position + 1).copied().or(last)
 }
 
-/// The first stage of a run; with `web_only`, the first one allowed outside the owned roots.
-pub fn first_stage_for(mode: RunMode, web_only: bool) -> Stage {
+/// The first stage of a run that its `reach` allows.
+pub fn first_stage_for(mode: RunMode, reach: Reach) -> Stage {
     let first = first_stage(mode);
-    if web_only && !first.is_allowed_outside_roots() {
-        return next_stage_for(mode, first, OptionalStages::default(), true).unwrap_or(first);
+    if reach.allows(first) {
+        return first;
     }
-    first
+    next_stage_for(mode, first, OptionalStages::default(), reach).unwrap_or(first)
 }
 
-/// [`next_stage_after`]; with `web_only`, stages that are not allowed outside the owned roots are skipped.
+/// [`next_stage_after`], skipping the stages that `reach` does not allow.
 pub fn next_stage_for(
     mode: RunMode,
     stage: Stage,
     optional: OptionalStages,
-    web_only: bool,
+    reach: Reach,
 ) -> Option<Stage> {
     let mut next = next_stage_after(mode, stage, optional);
     while let Some(candidate) = next {
-        if !web_only || candidate.is_allowed_outside_roots() {
+        if reach.allows(candidate) {
             break;
         }
         next = next_stage_after(mode, candidate, optional);
@@ -201,9 +231,9 @@ pub fn next_stage_for(
 
 /// How many steps a run has in all: the `planned` ones so far and those that follow `last`. A step is planned only
 /// when the one before it ends, and the optional ones depend on the worker, so the total can grow by them.
-pub fn total_steps(mode: RunMode, web_only: bool, planned: usize, last: Stage) -> usize {
+pub fn total_steps(mode: RunMode, reach: Reach, planned: usize, last: Stage) -> usize {
     let following = std::iter::successors(Some(last), |stage| {
-        next_stage_for(mode, *stage, OptionalStages::default(), web_only)
+        next_stage_for(mode, *stage, OptionalStages::default(), reach)
     });
     planned + following.skip(1).count()
 }
@@ -212,11 +242,17 @@ pub fn total_steps(mode: RunMode, web_only: bool, planned: usize, last: Stage) -
 mod tests {
     #[test]
     fn the_total_counts_planned_and_following_steps() {
-        assert_eq!(total_steps(RunMode::Asm, false, 1, Stage::Discovery), 6);
-        assert_eq!(total_steps(RunMode::Asm, true, 1, Stage::Resolve), 4);
+        assert_eq!(
+            total_steps(RunMode::Asm, Reach::Full, 1, Stage::Discovery),
+            6
+        );
+        assert_eq!(
+            total_steps(RunMode::Asm, Reach::WebOnly, 1, Stage::Resolve),
+            4
+        );
         // A retry that starts late, and the optional last step.
-        assert_eq!(total_steps(RunMode::Full, false, 1, Stage::Crawl), 2);
-        assert_eq!(total_steps(RunMode::Asm, false, 7, Stage::Nuclei), 7);
+        assert_eq!(total_steps(RunMode::Full, Reach::Full, 1, Stage::Crawl), 2);
+        assert_eq!(total_steps(RunMode::Asm, Reach::Full, 7, Stage::Nuclei), 7);
     }
 
     use super::*;
@@ -325,16 +361,39 @@ mod tests {
             ),
             (RunMode::Check, &[Stage::Probe, Stage::Checks][..]),
         ] {
-            let mut stages = vec![first_stage_for(mode, true)];
-            while let Some(next) = next_stage_for(mode, stages[stages.len() - 1], all, true) {
+            let mut stages = vec![first_stage_for(mode, Reach::WebOnly)];
+            while let Some(next) =
+                next_stage_for(mode, stages[stages.len() - 1], all, Reach::WebOnly)
+            {
                 stages.push(next);
             }
             assert_eq!(stages, wanted, "{mode:?}");
         }
-        assert_eq!(first_stage_for(RunMode::Asm, false), Stage::Discovery);
+        assert_eq!(first_stage_for(RunMode::Asm, Reach::Full), Stage::Discovery);
         assert_eq!(
-            next_stage_for(RunMode::Asm, Stage::Network, all, false),
+            next_stage_for(RunMode::Asm, Stage::Network, all, Reach::Full),
             Some(Stage::NmapFallback)
+        );
+    }
+
+    #[test]
+    fn address_runs_scan_ports_then_probe_and_check() {
+        let all = OptionalStages {
+            nmap_fallback: false,
+            nuclei: true,
+        };
+        for mode in [RunMode::Asm, RunMode::Full] {
+            let mut stages = vec![first_stage_for(mode, Reach::Addresses)];
+            while let Some(next) =
+                next_stage_for(mode, stages[stages.len() - 1], all, Reach::Addresses)
+            {
+                stages.push(next);
+            }
+            assert_eq!(stages, [Stage::Network, Stage::Probe, Stage::Checks]);
+        }
+        assert_eq!(
+            first_stage_for(RunMode::Check, Reach::Addresses),
+            Stage::Probe
         );
     }
 

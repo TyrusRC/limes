@@ -33,10 +33,12 @@ mod run;
 mod runner;
 mod scheduler;
 pub mod scope;
+mod screenshots;
 mod sink;
 mod stage;
 mod stream;
 mod vigil_findings;
+pub mod waf_audit;
 mod worker;
 
 pub use checks::{
@@ -54,12 +56,13 @@ pub use runner::JobControl;
 pub use scheduler::{
     SchedulerOptions, enqueue_due_monitoring, enqueue_due_scans, reap_expired_leases,
 };
+pub use screenshots::{Capture, SCREENSHOT_JOB_KIND, enqueue_due_screenshots};
 pub use sink::{
     BoxFuture, FindingBatch, FindingSink, IdentityError, IdentityHeader, IdentityProvider,
     LoggingFindingSink, NoIdentity, NucleiCoverage, SinkError, VigilCoverage,
 };
 pub use stage::{
-    OptionalStages, Stage, first_stage, first_stage_for, next_stage, next_stage_after,
+    OptionalStages, Reach, Stage, first_stage, first_stage_for, next_stage, next_stage_after,
     next_stage_for, stages_for, total_steps,
 };
 pub use worker::Worker;

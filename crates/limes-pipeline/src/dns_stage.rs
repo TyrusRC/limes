@@ -103,7 +103,8 @@ pub(crate) async fn collect<R>(
 where
     R: Resolve + Send + Sync + 'static,
 {
-    let name = host.name.as_str();
+    let name = host.name.to_string();
+    let name = name.as_str();
     let nameservers = if is_root {
         match resolver.records(name, RecordKind::Ns).await {
             Ok(RecordAnswer::Records(servers)) => Finding::Found(servers),
@@ -434,7 +435,7 @@ mod tests {
         VettedHost {
             partly_excluded: false,
             asset_id: 1,
-            name: Hostname::parse("www.example.com").unwrap(),
+            name: limes_scanners::Host::Name(Hostname::parse("www.example.com").unwrap()),
             addresses: Vec::new(),
         }
     }

@@ -5,6 +5,7 @@
 //! finished run carries no polling attributes, so the polling stops by itself.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
@@ -12,10 +13,10 @@ use limes_core::role::Role;
 use limes_core::scan_level::ScanProfile;
 use limes_db::{
     assets::{self, AssetFilter},
-    record_audit_event,
+    gated, record_audit_event,
     scans::{self, CommandLogRow, RunFilter, RunMode, RunStatus, RunTrigger, ScanError, ScanJob},
 };
-use limes_pipeline::{PipelineError, Stage, retry_failed_step, start_run, total_steps};
+use limes_pipeline::{PipelineError, Reach, Stage, retry_failed_step, start_run, total_steps};
 use serde::Deserialize;
 
 use super::remediation::parse_due_date;
@@ -110,6 +111,8 @@ struct ScansPage {
     roots: Vec<RootChoice>,
     /// Hosts outside the owned roots that may be tested.
     hosts: Vec<RootChoice>,
+    /// Declared public addresses and networks small enough to scan.
+    networks: Vec<RootChoice>,
     modes: &'static [&'static str],
     statuses: &'static [&'static str],
     filter_type: String,
@@ -159,6 +162,10 @@ struct RunStatusFragment {
     started_at: String,
     finished_at: String,
     jobs: Vec<JobView>,
+    /// Checks with side effects this run left out: service and template id.
+    skipped: Vec<(String, String)>,
+    /// Checks with side effects the ended run tried without getting a result.
+    unknown: Vec<(String, String)>,
     is_active: bool,
     can_stop: bool,
     poll_seconds: u8,
@@ -208,13 +215,24 @@ async fn progress(
         .acquire()
         .await
         .map_err(limes_db::DbError::from)?;
-    let web_only = scans::is_web_only(&mut connection, project_id, root).await?;
+    // The root of an address run is shown as the address or network itself.
+    let reach = if root
+        .split('/')
+        .next()
+        .is_some_and(|text| text.parse::<IpAddr>().is_ok())
+    {
+        Reach::Addresses
+    } else if scans::is_web_only(&mut connection, project_id, root).await? {
+        Reach::WebOnly
+    } else {
+        Reach::Full
+    };
     Ok(Some(Progress {
         done: jobs
             .iter()
             .filter(|job| !matches!(job.status.as_str(), "queued" | "running"))
             .count(),
-        total: total_steps(mode, web_only, jobs.len(), last),
+        total: total_steps(mode, reach, jobs.len(), last),
     }))
 }
 
@@ -361,6 +379,15 @@ async fn render_list(
             value: asset.value,
         })
         .collect();
+    let networks = scans::address_targets(&state.pool, project_id, MAX_STANDALONE_TARGETS)
+        .await
+        .map_err(scan_failure)?
+        .into_iter()
+        .map(|asset| RootChoice {
+            id: asset.id,
+            value: asset.value,
+        })
+        .collect();
     Ok(views::render(
         status,
         &ScansPage {
@@ -369,6 +396,7 @@ async fn render_list(
             runs: rows,
             roots,
             hosts,
+            networks,
             modes: &MODES,
             statuses: &STATUSES,
             filter_type,
@@ -445,7 +473,7 @@ pub async fn start(
         Err(ScanError::NotScannableRoot) => {
             return refuse(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "A scan starts from an owned root domain or an authorised host outside your root domains.",
+                "A scan starts from an owned root domain, an authorised host outside your root domains, or an approved public address or network of at most a /24 (IPv4) or /120 (IPv6).",
             )
             .await;
         }
@@ -561,7 +589,15 @@ async fn load_status(
     } else {
         String::new()
     };
+    let skipped = gated::skipped(&state.pool, project_id, run_id).await?;
+    let unknown = if is_active {
+        Vec::new()
+    } else {
+        gated::unknown(&state.pool, project_id, run_id).await?
+    };
     Ok(Some(RunStatusFragment {
+        skipped,
+        unknown,
         progress,
         retry_stage,
         csrf_token: principal.page().csrf_token,

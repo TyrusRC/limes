@@ -23,6 +23,8 @@ tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "s
 limes-crypto = { version = "0.1.0", path = "../../crates/limes-crypto" }
 limes-notify = { version = "0.1.0", path = "../../crates/limes-notify" }
 limes-pipeline = { path = "../../crates/limes-pipeline" }
+limes-net = { version = "0.1.0", path = "../../crates/limes-net" }
+limes-render = { version = "0.1.0", path = "../../crates/limes-render" }
 tokio-util = "0.7"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["json", "env-filter"] }
@@ -31,4 +33,6 @@ tracing-subscriber = { version = "0.3.24", features = ["json", "env-filter"] }
 workspace = true
 
 [dev-dependencies]
+tempfile = "3"
+tokio = { version = "1.54.2", features = ["io-util"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "migrate", "macros"] }

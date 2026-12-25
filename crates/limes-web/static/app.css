@@ -274,6 +274,10 @@ dl.values { gap: 0.1rem 0.9rem; margin: 0; font-size: 0.8125rem; }
 .notes li { padding: 0.6rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .tags { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0 0 0.75rem; padding: 0; list-style: none; }
 .tags li { display: inline-flex; align-items: center; gap: 0.25rem; }
+.shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+.shot { margin: 0; }
+.shot img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--radius); }
+.thumb { display: block; width: 8rem; height: auto; border: 1px solid var(--line); }
 
 /* Cards of numbers */
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 1rem; margin-bottom: 1.5rem; }

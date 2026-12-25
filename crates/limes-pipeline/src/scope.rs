@@ -2,14 +2,15 @@
 //! job runs only against targets that passed, and any error refuses it.
 
 use crate::stage::Stage;
+use limes_core::asset::scan_addresses;
 use limes_core::ip::is_public_ip;
-use limes_core::scope_exclusion::{ExclusionRule, is_excluded_address, is_excluded_host};
+use limes_core::scope_exclusion::{Cidr, ExclusionRule, is_excluded_address, is_excluded_host};
 use limes_db::scans::{self, ScanAsset};
 use limes_db::scope_rules;
 use limes_net::{Resolve, resolve_vetted};
-use limes_scanners::{Hostname, Scope};
+use limes_scanners::{Host, Hostname, IpAddress, Scope};
 use sqlx::PgPool;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,6 +19,8 @@ use tokio::task::JoinSet;
 /// Hostnames resolved at the same time while vetting.
 const RESOLVE_CONCURRENCY: usize = 32;
 const DNS_TIMEOUT: Duration = Duration::from_secs(10);
+/// The asset id of a scanned address that has no asset (yet): only a port scan looks at one.
+pub const NO_ASSET: i64 = 0;
 
 /// Why a job was refused. Reasons are fixed strings, safe to store and show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -26,8 +29,12 @@ pub enum ScopeRefusal {
     AssetMissing,
     #[error("the asset's scope tier does not allow scanning")]
     TierNotScannable,
-    #[error("only domain and host assets can be scanned")]
+    #[error("this stage cannot run for this kind of asset")]
     UnsupportedTarget,
+    #[error("the address or network is not approved for scanning")]
+    NotApproved,
+    #[error("only public networks of at most a /24 (IPv4) or /120 (IPv6) can be scanned")]
+    NetworkNotScannable,
     #[error("a host outside the owned root domains is only tested as a web site")]
     WebOnlyTarget,
     #[error("no target resolved to public addresses only")]
@@ -41,7 +48,8 @@ pub enum ScopeRefusal {
 #[derive(Debug, Clone)]
 pub struct VettedHost {
     pub asset_id: i64,
-    pub name: Hostname,
+    /// A DNS name, or the address itself in a run of an address or network.
+    pub name: Host,
     /// Empty for stages that only use DNS or third-party data.
     pub addresses: Vec<IpAddr>,
     /// Some of the host's addresses are excluded and were left out (port stages only). The host was not fully
@@ -79,15 +87,22 @@ impl VettedTargets {
         }
     }
 
+    /// The DNS names among the hosts; address targets have none.
     pub fn names(&self) -> Vec<Hostname> {
-        self.hosts.iter().map(|host| host.name.clone()).collect()
+        self.hosts
+            .iter()
+            .filter_map(|host| host.name.name().cloned())
+            .collect()
     }
 }
 
 /// Applies the gate for `stage` to the run's root asset and the hostnames under it.
 ///
 /// - Every stage: the asset must exist in the project and be actively scannable (owned tiers; `co_brand` only
-///   with `active_authorized`; candidates and rejected never) and must be a domain or host.
+///   with `active_authorized`; candidates and rejected never).
+/// - An address or network must be approved (see [`scans::is_approved_address`]), public throughout and at most a /24
+///   or /120. Only the port stages, probe and checks run for it. Exclusion rules and addresses a person ruled out are
+///   left out one by one; after the port stage only addresses with something recorded remain.
 /// - A root outside the owned roots (or on a shared hosting platform) is a target on its own, for web testing only:
 ///   the stages that scan ports or search for names are refused, and other names are not added.
 /// - Active stages: each target hostname is resolved now and kept only when **every** answer is public; a lookup
@@ -107,8 +122,19 @@ pub async fn authorise<R>(
 where
     R: Resolve + Send + Sync + 'static,
 {
-    let (root, web_only, candidates, rules) =
-        load_candidates(pool, project_id, root_asset_id).await?;
+    let root = load_root(pool, project_id, root_asset_id).await?;
+    if root.is_address_kind() {
+        let (hosts, was_excluded) = address_hosts(pool, project_id, &root, stage).await?;
+        if hosts.is_empty() && was_excluded {
+            return Err(ScopeRefusal::Excluded);
+        }
+        return Ok(VettedTargets {
+            root,
+            web_only: false,
+            hosts: with_something_to_test(pool, project_id, hosts, stage).await?,
+        });
+    }
+    let (root, web_only, candidates, rules) = load_candidates(pool, project_id, root).await?;
     if web_only && !stage.is_allowed_outside_roots() {
         return Err(ScopeRefusal::WebOnlyTarget);
     }
@@ -117,7 +143,7 @@ where
             .into_iter()
             .map(|(asset_id, name)| VettedHost {
                 asset_id,
-                name,
+                name: Host::Name(name),
                 addresses: Vec::new(),
                 partly_excluded: false,
             })
@@ -143,6 +169,36 @@ where
     })
 }
 
+/// The gate for one host asset and nothing under it: the same rules as [`authorise`], without resolving every name
+/// below a root domain to look at one of them.
+pub async fn authorise_asset<R>(
+    pool: &PgPool,
+    resolver: &Arc<R>,
+    project_id: i64,
+    asset_id: i64,
+    stage: Stage,
+) -> Result<VettedHost, ScopeRefusal>
+where
+    R: Resolve + Send + Sync + 'static,
+{
+    let root = load_root(pool, project_id, asset_id).await?;
+    // One asset by its DNS name: addresses and networks have none.
+    if root.is_address_kind() {
+        return Err(ScopeRefusal::UnsupportedTarget);
+    }
+    let (_, web_only, mut candidates, rules) = load_candidates(pool, project_id, root).await?;
+    if web_only && !stage.is_allowed_outside_roots() {
+        return Err(ScopeRefusal::WebOnlyTarget);
+    }
+    candidates.retain(|(id, _)| *id == asset_id);
+    let (mut hosts, was_excluded) = vet_addresses(resolver, candidates, &rules, stage).await;
+    hosts.pop().ok_or(if was_excluded {
+        ScopeRefusal::Excluded
+    } else {
+        ScopeRefusal::NoVettedTargets
+    })
+}
+
 /// Applies the gate for an active stage again to `names`, which [`authorise`] let through earlier in the same job: a
 /// job can outlast a DNS change or a decision about an asset. Returns the hosts that still pass, possibly none.
 pub async fn reauthorise<R>(
@@ -156,7 +212,13 @@ pub async fn reauthorise<R>(
 where
     R: Resolve + Send + Sync + 'static,
 {
-    let (_, _, mut candidates, rules) = load_candidates(pool, project_id, root_asset_id).await?;
+    let root = load_root(pool, project_id, root_asset_id).await?;
+    if root.is_address_kind() {
+        let (mut hosts, _) = address_hosts(pool, project_id, &root, stage).await?;
+        hosts.retain(|host| names.contains(&host.name.to_string()));
+        return Ok(hosts);
+    }
+    let (_, _, mut candidates, rules) = load_candidates(pool, project_id, root).await?;
     candidates.retain(|(_, name)| names.contains(name.as_str()));
     let (hosts, _) = vet_addresses(resolver, candidates, &rules, stage).await;
     Ok(hosts)
@@ -174,8 +236,11 @@ pub async fn dns_targets<R>(
 where
     R: Resolve + Send + Sync + 'static,
 {
-    let (root, web_only, candidates, rules) =
-        load_candidates(pool, project_id, root_asset_id).await?;
+    let root = load_root(pool, project_id, root_asset_id).await?;
+    if root.is_address_kind() {
+        return Err(ScopeRefusal::UnsupportedTarget);
+    }
+    let (root, web_only, candidates, rules) = load_candidates(pool, project_id, root).await?;
     let mut hosts = Vec::new();
     let mut pending = candidates.into_iter().filter(|_| !web_only);
     loop {
@@ -200,7 +265,7 @@ where
             if !is_excluded {
                 hosts.push(VettedHost {
                     asset_id,
-                    name,
+                    name: Host::Name(name),
                     addresses: Vec::new(),
                     partly_excluded: false,
                 });
@@ -215,11 +280,12 @@ where
     })
 }
 
-async fn load_candidates(
+/// The run's root asset, which must exist and be in an actively scannable tier.
+async fn load_root(
     pool: &PgPool,
     project_id: i64,
     root_asset_id: i64,
-) -> Result<(ScanAsset, bool, Vec<(i64, Hostname)>, Vec<ExclusionRule>), ScopeRefusal> {
+) -> Result<ScanAsset, ScopeRefusal> {
     let mut connection = pool
         .acquire()
         .await
@@ -231,9 +297,105 @@ async fn load_candidates(
     if !root.is_actively_scannable() {
         return Err(ScopeRefusal::TierNotScannable);
     }
-    if !matches!(root.kind.as_str(), "root_domain" | "hostname") {
+    Ok(root)
+}
+
+/// The addresses of an address or network root that may be touched now, and whether an exclusion rule left any out.
+async fn address_hosts(
+    pool: &PgPool,
+    project_id: i64,
+    root: &ScanAsset,
+    stage: Stage,
+) -> Result<(Vec<VettedHost>, bool), ScopeRefusal> {
+    if !stage.is_allowed_on_addresses() {
         return Err(ScopeRefusal::UnsupportedTarget);
     }
+    let failed = |_| ScopeRefusal::CheckFailed;
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|_| ScopeRefusal::CheckFailed)?;
+    if !scans::is_approved_address(&mut connection, project_id, root.id)
+        .await
+        .map_err(failed)?
+    {
+        return Err(ScopeRefusal::NotApproved);
+    }
+    let all = scan_addresses(&root.value).map_err(|_| ScopeRefusal::NetworkNotScannable)?;
+    let rules = scope_rules::active_rules(&mut *connection, project_id)
+        .await
+        .map_err(|_| ScopeRefusal::CheckFailed)?;
+    let ruled_out = scans::ruled_out_addresses(&mut connection, project_id)
+        .await
+        .map_err(failed)?
+        .iter()
+        .map(|value| value.parse::<Cidr>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ScopeRefusal::CheckFailed)?;
+    let found = all.len();
+    let allowed: Vec<IpAddr> = all
+        .into_iter()
+        .filter(|address| !is_excluded_address(&rules, *address))
+        .collect();
+    let was_excluded = allowed.len() != found;
+    let allowed: Vec<(IpAddr, String)> = allowed
+        .into_iter()
+        .filter(|address| !ruled_out.iter().any(|range| range.contains(*address)))
+        .map(|address| (address, address.to_string()))
+        .collect();
+    let values: Vec<String> = allowed.iter().map(|(_, value)| value.clone()).collect();
+    let ids: HashMap<String, i64> = scans::address_asset_ids(&mut connection, project_id, &values)
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .collect();
+    let mut hosts = Vec::with_capacity(allowed.len());
+    for (address, value) in allowed {
+        hosts.push(VettedHost {
+            asset_id: ids.get(&value).copied().unwrap_or(NO_ASSET),
+            name: Host::Address(IpAddress::parse(&value).map_err(|_| ScopeRefusal::CheckFailed)?),
+            addresses: vec![address],
+            partly_excluded: false,
+        });
+    }
+    Ok((hosts, was_excluded))
+}
+
+/// The port scan takes every address. Later stages take only those on which something was found.
+async fn with_something_to_test(
+    pool: &PgPool,
+    project_id: i64,
+    mut hosts: Vec<VettedHost>,
+    stage: Stage,
+) -> Result<Vec<VettedHost>, ScopeRefusal> {
+    if stage == Stage::Network {
+        return Ok(hosts);
+    }
+    let ids: Vec<i64> = hosts.iter().map(|host| host.asset_id).collect();
+    let found: HashSet<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT asset_id FROM asset_facts
+         WHERE project_id = $1 AND asset_id = ANY($2) AND kind IN ('ports', 'http')",
+    )
+    .bind(project_id)
+    .bind(&ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ScopeRefusal::CheckFailed)?
+    .into_iter()
+    .collect();
+    hosts.retain(|host| found.contains(&host.asset_id));
+    Ok(hosts)
+}
+
+async fn load_candidates(
+    pool: &PgPool,
+    project_id: i64,
+    root: ScanAsset,
+) -> Result<(ScanAsset, bool, Vec<(i64, Hostname)>, Vec<ExclusionRule>), ScopeRefusal> {
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|_| ScopeRefusal::CheckFailed)?;
     let rules = scope_rules::active_rules(&mut *connection, project_id)
         .await
         .map_err(|_| ScopeRefusal::CheckFailed)?;
@@ -308,7 +470,7 @@ where
             } else if !addresses.is_empty() {
                 vetted.push(VettedHost {
                     asset_id,
-                    name,
+                    name: Host::Name(name),
                     addresses,
                     partly_excluded,
                 });

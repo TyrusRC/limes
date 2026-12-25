@@ -98,6 +98,16 @@ pub enum Host {
     Address(IpAddress),
 }
 
+impl Host {
+    /// The DNS name, or `None` for an address target.
+    pub fn name(&self) -> Option<&Hostname> {
+        match self {
+            Self::Name(name) => Some(name),
+            Self::Address(_) => None,
+        }
+    }
+}
+
 impl fmt::Display for Host {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

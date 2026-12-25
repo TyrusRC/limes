@@ -123,6 +123,7 @@ struct Fixture {
     ids: ProjectIds,
     /// The ids of `alpha` and `beta`.
     projects: [i64; 2],
+    screenshot_id: i64,
 }
 
 async fn fixture(pool: PgPool) -> Fixture {
@@ -167,6 +168,15 @@ async fn fixture(pool: PgPool) -> Fixture {
             .await
             .unwrap();
     }
+    let screenshot_id: i64 = sqlx::query_scalar(
+        "INSERT INTO screenshots (project_id, asset_id, service, png, width, height, captured_at)
+         VALUES ($1, $2, 'https:443', '\\x89504e47', 1, 1, now()) RETURNING id",
+    )
+    .bind(alpha)
+    .bind(ids.alpha.root)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let app = app(pool);
     let anonymous = app.anonymous().await;
     Fixture {
@@ -178,6 +188,7 @@ async fn fixture(pool: PgPool) -> Fixture {
         target_id: target,
         ids,
         projects: [alpha, beta],
+        screenshot_id,
     }
 }
 
@@ -505,6 +516,12 @@ impl Fixture {
             alpha("GET", "/projects/{slug}/assets/services.csv", vec![]),
             alpha("GET", "/projects/{slug}/assets/waf", vec![]),
             alpha("GET", "/projects/{slug}/assets/waf.csv", vec![]),
+            alpha("POST", "/projects/{slug}/assets/waf/audit", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/assets/waf/audit-switch",
+                vec![("enabled", "off".into())],
+            ),
             alpha("GET", "/projects/{slug}/assets/ports", vec![]),
             alpha("GET", "/projects/{slug}/assets/ports.csv", vec![]),
             alpha("GET", "/projects/{slug}/assets/technologies", vec![]),
@@ -568,6 +585,17 @@ impl Fixture {
                 vec![],
             ),
             alpha("POST", "/portfolios/{portfolio_id}/delete", vec![]),
+            spec(
+                "GET",
+                "/projects/{slug}/screenshots/{screenshot_id}",
+                format!("/projects/alpha/screenshots/{}", self.screenshot_id),
+                vec![],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/settings/screenshots",
+                vec![("enabled", "yes".into())],
+            ),
             alpha("GET", "/projects/{slug}/assets/{asset_id}", vec![]),
             alpha("POST", "/projects/{slug}/assets/{asset_id}/accept", vec![]),
             alpha("POST", "/projects/{slug}/assets/{asset_id}/reject", vec![]),

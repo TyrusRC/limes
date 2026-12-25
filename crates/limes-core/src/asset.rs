@@ -196,6 +196,52 @@ fn mask_v6(address: Ipv6Addr, prefix: u8) -> Ipv6Addr {
     Ipv6Addr::from(u128::from(address) & mask)
 }
 
+/// Most addresses one scan of a network covers: a /24 (IPv4) or a /120 (IPv6).
+pub const MAX_SCAN_ADDRESSES: usize = 256;
+
+/// The addresses a scan of an `ip` or `cidr` asset value covers. Refuses a network of more than
+/// [`MAX_SCAN_ADDRESSES`] and anything that is not public throughout.
+pub fn scan_addresses(value: &str) -> Result<Vec<IpAddr>, AssetError> {
+    let (address_text, prefix_text) = match value.split_once('/') {
+        Some((address, prefix)) => (address, Some(prefix)),
+        None => (value, None),
+    };
+    let address: IpAddr = address_text
+        .parse()
+        .map_err(|_| AssetError::InvalidAddress("not an IP address"))?;
+    let width: u32 = if address.is_ipv4() { 32 } else { 128 };
+    let prefix = match prefix_text {
+        Some(text) => text
+            .parse::<u32>()
+            .map_err(|_| AssetError::InvalidAddress("bad prefix length"))?,
+        None => width,
+    };
+    if prefix > width {
+        return Err(AssetError::InvalidAddress("prefix length out of range"));
+    }
+    if width - prefix > MAX_SCAN_ADDRESSES.trailing_zeros() {
+        return Err(AssetError::InvalidAddress("network is too large to scan"));
+    }
+    let count = 1_u128 << (width - prefix);
+    let addresses: Vec<IpAddr> = (0..count)
+        .map(|offset| match address {
+            IpAddr::V4(v4) => {
+                // `offset` is below `MAX_SCAN_ADDRESSES`, so it fits.
+                let first = u32::from(mask_v4(v4, prefix as u8));
+                IpAddr::V4(Ipv4Addr::from(first + offset as u32))
+            }
+            IpAddr::V6(v6) => {
+                let first = u128::from(mask_v6(v6, prefix as u8));
+                IpAddr::V6(Ipv6Addr::from(first + offset))
+            }
+        })
+        .collect();
+    if !addresses.iter().all(|address| is_public_ip(*address)) {
+        return Err(AssetError::NotPublicAddress);
+    }
+    Ok(addresses)
+}
+
 /// True when `host` is `root` or a subdomain of it. Both must already be normalised; the match is on a label
 /// boundary, so `evilexample.com` is not inside `example.com`.
 pub fn is_within_root(host: &str, root: &str) -> bool {
@@ -217,6 +263,31 @@ mod tests {
             "label over 63"
         );
         assert!(normalise_hostname(&format!("{}.com", "a.".repeat(130))).is_err());
+    }
+
+    #[test]
+    fn scans_cover_small_public_networks_only() {
+        assert_eq!(scan_addresses("93.184.216.34").unwrap().len(), 1);
+        assert_eq!(scan_addresses("93.184.216.0/24").unwrap().len(), 256);
+        assert_eq!(
+            scan_addresses("93.184.216.8/30").unwrap()[0].to_string(),
+            "93.184.216.8"
+        );
+        assert_eq!(scan_addresses("2606:4700::/120").unwrap().len(), 256);
+        for refused in [
+            "93.184.0.0/23",
+            "2606:4700::/119",
+            "2606:4700::/48",
+            "10.0.0.0/24",
+            "127.0.0.1",
+            "169.254.169.254",
+            "224.0.0.0/30",
+            "::1",
+            "fd00::/120",
+            "93.184.216.0/33",
+        ] {
+            assert!(scan_addresses(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

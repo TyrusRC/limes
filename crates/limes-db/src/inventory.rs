@@ -170,6 +170,8 @@ pub struct WebFront {
     pub asset_id: i64,
     pub host: String,
     pub port: i32,
+    /// The key of the `http` fact: `scheme:port`.
+    pub key: String,
     /// The `http` fact.
     pub http: serde_json::Value,
     pub cname_target: Option<serde_json::Value>,
@@ -181,7 +183,7 @@ pub struct WebFront {
 pub async fn web_fronts(pool: &PgPool, project_id: i64) -> Result<Vec<WebFront>, DbError> {
     let sql = format!(
         "WITH {FACTS}
-         SELECT h.asset_id, h.host, h.port, h.value AS http,
+         SELECT h.asset_id, h.host, h.port, h.key, h.value AS http,
                 (SELECT d.value FROM facts d WHERE d.asset_id = h.asset_id AND d.kind = 'dns'
                    AND d.key = 'cname_target') AS cname_target,
                 (SELECT d.value FROM facts d WHERE d.asset_id = h.asset_id AND d.kind = 'dns'

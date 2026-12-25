@@ -234,6 +234,7 @@ pub async fn set_auto_approval(
         state: &state,
         user_id: principal.user_id(),
         project_id,
+        is_admin: scope.role().allows(limes_core::role::Role::Admin),
     };
     let action = if enabled {
         AUTO_APPROVAL_ENABLED_ACTION

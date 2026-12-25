@@ -5,7 +5,7 @@
 <header class="page-head">
   <div>
     <h1>WAF</h1>
-    <p class="lede">What is in front of each web service, judged from DNS names, response headers, cookie names and address ranges. Nothing is sent to provoke a WAF, so this never says whether one blocks anything.</p>
+    <p class="lede">What is in front of each web service, judged from DNS names, response headers, cookie names and address ranges. The verdicts below send nothing to provoke a WAF; only the audit, when switched on, does.</p>
   </div>
   {% if !rows.is_empty() %}<div class="page-actions"><a class="button secondary" href="{{ links.export }}">{% call ui::icon("download") %}{% endcall %}Export CSV</a></div>{% endif %}
 </header>
@@ -48,4 +48,41 @@
 </table>
 {% endif %}
 {% include "_inventory_pager.html" %}
+<section class="panel" aria-labelledby="audit-heading">
+  <h2 id="audit-heading">WAF audit</h2>
+  <p>Off by default. For each web service of a host that may be actively tested, it sends two normal requests and one with a harmless query string that looks like script injection. Where something is in front of an owned host, it also asks the project's owned addresses whether they answer for it directly.</p>
+  <p><strong>A WAF in detect-only mode cannot be proven from outside.</strong> "Not blocked" does not mean that there is no WAF, and "blocked" says nothing about other requests.</p>
+  <p>The audit is {% if audit_on %}<strong>on</strong>{% else %}<strong>off</strong>{% endif %} for this project.</p>
+  {% if can_manage %}
+  <form method="post" action="{{ base }}/assets/waf/audit-switch">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <input type="hidden" name="enabled" value="{% if audit_on %}off{% else %}on{% endif %}">
+    <button type="submit" class="secondary">{% if audit_on %}Switch off{% else %}Switch on{% endif %}</button>
+  </form>
+  {% endif %}
+  {% if audit_on && can_run %}
+  <form method="post" action="{{ base }}/assets/waf/audit">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <button type="submit">Run audit</button>
+  </form>
+  {% endif %}
+  {% if !audits.is_empty() %}
+  <table>
+    <caption class="visually-hidden">WAF audit results</caption>
+    <thead><tr><th scope="col">Host</th><th scope="col">Service</th><th scope="col">Result</th><th scope="col">Detail</th><th scope="col">Owned addresses answering directly</th><th scope="col">Checked (UTC)</th></tr></thead>
+    <tbody>
+      {% for row in audits %}
+      <tr>
+        <th scope="row" class="scan-text"><a href="{{ base }}/assets/{{ row.result.asset_id }}">{{ row.result.host }}</a></th>
+        <td class="nowrap">{{ row.result.service }}</td>
+        <td>{{ row.outcome }}</td>
+        <td>{{ row.result.note }}</td>
+        <td>{% for origin in row.origins %}{{ origin.address }} ({{ origin.confidence }} confidence)<br>{% endfor %}{% if row.result.origins_total > 0 %}<span class="hint">{{ row.result.origins_checked }} of {{ row.result.origins_total }} addresses checked</span>{% endif %}</td>
+        <td class="nowrap">{{ row.result.checked_at }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
 {% endblock %}

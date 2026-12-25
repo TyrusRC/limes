@@ -92,6 +92,7 @@ pub enum Flash {
     ProjectRenamed,
     ProjectArchived,
     ProjectRestored,
+    ScreenshotsSaved,
     ProjectDeleted,
     ReportDeleted,
     SiemSaved,
@@ -110,9 +111,12 @@ pub enum Flash {
     SubsidiaryDeleted,
     PortfolioSaved,
     PortfolioDeleted,
+    WafAuditSaved,
+    WafAuditQueued,
+    WafAuditNotQueued,
 }
 
-const ALL: [Flash; 81] = [
+const ALL: [Flash; 85] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -176,6 +180,7 @@ const ALL: [Flash; 81] = [
     Flash::ProjectRenamed,
     Flash::ProjectArchived,
     Flash::ProjectRestored,
+    Flash::ScreenshotsSaved,
     Flash::ProjectDeleted,
     Flash::ReportDeleted,
     Flash::SiemSaved,
@@ -194,6 +199,9 @@ const ALL: [Flash; 81] = [
     Flash::SubsidiaryDeleted,
     Flash::PortfolioSaved,
     Flash::PortfolioDeleted,
+    Flash::WafAuditSaved,
+    Flash::WafAuditQueued,
+    Flash::WafAuditNotQueued,
 ];
 
 impl Flash {
@@ -262,6 +270,7 @@ impl Flash {
             Self::ProjectRenamed => "project_renamed",
             Self::ProjectArchived => "project_archived",
             Self::ProjectRestored => "project_restored",
+            Self::ScreenshotsSaved => "screenshots_saved",
             Self::ProjectDeleted => "project_deleted",
             Self::ReportDeleted => "report_deleted",
             Self::SiemSaved => "siem_saved",
@@ -280,6 +289,9 @@ impl Flash {
             Self::SubsidiaryDeleted => "subsidiary_deleted",
             Self::PortfolioSaved => "portfolio_saved",
             Self::PortfolioDeleted => "portfolio_deleted",
+            Self::WafAuditSaved => "waf_audit_saved",
+            Self::WafAuditQueued => "waf_audit_queued",
+            Self::WafAuditNotQueued => "waf_audit_not_queued",
         }
     }
 
@@ -294,7 +306,8 @@ impl Flash {
             | Self::RetryNotPossible
             | Self::RetryNotApproved
             | Self::RetryInFlight
-            | Self::JobNotRetried => FlashKind::Problem,
+            | Self::JobNotRetried
+            | Self::WafAuditNotQueued => FlashKind::Problem,
             _ => FlashKind::Success,
         }
     }
@@ -343,6 +356,11 @@ impl Flash {
             Self::RuleSaved => "The alert rule was saved.",
             Self::RuleChanged => "The alert rule was updated.",
             Self::RuleDeleted => "The alert rule was deleted.",
+            Self::WafAuditSaved => "The WAF audit setting was saved.",
+            Self::WafAuditQueued => "The WAF audit was queued. Its results show here as it runs.",
+            Self::WafAuditNotQueued => {
+                "No audit was queued: it is switched off, or one was run in the last hour."
+            }
             Self::NotificationsRead => "Marked as read.",
             Self::ReportQueued => "The report is being generated. Reload this page in a moment.",
             Self::ScheduleSaved => "The report schedule was saved.",
@@ -399,6 +417,7 @@ impl Flash {
             Self::ProjectRenamed => "The project was renamed.",
             Self::ProjectArchived => "The project was archived.",
             Self::ProjectRestored => "The project was restored.",
+            Self::ScreenshotsSaved => "Screenshot setting saved.",
             Self::ProjectDeleted => "The project and its data were deleted.",
             Self::ReportDeleted => "The report was deleted.",
             Self::SiemSaved => "The SIEM export settings were saved.",

@@ -6,8 +6,8 @@ use crate::config::{ToolPaths, WorkerConfig};
 use crate::error::PipelineError;
 use crate::ingest::{IngestContext, Removal};
 use crate::plan::{self, IdentityGroup, Invocation, PlanInput};
-use crate::run::{StagePayload, enqueue_stage, is_web_only, priority_for};
-use crate::scope::{self, ScopeRefusal, VettedTargets};
+use crate::run::{StagePayload, enqueue_stage, priority_for, reach_of};
+use crate::scope::{self, NO_ASSET, ScopeRefusal, VettedTargets};
 use crate::sink::{FindingBatch, FindingSink, IdentityProvider, NucleiCoverage, VigilCoverage};
 use crate::stage::{OptionalStages, Stage, next_stage_for};
 use crate::stream::{self, StreamSettings, Streamed};
@@ -35,6 +35,7 @@ use tokio_util::sync::CancellationToken;
 const LINE_CHANNEL_CAPACITY: usize = 1024;
 use crate::job_dirs::{job_dir_path, remove_job_dir};
 use crate::nuclei_stage;
+use limes_db::gated;
 
 const JOB_DIR_MODE: u32 = 0o700;
 /// Largest report file read back from a tool (the same bound as a streamed document).
@@ -91,6 +92,8 @@ pub(crate) struct Env<R> {
     pub identity: Arc<dyn IdentityProvider>,
     pub findings: Arc<dyn FindingSink>,
     pub pages: Arc<dyn crate::PageProbe>,
+    /// `None` when no renderer is configured: screenshot jobs are then neither queued nor claimed.
+    pub renderer: Option<Arc<dyn crate::Capture>>,
     pub worker_name: String,
 }
 
@@ -137,6 +140,8 @@ enum Finish {
         vigil: Option<Box<VigilCoverage>>,
         /// Only for the network stage: see [`FindingBatch::unchecked_ports`].
         unchecked_ports: BTreeSet<(i64, u16)>,
+        /// `(service, template id)` of the gated runs that gave a result.
+        gated_completed: Vec<(String, &'static str)>,
     },
     Cancelled {
         pending: Pending,
@@ -167,8 +172,18 @@ where
         crate::monitor::run_monitor_job(env, &job).await;
         return;
     }
+    if job.kind == limes_db::waf_audit::WAF_AUDIT_KIND {
+        crate::waf_audit::run_waf_audit_job(env, &job).await;
+        return;
+    }
     if crate::retention::is_retention_kind(&job.kind) {
         crate::retention::run_retention_job(&env.pool, &env.worker_name, &job).await;
+        return;
+    }
+    if job.kind == crate::screenshots::SCREENSHOT_JOB_KIND
+        && let Some(renderer) = &env.renderer
+    {
+        crate::screenshots::run_screenshot_job(env, renderer, &job).await;
         return;
     }
     if job.kind == limes_graph::EVALUATE_JOB_KIND {
@@ -354,12 +369,27 @@ where
                 nuclei: None,
                 vigil: None,
                 unchecked_ports: BTreeSet::new(),
+                gated_completed: Vec::new(),
             });
         }
         without_edge
     } else {
         targets
     };
+    // An address run after the port scan with nothing found on any address: no tool has anything to do.
+    if targets.root.is_address_kind() && targets.hosts.is_empty() {
+        return Ok(Finish::Succeeded {
+            pending: Pending::empty(),
+            findings: Vec::new(),
+            covered_asset_ids: Vec::new(),
+            tested_asset_ids: Vec::new(),
+            started_epoch: database_epoch(&env.pool).await?,
+            nuclei: None,
+            vigil: None,
+            unchecked_ports: BTreeSet::new(),
+            gated_completed: Vec::new(),
+        });
+    }
     if info.stage == Stage::Dns {
         return run_dns(env, info, &targets, control).await;
     }
@@ -385,7 +415,10 @@ where
     let tls_ports = load_tls_ports(env, info, &targets).await?;
     let nuclei_templates_dir = env.tools.nuclei_templates_dir();
     let dns_hosts = dns_targets.map(|targets| targets.hosts).unwrap_or_default();
-    let dns_names: Vec<_> = dns_hosts.iter().map(|host| host.name.clone()).collect();
+    let dns_names: Vec<_> = dns_hosts
+        .iter()
+        .filter_map(|host| host.name.name().cloned())
+        .collect();
     let plan_input = PlanInput {
         stage: info.stage,
         targets: &targets,
@@ -427,15 +460,17 @@ where
     // nuclei fails when it is left without a template, which a selection can do to one protocol.
     invocations.retain(|invocation| {
         invocation.batch.as_ref().is_none_or(|batch| {
-            nuclei_templates
-                .ids
-                .iter()
-                .any(|(protocol, _)| *protocol == batch.protocol)
+            batch.gated.is_some()
+                || nuclei_templates
+                    .ids
+                    .iter()
+                    .any(|(protocol, _)| *protocol == batch.protocol)
         })
     });
     let planned_services: BTreeSet<String> = invocations
         .iter()
         .filter_map(|invocation| invocation.batch.as_ref())
+        .filter(|batch| batch.gated.is_none())
         .flat_map(|batch| nuclei_stage::service_keys(batch.protocol, &batch.services))
         .collect();
     // Tool output that may quote the identity headers goes when the stage ends, on every path including a panic.
@@ -468,6 +503,7 @@ where
     // finished, with the last failure.
     let mut untested_services: BTreeSet<String> = BTreeSet::new();
     let mut has_finished_batch = false;
+    let mut gated_completed = Vec::new();
     let mut batch_failure: Option<Finish> = None;
     let mut incomplete_hosts: HashSet<IpAddr> = HashSet::new();
     let mut has_unplaced_gap = false;
@@ -569,11 +605,22 @@ where
                 )?;
             }
         }
+        // Gated runs come last. A stage that is about to fail stores nothing, so it must not use one up.
+        if !has_finished_batch
+            && invocation
+                .batch
+                .as_ref()
+                .is_some_and(|batch| batch.gated.is_some())
+        {
+            continue;
+        }
         let invocation = &invocation;
         if !pending.observations.is_empty() {
             apply_pending(env, info, &mut pending).await?;
         }
         pending.source = invocation.tool.binary_name();
+        // Services this gated run was recorded for.
+        let mut attempted = BTreeSet::new();
         if let Some(batch) = &invocation.batch {
             // The stage runs for hours: what was vetted at its start may not hold any more.
             let vetted = nuclei_stage::vet_batch(env, info.project_id, info.asset_id, batch).await;
@@ -584,7 +631,25 @@ where
                     nuclei_stage::service_keys(batch.protocol, &batch.services),
                 )
             });
-            untested_services.extend(refused);
+            if batch.gated.is_none() {
+                untested_services.extend(refused);
+            }
+            let allowed = match batch.gated {
+                // Recorded before the tool starts, so that nothing that happens later can run it again.
+                Some(template) => {
+                    // A run that is being stopped must not use it up.
+                    if control.token.is_cancelled() {
+                        continue;
+                    }
+                    let allowed = claim_gated(env, info, template, allowed).await?;
+                    if allowed.is_empty() {
+                        continue;
+                    }
+                    attempted = nuclei_stage::service_keys(ScanProtocol::Http, &allowed);
+                    allowed
+                }
+                None => allowed,
+            };
             if allowed.is_empty() {
                 batch_failure = Some(Finish::failed(
                     "scope_refused: the services no longer pass the scope gate",
@@ -646,6 +711,8 @@ where
                     }
                     Ok(Report::Nuclei(mut found, errors)) => {
                         has_finished_batch = true;
+                        let gated_template =
+                            invocation.batch.as_ref().and_then(|batch| batch.gated);
                         crate::observation_redaction::redact_observations(&redactor, &mut found);
                         for observation in found {
                             if matches!(observation, Observation::Finding { .. }) {
@@ -655,6 +722,24 @@ where
                                 // fact on ingest, not a finding.
                                 pending.observations.push(observation);
                             }
+                        }
+                        if let Some(template) = gated_template {
+                            // A service with any error may not have been asked at all.
+                            if !errors.unattributed {
+                                gated_completed.extend(
+                                    std::mem::take(&mut attempted)
+                                        .into_iter()
+                                        .filter(|service| {
+                                            !errors.given_up.contains(service)
+                                                && !errors
+                                                    .failed
+                                                    .iter()
+                                                    .any(|(at, _)| at == service)
+                                        })
+                                        .map(|service| (service, template)),
+                                );
+                            }
+                            continue;
                         }
                         nuclei_errors.given_up.extend(errors.given_up);
                         nuclei_errors.failed.extend(errors.failed);
@@ -708,6 +793,9 @@ where
                         let error = "the scanner report could not be read";
                         if let Some(batch) = &invocation.batch {
                             tracing::warn!(run_id = info.run_id, error, "nuclei batch failed");
+                            if batch.gated.is_some() {
+                                continue;
+                            }
                             untested_services.extend(nuclei_stage::service_keys(
                                 batch.protocol,
                                 &batch.services,
@@ -738,9 +826,11 @@ where
                 // A stop, a lost lease or a shutdown ends the job; a failed or timed-out batch does not.
                 (Some(batch), Finish::Failed { error, .. }) if !control.token.is_cancelled() => {
                     tracing::warn!(run_id = info.run_id, %error, "nuclei batch failed");
-                    untested_services
-                        .extend(nuclei_stage::service_keys(batch.protocol, &batch.services));
-                    batch_failure = Some(*finish);
+                    if batch.gated.is_none() {
+                        untested_services
+                            .extend(nuclei_stage::service_keys(batch.protocol, &batch.services));
+                        batch_failure = Some(*finish);
+                    }
                 }
                 _ => return Ok(*finish),
             },
@@ -748,6 +838,27 @@ where
     }
     if let Some(failure) = batch_failure.filter(|_| !has_finished_batch) {
         return Ok(failure);
+    }
+    let mut targets = targets;
+    if targets.root.is_address_kind() && info.stage == Stage::Network {
+        // Storing what was found creates the assets of addresses seen for the first time, which the findings and
+        // the coverage below are recorded on. An address with nothing found on it has none and nothing to close.
+        apply_pending(env, info, &mut pending).await?;
+        let values: Vec<String> = targets
+            .hosts
+            .iter()
+            .map(|host| host.name.to_string())
+            .collect();
+        let mut connection = env.pool.acquire().await?;
+        let ids: HashMap<String, i64> =
+            scans::address_asset_ids(&mut connection, info.project_id, &values)
+                .await?
+                .into_iter()
+                .collect();
+        for host in &mut targets.hosts {
+            host.asset_id = ids.get(&host.name.to_string()).copied().unwrap_or(NO_ASSET);
+        }
+        targets.hosts.retain(|host| host.asset_id != NO_ASSET);
     }
     // A host groma reported as incomplete was not fully assessed: nothing is removed or closed on it. The same
     // holds for a network scan of an address where no port answered at all: a firewall or rate limit that drops
@@ -785,7 +896,7 @@ where
                     && host.addresses.iter().all(proven)
                     && vigil
                         .as_ref()
-                        .is_none_or(|coverage| coverage.tested_any_of(host.name.as_str()))
+                        .is_none_or(|coverage| coverage.tested_any_of(&host.name.to_string()))
             })
             .map(|host| host.asset_id)
             .collect();
@@ -811,7 +922,29 @@ where
         nuclei,
         vigil: vigil.map(Box::new),
         unchecked_ports,
+        gated_completed,
     })
+}
+
+/// The lines of a target list whose service may still take this gated template, which is recorded as run on each;
+/// the others are recorded as skipped by the run.
+async fn claim_gated<R>(
+    env: &Env<R>,
+    info: &JobInfo,
+    template: &str,
+    lines: Vec<String>,
+) -> Result<Vec<String>, PipelineError> {
+    let mut claimed = Vec::new();
+    for line in lines {
+        let keys = nuclei_stage::service_keys(ScanProtocol::Http, std::slice::from_ref(&line));
+        let Some(service) = keys.first() else {
+            continue;
+        };
+        if gated::claim(&env.pool, info.project_id, info.run_id, service, template).await? {
+            claimed.push(line);
+        }
+    }
+    Ok(claimed)
 }
 
 /// The dns stage: record lookups through the guarded resolver, no tool.
@@ -855,6 +988,7 @@ where
         nuclei: None,
         vigil: None,
         unchecked_ports: BTreeSet::new(),
+        gated_completed: Vec::new(),
     })
 }
 
@@ -901,6 +1035,7 @@ async fn run_checks<R>(
         nuclei: None,
         vigil: None,
         unchecked_ports: BTreeSet::new(),
+        gated_completed: Vec::new(),
     })
 }
 
@@ -1556,6 +1691,7 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
             nuclei,
             vigil,
             unchecked_ports,
+            gated_completed,
         } => {
             let removal = Removal {
                 asset_ids: covered_asset_ids.clone(),
@@ -1591,7 +1727,8 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
                     return end_job(env, info, &Pending::empty(), end).await;
                 }
             }
-            if let Err(error) = complete_job(env, info, &pending, &removal).await {
+            if let Err(error) = complete_job(env, info, &pending, &removal, &gated_completed).await
+            {
                 tracing::error!(job_id = info.queue_job_id, %error, "the final batch failed");
                 let end = End::Failed {
                     error: "storing the final batch failed".to_owned(),
@@ -1610,6 +1747,7 @@ async fn complete_job<R>(
     info: &JobInfo,
     pending: &Pending,
     removal: &Removal,
+    gated_completed: &[(String, &str)],
 ) -> Result<(), PipelineError> {
     let mut transaction = env.pool.begin().await?;
     let run = scans::lock_run(&mut transaction, info.project_id, info.run_id).await?;
@@ -1626,7 +1764,14 @@ async fn complete_job<R>(
         return Ok(());
     }
     set_scan_job_final(&mut transaction, info, JobStatus::Succeeded, None).await?;
-    let web_only = is_web_only(&mut transaction, info.project_id, info.asset_id).await?;
+    gated::complete(
+        &mut transaction,
+        info.project_id,
+        info.run_id,
+        gated_completed,
+    )
+    .await?;
+    let reach = reach_of(&mut transaction, info.project_id, info.asset_id).await?;
     if run.run_status() != RunStatus::Cancelling
         && let Some(next) = next_stage_for(
             info.mode,
@@ -1635,7 +1780,7 @@ async fn complete_job<R>(
                 nmap_fallback: env.config.nmap_fallback,
                 nuclei: env.config.nuclei,
             },
-            web_only,
+            reach,
         )
     {
         enqueue_stage(

@@ -9,6 +9,29 @@ Notable changes for people who run or use Limes. The format follows
 First release: attack-surface management for the root domains you own.
 
 ### Added
+- WAF audit (off by default, per project): two normal requests and one harmless attack-looking query string per web
+  service show whether it is blocked, and owned addresses are checked for answering directly for a host behind a WAF
+  or CDN. A WAF in detect-only mode cannot be proven from outside.
+
+#### Default-login checks
+- Maximum scans try default passwords on a few common admin panels, once per service until a person resolves the
+  finding. The run page lists the checks skipped by this limit.
+
+#### Screenshots
+- Optional screenshots of web services, off by default and switched on per project, shown on the asset page and the
+  services inventory. A separate renderer container with no secrets or database access runs the browser; its only way
+  out is an egress proxy that refuses every non-public address. Compose profile `screenshots`.
+- A native install without the renderer container can name a local Obscura binary (`LIMES_SCREENSHOT_BROWSER`); it
+  runs in a bubblewrap sandbox with the same address filtering, and takes no picture where the sandbox is unavailable.
+
+#### Azure DevOps work items
+- Azure DevOps (Services or Server) integrations open one work item for each new finding that an alert rule matches,
+  and the finding links to it. Off until a project admin adds one.
+
+#### Network targets
+- Owned public addresses and networks (up to a /24, or /120 for IPv6) can be scanned: a port scan, then web probes and
+  checks on what is open. Scheduled scans of them are off until turned on.
+  A project admin confirms each address or network before it is scanned, those added before the upgrade included.
 
 #### Workers and scan tools
 - A Workers page shows each worker's version, queues, slots, last report, stale or offline state, running jobs and the

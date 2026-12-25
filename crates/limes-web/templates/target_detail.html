@@ -15,7 +15,7 @@
 </header>
 {% if !subsidiaries.is_empty() %}
 <p>Subsidiary: {% if let Some(name) = unit.as_ref() %}<a href="{{ base }}/subsidiaries">{{ name }}</a>{% if assigned.is_none() %} <span class="muted">(from the target above it)</span>{% endif %}{% else %}<span class="muted">None</span>{% endif %}</p>
-{% if can_manage %}
+{% if can_manage && target.kind != "ip" %}
 <form class="filter-bar" method="post" action="{{ base }}/targets/{{ target.id }}/subsidiary">
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
   <div class="field">
@@ -33,7 +33,7 @@
 <div class="kpi span-3">
   <span class="kpi-label">Next scan</span>
   <span class="kpi-value">{% if !target.is_scheduled %}<span class="muted">Not scheduled</span>{% else if let Some(at) = target.next_scan_at.as_ref() %}{% call ui::when(at) %}{% endcall %}{% else %}Due now{% endif %}</span>
-  <span class="kpi-note">{% if target.is_scannable %}Cadence: {{ target.cadence_tier|label }}. <a href="{{ base }}/assets/{{ target.id }}#scanning">{% if can_act %}Change schedule{% else %}See schedule{% endif %}</a>{% else %}Networks are not scanned on a schedule{% endif %}</span>
+  <span class="kpi-note">{% if target.is_scannable %}Cadence: {{ target.cadence_tier|label }}. <a href="{{ base }}/assets/{{ target.id }}#scanning">{% if can_act %}Change schedule{% else %}See schedule{% endif %}</a>{% else %}Only approved public addresses and networks of at most a /24 (IPv4) or /120 (IPv6) are scanned{% endif %}</span>
   <span class="kpi-note">Last scan: {% if let Some(at) = target.last_scan_at.as_ref() %}{% call ui::when(at) %}{% endcall %}{% else %}never{% endif %}</span>
 </div>
 

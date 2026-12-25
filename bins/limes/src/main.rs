@@ -2,6 +2,7 @@ mod admin;
 mod mcp;
 mod migrate;
 mod notify;
+mod render;
 mod serve;
 
 use clap::{Parser, Subcommand};
@@ -38,6 +39,16 @@ enum Command {
     Mcp,
     /// Run a job worker.
     Worker,
+    /// Run the screenshot renderer (its own container: no database, no secret).
+    Renderer,
+    /// Run the renderer's egress proxy, which only reaches public addresses.
+    EgressProxy,
+    /// Internal: the part of a native screenshot that runs inside the sandbox.
+    #[command(hide = true)]
+    RenderSandbox {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        command: Vec<std::ffi::OsString>,
+    },
     /// Apply database migrations.
     Migrate,
     /// Account management (the password is read from a prompt or stdin, never from arguments).
@@ -100,6 +111,9 @@ fn main() -> ExitCode {
         Command::Serve => run_blocking(serve::run()),
         Command::Mcp => run_blocking(mcp::run()),
         Command::Worker => run_worker(),
+        Command::Renderer => run_blocking(render::renderer()),
+        Command::EgressProxy => run_blocking(render::egress_proxy()),
+        Command::RenderSandbox { command } => run_blocking(render::sandbox(command)),
     }
 }
 

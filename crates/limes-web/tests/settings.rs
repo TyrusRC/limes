@@ -266,3 +266,81 @@ async fn a_deleted_scheduled_report_is_not_made_again(pool: PgPool) {
     reports::delete_run(&pool, alpha, id).await.unwrap();
     assert_eq!(reports::enqueue_due_schedules(&pool).await.unwrap(), 0);
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn screenshots_are_off_until_an_admin_switches_them_on_and_served_to_members_only(
+    pool: PgPool,
+) {
+    let admin = user_without_password(&pool, "admin", false).await;
+    let other = user_without_password(&pool, "other", false).await;
+    let alpha = project(&pool, "alpha", "Alpha", admin).await;
+    project(&pool, "beta", "Beta", other).await;
+    let ids = seed_project(&pool, alpha, admin).await;
+    let app = app(pool.clone());
+    let client = app.signed_in(admin).await;
+    assert!(!limes_db::screenshots::setting(&pool, alpha).await.unwrap());
+
+    for _ in 0..2 {
+        app.post(
+            &client,
+            "/projects/alpha/settings/screenshots",
+            &[("enabled", "yes")],
+        )
+        .await;
+    }
+    assert!(limes_db::screenshots::setting(&pool, alpha).await.unwrap());
+    app.post(&client, "/projects/alpha/settings/screenshots", &[])
+        .await;
+    assert!(!limes_db::screenshots::setting(&pool, alpha).await.unwrap());
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM audit_events WHERE action LIKE 'screenshots\\_%'"
+        )
+        .await,
+        2,
+        "one event per change"
+    );
+
+    sqlx::query(
+        "INSERT INTO asset_facts (project_id, asset_id, kind, key, value, value_hash, source)
+         VALUES ($1, $2, 'http', 'https:443', '{}', decode(repeat('00', 32), 'hex'), 'httpx')",
+    )
+    .bind(alpha)
+    .bind(ids.root)
+    .execute(&pool)
+    .await
+    .unwrap();
+    limes_db::screenshots::store(&pool, alpha, ids.root, "https:443", b"pixels", 1, 1)
+        .await
+        .unwrap();
+    let id: i64 = sqlx::query_scalar("SELECT id FROM screenshots")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let uri = format!("/projects/alpha/screenshots/{id}");
+
+    let detail = text(
+        app.get(&client, &format!("/projects/alpha/assets/{}", ids.root))
+            .await,
+    )
+    .await;
+    assert!(detail.contains(&uri), "{detail}");
+    let services = text(app.get(&client, "/projects/alpha/assets/services").await).await;
+    assert!(services.contains(&uri), "{services}");
+
+    let image = app.get(&client, &uri).await;
+    assert_eq!(image.status(), StatusCode::OK);
+    assert_eq!(header_value(&image, "content-type"), "image/png");
+    assert_eq!(header_value(&image, "cache-control"), "private, no-store");
+    assert_eq!(header_value(&image, "x-content-type-options"), "nosniff");
+
+    // Another project's member finds nothing, also through their own project.
+    let stranger = app.signed_in(other).await;
+    for path in [uri, format!("/projects/beta/screenshots/{id}")] {
+        assert_eq!(
+            app.get(&stranger, &path).await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+}

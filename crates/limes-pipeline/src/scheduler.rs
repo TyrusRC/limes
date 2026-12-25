@@ -31,6 +31,8 @@ pub struct SchedulerOptions {
     pub monitor_jobs_per_project: i64,
     pub ct_interval: Duration,
     pub dns_interval: Duration,
+    /// Queue due screenshots: only a worker with a renderer does.
+    pub screenshots: bool,
 }
 
 impl Default for SchedulerOptions {
@@ -39,6 +41,7 @@ impl Default for SchedulerOptions {
             max_new_runs: 20,
             per_project_runs_in_flight: 4,
             continuous_scans: true,
+            screenshots: false,
             standard_interval_days: STANDARD_INTERVAL_DAYS,
             max_monitor_jobs: 50,
             monitor_jobs_per_project: 2,
@@ -78,7 +81,8 @@ struct DueRoot {
 }
 
 /// Creates a run, in the root's own `scheduled_mode` (`asm` unless a root opted into `full` or `check`), for every
-/// owned root, and every host outside the owned roots that may be tested, whose `next_scan_at` has passed (or was
+/// owned root, every approved address or network whose schedule a person turned on, and every host outside the owned
+/// roots that may be tested, whose `next_scan_at` has passed (or was
 /// never set), oldest first,
 /// skipping roots with a run in flight and projects at their in-flight cap, and moves `next_scan_at` forward by
 /// the cadence tier. "Due" is measured from the start of the run, as in the old scheduler. Cadence runs use the
@@ -108,6 +112,10 @@ pub async fn enqueue_due_scans(
                    AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = t.project_id AND p.archived_at IS NOT NULL)
                    AND (t.next_scan_at IS NULL OR t.next_scan_at <= to_timestamp($1))
                    AND ((t.kind = 'root_domain' AND t.scope_tier = 'owned_root')
+                        OR (t.kind IN ('ip', 'cidr') AND t.scope_tier = 'owned_host' AND t.active_authorized
+                            AND CASE WHEN t.kind IN ('ip', 'cidr')
+                                THEN masklen(t.value::inet) >= CASE family(t.value::inet) WHEN 4 THEN 24 ELSE 120 END
+                                ELSE false END)
                         OR (t.kind = 'hostname'
                             AND (t.scope_tier = 'owned_host' OR (t.scope_tier = 'co_brand' AND t.active_authorized))
                             AND NOT is_under_owned_root(t.project_id, t.value)))
@@ -275,6 +283,15 @@ pub(crate) async fn housekeeping_loop(
             }
             Ok(_) => {}
             Err(error) => tracing::error!(%error, "scheduling monitor jobs failed"),
+        }
+        if options.screenshots && options.continuous_scans {
+            match crate::screenshots::enqueue_due_screenshots(&pool).await {
+                Ok(jobs) if !jobs.is_empty() => {
+                    tracing::info!(jobs = jobs.len(), "queued due screenshots");
+                }
+                Ok(_) => {}
+                Err(error) => tracing::error!(%error, "scheduling screenshots failed"),
+            }
         }
         match crate::retention::enqueue_retention_sweep(&pool).await {
             Ok(Some(job_id)) => tracing::info!(job_id, "queued the retention sweep"),
