@@ -364,7 +364,8 @@ download, the stage and kinds of run that use each, and which parts of the templ
 be installed or uploaded. A worker image built with other build arguments is not reflected.
 
 ## Checking a native install
-Without Compose, run `limes doctor` as the service user with the service's environment. It prints one line per check,
+Without Compose, run `limes doctor` as the service user with the service's environment (after `scripts/install.sh`:
+`sudo limesctl doctor`). It prints one line per check,
 `OK`, `WARN` or `FAIL`, with a fix, and exits non-zero only on a `FAIL`. It checks the settings, the mode of secret
 files (no group write and nothing for others), the database connection, PostgreSQL version (15 or later) and migrations, each scan
 tool against the version pinned in the build, the work directory, and bubblewrap with unprivileged user namespaces
