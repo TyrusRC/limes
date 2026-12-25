@@ -77,13 +77,13 @@ pub async fn run() -> Result<(), String> {
             config.local_login,
         ));
     }
-    let mut app = limes_web::router(state);
+    let mut machines = axum::Router::new();
     // One set of limits for both machine interfaces: a token has a single budget, whichever one it calls.
     let shared = limes_query::Shared::new(limes_query::LimitConfig::default())
         .with_remote_workers(config.remote_workers);
     if config.mcp_enabled {
         let context = McpContext::with_shared(mcp_pool, config.mcp_writes_enabled, shared.clone());
-        app = app.merge(limes_mcp::router(
+        machines = machines.merge(limes_mcp::router(
             context,
             config.allowed_hosts.clone(),
             trusted_proxies.clone(),
@@ -92,7 +92,7 @@ pub async fn run() -> Result<(), String> {
     if config.api_enabled {
         let context =
             limes_api::ApiContext::with_shared(api_pool, config.api_writes_enabled, shared);
-        app = app.merge(limes_api::router(
+        machines = machines.merge(limes_api::router(
             context,
             config.allowed_hosts.clone(),
             trusted_proxies.clone(),
@@ -113,13 +113,14 @@ pub async fn run() -> Result<(), String> {
             .filter(|text| !text.is_empty());
         let gateway = limes_pipeline::remote::Gateway::new(remote_pool, ports)
             .map_err(|_| "LIMES_GROMA_PORTS: expected nmap-style ports such as 1-1024,8080")?;
-        app = app.merge(limes_remote::server::router(
+        machines = machines.merge(limes_remote::server::router(
             gateway,
             config.allowed_hosts.clone(),
             trusted_proxies,
         ));
         tracing::info!("remote workers can connect at /worker/v1");
     }
+    let app = with_pages(machines, limes_web::router(state));
     let listener = TcpListener::bind(config.bind)
         .await
         .map_err(|error| format!("cannot listen on {}: {error}", config.bind))?;
@@ -133,6 +134,12 @@ pub async fn run() -> Result<(), String> {
     stop_purger(stop_sender, purger).await;
     let _ = reaper.await;
     served.map_err(|error| format!("server error: {error}"))
+}
+
+/// Adds the web pages to the machine interfaces. The pages go in last so that their fallback answers unknown URLs:
+/// the other order hands every mistyped address to a machine interface, which answers 401 to whoever is signed in.
+fn with_pages(machines: axum::Router, pages: axum::Router) -> axum::Router {
+    machines.merge(pages)
 }
 
 async fn stop_purger(stop: watch::Sender<bool>, purger: JoinHandle<()>) {
@@ -264,5 +271,45 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(remaining, vec![vec![1u8; 32]]);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_address_is_not_found_even_with_the_machine_interfaces_on() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Never connected: none of these requests gets as far as the database.
+        let pool = sqlx::PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        let shared = limes_query::Shared::new(limes_query::LimitConfig::default());
+        let hosts = vec!["localhost".to_owned()];
+        let mcp = limes_mcp::McpContext::with_shared(pool.clone(), false, shared.clone());
+        let api = limes_api::ApiContext::with_shared(pool, false, shared);
+        let machines = limes_mcp::router(mcp, hosts.clone(), Vec::new()).merge(limes_api::router(
+            api,
+            hosts,
+            Vec::new(),
+        ));
+        let pages = axum::Router::new().route("/", axum::routing::get(|| async { "page" }));
+        let app = super::with_pages(machines, pages);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+        });
+        for (path, status) in [("/no-such-page", "404"), ("/api/v1/no-such-thing", "401")] {
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            let request =
+                format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).await.unwrap();
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status}")),
+                "{path}: {response}"
+            );
+        }
     }
 }

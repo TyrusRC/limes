@@ -215,15 +215,17 @@ that holds settings or secrets.
 ## Web hygiene checks
 Besides missing HTTPS, redirects and security headers, a scan reports settings that are present but weak: an HSTS
 lifetime under 180 days or without a valid `max-age`, a Content-Security-Policy that leaves scripts unrestricted, and
-`Referrer-Policy: unsafe-url`. On HTTPS services it also reports cookies without `Secure`, and cookies whose name
+`Referrer-Policy: unsafe-url`. A `Server` or `X-Powered-By` header that names a product with its version (such as
+`nginx/1.18.0`) is reported for information; distributions often fix bugs without changing that number, so it is
+not proof of a weakness. On HTTPS services it also reports cookies without `Secure`, and cookies whose name
 suggests a session or login without `HttpOnly`.
 
 These read only the response the web probe already gets (the front page), so cookies set later, for instance at login,
 are not seen. Cookie values are never stored, and generated parts of cookie names are shown as `*`. A cookie finding
 closes only after a successful or redirecting answer that sets cookies with the flags; a refused probe or an answer
 without cookies leaves it open. A Content-Security-Policy too long to capture whole (over 16,384 characters) is not
-judged, and an open finding about it stays open. Exposed files such as `.git/` are looked for by the nuclei step; the
-templates that look for `.env` files are not in the shipped bundle, so those are not checked.
+judged, and an open finding about it stays open. Exposed files such as `.git/` are looked for by the nuclei step;
+`.env` files are covered under "Exposed dotenv files" above.
 
 ## WAF audit
 On the WAF view (under Assets) a project admin can switch the audit on; it is off by default. A standard member or

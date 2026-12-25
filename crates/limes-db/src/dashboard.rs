@@ -78,7 +78,7 @@ pub async fn time_to_fix(
     Ok(sqlx::query_as(
         "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM fixed_at - first_seen) / 86400)
                 AS median_days,
-                avg(extract(epoch FROM fixed_at - first_seen) / 86400) AS average_days,
+                avg(extract(epoch FROM fixed_at - first_seen) / 86400)::float8 AS average_days,
                 count(*) AS sample_size
          FROM findings
          WHERE project_id = $1 AND status = 'fixed' AND fixed_at IS NOT NULL

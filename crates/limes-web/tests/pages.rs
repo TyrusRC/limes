@@ -5063,3 +5063,19 @@ async fn the_out_of_band_server_must_be_public_https_and_is_audited(pool: PgPool
         2
     );
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_sla_page_shows_the_time_to_fix_once_a_finding_is_fixed(pool: PgPool) {
+    let lab = lab(pool).await;
+    sqlx::query(
+        "UPDATE findings SET status = 'fixed', first_seen = now() - interval '2 days', fixed_at = now()
+         WHERE id = $1",
+    )
+    .bind(lab.ids.finding)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    let response = lab.app.get(&lab.admin, "/projects/alpha/sla").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(text(response).await.contains("a median of 2 days"));
+}

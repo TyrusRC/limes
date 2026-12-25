@@ -180,13 +180,15 @@ button.link { display: inline; min-height: 0; padding: 0; background: none; bord
 td button, td a.button { min-height: 1.9rem; padding: 0.2rem 0.65rem; font-size: var(--text-s); }
 .row-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 .inline-form { display: inline-flex; gap: 0.5rem; align-items: center; margin: 0; }
+/* In a table the button drops below its field rather than widening the table past the page. */
+td .inline-form { flex-wrap: wrap; }
 form { margin: 0; }
 .field { margin-bottom: 1rem; }
 .field > label:not(.check) { display: block; margin-bottom: 0.3rem; font-weight: 580; font-size: var(--text-s); }
 .check { display: flex; gap: 0.6rem; align-items: flex-start; font-weight: 500; }
 input[type="checkbox"] { flex: none; width: 1.05rem; height: 1.05rem; margin: 0.12rem 0 0; accent-color: var(--accent); }
 .check + .hint { margin-left: 1.65rem; }
-input[type="text"], input[type="password"], input[type="search"], input[type="email"], input[type="date"], input[type="number"], select, textarea { box-sizing: border-box; min-height: 2.35rem; padding: 0.4rem 0.65rem; min-width: 14rem; max-width: 100%; font: inherit; border: 1px solid var(--line-strong); border-radius: var(--radius-small); background: var(--surface); color: var(--ink); }
+input[type="text"], input[type="password"], input[type="search"], input[type="email"], input[type="date"], input[type="number"], input[type="url"], select, textarea { box-sizing: border-box; min-height: 2.35rem; padding: 0.4rem 0.65rem; min-width: 14rem; max-width: 100%; font: inherit; border: 1px solid var(--line-strong); border-radius: var(--radius-small); background: var(--surface); color: var(--ink); }
 :is(input, select, textarea):not([type="checkbox"]):hover { border-color: var(--ink); }
 :is(input, select, textarea):not([type="checkbox"]):focus-visible { outline-offset: -1px; border-color: transparent; }
 textarea { width: 100%; max-width: 40rem; }
@@ -280,6 +282,8 @@ td a.button { color: var(--lime-ink); } td a.button.secondary { color: var(--ink
 }
 @media (min-width: 75.01rem) {
   table:not(.plain) tbody th { min-width: 11rem; } table:not(.plain) td { min-width: 4.5rem; } table:not(.plain) td:has(input[type="checkbox"]) { min-width: 0; }
+  /* Buttons in a row need the room more than the name does. */
+  table:has(.row-actions) tbody th:first-child { min-width: 8rem; }
   table:not(.plain) td.host { min-width: 13rem; }
 }
 time, td button, td .button { white-space: nowrap; }
