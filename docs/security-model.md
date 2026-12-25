@@ -304,6 +304,78 @@ the Limes host** as the worker's user. **Limes sets no memory, CPU or process li
 can use up the worker host's memory or start processes until the 30 seconds end. Set the limits on the worker's
 service (for systemd, `MemoryMax=`, `CPUQuota=` and `TasksMax=`), or use the container.
 
+## Internal zones and remote workers
+
+Off by default (`LIMES_REMOTE_WORKERS`). An internal zone is a private network of one project, port-scanned by a remote
+worker: a machine inside it that runs `limes remote-worker`. Limes itself still never connects to a private address, and
+no public scan can reach one.
+
+**What is protected:** the private network from being scanned without consent, or through Limes by an outsider; the
+instance (database, keys, other projects) from a taken-over worker machine; and the truth of the inventory.
+
+**Who is trusted with what**
+
+| Party | May | May not |
+|---|---|---|
+| Project admin | approve and revoke networks of an existing zone, start and retry scans of them (pages, API and MCP) | create zones, enrol or approve workers |
+| Global administrator | create zones and turn them off, create and revoke enrolment tokens, approve and revoke workers | see a token or credential again |
+| Remote worker | take jobs of its own zone, report on the attempt it holds | read anything else, choose targets, tools or ports |
+| Server, as the worker sees it | ask for port scans inside the networks the worker's own operator listed | anything else |
+
+**Threats and what answers them**
+
+- **Scanning a network without permission.** A network needs an approval by a project admin, for 1 to 365 days (90 by
+  default), at most a /22 or /118, and only inside `10/8`, `172.16/12`, `192.168/16`, `100.64/10` and `fc00::/7`.
+  Public, loopback and link-local ranges are refused. The database refuses to mark an asset of a zone as authorised for
+  ordinary scans, their gate refuses it as well, and jobs of a zone are in a queue local workers never read. The gate
+  runs when a job is handed out, at each heartbeat, before each batch of addresses and when the result arrives.
+- **Setting things up while nobody looks.** With remote workers off, zones, tokens, networks and workers cannot be added
+  or approved and no scan of a zone starts; only revoking and turning a zone off work.
+- **Cloud metadata services.** `169.254.169.254` is outside every range above. `100.100.100.200`, `fd00:ec2::/32` and
+  `fd20:ce::254` are left out one by one, by the server and again by the worker.
+- **A stolen enrolment token.** It works once, for 60 minutes, for one zone, and only its hash is stored. The worker it
+  creates gets no job until a global administrator approves it by the name the real machine printed. An unused token can
+  be revoked, and turning its zone off ends it for good. A genuine token presented after it was used or ended is refused
+  and audited (`remote_worker_token_refused`, at most once an hour for each token). Look at the reason in the event:
+  `used` means that two machines had the token, so revoke the worker that is waiting unless the same operator tried
+  twice. `expired` (also after a revocation) and `zone_off` are often just the right operator coming too late; if it was
+  not, no harm was done, because the token gave no access.
+- **A stolen worker credential.** Each worker has its own, stored as a hash on the server and in a file of mode 0600 on
+  the worker. The holder can take the jobs of that zone, which reveals its approved networks, and can report false
+  results for them. It gives no access to the pages, the API, the database or other zones. Revoking takes effect with
+  the next request, and for a result that is being sent, before it is stored. Its running job goes to
+  another worker within about half a minute. There is no second factor such as a client certificate: restrict `/worker/v1` to known source
+  addresses in the reverse proxy where you can.
+- **A taken-over worker.** A job contains addresses, ports and ids; no scan identity, host name or key. The server
+  stores a result only for the worker that holds this attempt, once, and reads only port-scan reports for addresses that
+  it put in the order itself and that still pass the gate. Reports are parsed by the same code, size-capped and escaped
+  like any scanner output. **False results for the worker's own networks cannot be detected.**
+- **A taken-over server.** The worker refuses a whole order that is not a port scan or names one address outside
+  `LIMES_REMOTE_NETWORKS`, which its operator sets on the machine; it also leaves out its own addresses and the
+  server's. It always runs the same scanner with safe options and takes no command, program or file from the server. A
+  taken-over server can still have the listed networks port-scanned.
+- **Someone on the network path.** The worker connects only to `https://` with normal certificate checks (plain
+  `http://` only to loopback), follows no redirect and sends its credential nowhere else. The server refuses to start
+  with remote workers on unless `LIMES_COOKIE_SECURE=true`, which declares that TLS is in front of it. Limes cannot
+  check that the proxy really is there.
+- **Attacks on the endpoint.** The worker opens every connection; it listens on no port. `/worker/v1` checks the host,
+  refuses browser requests (cookies, `Origin`), and limits requests per address (1200 a minute, 20 of them enrolments)
+  and per worker (240). The credential, the approval and the ownership of the job are checked before a body is read, and
+  the credential again afterwards. Bodies and the lists in them are capped, a worker sends one result at a time, and the
+  server handles two. **Behind a reverse proxy, set `LIMES_TRUSTED_PROXIES`**: otherwise all clients share the proxy's
+  address, and a stranger can use up the budget of every worker. Every refused credential gets the same answer.
+- **A worker that disappears.** Without a heartbeat for two minutes the job goes back to the queue, and a late report of
+  the old attempt is refused. `limes serve` itself gives such jobs back, so this works without a local worker. A worker
+  that cannot reach the server stops its scan. After 24 hours an attempt is over and its result is refused.
+
+Audit events: `zone_created`, `zone_enabled`, `zone_disabled`, `zone_network_approved`, `zone_network_revoked`,
+`remote_worker_token_created`, `remote_worker_token_revoked`, `remote_worker_token_refused`, `remote_worker_enrolled`, `remote_worker_approved`, `remote_worker_revoked`.
+
+**Residual risks.** Run the worker as its own unprivileged user on a machine used for nothing else: it can reach the
+internal network, and its scanner has no sandbox of its own. Findings about the internal network are stored on the
+Limes server and seen by every member of the project. Port scans can disturb fragile devices such as printers and
+industrial controllers: exclude them first.
+
 ## Out of scope / not built
 - **Scanner isolation inside the container.** Scanners run as the same user as the worker, with no further sandbox or
   per-process resource limits (the container limits are the bound). Assume a compromised scanner can read what the
@@ -311,8 +383,8 @@ service (for systemd, `MemoryMax=`, `CPUQuota=` and `TasksMax=`), or use the con
   can reach. Run the worker without access to internal services.
 - **Egress filtering.** The Compose file does not filter the worker's outbound traffic (see the DNS rebinding risk under
   Scope gate).
-- **Per-worker identity and remote workers.** Every worker connects straight to Postgres with the same database
-  credentials and instance key; there is no separate protocol or credential for a worker.
+- **Identity of local workers.** Every worker of the instance (`limes worker`) connects straight to Postgres with the
+  same database credentials and instance key. Only remote workers have a credential of their own (see below).
 - **Raw output storage.** There is no object store for raw tool output. What is kept is described under Retention in
   `docs/operations.md`.
 - **WAF, header-read timeout, connection cap and TLS.** `limes serve` has none of these: put a reverse proxy in front

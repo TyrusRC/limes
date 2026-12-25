@@ -11,7 +11,9 @@ mod token;
 mod totp;
 
 pub use api_token::{
-    API_TOKEN_LEN, NewApiToken, api_token_matches, find_api_token, new_api_token, parse_api_token,
+    API_TOKEN_LEN, NewApiToken, api_token_matches, find_api_token, new_api_token,
+    new_enrolment_token, new_worker_token, parse_api_token, parse_enrolment_token,
+    parse_worker_token,
 };
 pub use login_token::{LOGIN_TOKEN_LIFETIME_SECONDS, LoginTokenSigner};
 pub use secret_box::{KEY_LEN, Key, SecretBox, SecretBoxError};

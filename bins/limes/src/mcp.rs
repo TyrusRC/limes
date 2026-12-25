@@ -16,7 +16,12 @@ pub async fn run() -> Result<(), String> {
         .map(SecretString::from)
         .ok_or_else(|| format!("{TOKEN_ENV} is required"))?;
     let pool = crate::connect_with(&config, crate::CLI_POOL_CONNECTIONS).await?;
-    let context = McpContext::new(pool, config.mcp_writes_enabled);
+    let context = McpContext::with_shared(
+        pool,
+        config.mcp_writes_enabled,
+        limes_query::Shared::new(limes_query::LimitConfig::default())
+            .with_remote_workers(config.remote_workers),
+    );
     serve_stdio(context, token.expose_secret())
         .await
         .map_err(|error| error.to_string())

@@ -433,6 +433,45 @@ rule is written to the audit log, and a change applies to the scan steps that st
   scanned. Exclude the address as well if the machine must not be touched.
 - Something excluded is not tested, so its open findings stay open. They are never closed as fixed for that reason.
 
+## Internal zones
+A zone is a private network that the server cannot reach, scanned for open ports by a **remote worker** inside it. The
+operator must first switch remote workers on (`LIMES_REMOTE_WORKERS`, see `docs/configuration.md`).
+
+1. A global administrator opens "Internal zones" in the project, adds a zone, and creates an enrolment token for a
+   worker. The token is shown once, works once and expires after 60 minutes. The page lists unused tokens and can revoke
+   them.
+2. On a Linux machine inside the network, install `limes` and `groma`, then run the commands below as an unprivileged
+   user. The first asks for the token and prints the worker's name.
+3. The global administrator approves the worker on the zones page, **if the name there is the one the machine printed**.
+4. A project admin approves a network, at most a /22 (IPv4) or /118 (IPv6), for a number of days, and starts scans of it
+   with "Scan".
+
+```sh
+export LIMES_REMOTE_STATE_FILE=/var/lib/limes-remote/state
+limes remote-worker enroll --server https://limes.example.com
+
+export LIMES_REMOTE_NETWORKS=10.1.0.0/22      # what this machine may scan, whatever the server asks
+export LIMES_TOOLS_DIR=/opt/limes/tools       # holds groma
+export LIMES_WORK_DIR=/var/lib/limes-remote/work
+limes remote-worker run
+```
+
+Keep `limes remote-worker run` running with a service manager. The worker only makes outgoing HTTPS connections. It
+trusts the certificate authorities of its system: add your own there if the server uses a private one.
+
+- Scans of a zone find open ports and the services on them. There are no web probes, vulnerability templates or
+  schedules for zones, and the checks of public scans, which describe what the internet can reach, do not run.
+- Machines found appear as assets of the project. Networks of one project may not overlap, also across zones; use a
+  second project for a site that reuses the same addresses.
+- Exclusions apply: add addresses that must not be touched before the first scan.
+- Only project admins start or retry scans of a zone, also through the API and MCP. While remote workers are switched off
+  on the server, zones can only be turned off and approvals revoked.
+- An approval ends by itself. Approve the network again to renew it. Revoking it, or turning the zone off, stops running
+  scans within about half a minute, and what they found is not stored.
+- Both versions of Limes should match. A worker that speaks another protocol version stops with a message.
+
+The threat model is in `docs/security-model.md`, "Internal zones and remote workers".
+
 ## Scan identity
 Project admins can set what scans send under "Scan identity": a User-Agent, plain headers (shown on the page) and
 secret headers such as an API key or session cookie. A secret value is stored encrypted and cannot be read back; the

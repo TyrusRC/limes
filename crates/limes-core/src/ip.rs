@@ -32,6 +32,52 @@ const RESERVED_V6: &[(Ipv6Addr, u8)] = &[
     (Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0), 20), // documentation
 ];
 
+/// Ranges an internal zone may hold: private, carrier-grade NAT and unique-local space. Loopback, link-local (with the
+/// usual cloud metadata address) and everything else are never internal targets.
+const INTERNAL_V4: &[(Ipv4Addr, u8)] = &[
+    (Ipv4Addr::new(10, 0, 0, 0), 8),
+    (Ipv4Addr::new(100, 64, 0, 0), 10),
+    (Ipv4Addr::new(172, 16, 0, 0), 12),
+    (Ipv4Addr::new(192, 168, 0, 0), 16),
+];
+const INTERNAL_V6: (Ipv6Addr, u8) = (Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7);
+
+/// Cloud metadata services that live inside the internal ranges.
+const METADATA_V4: &[(Ipv4Addr, u8)] = &[
+    (Ipv4Addr::new(100, 100, 100, 200), 32), // Alibaba Cloud
+];
+const METADATA_V6: &[(Ipv6Addr, u8)] = &[
+    (Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0), 32), // AWS metadata, DNS and time
+    (Ipv6Addr::new(0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254), 128), // Google Cloud
+];
+
+/// True for an address of the ranges an internal zone may hold. IPv4-mapped IPv6 is not one.
+pub fn is_internal_ip(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => INTERNAL_V4
+            .iter()
+            .any(|&(network, prefix)| v4_in(v4, network, prefix)),
+        IpAddr::V6(v6) => v6_in(v6, INTERNAL_V6.0, INTERNAL_V6.1),
+    }
+}
+
+/// True for a cloud metadata service inside the internal ranges. The link-local one is not internal at all.
+pub fn is_metadata_ip(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => METADATA_V4
+            .iter()
+            .any(|&(network, prefix)| v4_in(v4, network, prefix)),
+        IpAddr::V6(v6) => METADATA_V6
+            .iter()
+            .any(|&(network, prefix)| v6_in(v6, network, prefix)),
+    }
+}
+
+/// Whether a remote worker may ever be asked to scan this address.
+pub fn is_zone_target(address: IpAddr) -> bool {
+    is_internal_ip(address) && !is_metadata_ip(address)
+}
+
 fn v4_in(address: Ipv4Addr, network: Ipv4Addr, prefix: u8) -> bool {
     let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
     u32::from(address) & mask == u32::from(network) & mask
@@ -102,6 +148,42 @@ mod tests {
             "192.0.2.1",
         ] {
             assert!(!public(text), "{text} should be refused");
+        }
+    }
+
+    #[test]
+    fn zone_targets_are_private_and_never_metadata_or_local() {
+        let target = |text: &str| is_zone_target(text.parse().unwrap());
+        for text in [
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "100.64.0.1",
+            "fd12:3456::1",
+        ] {
+            assert!(target(text), "{text} should be allowed");
+        }
+        for text in [
+            "8.8.8.8",
+            "0.0.0.0",
+            "127.0.0.1",
+            "169.254.169.254",
+            "172.32.0.1",
+            "100.100.100.200",
+            "100.128.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "fe80::1",
+            "fd00:ec2::254",
+            "fd20:ce::254",
+            "::ffff:10.0.0.1",
+            "::ffff:169.254.169.254",
+            "64:ff9b::a00:1",
+            "2606:4700::1",
+        ] {
+            assert!(!target(text), "{text} should be refused");
         }
     }
 

@@ -65,6 +65,9 @@ services:
       LIMES_COOKIE_SECURE: ${LIMES_COOKIE_SECURE:-false}
       LIMES_TRUSTED_PROXIES: ${LIMES_TRUSTED_PROXIES:-}
       # Optional surfaces, all off by default (docs/configuration.md). Only the variables listed here reach the container.
+      LIMES_REMOTE_WORKERS: ${LIMES_REMOTE_WORKERS:-false}
+      # Also what remote workers scan in internal zones.
+      LIMES_GROMA_PORTS: ${LIMES_GROMA_PORTS:-}
       LIMES_API_ENABLED: ${LIMES_API_ENABLED:-false}
       LIMES_API_WRITES_ENABLED: ${LIMES_API_WRITES_ENABLED:-false}
       LIMES_MCP_ENABLED: ${LIMES_MCP_ENABLED:-false}

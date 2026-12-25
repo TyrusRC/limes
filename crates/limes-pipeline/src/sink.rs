@@ -125,7 +125,7 @@ impl FindingSink for LoggingFindingSink {
 /// One request header of a scan identity. `Debug` never prints the value. A secret value is passed to tools only
 /// through the `@file` or inline mechanisms of `plan` and is added to the redactor; a plain one (the User-Agent, a
 /// marker header) may appear in stored argument vectors.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IdentityHeader {
     pub name: String,
     pub value: String,

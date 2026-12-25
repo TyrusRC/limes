@@ -1,4 +1,5 @@
 use axum::{extract::State, http::StatusCode, response::Response};
+use limes_core::role::Role;
 use limes_db::{record_audit_event, system};
 
 use super::scans;
@@ -33,6 +34,9 @@ pub async fn system(
 
 const JOB_RETRIED_ACTION: &str = "job_retried";
 
+/// Scans of internal zones, which are steps of a run like the `stage.` jobs.
+const ZONE_JOB_PREFIX: &str = "zone.scan:";
+
 /// Retries a failed job. A scan step goes the way of the run page, with every check of a new scan; the other jobs
 /// check what they may do when they run.
 pub async fn retry_job(
@@ -42,16 +46,25 @@ pub async fn retry_job(
 ) -> Result<Response, AppError> {
     let notice = match system::find_dead_job(&state.pool, job_id).await? {
         None => Flash::JobNotRetried,
-        Some(job) if job.kind.starts_with("stage.") => match job.run_id {
-            None => Flash::JobNotRetried,
-            Some(run_id) => {
-                match scans::retry_step(&state, job.project_id, run_id, principal.user_id()).await?
-                {
-                    Ok(_) => Flash::StepRetried,
-                    Err(refusal) => scans::retry_refusal(refusal)?,
+        Some(job) if job.kind.starts_with("stage.") || job.kind.starts_with(ZONE_JOB_PREFIX) => {
+            match job.run_id {
+                None => Flash::JobNotRetried,
+                Some(run_id) => {
+                    match scans::retry_step(
+                        &state,
+                        job.project_id,
+                        run_id,
+                        principal.user_id(),
+                        Role::Admin,
+                    )
+                    .await?
+                    {
+                        Ok(_) => Flash::StepRetried,
+                        Err(refusal) => scans::retry_refusal(refusal)?,
+                    }
                 }
             }
-        },
+        }
         Some(job) => {
             let mut transaction = state.pool.begin().await.map_err(limes_db::DbError::from)?;
             if system::requeue_job(&mut transaction, job_id).await? {

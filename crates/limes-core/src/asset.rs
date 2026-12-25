@@ -1,7 +1,8 @@
 //! Canonical asset values. Everything a user or a scanner reports about an asset goes through here before it
 //! reaches the database, so equal assets always compare equal and hostile input is refused at the boundary.
 
-use crate::ip::is_public_ip;
+use crate::ip::{is_internal_ip, is_public_ip, is_zone_target};
+use crate::scope_exclusion::Cidr;
 use crate::shared_hosting;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
@@ -63,6 +64,8 @@ pub enum AssetError {
     SharedHosting,
     #[error("address is not public")]
     NotPublicAddress,
+    #[error("address is not one an internal zone may hold")]
+    NotInternalAddress,
     #[error("not a valid address or network: {0}")]
     InvalidAddress(&'static str),
 }
@@ -202,6 +205,40 @@ pub const MAX_SCAN_ADDRESSES: usize = 256;
 /// The addresses a scan of an `ip` or `cidr` asset value covers. Refuses a network of more than
 /// [`MAX_SCAN_ADDRESSES`] and anything that is not public throughout.
 pub fn scan_addresses(value: &str) -> Result<Vec<IpAddr>, AssetError> {
+    let addresses = addresses_of(value, MAX_SCAN_ADDRESSES)?;
+    if !addresses.iter().all(|address| is_public_ip(*address)) {
+        return Err(AssetError::NotPublicAddress);
+    }
+    Ok(addresses)
+}
+
+/// Most addresses one network of an internal zone covers: a /22 (IPv4) or a /118 (IPv6).
+pub const MAX_ZONE_ADDRESSES: usize = 1024;
+
+/// The addresses a scan of a network of an internal zone covers. Refuses a network of more than
+/// [`MAX_ZONE_ADDRESSES`] and anything that is not internal throughout; cloud metadata addresses are left out.
+pub fn zone_addresses(value: &str) -> Result<Vec<IpAddr>, AssetError> {
+    let mut addresses = addresses_of(value, MAX_ZONE_ADDRESSES)?;
+    if !addresses.iter().all(|address| is_internal_ip(*address)) {
+        return Err(AssetError::NotInternalAddress);
+    }
+    addresses.retain(|address| is_zone_target(*address));
+    if addresses.is_empty() {
+        return Err(AssetError::NotInternalAddress);
+    }
+    Ok(addresses)
+}
+
+/// The canonical `network/prefix` text of a network of an internal zone; a bare address is a network of one.
+pub fn normalise_zone_network(raw: &str) -> Result<String, AssetError> {
+    let network: Cidr = raw.trim().parse()?;
+    let value = network.as_pattern();
+    zone_addresses(&value)?;
+    Ok(value)
+}
+
+/// The addresses of an address or a network of at most `max_addresses`, a power of two.
+fn addresses_of(value: &str, max_addresses: usize) -> Result<Vec<IpAddr>, AssetError> {
     let (address_text, prefix_text) = match value.split_once('/') {
         Some((address, prefix)) => (address, Some(prefix)),
         None => (value, None),
@@ -219,14 +256,14 @@ pub fn scan_addresses(value: &str) -> Result<Vec<IpAddr>, AssetError> {
     if prefix > width {
         return Err(AssetError::InvalidAddress("prefix length out of range"));
     }
-    if width - prefix > MAX_SCAN_ADDRESSES.trailing_zeros() {
+    if width - prefix > max_addresses.trailing_zeros() {
         return Err(AssetError::InvalidAddress("network is too large to scan"));
     }
     let count = 1_u128 << (width - prefix);
-    let addresses: Vec<IpAddr> = (0..count)
+    Ok((0..count)
         .map(|offset| match address {
             IpAddr::V4(v4) => {
-                // `offset` is below `MAX_SCAN_ADDRESSES`, so it fits.
+                // `offset` is below `max_addresses`, so it fits.
                 let first = u32::from(mask_v4(v4, prefix as u8));
                 IpAddr::V4(Ipv4Addr::from(first + offset as u32))
             }
@@ -235,11 +272,7 @@ pub fn scan_addresses(value: &str) -> Result<Vec<IpAddr>, AssetError> {
                 IpAddr::V6(Ipv6Addr::from(first + offset))
             }
         })
-        .collect();
-    if !addresses.iter().all(|address| is_public_ip(*address)) {
-        return Err(AssetError::NotPublicAddress);
-    }
-    Ok(addresses)
+        .collect())
 }
 
 /// True when `host` is `root` or a subdomain of it. Both must already be normalised; the match is on a label
@@ -287,6 +320,42 @@ mod tests {
             "93.184.216.0/33",
         ] {
             assert!(scan_addresses(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn zone_networks_are_internal_bounded_and_without_metadata_addresses() {
+        assert_eq!(zone_addresses("10.1.0.0/22").unwrap().len(), 1024);
+        assert_eq!(zone_addresses("fd12::/118").unwrap().len(), 1024);
+        assert_eq!(
+            normalise_zone_network(" 10.1.2.3/24 ").unwrap(),
+            "10.1.2.0/24"
+        );
+        assert_eq!(
+            normalise_zone_network("192.168.1.7").unwrap(),
+            "192.168.1.7/32"
+        );
+        let around_metadata = zone_addresses("100.100.100.0/24").unwrap();
+        assert_eq!(around_metadata.len(), 255);
+        assert!(!around_metadata.contains(&"100.100.100.200".parse().unwrap()));
+        for refused in [
+            "10.0.0.0/21",
+            "fd12::/117",
+            "0.0.0.0/0",
+            "::/0",
+            "93.184.216.0/24",
+            "127.0.0.0/24",
+            "169.254.169.254/32",
+            "169.254.0.0/22",
+            "100.100.100.200/32",
+            "fd00:ec2::254/128",
+            "224.0.0.0/24",
+            "::1/128",
+            "example.com",
+            "10.0.0.0/33",
+            "",
+        ] {
+            assert!(normalise_zone_network(refused).is_err(), "{refused}");
         }
     }
 

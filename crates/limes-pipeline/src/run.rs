@@ -3,7 +3,7 @@
 
 use crate::error::PipelineError;
 use crate::stage::{OptionalStages, Reach, Stage, first_stage_for, next_stage_for};
-use limes_db::scans::{self, RunMode, RunTrigger, ScanError};
+use limes_db::scans::{self, RunMode, RunTrigger, ScanError, ZoneScans};
 use limes_jobs::{NewJob, Queue};
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
@@ -46,13 +46,15 @@ pub async fn retry_failed_step(
     project_id: i64,
     run_id: i64,
     initiated_by: i64,
+    zone_scans: ZoneScans,
 ) -> Result<Retried, PipelineError> {
     // Locked so that two retries of one run are decided one after the other.
     scans::lock_run(connection, project_id, run_id).await?;
     let step = scans::failed_step(connection, project_id, run_id)
         .await?
         .ok_or(ScanError::NotRetryable)?;
-    let root = scans::ensure_can_start_run(connection, project_id, step.root_asset_id).await?;
+    let root =
+        scans::ensure_can_start_run(connection, project_id, step.root_asset_id, zone_scans).await?;
     let (Some(mode), Some(mut stage)) = (RunMode::parse(&step.mode), Stage::parse(&step.stage))
     else {
         return Err(ScanError::NotRetryable.into());
@@ -111,12 +113,16 @@ pub async fn start_run(
     )
     .await?;
     let reach = reach_of(connection, project_id, root_asset_id).await?;
+    let first = first_stage_for(mode, reach);
+    if !reach.allows(first) {
+        return Err(ScanError::NotScannableRoot.into());
+    }
     enqueue_stage(
         connection,
         project_id,
         run_id,
         root_asset_id,
-        first_stage_for(mode, reach),
+        first,
         priority_for(trigger.as_str()),
     )
     .await?;
@@ -132,6 +138,9 @@ pub(crate) async fn reach_of(
     let Some(root) = scans::find_scan_asset(connection, project_id, root_asset_id).await? else {
         return Ok(Reach::WebOnly);
     };
+    if root.zone_id.is_some() {
+        return Ok(Reach::Zone);
+    }
     if root.is_address_kind() {
         return Ok(Reach::Addresses);
     }
@@ -142,6 +151,11 @@ pub(crate) async fn reach_of(
             Reach::Full
         },
     )
+}
+
+/// The kind of a zone's jobs, which names the zone: a worker claims by kind, so it is never handed another zone's.
+pub(crate) fn zone_job_kind(zone_id: i64) -> String {
+    format!("zone.scan:{zone_id}")
 }
 
 /// Adds the stage's domain record and its queue job.
@@ -166,7 +180,15 @@ pub async fn enqueue_stage(
         stage: stage.as_str().to_owned(),
         asset_id,
     };
-    let mut job = NewJob::new(Queue::Scan, &stage.job_kind(), project_id);
+    // The only place that queues a stage, so work on a zone can reach no other queue. Should that ever change, the
+    // scope gate of the instance's own workers still refuses an asset of a zone.
+    let zone_id = scans::find_scan_asset(connection, project_id, asset_id)
+        .await?
+        .and_then(|asset| asset.zone_id);
+    let mut job = match zone_id {
+        Some(zone_id) => NewJob::new(Queue::Remote, &zone_job_kind(zone_id), project_id),
+        None => NewJob::new(Queue::Scan, &stage.job_kind(), project_id),
+    };
     job.run_id = Some(run_id);
     job.priority = priority;
     job.payload = serde_json::to_value(&payload).map_err(|_| PipelineError::InvalidPayload)?;
