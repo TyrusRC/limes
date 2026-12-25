@@ -17,6 +17,7 @@ pub mod routing;
 mod security;
 mod session;
 mod sso_config;
+mod static_files;
 mod validation;
 mod views;
 

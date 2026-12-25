@@ -7,8 +7,6 @@
 
 # rust:1.98.1-slim-trixie (the toolchain version matches rust-toolchain.toml)
 FROM rust:1.98.1-slim-trixie@sha256:4cd829461bd5c4d511c32e269da9cb8929223b666519d8004e35fc8d1d771ab7 AS build
-# The static asset directory is located at run time through a path fixed at compile time
-# (CARGO_MANIFEST_DIR), so the runtime image copies it to this same absolute path.
 WORKDIR /build
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
@@ -103,7 +101,6 @@ RUN apt-get update \
 COPY --from=build /out/limes /usr/local/bin/limes
 COPY --from=tools /out/tools /opt/limes/tools
 RUN ln -s /usr/bin/nmap /opt/limes/tools/nmap
-COPY --from=build /build/crates/limes-web/static /build/crates/limes-web/static
 ENV LIMES_TOOLS_DIR=/opt/limes/tools \
     LIMES_WORK_DIR=/work
 # Job directories are scratch space; mount a tmpfs or volume here (compose.yaml does) when the root is read-only.

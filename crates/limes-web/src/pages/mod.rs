@@ -60,7 +60,6 @@ pub use support::{run_state_class, unix_now};
 pub const PASSWORD_LINK_PATH: &str = "/account/link";
 const ACCOUNT_URL: &str = "/settings/account";
 const STATIC_URL_PREFIX: &str = "/static";
-const STATIC_DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/static");
 
 pub fn routes(router: PolicyRouter) -> PolicyRouter {
     let read_only = Policy::ProjectRole(Role::ReadOnly);
@@ -765,5 +764,5 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             Policy::GlobalAdmin,
             audit::instance_event,
         );
-    router.public_static_files(STATIC_URL_PREFIX, STATIC_DIRECTORY)
+    router.public_static_files(STATIC_URL_PREFIX)
 }
