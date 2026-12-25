@@ -106,8 +106,9 @@ pub struct WorkerConfig {
     pub scan_interval_days: u32,
     pub worker_name: String,
     pub timeouts: StageTimeouts,
-    /// Run nmap `-sV` on the open ports groma could not identify (`LIMES_NMAP_FALLBACK`, default off).
-    pub nmap_fallback: bool,
+    /// Run nmap `-sV` with safe scripts on the open ports groma did not fully identify (`LIMES_NMAP`, default on;
+    /// `LIMES_NMAP_FALLBACK` is its earlier name and is read when `LIMES_NMAP` is unset).
+    pub nmap: bool,
     /// Run the CVE templates of nuclei on the probed web services (`LIMES_NUCLEI=false` turns it off).
     pub nuclei: bool,
     /// Requests per second of a nuclei run (`LIMES_NUCLEI_RATE`).
@@ -163,7 +164,7 @@ impl WorkerConfig {
             scan_interval_days: 7,
             worker_name: default_worker_name(),
             timeouts: StageTimeouts::default(),
-            nmap_fallback: false,
+            nmap: true,
             nuclei: true,
             nuclei_rate: DEFAULT_NUCLEI_RATE,
             groma_ports: default_groma_ports(),
@@ -241,15 +242,18 @@ impl WorkerConfig {
                 }
             };
         }
-        if let Some(text) = lookup("LIMES_NMAP_FALLBACK").filter(|text| !text.trim().is_empty()) {
-            config.nmap_fallback = match text.trim().to_ascii_lowercase().as_str() {
+        let nmap_setting = ["LIMES_NMAP", "LIMES_NMAP_FALLBACK"]
+            .into_iter()
+            .find_map(|name| {
+                let text = lookup(name).filter(|text| !text.trim().is_empty())?;
+                Some((name, text))
+            });
+        if let Some((name, text)) = nmap_setting {
+            config.nmap = match text.trim().to_ascii_lowercase().as_str() {
                 "true" => true,
                 "false" => false,
                 _ => {
-                    return Err(ConfigError::Invalid(
-                        "LIMES_NMAP_FALLBACK",
-                        "expected true or false",
-                    ));
+                    return Err(ConfigError::Invalid(name, "expected true or false"));
                 }
             };
         }
@@ -576,7 +580,7 @@ mod tests {
             }
         };
         let defaults = WorkerConfig::load(lookup(&[])).unwrap();
-        assert!(!defaults.nmap_fallback && defaults.nuclei);
+        assert!(defaults.nmap && defaults.nuclei);
         let without_nuclei = WorkerConfig::load(lookup(&[("LIMES_NUCLEI", "false")])).unwrap();
         assert!(!without_nuclei.nuclei);
         assert_eq!(defaults.nuclei_rate, 50);
@@ -592,11 +596,11 @@ mod tests {
         assert_eq!(defaults.groma_ports.to_string(), "1-65535");
         assert!(PortSpec::parse(TOP_GROMA_PORTS).unwrap().contains(27017));
         let custom = WorkerConfig::load(lookup(&[
-            ("LIMES_NMAP_FALLBACK", "true"),
+            ("LIMES_NMAP", "false"),
             ("LIMES_GROMA_PORTS", "22,8000-8100"),
         ]))
         .unwrap();
-        assert!(custom.nmap_fallback);
+        assert!(!custom.nmap);
         assert_eq!(custom.groma_ports.to_string(), "22,8000-8100");
         assert_eq!(defaults.groma_cache_dir, None);
         let cache = std::env::temp_dir();

@@ -58,7 +58,7 @@ services:
       <<: *limes-env
       # 0.0.0.0 inside the container; the host port below is bound to loopback only.
       LIMES_BIND: 0.0.0.0:8080
-      # Location databases for the IPs view; put them in ./geoip with scripts/fetch-geoip.sh. Empty is fine.
+      # Location databases and provider ranges for the IPs view; put them in ./geoip with scripts/fetch-geoip.sh. Empty is fine.
       LIMES_GEOIP_DIR: /geoip
       # The container sees the host-side port mapping as plain HTTP from the docker network, so the secure
       # cookie profile is off unless the tls profile fronts it (set LIMES_COOKIE_SECURE=true in .env then).
@@ -100,7 +100,7 @@ services:
       LIMES_SCAN_SLOTS: ${LIMES_SCAN_SLOTS:-2}
       LIMES_CONTINUOUS_SCANS: ${LIMES_CONTINUOUS_SCANS:-true}
       LIMES_SCAN_INTERVAL_DAYS: ${LIMES_SCAN_INTERVAL_DAYS:-7}
-      LIMES_NMAP_FALLBACK: ${LIMES_NMAP_FALLBACK:-false}
+      LIMES_NMAP: ${LIMES_NMAP:-${LIMES_NMAP_FALLBACK:-true}}
       LIMES_NUCLEI: ${LIMES_NUCLEI:-true}
       LIMES_NUCLEI_RATE: ${LIMES_NUCLEI_RATE:-50}
       LIMES_VULN_INTEL: ${LIMES_VULN_INTEL:-true}
@@ -108,6 +108,8 @@ services:
       # Screenshots are off while this is empty. With `--profile screenshots`: http://renderer:3000
       LIMES_RENDERER_URL: ${LIMES_RENDERER_URL:-}
       LIMES_PUBLIC_URL: ${LIMES_PUBLIC_URL:-}
+      # Country, network and provider tags (scripts/fetch-geoip.sh). Empty is fine.
+      LIMES_GEOIP_DIR: /geoip
       # Email alerts are off without a host (docs/configuration.md, "Setting up email").
       LIMES_SMTP_HOST: ${LIMES_SMTP_HOST:-}
       LIMES_SMTP_PORT: ${LIMES_SMTP_PORT:-587}
@@ -115,6 +117,8 @@ services:
       LIMES_SMTP_FROM: ${LIMES_SMTP_FROM:-}
       LIMES_SMTP_PASSWORD_FILE: /run/secrets/smtp_password
     secrets: [database_url, secret_key, smtp_password]
+    volumes:
+      - ${LIMES_GEOIP_PATH:-./geoip}:/geoip:ro
     # Job directories: scratch space for scanner output, owned by the unprivileged user.
     tmpfs:
       - /work:uid=10001,gid=10001,mode=0700,size=${WORK_TMPFS_SIZE:-2g}

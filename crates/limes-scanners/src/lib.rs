@@ -41,7 +41,10 @@ pub use httpx::{
     HttpxInput, HttpxTargets, build_argv as build_httpx_argv, parse_line as parse_httpx_line,
     redacted_argv as redacted_httpx_argv,
 };
-pub use nmap::{NmapInput, build_argv as build_nmap_argv, parse_xml as parse_nmap_xml};
+pub use nmap::{
+    NmapInput, SCRIPT_SELECTION as NMAP_SCRIPT_SELECTION, build_argv as build_nmap_argv,
+    parse_xml as parse_nmap_xml, script_database as nmap_script_database,
+};
 pub use nuclei::{
     EXCLUDED_TAGS as NUCLEI_EXCLUDED_TAGS, FORBIDDEN_FLAGS as NUCLEI_FORBIDDEN_FLAGS,
     GATED_DIRECTORY, NucleiErrors, NucleiInput, OobArgs as NucleiOob,

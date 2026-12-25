@@ -310,6 +310,8 @@ impl Lab {
         config.vuln_intel = false;
         // The nuclei tests switch it on.
         config.nuclei = false;
+        // As do the nmap tests.
+        config.nmap = false;
         config.lease_seconds = 30;
         config.worker_name = format!("test-worker-{}", self.project);
         config

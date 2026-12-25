@@ -14,11 +14,27 @@ First release: attack-surface management for the root domains you own.
 - The address field of a manual finding looks like the other fields, and the Users page fits a laptop window.
 
 ### Added
+- Automatic address tags on hosts and IPs: public, private, CGNAT or reserved, country, network number, and the cloud
+  or CDN provider when its published ranges hold the address. Filter Assets and IPs by them; both CSV exports list
+  them. `scripts/fetch-geoip.sh` now also fetches the provider ranges.
+- Detected technologies carry a small logo, or an icon for their kind, on the overview, the asset page and the
+  inventory views.
+- Lookalike-domain watch (off by default, per project): names resembling the root domains are looked up in DNS only
+  (NS, A, MX), never contacted, scanned or added as assets. New ones raise an alert event.
+- Leaked credentials (off by default, per project): Have I Been Pwned's domain search with your own API key, for
+  project admins only, audited, with retention. No passwords are received or stored.
+- Vendors: a passive outside view of third parties (public DNS, certificate transparency, one visit to the home
+  page), with score and coverage, history, `vendor_change` alert events, security questionnaires and CSV export.
+  Off by default per project. Vendor domains are excluded from every scan.
 - A new look, in light and dark: the rating as a wall raised up to the score, severity marks that read without colour, and
   motion that is off when the system asks for less of it. The overview puts what is exploited first and marks it, an
   empty project shows only its first step, and one Settings link leads to all project settings.
 
 - Web check: a `Server` or `X-Powered-By` header that names a software version is reported for information.
+- nmap now runs by default next to groma (`LIMES_NMAP=false` turns it off): service detection and a few safe NSE
+  scripts, only on open ports groma left without a product or version. It adds to the port facts and never probes
+  ports groma marked as not to be touched, or MQTT and industrial-control ports. No other script runs, nmap's `version`
+  scripts included. A failing nmap step does not stop the run.
 - WAF audit (off by default, per project): two normal requests and one harmless attack-looking query string per web
   service show whether it is blocked, and owned addresses are checked for answering directly for a host behind a WAF
   or CDN. A WAF in detect-only mode cannot be proven from outside.

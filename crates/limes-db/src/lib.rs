@@ -16,6 +16,8 @@ pub mod gated;
 pub mod graph_view;
 pub mod intel;
 pub mod inventory;
+pub mod leaks;
+pub mod lookalikes;
 pub mod manual_findings;
 pub mod monitoring;
 pub mod oidc_identities;
@@ -43,6 +45,7 @@ pub mod tags;
 pub mod targets;
 pub mod totp;
 pub mod users;
+pub mod vendors;
 pub mod waf_audit;
 pub mod zones;
 

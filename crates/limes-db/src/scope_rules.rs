@@ -84,7 +84,14 @@ pub async fn active_rules(
     project_id: i64,
 ) -> Result<Vec<ExclusionRule>, DbError> {
     let rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT match_kind, pattern FROM scope_rules WHERE project_id = $1")
+        // Vendor domains, and everything below them, are excluded from every scan: a vendor is not ours to test.
+        sqlx::query_as(
+            "SELECT match_kind, pattern FROM scope_rules WHERE project_id = $1
+             UNION ALL
+             SELECT 'hostname', p.pattern FROM vendor_domains v,
+                    LATERAL (VALUES (v.domain), ('*.' || v.domain)) AS p (pattern)
+             WHERE v.project_id = $1",
+        )
             .bind(project_id)
             .fetch_all(executor)
             .await?;

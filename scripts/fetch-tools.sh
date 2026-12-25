@@ -6,7 +6,7 @@
 # For each NAME in subfinder dnsx httpx katana gau vigil groma nuclei nuclei_templates the environment must provide
 # <NAME>_VERSION and <NAME>_SHA256 (the checksum of the linux/amd64 release asset). The script refuses to run
 # if any of them is missing, empty or not a 64-digit hex checksum: there are no defaults on purpose.
-# nmap (the optional fallback for services groma cannot identify) is a distribution package installed by the
+# nmap (service detection for ports groma does not fully identify) is a distribution package installed by the
 # Dockerfile, not fetched here. The Dockerfile passes them as build arguments; see "Refreshing pinned versions" in docs/operations.md.
 # CUSTOM_TEMPLATES_VERSION (the release tag of TyrusRC/custom-nuclei-templates) and CUSTOM_TEMPLATES_SHA256 pin the
 # signed templates of that release; nuclei-user.crt next to this script verifies them at scan time.

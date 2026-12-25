@@ -56,6 +56,7 @@ jobs:
         with:
           persist-credentials: false
       - run: shellcheck scripts/*.sh
+      - run: scripts/test-fetch-geoip.sh
   supply-chain:
     runs-on: ubuntu-latest
     timeout-minutes: 15

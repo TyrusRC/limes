@@ -7,7 +7,7 @@ use axum::{body::Bytes, extract::State, http::StatusCode, response::Response};
 use limes_core::role::Role;
 use limes_db::{
     assets::{self, Asset, AssetFilter, BulkDecision},
-    record_audit_event,
+    record_audit_event, vendors,
 };
 
 use super::{
@@ -208,7 +208,9 @@ pub async fn decide(
     }
     Ok(flash::redirect(
         &format!("{}/review", base_url(&scope)),
-        if decided.is_empty() {
+        if vendors::under_vendor_domain(&state.pool, project_id, &decided).await? {
+            Flash::AssetUnderVendor
+        } else if decided.is_empty() {
             Flash::AssetNotACandidate
         } else {
             Flash::ReviewSaved

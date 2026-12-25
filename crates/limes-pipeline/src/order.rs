@@ -561,8 +561,9 @@ fn without_cdn_addresses(
     targets
 }
 
-/// The open ports this run's network stage left without a service. A port groma did not probe on purpose, or that is
-/// only known from an earlier run, is left out.
+/// The open ports of this run that nmap should look at: those without a product or a version, and those it completed
+/// before (to notice a change). A port groma fully identified is not probed again; one it did not probe on purpose, or
+/// that is only known from an earlier run, is left out.
 async fn load_unidentified_ports<R>(
     env: &Env<R>,
     info: &JobInfo,
@@ -575,8 +576,11 @@ async fn load_unidentified_ports<R>(
     let rows: Vec<(Option<String>, String)> = sqlx::query_as(
         "SELECT DISTINCT value ->> 'address', key FROM asset_facts
          WHERE project_id = $1 AND asset_id = ANY($2) AND kind = 'ports' AND key LIKE 'tcp:%'
-           AND COALESCE(value ->> 'service', '') = '' AND COALESCE(value ->> 'product', '') = ''
+           AND (COALESCE(value ->> 'product', '') = '' OR COALESCE(value ->> 'version', '') = ''
+                OR value ->> 'identified_by' = 'nmap')
            AND value ->> 'not_probed' IS DISTINCT FROM 'true'
+           AND value ->> 'service' IS DISTINCT FROM 'mqtt'
+           AND value ->> 'nmap_service' IS DISTINCT FROM 'mqtt'
            AND last_seen >= (SELECT created_at FROM scan_runs WHERE project_id = $1 AND id = $3)",
     )
     .bind(info.project_id)

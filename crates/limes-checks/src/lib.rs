@@ -11,6 +11,7 @@ mod coverage;
 mod dns;
 mod evidence;
 mod facts;
+pub mod geo;
 mod http;
 mod hygiene;
 pub mod page;

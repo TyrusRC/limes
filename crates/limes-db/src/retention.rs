@@ -84,6 +84,15 @@ const CLASSES: &[Class] = &[
                   SELECT id FROM report_runs WHERE generated_at < (now() - make_interval(days => $1)) ORDER BY generated_at LIMIT $2)",
     },
     Class {
+        name: "leaked_accounts",
+        // The age is each project's own retention setting.
+        days: None,
+        sql: "DELETE FROM leaked_accounts WHERE id IN (
+                  SELECT l.id FROM leaked_accounts l JOIN leak_watch w ON w.project_id = l.project_id
+                  WHERE l.last_seen_at < (now() - make_interval(days => w.retention_days + $1))
+                  LIMIT $2)",
+    },
+    Class {
         name: "expired_sessions",
         days: None,
         sql: "DELETE FROM sessions WHERE id_hash IN (

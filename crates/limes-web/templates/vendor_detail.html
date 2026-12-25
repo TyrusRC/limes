@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}{{ vendor.name }} - Vendors - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>{{ vendor.name }}</h1>
+    <p class="lede">Criticality {{ vendor.tier }}{% if !vendor.owner.is_empty() %}, owner {{ vendor.owner }}{% endif %}. <a href="{{ base }}/vendors">All vendors</a></p>
+  </div>
+</header>
+{% include "_errors.html" %}
+<section class="panel">
+  <h2>Passive outside view</h2>
+  <p class="muted">Read from public DNS, certificate transparency and one visit to the home page. It says nothing about what is behind them, and a signal that could not be read is not a pass.</p>
+  {% if latest.is_empty() %}<p>Not checked yet.</p>{% endif %}
+  {% for check in latest %}
+  <h3>{{ check.domain }}: {% if let Some(score) = check.score %}{{ score }} of 100{% else %}no score{% endif %}</h3>
+  <p>Checked {{ check.checked_at }} UTC. {{ check.read }} of {{ signals }} signals read.{% if !check.unread.is_empty() %} Not read: {{ check.unread }}.{% endif %}</p>
+  {% if check.findings.is_empty() %}<p>Nothing found in what was read.</p>{% else %}
+  <ul>{% for finding in check.findings %}<li><strong>{{ finding.severity }}</strong> {{ finding.title }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% endfor %}
+  {% if can_edit && checks_enabled %}
+  <form method="post" action="{{ base }}/vendors/{{ vendor.id }}/check">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <button type="submit">Check now</button> <span class="muted">A domain is looked at no more than once a day.</span>
+  </form>
+  {% elif !checks_enabled %}<p class="muted">Passive checks are off for this project.</p>{% endif %}
+</section>
+{% if !changes.is_empty() %}
+<section class="panel">
+  <h2>Changes</h2>
+  <ul>{% for change in changes %}<li>{{ change.at }} UTC: {{ change.title }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+{% if !history.is_empty() %}
+<section class="panel">
+  <h2>History</h2>
+  <table>
+    <thead><tr><th scope="col">Checked (UTC)</th><th scope="col">Domain</th><th scope="col" class="num">Outside view</th><th scope="col" class="num">Signals read</th><th scope="col" class="num">Findings</th></tr></thead>
+    <tbody>{% for check in history %}<tr><td>{{ check.checked_at }}</td><td>{{ check.domain }}</td><td class="num">{% if let Some(score) = check.score %}{{ score }}{% else %}none{% endif %}</td><td class="num">{{ check.read }}</td><td class="num">{{ check.findings.len() }}</td></tr>{% endfor %}</tbody>
+  </table>
+</section>
+{% endif %}
+<section class="panel">
+  <h2>Questionnaires</h2>
+  {% if questionnaires.is_empty() %}<p>None yet.</p>{% else %}
+  <ul>{% for q in questionnaires %}<li><a href="{{ base }}/vendors/{{ vendor.id }}/questionnaires/{{ q.id }}">Questionnaire {{ q.id }}</a>: {% if !q.completed_at.is_empty() %}completed {{ q.completed_at }}{% else %}open{% if !q.due_on.is_empty() %}, due {{ q.due_on }}{% endif %}{% if q.is_overdue %} (overdue){% endif %}{% endif %}{% if !q.reviewer.is_empty() %}, reviewer {{ q.reviewer }}{% endif %}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if can_edit %}
+  <form method="post" action="{{ base }}/vendors/{{ vendor.id }}/questionnaires">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <div class="field"><label for="q-reviewer">Reviewer</label><input id="q-reviewer" name="reviewer" type="text" maxlength="100"></div>
+    <div class="field"><label for="q-due">Due date</label><input id="q-due" name="due_on" type="date"></div>
+    <button type="submit">Start questionnaire</button>
+  </form>
+  {% endif %}
+</section>
+{% if can_edit %}
+<section class="panel">
+  <h2>Details</h2>
+  <form method="post" action="{{ base }}/vendors/{{ vendor.id }}">
+    {% include "_vendor_fields.html" %}
+    <button type="submit">Save vendor</button>
+  </form>
+</section>
+{% else %}
+<section class="panel">
+  <h2>Details</h2>
+  <p>{{ form.domains }}</p><p>{{ vendor.services }}</p><p>{{ vendor.notes }}</p>
+</section>
+{% endif %}
+{% if can_admin %}
+{% call ui::confirm("delete-vendor".to_string(), "Delete vendor", "danger-outline", vendor.name, "Delete this vendor?", "Its checks, history and questionnaires are deleted.", format!("{}/vendors/{}/delete", self.base, self.vendor.id), page.csrf_token) %}{% endcall %}
+{% endif %}
+{% endblock %}

@@ -3,7 +3,7 @@
 
 use crate::error::PipelineError;
 use crate::stage::{OptionalStages, Reach, Stage, first_stage_for, next_stage_for};
-use limes_db::scans::{self, RunMode, RunTrigger, ScanError, ZoneScans};
+use limes_db::scans::{self, RunMode, RunStatus, RunTrigger, ScanError, ZoneScans};
 use limes_jobs::{NewJob, Queue};
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
@@ -156,6 +156,46 @@ pub(crate) async fn reach_of(
 /// The kind of a zone's jobs, which names the zone: a worker claims by kind, so it is never handed another zone's.
 pub(crate) fn zone_job_kind(zone_id: i64) -> String {
     format!("zone.scan:{zone_id}")
+}
+
+/// nmap only adds detail to what the network stage found, so a run whose nmap step failed for good goes on to the
+/// next step. The failed step stays failed (the run ends `partial`, and nothing is closed on its account). Does
+/// nothing for a run without such a step, one being stopped, or one that already went on.
+pub(crate) async fn continue_after_nmap(
+    connection: &mut PgConnection,
+    project_id: i64,
+    run_id: i64,
+) -> Result<(), PipelineError> {
+    let run = scans::lock_run(connection, project_id, run_id).await?;
+    if run.run_status() == RunStatus::Cancelling {
+        return Ok(());
+    }
+    let found: Option<(String, i64)> = sqlx::query_as(
+        "SELECT r.mode, j.asset_id FROM scan_runs r
+         JOIN scan_jobs j ON j.project_id = r.project_id AND j.run_id = r.id
+         WHERE r.project_id = $1 AND r.id = $2 AND j.stage = 'nmap_fallback' AND j.status = 'failed'
+           AND j.asset_id IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM scan_jobs n WHERE n.project_id = r.project_id AND n.run_id = r.id
+                           AND n.id > j.id)",
+    )
+    .bind(project_id)
+    .bind(run_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some((mode, asset_id)) = found else {
+        return Ok(());
+    };
+    let Some(mode) = RunMode::parse(&mode) else {
+        return Ok(());
+    };
+    let reach = reach_of(connection, project_id, asset_id).await?;
+    // The stage right after nmap is the same whichever optional stages the worker runs.
+    if let Some(next) = next_stage_for(mode, Stage::NmapFallback, OptionalStages::default(), reach)
+    {
+        let priority = priority_for(&run.trigger);
+        enqueue_stage(connection, project_id, run_id, asset_id, next, priority).await?;
+    }
+    Ok(())
 }
 
 /// Adds the stage's domain record and its queue job.

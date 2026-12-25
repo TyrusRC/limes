@@ -9,7 +9,7 @@ use crate::ingest::{IngestContext, Removal};
 use crate::intake::{Fence, Intake};
 use crate::job_dirs::remove_job_dir;
 use crate::order::{self, Prepared};
-use crate::run::{StagePayload, enqueue_stage, priority_for, reach_of};
+use crate::run::{StagePayload, continue_after_nmap, enqueue_stage, priority_for, reach_of};
 use crate::sink::{FindingBatch, FindingSink, IdentityProvider, NucleiCoverage, VigilCoverage};
 use crate::stage::{OptionalStages, Stage, next_stage_for};
 use limes_core::scan_level::ScanProfile;
@@ -75,6 +75,8 @@ pub(crate) struct Env<R> {
     /// `None` when no renderer is configured: screenshot jobs are then neither queued nor claimed.
     pub renderer: Option<Arc<dyn crate::Capture>>,
     pub worker_name: String,
+    /// Opens a project's sealed API key; without it leaked-credential checks are not claimed.
+    pub secrets: Option<Arc<limes_crypto::SecretBox>>,
 }
 
 pub(crate) struct JobInfo {
@@ -152,6 +154,18 @@ where
 {
     if crate::monitor::is_monitor_kind(&job.kind) {
         crate::monitor::run_monitor_job(env, &job).await;
+        return;
+    }
+    if job.kind == limes_db::lookalikes::LOOKALIKE_KIND {
+        crate::lookalikes::run_lookalike_job(env, &job, control).await;
+        return;
+    }
+    if job.kind == limes_db::leaks::HIBP_KIND {
+        crate::leaks::run_hibp_job(env, &job, control).await;
+        return;
+    }
+    if job.kind == limes_db::vendors::VENDOR_JOB_KIND {
+        crate::vendor::run_vendor_job(env, &job, control).await;
         return;
     }
     if job.kind == limes_db::waf_audit::WAF_AUDIT_KIND {
@@ -446,7 +460,7 @@ async fn complete_job<R>(
             info.mode,
             info.stage,
             OptionalStages {
-                nmap_fallback: env.config.nmap_fallback,
+                nmap_fallback: env.config.nmap,
                 nuclei: env.config.nuclei,
             },
             reach,
@@ -560,6 +574,9 @@ async fn end_job<R>(
                 .await?;
             } else {
                 set_scan_job_final(&mut transaction, info, JobStatus::Failed, Some(&error)).await?;
+                if info.stage == Stage::NmapFallback {
+                    continue_after_nmap(&mut transaction, info.project_id, info.run_id).await?;
+                }
             }
         }
     }

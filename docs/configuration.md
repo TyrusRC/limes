@@ -28,7 +28,7 @@ Add `--worker` to validate the worker settings too (with Compose: `docker compos
 | `LIMES_GROMA_PORTS` | no | `1-65535` | What the `network` stage scans, in nmap syntax (`22,80,8000-8100`). Validated: digits, commas and ranges only. Every TCP port by default, which takes groma up to about 20 minutes per pair of addresses that drop probes; a shorter list is faster. See [Network scanning](#network-scanning-groma-nmap). |
 | `LIMES_GROMA_CACHE_DIR` | no | unset | Absolute path of an existing directory holding groma's KEV/EPSS cache. When set, the worker passes it as `groma scan --intel-cache <dir>`; groma still runs with `--offline` and only reads it, so mount it read-only. Without it the offline scans carry no KEV/EPSS data. Fill it outside Limes, for example from a cron job running `groma scan --intel-cache <dir> <a public host>` with network access (groma keeps the files 24 hours but an offline run uses them at any age). Validated: absolute, existing directory, plain characters only; a bad value stops the worker at start. |
 | `LIMES_VULN_INTEL` | no | `true` | The worker downloads the CISA KEV catalogue (`www.cisa.gov`) and the EPSS scores (`epss.empiricalsecurity.com`) once a day when findings carry CVEs. Both files are fetched whole, so no CVE of yours is sent. `false` turns it off, for example without internet access. |
-| `LIMES_NMAP_FALLBACK` | no | `false` | `true` adds an `nmap_fallback` stage after `network`: nmap `-sV` (no scripts) runs only on TCP ports the same run found open and groma left without an identified service and product (never on those it marks `not_probed`), and fills in what it learns. Off by default; the image ships nmap either way. |
+| `LIMES_NMAP` | no | `true` | The `nmap_fallback` stage after `network`: nmap `-sV` (an unprivileged connect scan, so it needs no capabilities) with a fixed set of safe scripts (`ssl-cert`, `ssh-hostkey`, `ssh2-enum-algos`, `rdp-enum-encryption`, `smtp-commands`; no other script, nmap's `version` scripts included) on the TCP ports the same run found open and groma left without a product or version (never those it marks `not_probed`, ports 102, 1883, 8883 and 44818 or MQTT services), at most 100 packets a second and 256 ports per address. It adds what it learns to the port's fact; groma does not repeat those scripts. A step that fails is shown as failed, the run goes on and ends `partial`. `false` leaves the stage out. `LIMES_NMAP_FALLBACK` is the earlier name and is read when `LIMES_NMAP` is unset. |
 | `LIMES_NUCLEI` | no | `true` | Runs nuclei's CVE, exposure and technology templates on the probed web services as the last stage of asm and full runs. `false` leaves the stage out. See below. |
 | `LIMES_NUCLEI_RATE` | no | `50` | Requests per second of a nuclei run, 10 to 500. Each scan slot (`LIMES_SCAN_SLOTS`) can run one. A lower rate is gentler on the scanned services and takes proportionally longer. See below. |
 | `LIMES_KEEP_FAILED_JOBS` | no | `false` | `1` keeps the scratch directory of a failed job for debugging. Every other job directory is deleted when the job ends, and directories older than 24 h are swept when the worker starts. |
@@ -169,11 +169,25 @@ Ubuntu 24.04 and later AppArmor restricts user namespaces: allow them for `bwrap
 
 ## Locations of addresses (web)
 
-`LIMES_GEOIP_DIR` names a directory with `country.mmdb` and `asn.mmdb`; with them the IPs view shows the country and
-network of each address and a world map. Lookups are local. `scripts/fetch-geoip.sh` downloads the free DB-IP Lite
-files (CC BY 4.0; the page names DB-IP); run it monthly and restart `web`. MaxMind GeoLite2 files of the same kind
-work too, under their own licence. With `compose.yaml`, run the script in the project directory (it writes `./geoip`,
-mounted at `/geoip`), or point `LIMES_GEOIP_PATH` elsewhere. Map outlines: Natural Earth (public domain).
+`LIMES_GEOIP_DIR` names a directory with any of `country.mmdb`, `asn.mmdb` and `cloud-ranges.tsv`; `web` and `worker`
+both read it. All lookups are local. `scripts/fetch-geoip.sh` writes the three files; run it monthly, then restart
+`web` and `worker`. With `compose.yaml`, run it in the project directory (it writes `./geoip`, mounted at `/geoip`), or
+point `LIMES_GEOIP_PATH` elsewhere. `limes doctor` says which files are missing.
+The script exits with an error when a download fails; what it could not fetch keeps its earlier content, so restart
+anyway to load the rest.
+
+- `country.mmdb`, `asn.mmdb`: DB-IP Lite, CC BY 4.0 (pages name DB-IP). MaxMind GeoLite2 files of the same kind work
+  too, under their own licence.
+- `cloud-ranges.tsv` (`CIDR<tab>provider`, needs `jq` to fetch): the ranges AWS, Google Cloud, Azure, Oracle Cloud,
+  Cloudflare, DigitalOcean, Linode, Vultr and Fastly publish about themselves, downloaded by you from their owners.
+  Limes does not redistribute them.
+
+Each scan tags hosts and addresses from their addresses: `public-ip`, `private-ip`, `cgnat-ip` or `reserved-ip`
+(these need no files); `country-de`; `as13335` (the network that announces the address, which is not necessarily the
+hosting company); and `provider-aws` only when a published range holds the address. Anything else stays unknown, and
+non-public addresses are never looked up. These tags are marked automatic, follow each scan, and can be filtered on in
+Assets and IPs; the CSV files list them apart from the tags people added. Assets scanned before the upgrade get them at
+their next scan. Map outlines: Natural Earth (public domain).
 
 ## Alerts and email (worker)
 
@@ -379,7 +393,7 @@ On the machine that runs `limes remote-worker`, which needs no other setting and
 Compose passes into the containers only the variables written in `compose.yaml`: the web settings above, the API, MCP
 and OIDC switches (`LIMES_REMOTE_WORKERS`, `LIMES_API_ENABLED`, `LIMES_API_WRITES_ENABLED`, `LIMES_MCP_ENABLED`, `LIMES_MCP_WRITES_ENABLED`,
 `LIMES_LOCAL_LOGIN`, `LIMES_OIDC_ISSUER`, `LIMES_OIDC_CLIENT_ID`, `LIMES_OIDC_REDIRECT_URL`) and, for the worker, scan
-slots, continuous scans, `LIMES_VULN_INTEL`, `LIMES_NMAP_FALLBACK`, `LIMES_NUCLEI`, `LIMES_NUCLEI_RATE`, `LIMES_GROMA_PORTS`, `LIMES_PUBLIC_URL` and the mail relay (`LIMES_SMTP_*`, the password as a file). Anything else (OIDC secrets and domain lists, monitor intervals) needs an `environment:` entry or a secret in your own override file.
+slots, continuous scans, `LIMES_VULN_INTEL`, `LIMES_NMAP`, `LIMES_NUCLEI`, `LIMES_NUCLEI_RATE`, `LIMES_GROMA_PORTS`, `LIMES_PUBLIC_URL` and the mail relay (`LIMES_SMTP_*`, the password as a file). Anything else (OIDC secrets and domain lists, monitor intervals) needs an `environment:` entry or a secret in your own override file.
 
 `LIMES_IMAGE`, `LIMES_HTTP_PORT`, `LIMES_DOMAIN` and `LIMES_TLS_BIND` (tls profile), `WEB_MEM`, `WORKER_MEM`,
 `POSTGRES_MEM`, `WORK_TMPFS_SIZE`, `LIMES_RENDERER_URL`, `LIMES_RENDERER_IMAGE`, `RENDERER_MEM`, `RENDERER_CPUS`, plus the variables above. Secret files live in `./secrets/`:

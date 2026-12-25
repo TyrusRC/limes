@@ -24,6 +24,8 @@ mod ingest;
 mod intake;
 mod intel;
 mod job_dirs;
+pub mod leaks;
+pub mod lookalikes;
 pub mod monitor;
 mod nuclei_stage;
 mod observation_redaction;
@@ -42,6 +44,7 @@ mod sink;
 mod stage;
 mod stream;
 pub mod tool_check;
+pub mod vendor;
 mod vigil_findings;
 pub mod waf_audit;
 mod worker;
@@ -96,8 +99,12 @@ pub async fn run_worker(
         .connect(&config.database_url)
         .await?;
     let findings = Arc::new(DatabaseFindingSink::new(pool.clone()));
+    let key_for_jobs = secrets.clone();
     let identity = Arc::new(DatabaseIdentity::new(pool.clone(), secrets));
-    let worker = Worker::new(pool, config, SystemResolver, identity, findings)?;
+    let mut worker = Worker::new(pool, config, SystemResolver, identity, findings)?;
+    if let Some(secrets) = key_for_jobs {
+        worker = worker.with_secrets(secrets);
+    }
     let shutdown = CancellationToken::new();
     tokio::spawn(cancel_on_signal(shutdown.clone()));
     worker.run(shutdown).await

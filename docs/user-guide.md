@@ -67,6 +67,14 @@ list can be filtered by tag, and the API and MCP show them. A host tagged `produ
 crown-jewel scan cadence, counts as critical for the attack-path rule about a login page behind an expired certificate;
 the rule is re-evaluated on the next scan, not at the moment you tag.
 
+**Automatic tags** are set by each scan from the address: `public-ip`, `private-ip`, `cgnat-ip` or `reserved-ip`, the
+country (`country-de`), the network number (`as13335`) and, when a published cloud or CDN range holds the address, the
+provider (`provider-aws`). They are marked automatic and follow the scan, and you can filter Assets and IPs on them.
+The CSV exports list them apart from your own tags. Details and the files they need are in `docs/configuration.md`.
+
+Detected technologies show a small logo, or a generic icon for their kind, on the overview, the asset page and the
+inventory views.
+
 **Hosts outside your root domains.** Tick **I am authorised to test this** when you add a host name that is not under one
 of your root domains: a co-brand host on a customer's domain, or a demo app on Vercel, Cloudflare Workers, Lovable and
 the like. It is then scanned on its own, on its cadence and from the Scans page, as a **web site only**: no port scan and
@@ -151,7 +159,7 @@ that step; the old scan stays as it was. The target must still be approved for s
 every step passes the scope check again. It is not offered once a newer scan of the target exists, or more than 7 days
 after the scan ended; the same 7-day limit applies to failed jobs. A retry of the nmap
 fallback starts at the network step, whose results it needs. Global administrators can also retry failed jobs on the
-System page: a scan step the same way, the other jobs (monitoring, alerts, reports) by queueing them again. Set `LIMES_NMAP_FALLBACK=true` to let nmap
+System page: a scan step the same way, the other jobs (monitoring, alerts, reports) by queueing them again. nmap is on by default (`LIMES_NMAP=false` turns it off) to let it
 identify services groma could not (see `docs/configuration.md`). The nuclei step comes last and takes about two minutes per
 web service (30 services an hour), so it dominates the length of a scan of many hosts; the results of the other steps are
 there before it ends. `LIMES_NUCLEI_RATE` changes its speed and `LIMES_NUCLEI=false` leaves it out. A finished scan updates
@@ -245,6 +253,31 @@ scanning are asked for that host. Confidence is high when the address completes 
 and serves the same page, medium for the same page over plain http, and low for the certificate alone. An origin
 with a certificate that does not verify (for example one issued only for the CDN) is not found. Network ranges are not
 expanded: add the address itself as an asset.
+
+## Lookalike domains
+
+Off until a project admin turns it on under Lookalike domains. Limes generates names resembling each root domain (typos,
+look-alike characters including other scripts, other endings, hyphens, added words) and asks your resolver for their NS,
+A and MX records. Those names belong to other people: Limes never connects to them, scans them or makes them assets.
+The servers of those names can see the DNS queries.
+
+One run looks up at most 500 new names, five a second, and up to 300 stored ones again; it runs once a day (with
+continuous scans on) or on demand, at most hourly, so a long list takes several days. At most 2000 names are kept per
+project. Each new one is `new` and raises a "Lookalike domain found" event; set it to `watching`, `dismissed` or
+`reported`. Reporting is done outside Limes. The names do not change the score (the Brand category has no weight).
+
+Not covered: certificate transparency (Limes collects only names under your own roots) and IPv6-only web addresses.
+
+## Leaked credentials
+
+For project admins. You need a [Have I Been Pwned](https://haveibeenpwned.com/) subscription with domain search, and
+each root domain verified in that account. Enter the API key, choose how long records are kept and turn the check on.
+
+Sent to HIBP, over https: each root domain's name with your key. The list of all breaches is read without the key.
+Stored: the part before the @, the domain, the breach name and date, the data classes and when Limes first and last saw
+it. The API returns no passwords. A record HIBP stops reporting is deleted at the next check; one it has not confirmed
+for the retention period is deleted by the daily clean-up, also when the check is off. "Remove the key and delete all
+records" does both at once. Alerts carry only a count and the domain. Each view of the records is audited.
 
 ## Page change watch
 Limes remembers the title and a fingerprint of the content of each web page it probes. The first page seen is the
@@ -504,3 +537,22 @@ scores, assets, findings, issues, scan runs, attack paths, remediation and searc
 role it can also start and stop scans, tag assets and add assets (as candidates, which you still accept in Review unless automatic
 approval covers them). Never put a token in a URL: it is burned if you do. Details and limits are in
 `docs/mcp.md`, `docs/api.md` and `docs/configuration.md`.
+
+## Vendors
+
+A vendor is a third party you do not own, so Limes only looks at it from outside. Add it under **Vendors** with its
+domain names, an owner, a criticality tier, the services it provides and notes. Only a project admin adds or deletes a
+vendor or changes its domain names, because they are excluded from scans; the standard role edits the rest. A domain
+such as `co.uk` or a hosting platform is refused. A project admin turns the checks on
+(they are off by default).
+
+About once a week, and at most once a day when you press **Check now**, Limes reads for each domain the SPF, DMARC,
+MX, NS, CAA and DNSSEC records, one page of certificate transparency and one HTTPS visit to the home page (TLS version,
+certificate, security headers). The score starts at 100 and loses points for each finding. It is a passive outside
+view: the page lists what could not be read, and fewer than five signals give no score.
+
+Vendor domains, and everything below them, are excluded from every scan; the Exclusions page lists them. A name your
+project owns or tests cannot be added as a vendor, and if you later add or accept a name under a vendor domain, Limes
+warns you that no scan will test it. Changes since the previous reading appear on the vendor page and as `vendor_change` events for alert
+rules. Questionnaires hold your reviewer's answers, a due date and evidence links, which Limes never opens. The vendor
+list can be exported as CSV.

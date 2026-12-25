@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Lookalike domains - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Lookalike domains</h1>
+    <p class="lede">Names resembling your root domains that exist in DNS. They belong to other people: Limes only looks up their NS, A and MX records and never connects to them, scans them or adds them as assets.</p>
+  </div>
+</header>
+<section class="panel">
+  {% if watch.enabled %}<p>On. Looked at once a day when continuous scans are on, a part of the generated names each time.{% if let Some(at) = watch.finished_at %} Last run {{ at }} UTC.{% endif %}{% if let Some(note) = watch.last_note %} {{ note }}{% endif %}</p>
+  {% else %}<p>Off. Turning it on sends DNS queries for the generated names to your resolver, which the servers of those names can see.</p>{% endif %}
+  {% if can_manage %}
+  <form method="post" action="{{ base }}/lookalikes/settings">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <input type="hidden" name="enabled" value="{% if watch.enabled %}off{% else %}on{% endif %}">
+    <button type="submit">{% if watch.enabled %}Turn off{% else %}Turn on{% endif %}</button>
+  </form>
+  {% if watch.enabled %}
+  <form method="post" action="{{ base }}/lookalikes/run">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <button type="submit" class="secondary">Run now</button>
+  </form>
+  {% endif %}
+  {% endif %}
+</section>
+{% if rows.is_empty() %}
+<p>No lookalike domain has been found.</p>
+{% else %}
+<table data-sortable>
+  <caption class="visually-hidden">Lookalike domains</caption>
+  <thead><tr><th scope="col">Domain</th><th scope="col">Resembles</th><th scope="col">Technique</th><th scope="col">Registered</th><th scope="col">Has mail</th><th scope="col">Has web address</th><th scope="col">First seen</th><th scope="col">State</th></tr></thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <th scope="row"><code>{{ row.domain }}</code></th>
+      <td>{{ row.root }}</td>
+      <td>{{ row.technique }}</td>
+      <td>{% if row.registered %}yes{% else %}no longer{% endif %}</td>
+      <td>{% if row.has_mail %}yes{% else %}no{% endif %}</td>
+      <td>{% if row.has_web %}yes{% else %}no{% endif %}</td>
+      <td>{{ row.first_seen }}</td>
+      <td>{% if can_triage %}
+        <form method="post" action="{{ base }}/lookalikes/{{ row.id }}/state">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <label class="visually-hidden" for="state-{{ row.id }}">State of {{ row.domain }}</label>
+          <select id="state-{{ row.id }}" name="state">
+            {% for option in states %}<option value="{{ option }}"{% if row.state.as_str() == *option %} selected{% endif %}>{{ option }}</option>{% endfor %}
+          </select>
+          <button type="submit" class="secondary">Save</button>
+        </form>
+        {% else %}{{ row.state }}{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

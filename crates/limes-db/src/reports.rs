@@ -943,6 +943,8 @@ async fn assets_table(
         "state",
         "first_seen",
         "last_seen",
+        "tags",
+        "auto_tags",
     ];
     let mut rows = Vec::new();
     let mut after = 0;
@@ -950,6 +952,21 @@ async fn assets_table(
         let page = assets::list_filtered(pool, project_id, filter, after, EXPORT_PAGE).await?;
         let Some(last) = page.last() else { break };
         after = last.id;
+        let ids: Vec<i64> = page.iter().map(|a| a.id).collect();
+        // What people put there and what scans derived are kept apart.
+        let tags: Vec<(i64, bool, String)> = sqlx::query_as(
+            "SELECT a.asset_id, a.auto, string_agg(t.name, ' | ' ORDER BY t.name) FROM asset_tags a
+             JOIN tags t ON t.project_id = a.project_id AND t.id = a.tag_id
+             WHERE a.project_id = $1 AND a.asset_id = ANY($2) GROUP BY a.asset_id, a.auto",
+        )
+        .bind(project_id)
+        .bind(&ids)
+        .fetch_all(pool)
+        .await?;
+        let mut tags: std::collections::HashMap<(i64, bool), String> = tags
+            .into_iter()
+            .map(|(id, auto, names)| ((id, auto), names))
+            .collect();
         for a in &page {
             rows.push(vec![
                 a.id.to_string(),
@@ -959,6 +976,8 @@ async fn assets_table(
                 a.state.clone(),
                 a.first_seen.clone(),
                 a.last_seen.clone(),
+                tags.remove(&(a.id, false)).unwrap_or_default(),
+                tags.remove(&(a.id, true)).unwrap_or_default(),
             ]);
         }
         if (page.len() as i64) < EXPORT_PAGE {

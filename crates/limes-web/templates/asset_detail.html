@@ -153,7 +153,7 @@
   <section class="panel">
     <h2>At a glance</h2>
     <dl>
-      {% for item in glance %}<dt>{{ item.0 }}</dt><dd>{{ item.1 }}</dd>
+      {% for item in glance %}<dt>{{ item.label }}</dt><dd>{% if item.technologies.is_empty() %}{{ item.text }}{% else %}{% for name in item.technologies %}<span class="nowrap">{% call ui::tech(name) %}{% endcall %}{{ name }}</span>{% if !loop.last %}, {% endif %}{% endfor %}{% if !item.text.is_empty() %} {{ item.text }}{% endif %}{% endif %}</dd>
       {% endfor %}<dt>State</dt><dd>{{ asset.state|label }}</dd>
       <dt>First seen</dt><dd>{% call ui::when(asset.first_seen) %}{% endcall %}</dd>
       <dt>Last seen</dt><dd>{% call ui::when(asset.last_seen) %}{% endcall %}</dd>

@@ -3,7 +3,8 @@
 
 use std::collections::BTreeSet;
 
-use crate::facts::{AssetFacts, text};
+use crate::facts::{AssetFacts, text, texts};
+use crate::geo::{self, GeoIp};
 use crate::waf::{self, Verdict};
 
 const MAIL_PORTS: &[&str] = &["25", "110", "143", "465", "587", "993", "995"];
@@ -11,8 +12,31 @@ const DATABASE_PORTS: &[&str] = &[
     "1433", "1521", "3306", "5432", "6379", "9200", "11211", "27017",
 ];
 
+/// The addresses the facts name: what the host resolves to, where open ports were found, and the asset itself when
+/// it is an address.
+fn addresses(asset: &AssetFacts) -> BTreeSet<&str> {
+    let mut found = BTreeSet::from([asset.hostname.as_str()]);
+    for key in ["resolution", "addresses"] {
+        if let Some(value) = asset.get("dns", key) {
+            for field in ["addresses", "a", "aaaa"] {
+                found.extend(texts(value, field));
+            }
+        }
+    }
+    found.extend(
+        asset
+            .of_kind("ports")
+            .filter_map(|fact| text(&fact.value, "address")),
+    );
+    found
+}
+
 /// The tags the facts support, by name.
-pub fn auto_tags(asset: &AssetFacts) -> Vec<&'static str> {
+pub fn auto_tags(asset: &AssetFacts, geo: &GeoIp) -> Vec<String> {
+    let mut address_tags = BTreeSet::new();
+    for address in addresses(asset) {
+        address_tags.extend(geo::address_tags(geo, address));
+    }
     let mut tags = BTreeSet::new();
     let cnames = waf::cnames(
         asset.get("dns", "cname_target"),
@@ -63,7 +87,10 @@ pub fn auto_tags(asset: &AssetFacts) -> Vec<&'static str> {
             _ => false,
         };
     }
-    tags.into_iter().collect()
+    tags.into_iter()
+        .map(str::to_owned)
+        .chain(address_tags)
+        .collect()
 }
 
 #[cfg(test)]
@@ -93,7 +120,7 @@ mod tests {
             Fact::new("ports", "tcp:25", json!({})),
         ];
         assert_eq!(
-            auto_tags(&asset(facts)),
+            auto_tags(&asset(facts), &GeoIp::default()),
             [
                 "admin-panel",
                 "cdn",
@@ -103,13 +130,16 @@ mod tests {
                 "proxy"
             ]
         );
-        assert!(auto_tags(&asset(Vec::new())).is_empty());
+        assert!(auto_tags(&asset(Vec::new()), &GeoIp::default()).is_empty());
         let fronted = Fact::new(
             "http",
             "https:443",
             json!({ "headers": { "x-iinfo": "present" }, "cdn_name": "aws", "cdn_type": "cloud" }),
         );
-        assert_eq!(auto_tags(&asset(vec![fronted])), ["cloud", "waf"]);
+        assert_eq!(
+            auto_tags(&asset(vec![fronted]), &GeoIp::default()),
+            ["cloud", "waf"]
+        );
     }
 
     #[test]

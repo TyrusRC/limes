@@ -11,6 +11,7 @@ use axum::{
 use limes_db::{
     DbError, record_audit_event_with_detail,
     scope_rules::{self, MAX_REASON_LEN, ScopeRuleRow},
+    vendors::{self, ExcludedDomain},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -31,6 +32,7 @@ struct ExclusionsPage {
     page: Page,
     base: String,
     rules: Vec<ScopeRuleRow>,
+    vendor_domains: Vec<ExcludedDomain>,
     max_reason: usize,
     match_kind: String,
     pattern: String,
@@ -59,6 +61,7 @@ async fn render(
             page: principal.page_in(scope, Section::Exclusions),
             base: base_url(scope),
             rules: scope_rules::list_rules(&state.pool, scope.project().id).await?,
+            vendor_domains: vendors::excluded_domains(&state.pool, scope.project().id).await?,
             max_reason: MAX_REASON_LEN,
             match_kind: form.match_kind,
             pattern: form.pattern,

@@ -1,12 +1,13 @@
 //! The inventory views beside the asset list: services, ports, technologies, certificates and addresses, each with
 //! filters, pages and a CSV export of what the filters select.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
 use limes_checks::waf::{self, Assessment};
 use limes_core::role::Role;
+use limes_core::{ip::address_scope, tag};
 use limes_db::inventory::{
     self, Address, AddressFilter, Certificate, CertificateFilter, Port, PortFilter, Service,
     ServiceFilter, Slice, Technology, TechnologyFilter, WebFront,
@@ -98,6 +99,7 @@ pub struct InventoryQuery {
     page: Option<String>,
     sort: Option<String>,
     target: Option<String>,
+    tag: Option<String>,
 }
 
 /// The checked filters, as the form shows them again; empty means "any".
@@ -118,6 +120,8 @@ struct Filters {
     sort: &'static str,
     /// The target the services view is limited to, or empty.
     target: String,
+    /// An automatic address tag the IPs view is limited to, or empty.
+    tag: String,
 }
 
 fn bad_request() -> AppError {
@@ -199,6 +203,10 @@ impl Filters {
             sort: sort_key(query.sort.as_deref(), &SORT_KEYS)?,
             target: number(query.target.as_deref(), i64::MAX)?
                 .map_or_else(String::new, |id| id.to_string()),
+            tag: match query.tag.as_deref() {
+                None | Some("") => String::new(),
+                Some(name) => tag::normalise(name).map_err(|_| bad_request())?,
+            },
         })
     }
 
@@ -234,6 +242,7 @@ impl Filters {
             ("country", &self.country),
             ("sort", self.sort),
             ("target", &self.target),
+            ("tag", &self.tag),
             ("page", &page),
         ]);
         if query.is_empty() {
@@ -259,6 +268,7 @@ impl Filters {
             ("country", &self.country),
             ("sort", key),
             ("target", &self.target),
+            ("tag", &self.tag),
         ]);
         if query.is_empty() {
             path.to_owned()
@@ -314,6 +324,7 @@ impl Filters {
             port: self.port.clone(),
             technology: self.technology.clone(),
             target: self.target.clone(),
+            tag: self.tag.clone(),
             ..*self
         }
     }
@@ -829,6 +840,9 @@ struct AddressRow {
     address: Address,
     unnamed_hosts: i64,
     location: Location,
+    /// Public, private, CGNAT or reserved.
+    scope: &'static str,
+    tags: Vec<String>,
 }
 
 /// How many addresses are in one country.
@@ -908,33 +922,40 @@ fn world_map(base: &str, filters: &Filters, locations: &[(String, Location)]) ->
     }
 }
 
-/// Where each selected address is, and the address filter narrowed to the chosen country. Countries are not known
-/// to the database, so the addresses are read without their details and placed here.
-async fn placed(
-    state: &AppState,
-    project_id: i64,
-    filters: &Filters,
-) -> Result<(Vec<(String, Location)>, AddressFilter), AppError> {
+/// Where each selected address is, the tags they have between them, and the address filter narrowed to the chosen
+/// country and tag. Neither is known to the database, so the addresses are read without their details and placed
+/// here.
+async fn placed(state: &AppState, project_id: i64, filters: &Filters) -> Result<Placed, AppError> {
     let mut filter = filters.addresses();
-    let locations: Vec<(String, Location)> =
-        inventory::address_list(&state.pool, project_id, &filter)
-            .await?
-            .into_iter()
-            .map(|address| {
-                let location = state.geo.locate(&address);
-                (address, location)
-            })
-            .collect();
-    if !filters.country.is_empty() {
-        filter.among = Some(
-            locations
-                .iter()
-                .filter(|(_, location)| location.code.as_deref() == Some(filters.country.as_str()))
-                .map(|(address, _)| address.clone())
-                .collect(),
-        );
+    let mut locations = Vec::new();
+    let mut tags = BTreeSet::new();
+    let mut among = Vec::new();
+    for address in inventory::address_list(&state.pool, project_id, &filter).await? {
+        let location = state.geo.locate(&address);
+        let own = limes_checks::geo::address_tags(&state.geo, &address);
+        if (filters.country.is_empty()
+            || location.code.as_deref() == Some(filters.country.as_str()))
+            && (filters.tag.is_empty() || own.contains(&filters.tag))
+        {
+            among.push(address.clone());
+        }
+        tags.extend(own);
+        locations.push((address, location));
     }
-    Ok((locations, filter))
+    if !filters.country.is_empty() || !filters.tag.is_empty() {
+        filter.among = Some(among);
+    }
+    Ok(Placed {
+        locations,
+        tags: tags.into_iter().collect(),
+        filter,
+    })
+}
+
+struct Placed {
+    locations: Vec<(String, Location)>,
+    tags: Vec<String>,
+    filter: AddressFilter,
 }
 
 fn address_rows(state: &AppState, addresses: Vec<Address>) -> Vec<AddressRow> {
@@ -943,6 +964,11 @@ fn address_rows(state: &AppState, addresses: Vec<Address>) -> Vec<AddressRow> {
         .map(|address| AddressRow {
             unnamed_hosts: unnamed(address.host_count, address.hosts.len()),
             location: state.geo.locate(&address.address),
+            scope: address
+                .address
+                .parse()
+                .map_or("", |ip| address_scope(ip).label()),
+            tags: limes_checks::geo::address_tags(&state.geo, &address.address),
             address,
         })
         .collect()
@@ -981,6 +1007,8 @@ struct AddressesPage {
     /// Whose location data is shown; empty when there is none.
     attributions: Vec<Attribution>,
     map: Option<WorldMap>,
+    /// The automatic tags the selected addresses have, to filter by.
+    tags: Vec<String>,
 }
 
 pub async fn ips(
@@ -993,12 +1021,12 @@ pub async fn ips(
     let base = base_url(&scope);
     let project = scope.project().id;
     let attributions = state.geo.attributions();
-    let (filter, map) = if attributions.is_empty() {
-        (filters.addresses(), None)
-    } else {
-        let (locations, filter) = placed(&state, project, &filters).await?;
-        (filter, Some(world_map(&base, &filters, &locations)))
-    };
+    let Placed {
+        locations,
+        tags,
+        filter,
+    } = placed(&state, project, &filters).await?;
+    let map = (!attributions.is_empty()).then(|| world_map(&base, &filters, &locations));
     let found = inventory::addresses(&state.pool, project, &filter, filters.slice()).await?;
     let mut rows = address_rows(&state, found);
     let heads = AddressHeads::new(&filters, &format!("{base}/assets/ips"));
@@ -1014,6 +1042,7 @@ pub async fn ips(
             families: &FAMILIES,
             attributions,
             map,
+            tags,
         },
     ))
 }
@@ -1026,10 +1055,8 @@ pub async fn ips_csv(
     let filters = Filters::parse(&query)?;
     let attributions = state.geo.attributions();
     let project = scope.project().id;
-    let mut csv = String::from("address,host_count,hosts,ports,last_seen");
-    let filter = if attributions.is_empty() {
-        filters.addresses()
-    } else {
+    let mut csv = String::from("address,host_count,hosts,ports,last_seen,scope,provider,tags");
+    if !attributions.is_empty() {
         // The column names carry the credit the data's licence asks for.
         let credit: Vec<String> = attributions
             .iter()
@@ -1037,8 +1064,8 @@ pub async fn ips_csv(
             .collect();
         let credit = credit.join(" ");
         csv.push_str(&format!(",country ({credit}),network ({credit})"));
-        placed(&state, project, &filters).await?.1
-    };
+    }
+    let filter = placed(&state, project, &filters).await?.filter;
     csv.push_str("\r\n");
     let rows = inventory::addresses_export(&state.pool, project, &filter).await?;
     for row in address_rows(&state, rows) {
@@ -1054,6 +1081,9 @@ pub async fn ips_csv(
             hosts.join(" | "),
             row.address.ports.join(" | "),
             row.address.last_seen.clone(),
+            row.scope.to_owned(),
+            row.location.provider.clone().unwrap_or_default(),
+            row.tags.join(" | "),
         ];
         if !attributions.is_empty() {
             cells.push(row.location.country.unwrap_or_default());

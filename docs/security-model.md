@@ -24,7 +24,7 @@ What is built, and how it is protected.
   This is read again at every stage, for manual and scheduled runs, so rejecting it stops a run. A network is at most a
   /24 (IPv4) or /120 (IPv6), and every address in it must be public (private, loopback, link-local and metadata,
   reserved and multicast ranges are refused). Exclusion rules apply per address, as do addresses or sub-networks a
-  person rejected or retired. Only the port stages (network, nmap fallback), web probe and checks run; the scanners are
+  person rejected or retired. Only the port stages (network, nmap), web probe and checks run; the scanners are
   given the vetted addresses. An address found by a network scan can be scanned only while an approved network covers
   it. Nothing is removed or closed on an address that was left out, did not answer the port scan or was not reported
   completely. Project secret headers are not sent to addresses (a secret set on that asset is). Scheduled scans of
@@ -90,8 +90,14 @@ What is built, and how it is protected.
   Limes never runs default-credential checks and never passes credentials to groma. Targets are the addresses vetted by
   the scope gate (public only), never hostnames groma would resolve itself. groma's report is read from the job directory
   only if it is a regular file of at most 16 MiB, parsed whole, bounded and sanitised like every other tool output.
-  nmap, when the fallback is enabled, runs `-n -Pn -sV` on the open ports groma could not identify, with no scripts, and
-  never on ports groma reports as `not_probed` (printers and industrial control).
+  nmap (on unless `LIMES_NMAP=false`) runs an unprivileged connect scan (`--unprivileged -sT -n -Pn -sV`) on the open ports groma did not fully identify, with only the
+  scripts `rdp-enum-encryption`, `smtp-commands`, `ssh-hostkey`, `ssh2-enum-algos` and `ssl-cert`, their output
+  treated as hostile text. `--script` alone does not limit nmap: `-sV` also runs every script of the `version`
+  category. Limes therefore gives nmap a private `--datadir` whose `script.db` lists only those five, so no other
+  script (MQTT subscription, industrial-control queries) can run; output of any other script id is dropped. The
+  script files and version probes are the installed nmap's, so its categories are not re-checked after an upgrade.
+  nmap is never run on ports groma reports as `not_probed` (printers and industrial control), on 102, 1883, 8883 and
+  44818, or on a service named `mqtt`.
 - **CVE scanner (nuclei).** The argv is fixed and asserted by a unit test: signed templates only (`-dut`), one protocol
   per run (`http`, and at maximum and custom level `dns`, `ssl` and `tcp`; never javascript, code, file or
   headless),
@@ -266,6 +272,22 @@ What is built, and how it is protected.
 - **Container.** Non-root, read-only root filesystem, all capabilities dropped, no-new-privileges, no Python or
   shell tooling beyond the base image, Postgres not published to the host, HTTP bound to loopback by default.
 
+## Vendors
+
+Nobody authorised testing a vendor, so vendors are not assets: their tables have no link to `assets`, runs or
+findings, and `scope_rules::active_rules`, which every gate reads, adds each vendor domain and `*.domain` as an
+exclusion. Because a vendor domain is an exclusion, only a project admin adds, changes or removes one (other vendor
+edits need the standard role), it must be a name under a public suffix (not `co.uk` or a hosting platform), the audit
+detail names the domains, and the Exclusions page lists them read-only. A name the project owns or tests cannot be
+listed; adding or accepting an owned name under a vendor domain afterwards is allowed with a warning, and stays
+excluded. The observer (`limes-pipeline/src/vendor`) reaches the
+outside only through `VendorSources`: a DNS record query, the Certificate Transparency feed and
+`limes_net::visit_home_page` (one `GET /` on port 443, public addresses only, certificate verified, no body read; one
+redirect between a domain and its `www.` name is followed). Checks are off per project until an admin turns them on,
+run weekly, and a domain is visited at most once in 20 hours across the whole instance. Limits: an exclusion covers
+names, not addresses, so a person who declares a vendor's address as their own can still scan it; and it holds in the
+project that lists the vendor, not in another project that declares the same name its own.
+
 ## Screenshots
 
 Optional (the `screenshots` compose profile), off per project by default. The browser is the part that reads hostile
@@ -326,6 +348,16 @@ This is still weaker than the container: **a browser exploit that also breaks th
 the Limes host** as the worker's user. **Limes sets no memory, CPU or process limit on this browser**: a hostile page
 can use up the worker host's memory or start processes until the 30 seconds end. Set the limits on the worker's
 service (for systemd, `MemoryMax=`, `CPUQuota=` and `TasksMax=`), or use the container.
+
+## Lookalike domains and leaked credentials
+
+- **Lookalike names are third parties'.** They are kept in their own table, never as assets; the job only has the
+  resolver's record queries (no HTTP client, no scanner). A test checks that no asset or scan job comes from them and
+  that the scope gate refuses one added by hand as a host.
+- **HIBP.** Off by default. The key is the project's own, sealed with the instance key and bound to the project, and no
+  page shows it. It is sent only to `haveibeenpwned.com/api/v3/breacheddomain/`, through the guarded client. Records
+  are personal data: project admins only (not in the API, MCP or exports), views and changes audited, deleted by
+  retention. Alerts and audit events carry no address.
 
 ## Internal zones and remote workers
 

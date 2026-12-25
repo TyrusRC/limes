@@ -243,4 +243,6 @@ Limes ${version} is installed. Create the first account:
   sudo limesctl admin create-user --username admin --global-admin
 Then open http://127.0.0.1:8080
 Back up ${ETC}/secret_key: stored secrets cannot be recovered without it.
+Optional, for country, network and provider tags (install jq for the provider ranges), monthly:
+  sudo ${checkout}/scripts/fetch-geoip.sh ${STATE}/geoip; sudo systemctl restart limes-web limes-worker
 DONE

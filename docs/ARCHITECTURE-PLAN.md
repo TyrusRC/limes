@@ -94,7 +94,7 @@ under 1k each), 89 migrations, 50 templates, about 20 first-party JS files, and 
 
 ### 1.3 External tools (unchanged, still subprocesses)
 subfinder, dnsx, groma (the network lane: port sweep, service fingerprinting and version-matched CVEs;
-runs only as `groma scan --safe --offline`), nmap (`-sV` only, no NSE, and only as an optional
+runs only as `groma scan --safe --offline`), nmap (`-sV` and a named set of safe NSE scripts, only as a follow-up
 fallback for the services groma could not identify), httpx, nuclei (signed CVE templates on the probed services),
 katana, gau, vigil (the web lane: DAST, runs nuclei internally), certspotter. All are Go, C or Lua, so none adds Python. The image has no `pip`, no
 `whatportis --update`, no Python runtime, no mantis and no opengrep. curl is no longer needed: it only downloaded
@@ -726,7 +726,7 @@ index (run_id) where status in ('queued','running')
 ### 5.5 Pipeline orchestration without joins
 - A run is a small DAG defined in code. **asm:** discovery → resolve → passive intel + checks → probe/screenshot.
   **full:** asm + crawl (katana and gau URL discovery only) → DAST (vigil) per asset. In asm the order is
-  discovery → resolve → dns → network (groma) → [nmap_fallback, off by default] → probe → checks →
+  discovery → resolve → dns → network (groma) → [nmap_fallback (nmap), on by default] → probe → checks →
   [nuclei, on by default]; in full, nuclei comes after DAST. It takes hours, so nothing waits for it.
 - The rule is that **completion of a job enqueues its successors**: when a job finishes it decrements
   `scan_runs.pending_<stage>` with `UPDATE … RETURNING`, and whichever job sees 0 enqueues the next stage, in the same

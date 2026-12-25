@@ -14,6 +14,7 @@ use limes_db::{
     assets::{self, AddedTarget},
     record_audit_event,
     tags::{self, Assigned, Tag},
+    vendors,
 };
 use serde::Deserialize;
 
@@ -158,7 +159,11 @@ impl Adder<'_> {
                 Assigned::TooMany | Assigned::Missing => is_tag_missing = true,
             }
         }
+        let is_under_vendor =
+            vendors::under_vendor_domain(&self.state.pool, self.project_id, &[added.asset.id])
+                .await?;
         Ok(Ok(Outcome {
+            is_under_vendor,
             added,
             is_tag_missing,
         }))
@@ -169,6 +174,8 @@ pub(super) struct Outcome {
     pub added: AddedTarget,
     /// The asset already has the most tags it may have.
     pub is_tag_missing: bool,
+    /// An owned name at or below a vendor domain: no scan tests it.
+    pub is_under_vendor: bool,
 }
 
 impl Outcome {
@@ -184,11 +191,14 @@ impl Outcome {
             (false, _, "rejected") => "Already in the inventory, where it was rejected.",
             (false, ..) => "Already in the inventory.",
         };
-        if self.is_tag_missing {
-            format!("{what} The category was not added: the asset has the most tags it may have.")
-        } else {
-            what.to_owned()
+        let mut text = what.to_owned();
+        if self.is_under_vendor {
+            text.push_str(" Warning: it is under a vendor domain, so no scan will test it.");
         }
+        if self.is_tag_missing {
+            text.push_str(" The category was not added: the asset has the most tags it may have.");
+        }
+        text
     }
 }
 

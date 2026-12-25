@@ -2,6 +2,8 @@
 //!
 //! Each reply carries an `ETag` of the content, and no freshness lifetime, so a browser asks again and gets `304` until
 //! an upgrade changes the file. The security headers are added by the router, as for every response.
+//!
+//! `app.css` is served with the stylesheet of each area (`styles/`) after it, joined when the program is compiled.
 
 use axum::{
     extract::Path,
@@ -29,10 +31,23 @@ macro_rules! asset {
     };
 }
 
+/// `static/app.css` followed by the stylesheet of each area.
+const STYLESHEET: &str = concat!(
+    include_str!("../static/app.css"),
+    include_str!("../styles/shell.css"),
+    include_str!("../styles/inventory.css"),
+    include_str!("../styles/findings.css"),
+    include_str!("../styles/operations.css"),
+);
+
 /// Every file of `static/`; a test fails when one is missing here.
 const ASSETS: &[Asset] = &[
     asset!("README.md", "text/markdown; charset=utf-8"),
-    asset!("app.css", "text/css; charset=utf-8"),
+    Asset {
+        path: "app.css",
+        content_type: "text/css; charset=utf-8",
+        body: STYLESHEET.as_bytes(),
+    },
     asset!("app.js", "text/javascript; charset=utf-8"),
     asset!("archivo/LICENSE.txt", "text/plain; charset=utf-8"),
     asset!("archivo/archivo-latin-ext.woff2", "font/woff2"),
@@ -43,6 +58,7 @@ const ASSETS: &[Asset] = &[
     asset!("inter/InterVariable.woff2", "font/woff2"),
     asset!("inter/LICENSE.txt", "text/plain; charset=utf-8"),
     asset!("lucide-LICENSE.txt", "text/plain; charset=utf-8"),
+    asset!("simple-icons-LICENSE.txt", "text/plain; charset=utf-8"),
     asset!("map.js", "text/javascript; charset=utf-8"),
     asset!("rail.js", "text/javascript; charset=utf-8"),
 ];

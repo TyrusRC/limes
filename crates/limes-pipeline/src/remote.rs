@@ -243,6 +243,7 @@ impl Gateway {
             pages: Arc::new(crate::SystemPageProbe),
             renderer: None,
             worker_name: worker.name.clone(),
+            secrets: None,
         })
     }
 

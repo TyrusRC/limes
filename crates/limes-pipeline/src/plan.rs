@@ -18,8 +18,8 @@ use limes_scanners::{
     NucleiOob, Observation, ParseError, PortList, PortSpec, Scope, SubfinderInput, Url, VigilInput,
     VigilProfile, build_dnsx_argv, build_gau_argv, build_groma_argv, build_httpx_argv,
     build_katana_argv, build_nmap_argv, build_nuclei_argv, build_subfinder_argv, build_vigil_argv,
-    gated_ids, parse_dnsx_line, parse_gau_line, parse_httpx_line, parse_katana_line,
-    parse_subfinder_line, redacted_httpx_argv,
+    gated_ids, nmap_script_database, parse_dnsx_line, parse_gau_line, parse_httpx_line,
+    parse_katana_line, parse_subfinder_line, redacted_httpx_argv,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -44,6 +44,9 @@ const SUBFINDER_TIMEOUT_SECONDS: u32 = 30;
 const NMAP_MAX_RATE: u32 = 100;
 /// Ports handed to one nmap run; the rest wait for the next run.
 const NMAP_MAX_PORTS_PER_HOST: usize = 256;
+/// Never handed to nmap, whatever groma said about them: MQTT brokers and industrial controllers. The private script
+/// database already keeps their scripts out; this keeps nmap's version probes away too.
+const NMAP_NEVER_PORTS: [u16; 4] = [102, 1883, 8883, 44818];
 /// Addresses handed to one groma run. A long list scanned at once makes large providers drop the probes: in one
 /// measurement of 74 addresses 38 answered in a single run and 57 in batches of this size.
 const GROMA_BATCH_ADDRESSES: usize = 8;
@@ -797,7 +800,8 @@ fn nmap_invocations(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineEr
     let vetted: HashSet<IpAddr> = input.targets.addresses().into_iter().collect();
     let mut by_address: BTreeMap<IpAddr, Vec<u16>> = BTreeMap::new();
     for unidentified in input.unidentified_ports {
-        if vetted.contains(&unidentified.address) {
+        if vetted.contains(&unidentified.address) && !NMAP_NEVER_PORTS.contains(&unidentified.port)
+        {
             by_address
                 .entry(unidentified.address)
                 .or_default()
@@ -805,6 +809,17 @@ fn nmap_invocations(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineEr
         }
     }
     let mut invocations = Vec::new();
+    if by_address.is_empty() {
+        return Ok(invocations);
+    }
+    // Written before any run: nmap would fall back to its own script database if it were missing.
+    let data_dir = input.job_dir.join("nmap-data");
+    std::fs::create_dir_all(data_dir.join("scripts"))?;
+    write_lines(
+        &data_dir.join("scripts/script.db"),
+        nmap_script_database().into_iter(),
+    )?;
+    let data_dir = FilePath::parse(&data_dir).map_err(invalid)?;
     for (address, mut ports) in by_address {
         ports.sort_unstable();
         ports.dedup();
@@ -813,6 +828,7 @@ fn nmap_invocations(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineEr
             host: Host::Address(IpAddress::parse(&address.to_string()).map_err(invalid)?),
             ports: PortList::new(ports).map_err(invalid)?,
             max_rate: NonZeroU32::new(NMAP_MAX_RATE),
+            data_dir: data_dir.clone(),
         });
         invocations.push(plain(Tool::Nmap, argv, Parser::NmapXml));
     }

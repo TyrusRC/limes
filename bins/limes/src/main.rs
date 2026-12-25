@@ -191,6 +191,10 @@ fn run_worker() -> ExitCode {
     let outcome = limes_pipeline::WorkerConfig::from_env()
         .map_err(|error| error.to_string())
         .and_then(|config| {
+            // Read before the first scan, so that a broken file is reported at start.
+            for problem in &limes_checks::geo::shared().1 {
+                tracing::warn!(%problem, "a location database could not be read");
+            }
             let runtime = tokio::runtime::Runtime::new().map_err(|error| error.to_string())?;
             runtime
                 .block_on(notify::run_with_alerts(limes_pipeline::run_worker(

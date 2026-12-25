@@ -73,7 +73,7 @@
       <td class="scan-text">{% if let Some(name) = row.service.service %}{{ name }}{% else %}<span class="muted">Not identified</span>{% endif %}</td>
       <td>{% if let Some(status) = row.service.status %}{{ status }}{% endif %}</td>
       <td class="scan-text">{% if let Some(title) = row.service.title %}{{ title }}{% endif %}</td>
-      <td class="scan-text">{% for name in row.service.technologies %}<span class="pill">{{ name }}</span> {% endfor %}</td>
+      <td class="scan-text">{% for name in row.service.technologies %}<span class="pill">{% call ui::tech(name) %}{% endcall %}{{ name }}</span> {% endfor %}</td>
       {% if has_screenshots %}<td>{% if let Some(id) = row.screenshot %}<a href="{{ base }}/screenshots/{{ id }}"><img class="thumb" src="{{ base }}/screenshots/{{ id }}" alt="Screenshot of {{ row.service.host }}, port {{ row.service.port }}" loading="lazy" width="128" height="80"></a>{% endif %}</td>{% endif %}
       <td>{% if let Some(expiry) = row.expiry %}{% if !expiry.class.is_empty() %}<span class="{{ expiry.class }}">{{ expiry.text }}</span>{% else %}{{ expiry.text }}{% endif %}{% if let Some(ends) = &row.service.certificate_ends %} <span class="muted nowrap">{{ ends }}</span>{% endif %}{% endif %}</td>
       <td>{% call ui::when(row.service.last_seen) %}{% endcall %}</td>

@@ -91,6 +91,8 @@ pub struct PortService {
     /// The scanner sent nothing to this port on purpose (a printer or industrial-control port): no other tool may
     /// probe it either.
     pub not_probed: bool,
+    /// Output of the safe nmap scripts that ran on the port, by script id. Empty for every other scanner.
+    pub scripts: std::collections::BTreeMap<String, String>,
 }
 
 impl PortService {

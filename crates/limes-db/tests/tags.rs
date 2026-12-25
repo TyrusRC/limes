@@ -1,7 +1,7 @@
 //! Tags: project-scoped names, limits, the composite foreign keys and the asset list filter.
 
 use limes_core::asset::AssetKind;
-use limes_core::tag::{MAX_TAGS_PER_ASSET, MAX_TAGS_PER_PROJECT};
+use limes_core::tag::{MAX_TAGS_LISTED, MAX_TAGS_PER_ASSET, MAX_TAGS_PER_PROJECT};
 use limes_db::assets::{self, AssetFilter};
 use limes_db::tags::{self, Assigned};
 use limes_db::users::{self, NewUser};
@@ -258,6 +258,34 @@ async fn scan_tags_follow_the_scan_and_leave_the_person_s_tags_alone(pool: PgPoo
         .await
         .unwrap();
     assert_eq!(held().await, [("cdn".into(), false), ("waf".into(), false)]);
+
+    // An address tag is offered only while some asset carries it.
+    let offered = || async {
+        let listed = tags::list(&pool, alpha).await.unwrap();
+        listed.iter().any(|tag| tag.name == "country-de")
+    };
+    tags::set_auto(&mut connection, alpha, asset, &["country-de"])
+        .await
+        .unwrap();
+    assert!(offered().await);
+    tags::set_auto(&mut connection, alpha, asset, &[])
+        .await
+        .unwrap();
+    assert!(!offered().await);
+
+    // However many address tags there are, a person's own tag is listed.
+    tags::create(&pool, alpha, "zz-mine", Some(user))
+        .await
+        .unwrap();
+    let names: Vec<String> = (1..=MAX_TAGS_LISTED).map(|n| format!("as{n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    tags::set_auto(&mut connection, alpha, asset, &names)
+        .await
+        .unwrap();
+    let listed = tags::list(&pool, alpha).await.unwrap();
+    assert_eq!(listed.len() as i64, MAX_TAGS_LISTED);
+    assert!(listed.iter().any(|tag| tag.name == "zz-mine"));
+    assert!(listed.is_sorted_by(|a, b| a.name <= b.name));
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]

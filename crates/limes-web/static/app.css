@@ -75,6 +75,7 @@ time { white-space: nowrap; }
 .hint, .muted { color: var(--muted); }
 .hint { margin: 0.3rem 0 0; font-size: var(--text-s); }
 .nowrap { white-space: nowrap; }
+.icon.tech { width: 1rem; height: 1rem; margin-right: 0.35em; } .icon.logo { fill: currentColor; stroke: none; }
 .kind { margin-right: 0.55rem; color: var(--muted); } .kind .icon { width: 1rem; height: 1rem; vertical-align: -0.15em; }
 .scan-text { overflow-wrap: anywhere; }
 .hosts > summary { cursor: pointer; color: var(--accent); } .hosts ul { margin: 0.35rem 0; padding-left: 1rem; }

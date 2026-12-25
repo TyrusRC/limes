@@ -1,0 +1,7 @@
+<input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+<div class="field"><label for="v-name">Name</label><input id="v-name" name="name" type="text" maxlength="100" required value="{{ form.name }}"></div>
+<div class="field"><label for="v-domains">Domain names, one per line (at most 10){% if !can_admin %}, changed by a project admin{% endif %}</label><textarea id="v-domains" name="domains" rows="3" required{% if !can_admin %} readonly{% endif %}>{{ form.domains }}</textarea></div>
+<div class="field"><label for="v-owner">Owner on our side</label><input id="v-owner" name="owner" type="text" maxlength="100" value="{{ form.owner }}"></div>
+<div class="field"><label for="v-tier">Criticality</label><select id="v-tier" name="tier">{% for tier in tiers %}<option value="{{ tier }}"{% if form.tier == *tier %} selected{% endif %}>{{ tier }}</option>{% endfor %}</select></div>
+<div class="field"><label for="v-services">Services they provide</label><textarea id="v-services" name="services" rows="2" maxlength="1000">{{ form.services }}</textarea></div>
+<div class="field"><label for="v-notes">Notes</label><textarea id="v-notes" name="notes" rows="4" maxlength="4000">{{ form.notes }}</textarea></div>

@@ -6,6 +6,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+limes-checks = { version = "0.1.0", path = "../../crates/limes-checks" }
 clap.workspace = true
 limes-config = { version = "0.1.0", path = "../../crates/limes-config" }
 limes-auth = { version = "0.1.0", path = "../../crates/limes-auth" }

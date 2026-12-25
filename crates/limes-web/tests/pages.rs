@@ -2976,6 +2976,11 @@ async fn the_ips_view_places_addresses_when_location_data_is_there(pool: PgPool)
         directory.path().join("asn.mmdb"),
     )
     .unwrap();
+    std::fs::write(
+        directory.path().join("cloud-ranges.tsv"),
+        "81.2.69.0/24\taws\n",
+    )
+    .unwrap();
     let (geo, problems) = limes_web::geo::GeoIp::load(directory.path());
     assert!(problems.is_empty());
     let state = limes_web::AppState::new(lab.pool.clone(), config(false), signer());
@@ -2999,6 +3004,24 @@ async fn the_ips_view_places_addresses_when_location_data_is_there(pool: PgPool)
         csv.contains("United Kingdom") && !csv.contains("198.51.100.7"),
         "{csv}"
     );
+    assert!(
+        csv.contains("public-ip | country-gb | provider-aws"),
+        "{csv}"
+    );
+    let tagged = text(
+        app.get(&lab.reader, &format!("{path}?tag=provider-aws"))
+            .await,
+    )
+    .await;
+    assert!(tagged.contains("81.2.69.142") && !tagged.contains(">198.51.100.7<"));
+    // Without the databases the scope is still known and filterable.
+    let reserved = text(
+        lab.app
+            .get(&lab.reader, &format!("{path}?tag=reserved-ip"))
+            .await,
+    )
+    .await;
+    assert!(reserved.contains("198.51.100.7") && !reserved.contains(">81.2.69.142<"));
     let bad = app.get(&lab.reader, &format!("{path}?country=xyz")).await;
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
 }
