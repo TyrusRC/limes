@@ -67,6 +67,9 @@ pub struct WebConfig {
     pub cookie_secure: bool,
     /// Reverse proxies whose `X-Real-IP` is believed when rate-limiting logins.
     pub trusted_proxies: Vec<Cidr>,
+    /// Whether remote workers may connect (`LIMES_REMOTE_WORKERS`); without them internal zones cannot be set up or
+    /// scanned.
+    pub remote_workers: bool,
 }
 
 /// OpenID Connect sign-in as the web layer uses it: the provider, who may sign in through it, and whether the

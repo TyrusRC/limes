@@ -20,6 +20,7 @@ pub struct Scope {
     pub pool: PgPool,
     pub caller: Caller,
     pub project: Option<ProjectAccess>,
+    pub remote_workers: bool,
 }
 
 impl Scope {

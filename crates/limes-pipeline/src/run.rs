@@ -3,7 +3,7 @@
 
 use crate::error::PipelineError;
 use crate::stage::{OptionalStages, Reach, Stage, first_stage_for, next_stage_for};
-use limes_db::scans::{self, RunMode, RunTrigger, ScanError};
+use limes_db::scans::{self, RunMode, RunTrigger, ScanError, ZoneScans};
 use limes_jobs::{NewJob, Queue};
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
@@ -46,13 +46,15 @@ pub async fn retry_failed_step(
     project_id: i64,
     run_id: i64,
     initiated_by: i64,
+    zone_scans: ZoneScans,
 ) -> Result<Retried, PipelineError> {
     // Locked so that two retries of one run are decided one after the other.
     scans::lock_run(connection, project_id, run_id).await?;
     let step = scans::failed_step(connection, project_id, run_id)
         .await?
         .ok_or(ScanError::NotRetryable)?;
-    let root = scans::ensure_can_start_run(connection, project_id, step.root_asset_id).await?;
+    let root =
+        scans::ensure_can_start_run(connection, project_id, step.root_asset_id, zone_scans).await?;
     let (Some(mode), Some(mut stage)) = (RunMode::parse(&step.mode), Stage::parse(&step.stage))
     else {
         return Err(ScanError::NotRetryable.into());

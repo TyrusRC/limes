@@ -4,6 +4,7 @@
 //! finished run can never be revived and a stop request can never be undone.
 
 use crate::{DbError, zones};
+use limes_core::role::Role;
 use limes_core::scan_level::{ScanProfile, ScanProtocol};
 use limes_core::shared_hosting;
 use limes_jobs::JobsError;
@@ -37,6 +38,10 @@ pub enum ScanError {
     RunInFlight,
     #[error("the project is archived, so it starts no scan")]
     ProjectArchived,
+    #[error("only a project admin starts scans of an internal zone")]
+    ZoneNeedsAdmin,
+    #[error("remote workers are switched off on this server, so internal zones are not scanned")]
+    ZonesOff,
     /// The run has no failed step, or a newer run of its target made it stale.
     #[error("this run has no failed step that can be retried")]
     NotRetryable,
@@ -49,6 +54,27 @@ pub enum ScanError {
 impl From<sqlx::Error> for ScanError {
     fn from(error: sqlx::Error) -> Self {
         Self::Db(DbError::from(error))
+    }
+}
+
+/// Whether a request may start scans of internal zones. Every way to start or repeat a run has to say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoneScans {
+    Allowed,
+    NeedsAdmin,
+    /// Remote workers are switched off on this server.
+    Off,
+}
+
+impl ZoneScans {
+    pub fn of(role: Role, remote_workers: bool) -> Self {
+        if !remote_workers {
+            Self::Off
+        } else if role.allows(Role::Admin) {
+            Self::Allowed
+        } else {
+            Self::NeedsAdmin
+        }
     }
 }
 
@@ -1172,6 +1198,7 @@ pub async fn ensure_can_start_run(
     connection: &mut PgConnection,
     project_id: i64,
     root_asset_id: i64,
+    zone_scans: ZoneScans,
 ) -> Result<ScanAsset, ScanError> {
     let is_archived: bool =
         sqlx::query_scalar("SELECT archived_at IS NOT NULL FROM projects WHERE id = $1")
@@ -1184,6 +1211,13 @@ pub async fn ensure_can_start_run(
     let root = find_scan_asset(connection, project_id, root_asset_id)
         .await?
         .ok_or(ScanError::NotFound)?;
+    if root.zone_id.is_some() {
+        match zone_scans {
+            ZoneScans::Allowed => {}
+            ZoneScans::NeedsAdmin => return Err(ScanError::ZoneNeedsAdmin),
+            ZoneScans::Off => return Err(ScanError::ZonesOff),
+        }
+    }
     let is_owned_root = root.kind == "root_domain" && root.scope_tier == "owned_root";
     let is_address = root.is_address_kind()
         && limes_core::asset::scan_addresses(&root.value).is_ok()

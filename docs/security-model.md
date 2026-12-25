@@ -317,8 +317,8 @@ instance (database, keys, other projects) from a taken-over worker machine; and 
 
 | Party | May | May not |
 |---|---|---|
-| Project admin | approve and revoke networks of an existing zone, start scans of them | create zones, enrol or approve workers |
-| Global administrator | create zones and turn them off, create enrolment tokens, approve and revoke workers | see a token or credential again |
+| Project admin | approve and revoke networks of an existing zone, start and retry scans of them (pages, API and MCP) | create zones, enrol or approve workers |
+| Global administrator | create zones and turn them off, create and revoke enrolment tokens, approve and revoke workers | see a token or credential again |
 | Remote worker | take jobs of its own zone, report on the attempt it holds | read anything else, choose targets, tools or ports |
 | Server, as the worker sees it | ask for port scans inside the networks the worker's own operator listed | anything else |
 
@@ -329,15 +329,19 @@ instance (database, keys, other projects) from a taken-over worker machine; and 
   Public, loopback and link-local ranges are refused. The database refuses to mark an asset of a zone as authorised for
   ordinary scans, their gate refuses it as well, and jobs of a zone are in a queue local workers never read. The gate
   runs when a job is handed out, at each heartbeat, before each batch of addresses and when the result arrives.
+- **Setting things up while nobody looks.** With remote workers off, zones, tokens, networks and workers cannot be added
+  or approved and no scan of a zone starts; only revoking and turning a zone off work.
 - **Cloud metadata services.** `169.254.169.254` is outside every range above. `100.100.100.200`, `fd00:ec2::/32` and
   `fd20:ce::254` are left out one by one, by the server and again by the worker.
 - **A stolen enrolment token.** It works once, for 60 minutes, for one zone, and only its hash is stored. The worker it
-  creates gets no job until a global administrator approves it by the name the real machine printed. If the real machine's enrolment is
-  refused, somebody else used the token: revoke the worker that is waiting.
+  creates gets no job until a global administrator approves it by the name the real machine printed. An unused token can
+  be revoked, and turning its zone off ends it for good. A genuine token presented after it was used or ended is refused
+  and audited (`remote_worker_token_refused`, at most once an hour for each token): somebody else had it, so revoke the
+  worker that is waiting.
 - **A stolen worker credential.** Each worker has its own, stored as a hash on the server and in a file of mode 0600 on
   the worker. The holder can take the jobs of that zone, which reveals its approved networks, and can report false
   results for them. It gives no access to the pages, the API, the database or other zones. Revoking takes effect with
-  the next request. There is no second factor such as a client certificate: restrict `/worker/v1` to known source
+  the next request, and for a result that is being sent, before it is stored. There is no second factor such as a client certificate: restrict `/worker/v1` to known source
   addresses in the reverse proxy where you can.
 - **A taken-over worker.** A job contains addresses, ports and ids; no scan identity, host name or key. The server
   stores a result only for the worker that holds this attempt, once, and reads only port-scan reports for addresses that
@@ -352,13 +356,17 @@ instance (database, keys, other projects) from a taken-over worker machine; and 
   with remote workers on unless `LIMES_COOKIE_SECURE=true`, which declares that TLS is in front of it. Limes cannot
   check that the proxy really is there.
 - **Attacks on the endpoint.** The worker opens every connection; it listens on no port. `/worker/v1` checks the host,
-  refuses browser requests (cookies, `Origin`), limits requests per address, checks the credential before it reads a
-  body, caps bodies, and handles two results at a time. Every refused credential gets the same answer.
+  refuses browser requests (cookies, `Origin`), and limits requests per address (1200 a minute, 20 of them enrolments)
+  and per worker (240). The credential, the approval and the ownership of the job are checked before a body is read, and
+  the credential again afterwards. Bodies and the lists in them are capped, a worker sends one result at a time, and the
+  server handles two. **Behind a reverse proxy, set `LIMES_TRUSTED_PROXIES`**: otherwise all clients share the proxy's
+  address, and a stranger can use up the budget of every worker. Every refused credential gets the same answer.
 - **A worker that disappears.** Without a heartbeat for two minutes the job goes back to the queue, and a late report of
-  the old attempt is refused. A worker that cannot reach the server stops its scan. No attempt lasts over 24 hours.
+  the old attempt is refused. `limes serve` itself gives such jobs back, so this works without a local worker. A worker
+  that cannot reach the server stops its scan. After 24 hours an attempt is over and its result is refused.
 
 Audit events: `zone_created`, `zone_enabled`, `zone_disabled`, `zone_network_approved`, `zone_network_revoked`,
-`remote_worker_token_created`, `remote_worker_enrolled`, `remote_worker_approved`, `remote_worker_revoked`.
+`remote_worker_token_created`, `remote_worker_token_revoked`, `remote_worker_token_refused`, `remote_worker_enrolled`, `remote_worker_approved`, `remote_worker_revoked`.
 
 **Residual risks.** Run the worker as its own unprivileged user on a machine used for nothing else: it can reach the
 internal network, and its scanner has no sandbox of its own. Findings about the internal network are stored on the

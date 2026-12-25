@@ -613,6 +613,11 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             zones::create_enrolment,
         )
         .post(
+            "/admin/worker-enrolments/{enrolment_id}/revoke",
+            Policy::GlobalAdmin,
+            zones::revoke_enrolment,
+        )
+        .post(
             "/admin/remote-workers/{remote_worker_id}/approve",
             Policy::GlobalAdmin,
             zones::approve_worker,

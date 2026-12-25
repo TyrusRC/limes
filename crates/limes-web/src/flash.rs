@@ -119,9 +119,12 @@ pub enum Flash {
     ZoneNetworkRevoked,
     RemoteWorkerApproved,
     RemoteWorkerRevoked,
+    EnrolmentRevoked,
+    ZoneScanNeedsAdmin,
+    RemoteWorkersOff,
 }
 
-const ALL: [Flash; 90] = [
+const ALL: [Flash; 93] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -212,6 +215,9 @@ const ALL: [Flash; 90] = [
     Flash::ZoneNetworkRevoked,
     Flash::RemoteWorkerApproved,
     Flash::RemoteWorkerRevoked,
+    Flash::EnrolmentRevoked,
+    Flash::ZoneScanNeedsAdmin,
+    Flash::RemoteWorkersOff,
 ];
 
 impl Flash {
@@ -296,6 +302,9 @@ impl Flash {
             Self::RetryNotPossible => "retry_not_possible",
             Self::RetryNotApproved => "retry_not_approved",
             Self::RetryInFlight => "retry_in_flight",
+            Self::EnrolmentRevoked => "enrolment_revoked",
+            Self::ZoneScanNeedsAdmin => "zone_scan_needs_admin",
+            Self::RemoteWorkersOff => "remote_workers_off",
             Self::JobRequeued => "job_requeued",
             Self::JobNotRetried => "job_not_retried",
             Self::ManualFindingAdded => "manual_finding_added",
@@ -321,6 +330,8 @@ impl Flash {
             | Self::RetryNotPossible
             | Self::RetryNotApproved
             | Self::RetryInFlight
+            | Self::ZoneScanNeedsAdmin
+            | Self::RemoteWorkersOff
             | Self::JobNotRetried
             | Self::WafAuditNotQueued => FlashKind::Problem,
             _ => FlashKind::Success,
@@ -449,6 +460,13 @@ impl Flash {
             Self::StepRetried => "The failed step was queued again as a new scan.",
             Self::RetryNotPossible => {
                 "Nothing was retried: there is no failed step from the last 7 days, or a newer scan of this target exists."
+            }
+            Self::EnrolmentRevoked => "The enrolment token was revoked.",
+            Self::ZoneScanNeedsAdmin => {
+                "Nothing was started: only a project admin starts scans of an internal zone."
+            }
+            Self::RemoteWorkersOff => {
+                "Nothing was started: remote workers are switched off on this server."
             }
             Self::RetryNotApproved => "Nothing was retried: this target may no longer be scanned.",
             Self::RetryInFlight => {

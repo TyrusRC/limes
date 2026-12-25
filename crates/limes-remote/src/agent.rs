@@ -1,12 +1,10 @@
 //! The worker's side: enrols once, then asks for work, runs it and reports. Its credential is sent only to the server
 //! it enrolled with, over verified TLS, and no redirect is followed.
 
-use crate::{
-    Addresses, ClaimRequest, ClaimResponse, EnrolRequest, EnrolResponse, HeartbeatResponse,
-};
+use crate::{ClaimRequest, ClaimResponse, EnrolRequest, EnrolResponse, HeartbeatResponse};
 use limes_pipeline::remote::{
-    Directive, JobControl, LocalNetworks, PROTOCOL, RemoteOrder, RemoteOutcome, RemoteResult,
-    RemoteTools, Vetting, execute_order,
+    Addresses, Directive, JobControl, LocalNetworks, PROTOCOL, RemoteOrder, RemoteOutcome,
+    RemoteResult, RemoteTools, Vetting, execute_order,
 };
 use reqwest::{Client, StatusCode, Url, header, redirect::Policy};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -32,6 +30,9 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const SILENCE_LIMIT: Duration = Duration::from_secs(100);
 const ATTEMPTS: u32 = 3;
 const ATTEMPT_PAUSE: Duration = Duration::from_secs(5);
+/// A finished scan is worth waiting for: the server may be restarting or busy with other results.
+const DELIVERY_ATTEMPTS: u32 = 20;
+const DELIVERY_PAUSE: Duration = Duration::from_secs(15);
 const MAX_STATE_BYTES: u64 = 16 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -126,6 +127,7 @@ struct Api {
     client: Client,
     server: Url,
     credential: Option<Arc<str>>,
+    heartbeat_interval: Duration,
 }
 
 impl Api {
@@ -140,6 +142,7 @@ impl Api {
             client,
             server: parse_server(server)?,
             credential: credential.map(Arc::from),
+            heartbeat_interval: HEARTBEAT_INTERVAL,
         })
     }
 
@@ -316,7 +319,8 @@ async fn run_job(
     tracing::info!(job, "scan started");
     let control = JobControl::new(shutdown);
     let is_lost = Arc::new(AtomicBool::new(false));
-    let heartbeat = AbortOnDrop(tokio::spawn(keep_alive(
+    // Until the result is delivered: sending and storing it can take longer than the lease.
+    let _heartbeat = AbortOnDrop(tokio::spawn(keep_alive(
         api.clone(),
         job.clone(),
         control.clone(),
@@ -328,7 +332,6 @@ async fn run_job(
         control: control.clone(),
     };
     let result = execute_order(tools, networks, order, &control, vetting).await;
-    drop(heartbeat);
     if is_lost.load(Ordering::SeqCst) {
         tracing::warn!(job, "the job was lost; reporting nothing");
         return;
@@ -356,8 +359,10 @@ async fn deliver(api: &Api, job: &str, result: &RemoteResult) -> Result<(), Agen
                 };
                 body = serde_json::to_string(&failed).map_err(|_| AgentError::Protocol)?;
             }
-            Err(AgentError::Unreachable | AgentError::Status(_)) if attempt < ATTEMPTS => {
-                sleep(ATTEMPT_PAUSE).await;
+            Err(AgentError::Unreachable | AgentError::Status(408 | 429 | 500..))
+                if attempt < DELIVERY_ATTEMPTS =>
+            {
+                sleep(DELIVERY_PAUSE).await;
             }
             Err(error) => return Err(error),
         }
@@ -368,7 +373,7 @@ async fn deliver(api: &Api, job: &str, result: &RemoteResult) -> Result<(), Agen
 async fn keep_alive(api: Api, job: String, control: JobControl, is_lost: Arc<AtomicBool>) {
     let mut last_answer = Instant::now();
     loop {
-        sleep(HEARTBEAT_INTERVAL).await;
+        sleep(api.heartbeat_interval).await;
         match api.heartbeat(&job).await {
             Ok(Directive::Continue) => last_answer = Instant::now(),
             Ok(Directive::Stop) => {
@@ -378,7 +383,7 @@ async fn keep_alive(api: Api, job: String, control: JobControl, is_lost: Arc<Ato
             Ok(Directive::Lost) | Err(AgentError::Refused | AgentError::NotApproved) => break,
             Err(error) => {
                 tracing::warn!(%error, "a heartbeat failed");
-                if last_answer.elapsed() + HEARTBEAT_INTERVAL > SILENCE_LIMIT {
+                if last_answer.elapsed() + api.heartbeat_interval > SILENCE_LIMIT {
                     break;
                 }
             }
@@ -441,6 +446,61 @@ mod tests {
         ] {
             assert!(parse_server(bad).is_err(), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_job_is_kept_until_its_result_is_delivered() {
+        use axum::{Router, routing::post};
+        use std::sync::atomic::AtomicUsize;
+        let (beats, late_beats) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (counted, seen) = (beats.clone(), beats.clone());
+        let late = late_beats.clone();
+        let app = Router::new()
+            .route(
+                "/worker/v1/jobs/7/1/heartbeat",
+                post(async move || {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    r#"{"directive":"continue"}"#
+                }),
+            )
+            .route(
+                "/worker/v1/jobs/7/1/result",
+                post(async move || {
+                    let before = seen.load(Ordering::SeqCst);
+                    sleep(Duration::from_millis(400)).await;
+                    late.store(seen.load(Ordering::SeqCst) - before, Ordering::SeqCst);
+                    StatusCode::NO_CONTENT
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut api = Api::new(&server, Some("x")).unwrap();
+        api.heartbeat_interval = Duration::from_millis(50);
+        // Refused by the worker itself, so there is a result at once and no tool runs.
+        let order: RemoteOrder = serde_json::from_value(serde_json::json!({
+            "project_id": 1, "run_id": 1, "scan_job_id": 1, "queue_job_id": 7, "attempt": 1, "stage": "network",
+            "profile": {"level": "standard", "protocols": [], "tags": [], "severities": [], "timeout_hours": null},
+            "root": "10.0.0.0/24", "is_address_root": true, "web_only": false, "hosts": [],
+            "dns_names": [], "identity_groups": [], "service_urls": [], "crawled_urls": [],
+            "unidentified_ports": [], "web_ports": {}, "tls_ports": {}, "groma_ports": "80", "nuclei_rate": 1
+        }))
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let tools = RemoteTools {
+            tools_dir: dir.path().to_owned(),
+            work_dir: dir.path().to_owned(),
+            groma_cache_dir: None,
+        };
+        let networks = LocalNetworks::parse("10.0.0.0/8", Vec::new()).unwrap();
+        run_job(&api, &tools, &networks, &order, &CancellationToken::new()).await;
+        assert!(late_beats.load(Ordering::SeqCst) >= 2);
+        let after = beats.load(Ordering::SeqCst);
+        sleep(Duration::from_millis(200)).await;
+        assert!(
+            beats.load(Ordering::SeqCst) <= after + 1,
+            "it stops afterwards"
+        );
     }
 
     #[test]

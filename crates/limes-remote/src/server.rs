@@ -1,9 +1,7 @@
 //! The endpoints of the workers. Order of checks: host, cookie and origin refusal, per-address limit, credential, then
 //! the body is read. Errors are a fixed code and never say why a credential was refused.
 
-use crate::{
-    Addresses, ClaimRequest, ClaimResponse, EnrolRequest, EnrolResponse, HeartbeatResponse,
-};
+use crate::{ClaimRequest, ClaimResponse, EnrolRequest, EnrolResponse, HeartbeatResponse};
 use axum::{
     Router,
     body::to_bytes,
@@ -20,20 +18,36 @@ use limes_auth::{
 };
 use limes_db::{
     DbError, record_audit_event_with_detail,
-    zones::{self, RemoteWorker},
+    zones::{self, Enrolment, RemoteWorker},
 };
-use limes_pipeline::remote::{Gateway, GatewayError, MAX_RESULT_BYTES, PROTOCOL, RemoteResult};
+use limes_pipeline::remote::{
+    Addresses, Gateway, GatewayError, MAX_RESULT_BYTES, PROTOCOL, RemoteResult,
+};
 use serde::{Serialize, de::DeserializeOwned};
-use std::{net::SocketAddr, sync::Arc, time::Duration};
-use tokio::sync::Semaphore;
+use std::{
+    collections::HashSet,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 const MAX_BODY_BYTES: usize = 128 * 1024;
+/// Enrolling and asking for work.
+const MAX_SMALL_BODY_BYTES: usize = 4 * 1024;
 const BODY_TIMEOUT: Duration = Duration::from_secs(15);
 const RESULT_TIMEOUT: Duration = Duration::from_secs(300);
 /// Results read and stored at the same time, which bounds the memory they take.
 const RESULTS_AT_ONCE: usize = 2;
-const REQUESTS_PER_WINDOW: usize = 300;
+/// How long a result waits for a slot before the worker is told to try again.
+const SLOT_PATIENCE: Duration = Duration::from_secs(30);
+/// Per client address, before any credential is looked at. Generous, because workers behind one router or one proxy
+/// that is not trusted share an address.
+const REQUESTS_PER_ADDRESS: usize = 1200;
+const ENROLMENTS_PER_ADDRESS: usize = 20;
+const REQUESTS_PER_WORKER: usize = 240;
 const WINDOW: Duration = Duration::from_secs(60);
+const ENROL_PATH: &str = "/worker/v1/enroll";
 const MAX_VERSION_CHARS: usize = 50;
 
 #[derive(Clone)]
@@ -41,7 +55,11 @@ struct ServerState {
     gateway: Gateway,
     allowed_hosts: Arc<Vec<String>>,
     trusted_proxies: Arc<Vec<Cidr>>,
-    limiter: Arc<KeyedRateLimiter>,
+    addresses: Arc<KeyedRateLimiter>,
+    enrolments: Arc<KeyedRateLimiter>,
+    workers: Arc<KeyedRateLimiter>,
+    /// The workers that are sending a result.
+    sending: Arc<Mutex<HashSet<i64>>>,
     results: Arc<Semaphore>,
 }
 
@@ -51,11 +69,14 @@ pub fn router(gateway: Gateway, allowed_hosts: Vec<String>, trusted_proxies: Vec
         gateway,
         allowed_hosts: Arc::new(allowed_hosts),
         trusted_proxies: Arc::new(trusted_proxies),
-        limiter: Arc::new(KeyedRateLimiter::new(REQUESTS_PER_WINDOW, WINDOW)),
+        addresses: Arc::new(KeyedRateLimiter::new(REQUESTS_PER_ADDRESS, WINDOW)),
+        enrolments: Arc::new(KeyedRateLimiter::new(ENROLMENTS_PER_ADDRESS, WINDOW)),
+        workers: Arc::new(KeyedRateLimiter::new(REQUESTS_PER_WORKER, WINDOW)),
+        sending: Arc::default(),
         results: Arc::new(Semaphore::new(RESULTS_AT_ONCE)),
     };
     Router::new()
-        .route("/worker/v1/enroll", post(enrol))
+        .route(ENROL_PATH, post(enrol))
         .route("/worker/v1/claim", post(claim))
         .route("/worker/v1/jobs/{job}/{attempt}/heartbeat", post(heartbeat))
         .route("/worker/v1/jobs/{job}/{attempt}/vet", post(vet))
@@ -69,6 +90,7 @@ struct Refused(StatusCode, &'static str);
 
 const UNAUTHORISED: Refused = Refused(StatusCode::UNAUTHORIZED, "unauthorized");
 const BAD_REQUEST: Refused = Refused(StatusCode::BAD_REQUEST, "bad_request");
+const RATE_LIMITED: Refused = Refused(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
 const UNAVAILABLE: Refused = Refused(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
 
 impl IntoResponse for Refused {
@@ -146,8 +168,10 @@ fn admit(state: &ServerState, request: &Request) -> Result<SocketAddr, Refused> 
         .get("x-real-ip")
         .and_then(|value| value.to_str().ok());
     let address = client_ip(peer.ip(), real_ip, &state.trusted_proxies);
-    if !state.limiter.allow(&address.to_string()) {
-        return Err(Refused(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
+    let address = address.to_string();
+    let is_enrolment = request.uri().path() == ENROL_PATH;
+    if !state.addresses.allow(&address) || (is_enrolment && !state.enrolments.allow(&address)) {
+        return Err(RATE_LIMITED);
     }
     Ok(peer)
 }
@@ -184,7 +208,7 @@ fn check_protocol(protocol: u32) -> Result<(), Refused> {
 }
 
 async fn enrol(State(state): State<ServerState>, request: Request) -> Result<Response, Refused> {
-    let asked: EnrolRequest = read(request, MAX_BODY_BYTES, BODY_TIMEOUT).await?;
+    let asked: EnrolRequest = read(request, MAX_SMALL_BODY_BYTES, BODY_TIMEOUT).await?;
     check_protocol(asked.protocol)?;
     let version: String = asked
         .version
@@ -194,11 +218,25 @@ async fn enrol(State(state): State<ServerState>, request: Request) -> Result<Res
         .collect();
     let credential = limes_crypto::new_worker_token().map_err(|_| UNAVAILABLE)?;
     let mut transaction = state.gateway.pool().begin().await.map_err(DbError::from)?;
-    let Some(enrolled) =
-        zones::enrol(&mut transaction, &asked.token, &credential, &version).await?
-    else {
-        tracing::warn!("an enrolment token was refused");
-        return Err(UNAUTHORISED);
+    let enrolled = match zones::enrol(&mut transaction, &asked.token, &credential, &version).await?
+    {
+        Enrolment::Enrolled(enrolled) => enrolled,
+        Enrolment::Refused(known) => {
+            tracing::warn!("an enrolment token was refused");
+            if let Some(known) = known {
+                record_audit_event_with_detail(
+                    &mut *transaction,
+                    None,
+                    Some(known.project_id),
+                    "remote_worker_token_refused",
+                    &known.label,
+                    &serde_json::json!({ "reason": known.reason }),
+                )
+                .await?;
+                transaction.commit().await.map_err(DbError::from)?;
+            }
+            return Err(UNAUTHORISED);
+        }
     };
     record_audit_event_with_detail(
         &mut *transaction,
@@ -216,14 +254,40 @@ async fn enrol(State(state): State<ServerState>, request: Request) -> Result<Res
     })
 }
 
+/// The worker behind the headers, approved and within its own budget. Workers share a source address when a proxy is
+/// not declared as trusted, so each is counted by its id.
+async fn admitted_worker(
+    state: &ServerState,
+    headers: &HeaderMap,
+) -> Result<RemoteWorker, Refused> {
+    let worker = authenticate(state, headers).await?;
+    if !state.workers.allow(&worker.id.to_string()) {
+        return Err(RATE_LIMITED);
+    }
+    if !worker.is_approved {
+        return Err(GatewayError::NotApproved.into());
+    }
+    Ok(worker)
+}
+
+/// Looks the worker up once more. Reading a body can take minutes, in which it may have been revoked.
+async fn still_admitted(state: &ServerState, headers: &HeaderMap) -> Result<RemoteWorker, Refused> {
+    let worker = authenticate(state, headers).await?;
+    if !worker.is_approved {
+        return Err(GatewayError::NotApproved.into());
+    }
+    Ok(worker)
+}
+
 async fn claim(
     State(state): State<ServerState>,
     headers: HeaderMap,
     request: Request,
 ) -> Result<Response, Refused> {
-    let worker = authenticate(&state, &headers).await?;
-    let asked: ClaimRequest = read(request, MAX_BODY_BYTES, BODY_TIMEOUT).await?;
+    admitted_worker(&state, &headers).await?;
+    let asked: ClaimRequest = read(request, MAX_SMALL_BODY_BYTES, BODY_TIMEOUT).await?;
     check_protocol(asked.protocol)?;
+    let worker = still_admitted(&state, &headers).await?;
     json(&ClaimResponse {
         order: state.gateway.claim(&worker).await?,
     })
@@ -234,7 +298,7 @@ async fn heartbeat(
     Path((job, attempt)): Path<(i64, i32)>,
     headers: HeaderMap,
 ) -> Result<Response, Refused> {
-    let worker = authenticate(&state, &headers).await?;
+    let worker = admitted_worker(&state, &headers).await?;
     json(&HeartbeatResponse {
         directive: state.gateway.heartbeat(&worker, job, attempt).await?,
     })
@@ -246,8 +310,9 @@ async fn vet(
     headers: HeaderMap,
     request: Request,
 ) -> Result<Response, Refused> {
-    let worker = authenticate(&state, &headers).await?;
+    admitted_worker(&state, &headers).await?;
     let asked: Addresses = read(request, MAX_BODY_BYTES, BODY_TIMEOUT).await?;
+    let worker = still_admitted(&state, &headers).await?;
     json(&Addresses {
         addresses: state
             .gateway
@@ -256,19 +321,80 @@ async fn vet(
     })
 }
 
+/// The one result a worker may be sending; the place is free again when this is dropped.
+struct Upload {
+    sending: Arc<Mutex<HashSet<i64>>>,
+    worker_id: i64,
+}
+
+impl Upload {
+    fn begin(state: &ServerState, worker_id: i64) -> Result<Self, Refused> {
+        let is_first = state
+            .sending
+            .lock()
+            .map_err(|_| UNAVAILABLE)?
+            .insert(worker_id);
+        if !is_first {
+            return Err(Refused(StatusCode::TOO_MANY_REQUESTS, "busy"));
+        }
+        Ok(Self {
+            sending: Arc::clone(&state.sending),
+            worker_id,
+        })
+    }
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        if let Ok(mut sending) = self.sending.lock() {
+            sending.remove(&self.worker_id);
+        }
+    }
+}
+
+async fn slot(slots: &Semaphore, patience: Duration) -> Result<SemaphorePermit<'_>, Refused> {
+    tokio::time::timeout(patience, slots.acquire())
+        .await
+        .map_err(|_| Refused(StatusCode::SERVICE_UNAVAILABLE, "busy"))?
+        .map_err(|_| UNAVAILABLE)
+}
+
+/// Everything that can refuse a result is asked before it takes one of the few slots and any of its body is read.
 async fn result(
     State(state): State<ServerState>,
     Path((job, attempt)): Path<(i64, i32)>,
     headers: HeaderMap,
     request: Request,
 ) -> Result<Response, Refused> {
-    let worker = authenticate(&state, &headers).await?;
-    let _permit = state.results.acquire().await.map_err(|_| UNAVAILABLE)?;
+    let worker = admitted_worker(&state, &headers).await?;
+    let _upload = Upload::begin(&state, worker.id)?;
+    state.gateway.begin_report(&worker, job, attempt).await?;
+    let _slot = slot(&state.results, SLOT_PATIENCE).await?;
     let reported: RemoteResult = read(request, MAX_RESULT_BYTES, RESULT_TIMEOUT).await?;
+    let worker = still_admitted(&state, &headers).await?;
     // On its own task: a worker that hangs up cannot leave a result half stored.
     let gateway = state.gateway.clone();
     tokio::spawn(async move { gateway.report(&worker, job, attempt, reported).await })
         .await
         .map_err(|_| UNAVAILABLE)??;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn waiting_for_a_slot_ends() {
+        let slots = Semaphore::new(1);
+        let taken = slot(&slots, Duration::from_millis(10)).await;
+        assert!(taken.is_ok());
+        let refused = slot(&slots, Duration::from_millis(10)).await;
+        assert!(matches!(
+            refused,
+            Err(Refused(StatusCode::SERVICE_UNAVAILABLE, "busy"))
+        ));
+        drop(taken);
+        assert!(slot(&slots, Duration::from_millis(10)).await.is_ok());
+    }
 }

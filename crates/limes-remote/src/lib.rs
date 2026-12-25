@@ -9,7 +9,6 @@ pub mod server;
 
 use limes_pipeline::remote::{Directive, RemoteOrder};
 use serde::{Deserialize, Serialize};
-use std::net::IpAddr;
 
 #[derive(Serialize, Deserialize)]
 struct EnrolRequest {
@@ -38,9 +37,4 @@ struct ClaimResponse {
 #[derive(Serialize, Deserialize)]
 struct HeartbeatResponse {
     directive: Directive,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Addresses {
-    addresses: Vec<IpAddr>,
 }

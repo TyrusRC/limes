@@ -29,6 +29,7 @@ struct ZoneView {
     zone: zones::Zone,
     networks: Vec<zones::ZoneNetwork>,
     workers: Vec<zones::ZoneWorker>,
+    enrolments: Vec<zones::OpenEnrolment>,
 }
 
 #[derive(Template)]
@@ -41,6 +42,7 @@ struct ZonesPage {
     max_name: usize,
     max_days: i32,
     default_days: i32,
+    is_off: bool,
     errors: Vec<String>,
 }
 
@@ -73,6 +75,7 @@ async fn render(
     let project_id = scope.project().id;
     let networks = zones::list_networks(&state.pool, project_id).await?;
     let workers = zones::list_workers(&state.pool, project_id).await?;
+    let enrolments = zones::list_open_enrolments(&state.pool, project_id).await?;
     let zones = zones::list_zones(&state.pool, project_id)
         .await?
         .into_iter()
@@ -85,6 +88,11 @@ async fn render(
             workers: workers
                 .iter()
                 .filter(|worker| worker.zone_id == zone.id)
+                .cloned()
+                .collect(),
+            enrolments: enrolments
+                .iter()
+                .filter(|enrolment| enrolment.zone_id == zone.id)
                 .cloned()
                 .collect(),
             zone,
@@ -100,6 +108,7 @@ async fn render(
             max_name: MAX_NAME_LEN,
             max_days: MAX_APPROVAL_DAYS,
             default_days: DEFAULT_APPROVAL_DAYS,
+            is_off: !state.config.remote_workers,
             errors,
         },
     ))
@@ -118,6 +127,9 @@ pub async fn approve_network(
     AppPath((_, zone_id)): AppPath<(String, i64)>,
     AppForm(form): AppForm<NetworkForm>,
 ) -> Result<Response, AppError> {
+    if let Some(refusal) = switched_off(&state, &principal) {
+        return Ok(refusal);
+    }
     let project_id = scope.project().id;
     let days = form.days.trim().parse().unwrap_or(0);
     let mut tx = state.pool.begin().await.map_err(DbError::from)?;
@@ -204,6 +216,20 @@ async fn zones_page(state: &AppState, project_id: i64) -> Result<String, AppErro
     Ok(format!("/projects/{slug}/zones"))
 }
 
+/// The refusal while remote workers are off: nothing may be prepared that would start to work unnoticed once they are
+/// on. What takes permission away stays possible.
+fn switched_off(state: &AppState, principal: &Principal) -> Option<Response> {
+    (!state.config.remote_workers).then(|| {
+        views::message_page(
+            StatusCode::CONFLICT,
+            principal.page(),
+            "Remote workers are switched off",
+            "Internal zones can be set up and scanned only while remote workers are on for this server \
+             (LIMES_REMOTE_WORKERS).",
+        )
+    })
+}
+
 fn refused(principal: &Principal, text: &str) -> Response {
     views::message_page(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -224,6 +250,9 @@ pub async fn create(
     principal: Principal,
     AppForm(form): AppForm<ZoneForm>,
 ) -> Result<Response, AppError> {
+    if let Some(refusal) = switched_off(&state, &principal) {
+        return Ok(refusal);
+    }
     let Some(project) = projects::find_by_slug(&state.pool, &form.project).await? else {
         return Ok(views::not_found(principal.page()));
     };
@@ -267,6 +296,11 @@ pub async fn set_state(
     AppPath(zone_id): AppPath<i64>,
     AppForm(form): AppForm<StateForm>,
 ) -> Result<Response, AppError> {
+    if form.enabled
+        && let Some(refusal) = switched_off(&state, &principal)
+    {
+        return Ok(refusal);
+    }
     let mut tx = state.pool.begin().await.map_err(DbError::from)?;
     let Some(zone) = zones::set_zone_enabled(&mut tx, zone_id, form.enabled).await? else {
         return Ok(views::not_found(principal.page()));
@@ -310,6 +344,9 @@ pub async fn create_enrolment(
     AppPath(zone_id): AppPath<i64>,
     AppForm(form): AppForm<EnrolmentForm>,
 ) -> Result<Response, AppError> {
+    if let Some(refusal) = switched_off(&state, &principal) {
+        return Ok(refusal);
+    }
     let token = limes_crypto::new_enrolment_token().map_err(|_| AppError::Internal)?;
     let label = form.label.trim();
     let mut tx = state.pool.begin().await.map_err(DbError::from)?;
@@ -350,14 +387,35 @@ pub async fn create_enrolment(
     ))
 }
 
+pub async fn revoke_enrolment(
+    State(state): State<AppState>,
+    principal: Principal,
+    AppPath(enrolment_id): AppPath<i64>,
+) -> Result<Response, AppError> {
+    let mut tx = state.pool.begin().await.map_err(DbError::from)?;
+    let decided = zones::revoke_enrolment(&mut tx, enrolment_id).await?;
+    finish_decision(
+        &state,
+        &principal,
+        tx,
+        decided,
+        "remote_worker_token_revoked",
+        Flash::EnrolmentRevoked,
+    )
+    .await
+}
+
 pub async fn approve_worker(
     State(state): State<AppState>,
     principal: Principal,
     AppPath(worker_id): AppPath<i64>,
 ) -> Result<Response, AppError> {
+    if let Some(refusal) = switched_off(&state, &principal) {
+        return Ok(refusal);
+    }
     let mut tx = state.pool.begin().await.map_err(DbError::from)?;
     let decided = zones::approve_worker(&mut tx, worker_id, principal.user_id()).await?;
-    finish_worker(
+    finish_decision(
         &state,
         &principal,
         tx,
@@ -375,7 +433,7 @@ pub async fn revoke_worker(
 ) -> Result<Response, AppError> {
     let mut tx = state.pool.begin().await.map_err(DbError::from)?;
     let decided = zones::revoke_worker(&mut tx, worker_id).await?;
-    finish_worker(
+    finish_decision(
         &state,
         &principal,
         tx,
@@ -386,7 +444,7 @@ pub async fn revoke_worker(
     .await
 }
 
-async fn finish_worker(
+async fn finish_decision(
     state: &AppState,
     principal: &Principal,
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,

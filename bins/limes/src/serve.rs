@@ -17,6 +17,8 @@ use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 const WEB_POOL_CONNECTIONS: u32 = 10;
 /// How often expired sessions are deleted.
 const SESSION_PURGE_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// How often jobs of workers that disappeared are given back.
+const REAP_INTERVAL: Duration = Duration::from_secs(30);
 
 pub async fn run() -> Result<(), String> {
     let config = Config::from_env().map_err(|error| error.to_string())?;
@@ -48,6 +50,7 @@ pub async fn run() -> Result<(), String> {
             allowed_hosts: config.allowed_hosts.clone(),
             cookie_secure: config.cookie_secure,
             trusted_proxies: trusted_proxies.clone(),
+            remote_workers: config.remote_workers,
         },
         login_tokens,
     );
@@ -76,7 +79,8 @@ pub async fn run() -> Result<(), String> {
     }
     let mut app = limes_web::router(state);
     // One set of limits for both machine interfaces: a token has a single budget, whichever one it calls.
-    let shared = limes_query::Shared::new(limes_query::LimitConfig::default());
+    let shared = limes_query::Shared::new(limes_query::LimitConfig::default())
+        .with_remote_workers(config.remote_workers);
     if config.mcp_enabled {
         let context = McpContext::with_shared(mcp_pool, config.mcp_writes_enabled, shared.clone());
         app = app.merge(limes_mcp::router(
@@ -94,7 +98,14 @@ pub async fn run() -> Result<(), String> {
             trusted_proxies.clone(),
         ));
     }
+    let mut reaper = None;
     if config.remote_workers {
+        // A server whose only workers are remote has nobody else to give back the jobs of one that disappeared.
+        reaper = Some(tokio::spawn(reap_leases(
+            remote_pool.clone(),
+            REAP_INTERVAL,
+            stop_sender.subscribe(),
+        )));
         let ports = std::env::var("LIMES_GROMA_PORTS").ok();
         let ports = ports
             .as_deref()
@@ -120,6 +131,9 @@ pub async fn run() -> Result<(), String> {
     .with_graceful_shutdown(shutdown_signal())
     .await;
     stop_purger(stop_sender, purger).await;
+    if let Some(reaper) = reaper {
+        let _ = reaper.await;
+    }
     served.map_err(|error| format!("server error: {error}"))
 }
 
@@ -154,6 +168,27 @@ pub async fn purge_expired_sessions(
     }
 }
 
+/// Gives back the jobs whose lease ran out every `period` until `stop` turns true. Workers of the instance do the same;
+/// doing it twice is harmless.
+async fn reap_leases(pool: PgPool, period: Duration, mut stop: watch::Receiver<bool>) {
+    let mut ticker = tokio::time::interval(period);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {
+                if let Err(error) = limes_pipeline::reap_expired_leases(&pool).await {
+                    tracing::error!(%error, "reaping expired leases failed");
+                }
+            }
+            changed = stop.changed() => {
+                if changed.is_err() || *stop.borrow() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 pub async fn shutdown_signal() {
     let terminate = async {
         match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
@@ -173,6 +208,33 @@ pub async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+    async fn the_server_gives_back_the_job_of_a_worker_that_disappeared(pool: PgPool) {
+        let job: i64 = sqlx::query_scalar(
+            "WITH p AS (INSERT INTO projects (slug, name) VALUES ('a', 'a') RETURNING id)
+             INSERT INTO jobs (queue, kind, project_id, payload, status, worker_id, attempts, lease_until)
+             SELECT 'remote', 'zone.scan:1', id, '{}', 'running', 'remote:x', 1, now() - interval '1 second' FROM p
+             RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let (stop_sender, stop_receiver) = watch::channel(false);
+        let task = tokio::spawn(reap_leases(
+            pool.clone(),
+            Duration::from_millis(20),
+            stop_receiver,
+        ));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stop_purger(stop_sender, task).await;
+        let status: String = sqlx::query_scalar("SELECT status FROM jobs WHERE id = $1")
+            .bind(job)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "queued");
+    }
 
     #[sqlx::test(migrator = "limes_db::MIGRATOR")]
     async fn the_purge_task_removes_expired_sessions_and_stops_on_request(pool: PgPool) {

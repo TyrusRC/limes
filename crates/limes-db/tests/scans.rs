@@ -373,7 +373,7 @@ async fn one_run_per_root_and_only_owned_roots(pool: PgPool) {
     let (project, user, root) = project(&pool, "gamma").await;
     let mut connection = pool.acquire().await.unwrap();
     assert!(
-        scans::ensure_can_start_run(&mut connection, project, root)
+        scans::ensure_can_start_run(&mut connection, project, root, scans::ZoneScans::Off)
             .await
             .is_ok()
     );
@@ -382,16 +382,17 @@ async fn one_run_per_root_and_only_owned_roots(pool: PgPool) {
         .unwrap()
         .id;
     assert!(matches!(
-        scans::ensure_can_start_run(&mut connection, project, host).await,
+        scans::ensure_can_start_run(&mut connection, project, host, scans::ZoneScans::Off).await,
         Err(ScanError::NotScannableRoot)
     ));
     assert!(matches!(
-        scans::ensure_can_start_run(&mut connection, project, i64::MAX).await,
+        scans::ensure_can_start_run(&mut connection, project, i64::MAX, scans::ZoneScans::Off)
+            .await,
         Err(ScanError::NotFound)
     ));
     let run = new_run(&pool, project, root).await;
     assert!(matches!(
-        scans::ensure_can_start_run(&mut connection, project, root).await,
+        scans::ensure_can_start_run(&mut connection, project, root, scans::ZoneScans::Off).await,
         Err(ScanError::RunInFlight)
     ));
     // The index refuses a racing insert that slipped past the check.
@@ -411,7 +412,7 @@ async fn one_run_per_root_and_only_owned_roots(pool: PgPool) {
         .await
         .unwrap();
     assert!(
-        scans::ensure_can_start_run(&mut connection, project, root)
+        scans::ensure_can_start_run(&mut connection, project, root, scans::ZoneScans::Off)
             .await
             .is_ok()
     );
@@ -435,12 +436,12 @@ async fn an_authorised_host_outside_the_roots_is_a_target_of_its_own(pool: PgPoo
     let waiting = add("other.vercel.app", false).await;
     add("www.example.com", true).await;
     assert!(
-        scans::ensure_can_start_run(&mut connection, project, demo)
+        scans::ensure_can_start_run(&mut connection, project, demo, scans::ZoneScans::Off)
             .await
             .is_ok()
     );
     assert!(matches!(
-        scans::ensure_can_start_run(&mut connection, project, waiting).await,
+        scans::ensure_can_start_run(&mut connection, project, waiting, scans::ZoneScans::Off).await,
         Err(ScanError::NotScannableRoot)
     ));
     let targets: Vec<i64> = scans::standalone_targets(&pool, project, 10)

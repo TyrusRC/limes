@@ -15,6 +15,8 @@ pub const MAX_APPROVAL_DAYS: i32 = 365;
 pub const DEFAULT_APPROVAL_DAYS: i32 = 90;
 /// How long an enrolment token can be used.
 pub const ENROLMENT_MINUTES: i32 = 60;
+/// Refused uses of one token are written to the audit log at most this often.
+const REFUSAL_AUDIT_MINUTES: i32 = 60;
 const ONLINE_SECONDS: i32 = 90;
 
 /// One line of printable text, trimmed.
@@ -52,20 +54,31 @@ pub async fn create_zone(
     .await?)
 }
 
-/// Turns a zone on or off. Off, its workers get no work and nothing they send is accepted.
+/// Turns a zone on or off. Off, its workers get no work, nothing they send is accepted, and its unused enrolment tokens
+/// end for good.
 pub async fn set_zone_enabled(
     connection: &mut PgConnection,
     zone_id: i64,
     enabled: bool,
 ) -> Result<Option<Zone>, DbError> {
-    Ok(sqlx::query_as(
+    let zone = sqlx::query_as(
         "UPDATE internal_zones SET disabled_at = CASE WHEN $2 THEN NULL ELSE COALESCE(disabled_at, now()) END
          WHERE id = $1 RETURNING id, project_id, name, disabled_at IS NULL AS is_enabled",
     )
     .bind(zone_id)
     .bind(enabled)
-    .fetch_optional(connection)
-    .await?)
+    .fetch_optional(&mut *connection)
+    .await?;
+    if !enabled {
+        sqlx::query(
+            "UPDATE worker_enrolments SET expires_at = now()
+             WHERE zone_id = $1 AND used_at IS NULL AND expires_at > now()",
+        )
+        .bind(zone_id)
+        .execute(connection)
+        .await?;
+    }
+    Ok(zone)
 }
 
 pub async fn list_zones(pool: &PgPool, project_id: i64) -> Result<Vec<Zone>, DbError> {
@@ -301,52 +314,151 @@ pub struct Enrolled {
     pub project_id: i64,
 }
 
-/// Uses an enrolment token up and creates its worker, which still waits for approval. `None` for a token that is
-/// unknown, used, expired or of a zone that is off; the caller must not say which.
+/// A genuine token that can no longer be used was presented: whoever has it should not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedToken {
+    pub project_id: i64,
+    pub label: String,
+    /// `used`, `expired` or `zone_off`.
+    pub reason: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub enum Enrolment {
+    Enrolled(Enrolled),
+    /// The caller must not tell the client why. With a token, the refusal belongs in the audit log; a repeated one
+    /// within [`REFUSAL_AUDIT_MINUTES`] comes without, so that nobody can flood the log.
+    Refused(Option<RefusedToken>),
+}
+
+impl Enrolment {
+    pub fn enrolled(self) -> Option<Enrolled> {
+        match self {
+            Self::Enrolled(enrolled) => Some(enrolled),
+            Self::Refused(_) => None,
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredEnrolment {
+    id: i64,
+    sha256: Vec<u8>,
+    zone_id: i64,
+    label: String,
+    project_id: i64,
+    is_used: bool,
+    is_expired: bool,
+    is_zone_off: bool,
+    was_refused_lately: bool,
+}
+
+/// Uses an enrolment token up and creates its worker, which still waits for approval. The caller commits in either
+/// case.
 pub async fn enrol(
     connection: &mut PgConnection,
     presented: &str,
     credential: &NewApiToken,
     version: &str,
-) -> Result<Option<Enrolled>, DbError> {
+) -> Result<Enrolment, DbError> {
     let Some(public_id) = parse_enrolment_token(presented) else {
-        return Ok(None);
+        return Ok(Enrolment::Refused(None));
     };
     // The row lock makes the second of two simultaneous uses see `used_at`.
-    let found: Option<(i64, Vec<u8>, i64, String)> = sqlx::query_as(
-        "SELECT e.id, e.sha256, e.zone_id, e.label FROM worker_enrolments e
-         JOIN internal_zones z ON z.id = e.zone_id
-         WHERE e.public_id = $1 AND e.used_at IS NULL AND e.expires_at > now() AND z.disabled_at IS NULL
-         FOR UPDATE OF e",
+    let found: Option<StoredEnrolment> = sqlx::query_as(
+        "SELECT e.id, e.sha256, e.zone_id, e.label, z.project_id, e.used_at IS NOT NULL AS is_used,
+                e.expires_at <= now() AS is_expired, z.disabled_at IS NOT NULL AS is_zone_off,
+                COALESCE(e.refused_at > now() - make_interval(mins => $2), false) AS was_refused_lately
+         FROM worker_enrolments e JOIN internal_zones z ON z.id = e.zone_id
+         WHERE e.public_id = $1 FOR UPDATE OF e",
     )
     .bind(public_id)
+    .bind(REFUSAL_AUDIT_MINUTES)
     .fetch_optional(&mut *connection)
     .await?;
-    let Some((enrolment_id, _, zone_id, label)) =
-        found.filter(|(_, sha256, _, _)| api_token_matches(presented, sha256))
-    else {
-        return Ok(None);
+    let Some(found) = found.filter(|found| api_token_matches(presented, &found.sha256)) else {
+        return Ok(Enrolment::Refused(None));
     };
+    let reason = if found.is_used {
+        Some("used")
+    } else if found.is_zone_off {
+        Some("zone_off")
+    } else if found.is_expired {
+        Some("expired")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        if found.was_refused_lately {
+            return Ok(Enrolment::Refused(None));
+        }
+        sqlx::query("UPDATE worker_enrolments SET refused_at = now() WHERE id = $1")
+            .bind(found.id)
+            .execute(connection)
+            .await?;
+        return Ok(Enrolment::Refused(Some(RefusedToken {
+            project_id: found.project_id,
+            label: found.label,
+            reason,
+        })));
+    }
     sqlx::query("UPDATE worker_enrolments SET used_at = now() WHERE id = $1")
-        .bind(enrolment_id)
+        .bind(found.id)
         .execute(&mut *connection)
         .await?;
-    Ok(Some(
-        sqlx::query_as(
-            "INSERT INTO workers (name, kind, queues, slots, version, token_public_id, token_sha256, zone_id, label)
-             SELECT 'remote:' || $1, 'remote', ARRAY['remote'], 1, $2, $1, $3, z.id, $5
-             FROM internal_zones z WHERE z.id = $4
-             RETURNING id AS worker_id, name, label,
-                       (SELECT project_id FROM internal_zones WHERE id = $4) AS project_id",
-        )
-        .bind(&credential.public_id)
-        .bind(version)
-        .bind(credential.sha256.as_slice())
-        .bind(zone_id)
-        .bind(label)
-        .fetch_one(connection)
-        .await?,
-    ))
+    let enrolled = sqlx::query_as(
+        "INSERT INTO workers (name, kind, queues, slots, version, token_public_id, token_sha256, zone_id, label)
+         VALUES ('remote:' || $1, 'remote', ARRAY['remote'], 1, $2, $1, $3, $4, $5)
+         RETURNING id AS worker_id, name, label, $6 AS project_id",
+    )
+    .bind(&credential.public_id)
+    .bind(version)
+    .bind(credential.sha256.as_slice())
+    .bind(found.zone_id)
+    .bind(found.label)
+    .bind(found.project_id)
+    .fetch_one(connection)
+    .await?;
+    Ok(Enrolment::Enrolled(enrolled))
+}
+
+/// An enrolment token that can still be used.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct OpenEnrolment {
+    pub id: i64,
+    pub zone_id: i64,
+    pub label: String,
+    pub expires_at: String,
+}
+
+pub async fn list_open_enrolments(
+    pool: &PgPool,
+    project_id: i64,
+) -> Result<Vec<OpenEnrolment>, DbError> {
+    Ok(sqlx::query_as(
+        "SELECT e.id, e.zone_id, e.label,
+                to_char(e.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"') AS expires_at
+         FROM worker_enrolments e JOIN internal_zones z ON z.id = e.zone_id
+         WHERE z.project_id = $1 AND e.used_at IS NULL AND e.expires_at > now() ORDER BY e.id",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Ends a token that nobody used yet; returns its project and label.
+pub async fn revoke_enrolment(
+    connection: &mut PgConnection,
+    enrolment_id: i64,
+) -> Result<Decided, DbError> {
+    Ok(sqlx::query_as(
+        "UPDATE worker_enrolments e SET expires_at = now() FROM internal_zones z
+         WHERE e.id = $1 AND e.used_at IS NULL AND e.expires_at > now() AND z.id = e.zone_id
+         RETURNING z.project_id, e.label",
+    )
+    .bind(enrolment_id)
+    .fetch_optional(connection)
+    .await?)
 }
 
 /// The remote worker behind a request.
@@ -418,7 +530,7 @@ pub async fn list_workers(pool: &PgPool, project_id: i64) -> Result<Vec<ZoneWork
     .await?)
 }
 
-/// `(project id, queue name)` of a remote worker that a decision changed.
+/// `(project id, name)` of the worker or token that a decision changed.
 type Decided = Option<(i64, String)>;
 
 pub async fn approve_worker(
@@ -487,7 +599,8 @@ pub async fn record_execution(
     Ok(())
 }
 
-/// The execution, when this worker still owns this attempt of a job of its own project and has not reported yet.
+/// The execution, when this worker still owns this attempt of a job of its own project and has not reported yet. A worker
+/// revoked or a zone turned off since the request was authenticated finds nothing.
 pub async fn find_execution(
     pool: &PgPool,
     worker: &RemoteWorker,
@@ -499,6 +612,8 @@ pub async fn find_execution(
         "SELECT e.addresses, e.ports, e.started_epoch, j.cancel_requested,
                 e.created_at < now() - make_interval(hours => $6) AS is_overdue
          FROM remote_executions e JOIN jobs j ON j.id = e.job_id
+         JOIN workers w ON w.id = e.worker_id AND w.revoked_at IS NULL AND w.approved_at IS NOT NULL
+         JOIN internal_zones z ON z.id = w.zone_id AND z.disabled_at IS NULL
          WHERE e.job_id = $1 AND e.attempt = $2 AND e.worker_id = $3 AND e.reported_at IS NULL
            AND j.queue = 'remote' AND j.status = 'running' AND j.worker_id = $4 AND j.attempts = $2
            AND j.project_id = $5",

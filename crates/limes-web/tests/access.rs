@@ -117,6 +117,7 @@ struct ZoneIds {
     zone: i64,
     network: i64,
     worker: i64,
+    enrolment: i64,
 }
 
 struct Fixture {
@@ -220,12 +221,19 @@ async fn seed_zone(pool: &PgPool, project: i64, user: i64) -> ZoneIds {
     let enrolled = zones::enrol(&mut connection, &token.token, &credential, "0.1.0")
         .await
         .unwrap()
+        .enrolled()
         .unwrap();
+    let open = limes_crypto::new_enrolment_token().unwrap();
+    zones::create_enrolment(&mut connection, zone, "spare", &open, user)
+        .await
+        .unwrap();
+    let enrolment = zones::list_open_enrolments(pool, project).await.unwrap()[0].id;
     let network = zones::list_networks(pool, project).await.unwrap()[0].id;
     ZoneIds {
         zone,
         network,
         worker: enrolled.worker_id,
+        enrolment,
     }
 }
 
@@ -367,6 +375,7 @@ impl Fixture {
                 .replace("{exclusion_id}", "1")
                 .replace("{zone_id}", &self.zone.zone.to_string())
                 .replace("{network_id}", &self.zone.network.to_string())
+                .replace("{enrolment_id}", &self.zone.enrolment.to_string())
                 .replace("{remote_worker_id}", &self.zone.worker.to_string())
                 .replace("{remediation_rule_id}", "1");
             spec(method, template, path, fields)
@@ -967,6 +976,11 @@ impl Fixture {
                 "POST",
                 "/admin/zones/{zone_id}/workers",
                 vec![("label", "matrix".into())],
+            ),
+            alpha(
+                "POST",
+                "/admin/worker-enrolments/{enrolment_id}/revoke",
+                vec![],
             ),
             alpha(
                 "POST",

@@ -361,6 +361,7 @@ Remote workers scan internal zones (`docs/user-guide.md`, "Internal zones"). On 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
 | `LIMES_REMOTE_WORKERS` | no | `false` | `true` mounts `/worker/v1` in `limes serve`, where enrolled workers connect. Needs TLS in front of the server and `LIMES_COOKIE_SECURE=true`; the server does not start otherwise. The reverse proxy must accept request bodies of 32 MiB there. |
+| `LIMES_TRUSTED_PROXIES` | behind a proxy | none | Set it to the proxy's address, or all workers and strangers count as one client in the limit of requests per address. |
 | `LIMES_GROMA_PORTS` | no | `1-65535` | Set on `limes serve` as well, it is also what remote workers scan. |
 
 On the machine that runs `limes remote-worker`, which needs no other setting and no database:

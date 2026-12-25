@@ -22,6 +22,7 @@ use crate::runner::{self, Env, Finish, JobInfo, Pending};
 use crate::scope::{self, ScopeRefusal, VettedTargets};
 use crate::sink::NoIdentity;
 use crate::stage::Stage;
+use limes_core::asset::MAX_ZONE_ADDRESSES;
 use limes_core::ip::is_zone_target;
 use limes_core::scope_exclusion::Cidr;
 use limes_db::scans::CommandLog;
@@ -29,10 +30,13 @@ use limes_db::zones::{self, RemoteWorker};
 use limes_jobs::{ClaimOptions, FailureKind, Job, LeaseState, Queue};
 use limes_net::SystemResolver;
 use limes_scanners::PortSpec;
-use serde::{Deserialize, Serialize};
+use serde::de::{Error as _, IgnoredAny, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -49,13 +53,13 @@ pub const MAX_RESULT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_REPORTS_BYTES: usize = 14 * 1024 * 1024;
 /// How long a worker keeps a job without a heartbeat.
 const LEASE_SECONDS: i32 = 120;
-/// How long the server has to store a result.
-const STORE_LEASE_SECONDS: i32 = 600;
+/// How long a worker keeps a job once it starts to send the result: waiting for a slot, sending and storing.
+const REPORT_LEASE_SECONDS: i32 = 600;
 /// No scan runs longer: a worker cannot hold a job by heartbeats alone.
 const MAX_EXECUTION_HOURS: i32 = 24;
 const JOBS_PER_PROJECT: i64 = 4;
 const MAX_STEPS: usize = 2048;
-const MAX_ARGUMENTS: usize = 64;
+const MAX_ARGUMENTS: usize = 256;
 const MAX_ARGUMENT_CHARS: usize = 4096;
 const MAX_TAIL_BYTES: usize = 64 * 1024;
 const MAX_ERROR_CHARS: usize = 300;
@@ -89,6 +93,7 @@ pub enum Directive {
 /// One tool run and what it left.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RemoteStep {
+    #[serde(deserialize_with = "bounded::<_, _, MAX_ZONE_ADDRESSES>")]
     pub addresses: Vec<IpAddr>,
     pub log: Option<RemoteLog>,
     /// The raw report; `None` when the tool failed or its report could not be read.
@@ -97,6 +102,7 @@ pub struct RemoteStep {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RemoteLog {
+    #[serde(deserialize_with = "bounded::<_, _, MAX_ARGUMENTS>")]
     pub argv: Vec<String>,
     pub exit_code: Option<i32>,
     pub duration_ms: i64,
@@ -114,8 +120,49 @@ pub enum RemoteOutcome {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteResult {
+    #[serde(deserialize_with = "bounded::<_, _, MAX_STEPS>")]
     pub steps: Vec<RemoteStep>,
     pub outcome: RemoteOutcome,
+}
+
+/// Addresses in a question or an answer about which of them may be scanned.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Addresses {
+    #[serde(deserialize_with = "bounded::<_, _, MAX_ZONE_ADDRESSES>")]
+    pub addresses: Vec<IpAddr>,
+}
+
+/// Reads a list of at most `MAX` items and fails at the first one more, before it takes any memory.
+fn bounded<'de, D, T, const MAX: usize>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Items<T, const MAX: usize>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>, const MAX: usize> Visitor<'de> for Items<T, MAX> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(formatter, "a list of at most {MAX} items")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Vec<T>, A::Error> {
+            let mut read = Vec::new();
+            while read.len() < MAX {
+                match items.next_element()? {
+                    Some(item) => read.push(item),
+                    None => return Ok(read),
+                }
+            }
+            match items.next_element::<IgnoredAny>()? {
+                None => Ok(read),
+                Some(_) => Err(A::Error::invalid_length(MAX + 1, &self)),
+            }
+        }
+    }
+
+    deserializer.deserialize_seq(Items::<T, MAX>(PhantomData))
 }
 
 // ---- the server ----------------------------------------------------------------------------------------------
@@ -374,6 +421,46 @@ impl Gateway {
             .collect())
     }
 
+    /// Asks, before a result is read, whether this worker may report this attempt, and keeps the job for as long as
+    /// sending and storing take.
+    pub async fn begin_report(
+        &self,
+        worker: &RemoteWorker,
+        job_id: i64,
+        attempt: i32,
+    ) -> Result<(), GatewayError> {
+        self.reportable(worker, job_id, attempt).await?;
+        self.keep_for_report(worker, job_id).await
+    }
+
+    /// [`Self::held`], but an attempt that ran longer than any scan may is over: its results are too old to trust.
+    async fn reportable(
+        &self,
+        worker: &RemoteWorker,
+        job_id: i64,
+        attempt: i32,
+    ) -> Result<Held, GatewayError> {
+        let held = self.held(worker, job_id, attempt).await?;
+        if held.execution.is_overdue {
+            return Err(GatewayError::NotYours);
+        }
+        Ok(held)
+    }
+
+    async fn keep_for_report(
+        &self,
+        worker: &RemoteWorker,
+        job_id: i64,
+    ) -> Result<(), GatewayError> {
+        let lease =
+            limes_jobs::extend_lease(&self.pool, job_id, &worker.name, REPORT_LEASE_SECONDS)
+                .await?;
+        if lease == LeaseState::Lost {
+            return Err(GatewayError::NotYours);
+        }
+        Ok(())
+    }
+
     /// Stores the result of an attempt and ends its job. The gate runs again: what is no longer approved, was not in
     /// the order or belongs to another zone is dropped, and counts as not scanned.
     pub async fn report(
@@ -383,15 +470,11 @@ impl Gateway {
         attempt: i32,
         result: RemoteResult,
     ) -> Result<(), GatewayError> {
-        let Held { info, execution } = self.held(worker, job_id, attempt).await?;
+        let Held { info, execution } = self.reportable(worker, job_id, attempt).await?;
         if !zones::take_report(&self.pool, job_id, attempt).await? {
             return Err(GatewayError::NotYours);
         }
-        let lease =
-            limes_jobs::extend_lease(&self.pool, job_id, &worker.name, STORE_LEASE_SECONDS).await?;
-        if lease == LeaseState::Lost {
-            return Err(GatewayError::NotYours);
-        }
+        self.keep_for_report(worker, job_id).await?;
         let ports = PortSpec::parse(&execution.ports).map_err(|_| PipelineError::InvalidPayload)?;
         let env = self.env(worker, ports)?;
         let finish = match self.store(&env, worker, &info, &execution, result).await {
@@ -428,7 +511,7 @@ impl Gateway {
         let mut intake = Intake::new(env, info, dispatch)
             .await?
             .started_at(execution.started_epoch);
-        for step in result.steps.into_iter().take(MAX_STEPS) {
+        for step in result.steps {
             let addresses: Vec<IpAddr> = step
                 .addresses
                 .into_iter()
@@ -778,7 +861,7 @@ impl<V: Vetting> ServerLink for Recorder<'_, V> {
     async fn command_log(&mut self, log: CommandLog) -> Result<(), PipelineError> {
         if let Some(step) = self.steps.last_mut() {
             step.log = Some(RemoteLog {
-                argv: log.argv_redacted,
+                argv: log.argv_redacted.into_iter().take(MAX_ARGUMENTS).collect(),
                 exit_code: log.exit_code,
                 duration_ms: log.duration_ms,
                 timed_out: log.timed_out,
@@ -856,6 +939,26 @@ mod tests {
     }
 
     #[test]
+    fn lists_longer_than_their_bound_are_refused_while_reading() {
+        let steps = |count: usize, addresses: usize| {
+            let step = serde_json::json!({"addresses": vec!["10.0.0.1"; addresses], "log": null, "report": null});
+            serde_json::json!({"steps": vec![step; count], "outcome": "completed"}).to_string()
+        };
+        let reads = |text: &str| serde_json::from_str::<RemoteResult>(text).is_ok();
+        assert!(reads(&steps(MAX_STEPS, 1)) && !reads(&steps(MAX_STEPS + 1, 1)));
+        assert!(reads(&steps(1, MAX_ZONE_ADDRESSES)) && !reads(&steps(1, MAX_ZONE_ADDRESSES + 1)));
+        let log = |count: usize| {
+            serde_json::json!({"argv": vec!["a"; count], "exit_code": 0, "duration_ms": 1, "timed_out": false,
+                               "cancelled": false, "tail": ""})
+            .to_string()
+        };
+        assert!(serde_json::from_str::<RemoteLog>(&log(MAX_ARGUMENTS)).is_ok());
+        assert!(serde_json::from_str::<RemoteLog>(&log(MAX_ARGUMENTS + 1)).is_err());
+        let asked = serde_json::json!({"addresses": vec!["10.0.0.1"; MAX_ZONE_ADDRESSES + 1]});
+        assert!(serde_json::from_value::<Addresses>(asked).is_err());
+    }
+
+    #[test]
     fn a_machine_recognises_its_own_addresses() {
         assert!(is_local_address("127.0.0.1".parse().unwrap()));
         assert!(!is_local_address("192.0.2.1".parse().unwrap()));
@@ -864,7 +967,7 @@ mod tests {
     #[test]
     fn a_hostile_log_is_cut_to_what_the_table_takes() {
         let log = command_log(RemoteLog {
-            argv: vec!["a\0b\n".repeat(5000); 100],
+            argv: vec!["a\0b\n".repeat(5000); MAX_ARGUMENTS + 1],
             duration_ms: -5,
             tail: "\0é".repeat(100_000),
             ..RemoteLog::default()

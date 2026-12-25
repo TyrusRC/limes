@@ -13,7 +13,10 @@ use limes_core::scan_level::ScanProfile;
 use limes_db::{
     assets::{self, AssetFilter},
     gated, record_audit_event,
-    scans::{self, CommandLogRow, RunFilter, RunMode, RunStatus, RunTrigger, ScanError, ScanJob},
+    scans::{
+        self, CommandLogRow, RunFilter, RunMode, RunStatus, RunTrigger, ScanError, ScanJob,
+        ZoneScans,
+    },
 };
 use limes_pipeline::{PipelineError, Reach, Stage, retry_failed_step, start_run, total_steps};
 use serde::Deserialize;
@@ -466,7 +469,14 @@ pub async fn start(
         }
     };
     let mut transaction = state.pool.begin().await.map_err(limes_db::DbError::from)?;
-    let root = match scans::ensure_can_start_run(&mut transaction, project_id, form.asset_id).await
+    let zone_scans = ZoneScans::of(scope.role(), state.config.remote_workers);
+    let root = match scans::ensure_can_start_run(
+        &mut transaction,
+        project_id,
+        form.asset_id,
+        zone_scans,
+    )
+    .await
     {
         Ok(root) => root,
         Err(ScanError::NotFound) => return Ok(views::not_found(principal.page())),
@@ -478,6 +488,20 @@ pub async fn start(
             .await;
         }
         Err(ScanError::RunInFlight) => return refuse(StatusCode::CONFLICT, RUN_IN_FLIGHT).await,
+        Err(ScanError::ZoneNeedsAdmin) => {
+            return refuse(
+                StatusCode::FORBIDDEN,
+                "Only a project admin starts scans of an internal zone.",
+            )
+            .await;
+        }
+        Err(ScanError::ZonesOff) => {
+            return refuse(
+                StatusCode::CONFLICT,
+                "Remote workers are switched off on this server, so internal zones are not scanned.",
+            )
+            .await;
+        }
         Err(ScanError::ProjectArchived) => {
             return refuse(
                 StatusCode::CONFLICT,
@@ -698,7 +722,15 @@ pub async fn retry(
     let project_id = scope.project().id;
     let secure = state.config.cookie_secure;
     let old_run = format!("{}/scans/{run_id}", base_url(&scope));
-    match retry_step(&state, project_id, run_id, principal.user_id()).await? {
+    match retry_step(
+        &state,
+        project_id,
+        run_id,
+        principal.user_id(),
+        scope.role(),
+    )
+    .await?
+    {
         Ok(new_run) => Ok(flash::redirect(
             &format!("{}/scans/{new_run}", base_url(&scope)),
             Flash::StepRetried,
@@ -715,16 +747,19 @@ pub(super) async fn retry_step(
     project_id: i64,
     run_id: i64,
     user_id: i64,
+    role: Role,
 ) -> Result<Result<i64, ScanError>, AppError> {
+    let zone_scans = ZoneScans::of(role, state.config.remote_workers);
     let mut transaction = state.pool.begin().await.map_err(limes_db::DbError::from)?;
-    let retried = match retry_failed_step(&mut transaction, project_id, run_id, user_id).await {
-        Ok(retried) => retried,
-        Err(PipelineError::Scans(refusal)) => return Ok(Err(refusal)),
-        Err(error) => {
-            tracing::error!(%error, "retrying a step failed");
-            return Err(AppError::Internal);
-        }
-    };
+    let retried =
+        match retry_failed_step(&mut transaction, project_id, run_id, user_id, zone_scans).await {
+            Ok(retried) => retried,
+            Err(PipelineError::Scans(refusal)) => return Ok(Err(refusal)),
+            Err(error) => {
+                tracing::error!(%error, "retrying a step failed");
+                return Err(AppError::Internal);
+            }
+        };
     record_audit_event(
         &mut *transaction,
         Some(user_id),
@@ -750,6 +785,8 @@ pub(super) fn retry_refusal(refusal: ScanError) -> Result<Flash, AppError> {
         ScanError::NotRetryable | ScanError::NotFound => Ok(Flash::RetryNotPossible),
         ScanError::NotScannableRoot => Ok(Flash::RetryNotApproved),
         ScanError::RunInFlight => Ok(Flash::RetryInFlight),
+        ScanError::ZoneNeedsAdmin => Ok(Flash::ZoneScanNeedsAdmin),
+        ScanError::ZonesOff => Ok(Flash::RemoteWorkersOff),
         other => Err(scan_failure(other)),
     }
 }

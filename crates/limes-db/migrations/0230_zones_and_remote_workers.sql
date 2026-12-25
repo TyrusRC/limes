@@ -60,7 +60,9 @@ CREATE TABLE worker_enrolments (
     created_by bigint      REFERENCES users (id) ON DELETE SET NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     expires_at timestamptz NOT NULL,
-    used_at    timestamptz
+    used_at    timestamptz,
+    -- When a refused use was last written to the audit log.
+    refused_at timestamptz
 );
 
 -- What a remote worker was asked to do in one attempt of a job. Its results are judged against this row and never

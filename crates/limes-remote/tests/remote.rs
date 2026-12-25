@@ -17,7 +17,10 @@ use sqlx::PgPool;
 use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::time::Duration;
 use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 const NETWORK: &str = "10.20.0.0/30";
 const ADDRESS: &str = "10.20.0.1";
@@ -119,6 +122,7 @@ impl Site {
         let enrolled = zones::enrol(&mut connection, &token, &credential, "0.1.0")
             .await
             .unwrap()
+            .enrolled()
             .unwrap();
         zones::approve_worker(&mut connection, enrolled.worker_id, self.admin)
             .await
@@ -349,6 +353,7 @@ async fn enrolment_tokens_expire_and_die_with_their_zone(pool: PgPool) {
         zones::enrol(&mut connection, &token, &credential, "1")
             .await
             .unwrap()
+            .enrolled()
             .is_none()
     );
 
@@ -362,6 +367,7 @@ async fn enrolment_tokens_expire_and_die_with_their_zone(pool: PgPool) {
             zones::enrol(&mut connection, wrong, &credential, "1")
                 .await
                 .unwrap()
+                .enrolled()
                 .is_none(),
             "{wrong}"
         );
@@ -379,6 +385,7 @@ async fn enrolment_tokens_expire_and_die_with_their_zone(pool: PgPool) {
         zones::enrol(&mut connection, &token, &credential, "1")
             .await
             .unwrap()
+            .enrolled()
             .is_none()
     );
     // Only hashes are stored.
@@ -507,7 +514,13 @@ async fn a_withdrawn_approval_stops_the_scan_and_drops_its_results(pool: PgPool)
         0
     );
     let mut connection = site.pool.acquire().await.unwrap();
-    let again = scans::ensure_can_start_run(&mut connection, site.project, network).await;
+    let again = scans::ensure_can_start_run(
+        &mut connection,
+        site.project,
+        network,
+        scans::ZoneScans::Allowed,
+    )
+    .await;
     assert!(again.is_err(), "no new run either");
 }
 
@@ -671,4 +684,248 @@ async fn requests_without_a_good_credential_all_get_the_same_answer(pool: PgPool
         .await
         .unwrap();
     assert_eq!(foreign.status(), 409);
+}
+
+/// Sends the head of a result request that announces `length` bytes, and none of them.
+async fn open_upload(
+    server: &str,
+    credential: &str,
+    job: i64,
+    attempt: i32,
+    length: usize,
+) -> TcpStream {
+    let address = server.trim_start_matches("http://");
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let head = format!(
+        "POST /worker/v1/jobs/{job}/{attempt}/result HTTP/1.1\r\nhost: 127.0.0.1\r\nauthorization: Bearer {credential}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream
+}
+
+/// The status of the answer, which must come without the rest of the body.
+async fn status_of(stream: &mut TcpStream) -> u16 {
+    let mut head = [0u8; 12];
+    tokio::time::timeout(Duration::from_secs(10), stream.read_exact(&mut head))
+        .await
+        .expect("an answer before the body is complete")
+        .unwrap();
+    std::str::from_utf8(&head[9..]).unwrap().parse().unwrap()
+}
+
+impl Site {
+    /// A job of the zone, held by `worker`.
+    async fn held_job(&self, worker: &RemoteWorker) -> (i64, i32) {
+        let network = self.approve(NETWORK).await;
+        self.start(network).await.unwrap();
+        let order = self.gateway.claim(worker).await.unwrap().unwrap();
+        (order.job_id(), order.attempt())
+    }
+
+    async fn lease_seconds(&self, job: i64) -> f64 {
+        sqlx::query_scalar(
+            "SELECT extract(epoch FROM lease_until - now())::float8 FROM jobs WHERE id = $1",
+        )
+        .bind(job)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// Waits until the server has accepted the head of an upload, which extends the lease.
+    async fn upload_accepted(&self, job: i64) {
+        for _ in 0..200 {
+            if self.lease_seconds(job).await > 300.0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the upload was not accepted");
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_result_is_refused_before_its_body_is_read(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let server = site.serve().await;
+    let (worker, credential) = site.worker(site.zone).await;
+    let (other, other_credential) = site.worker(site.zone).await;
+    let (job, attempt) = site.held_job(&worker).await;
+
+    let mut foreign = open_upload(&server, &other_credential, job, attempt, 1000).await;
+    assert_eq!(status_of(&mut foreign).await, 409);
+    let mut stale = open_upload(&server, &credential, job, attempt + 1, 1000).await;
+    assert_eq!(status_of(&mut stale).await, 409);
+    sqlx::query("UPDATE workers SET approved_at = NULL WHERE id = $1")
+        .bind(other.id)
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    let mut unapproved = open_upload(&server, &other_credential, job, attempt, 1000).await;
+    assert_eq!(status_of(&mut unapproved).await, 403);
+
+    // One result at a time for each worker; the place is free again once the first is gone.
+    let first = open_upload(&server, &credential, job, attempt, 1000).await;
+    site.upload_accepted(job).await;
+    let mut second = open_upload(&server, &credential, job, attempt, 1000).await;
+    assert_eq!(status_of(&mut second).await, 429);
+    // A heartbeat meanwhile does not shorten what the upload was given.
+    site.gateway.heartbeat(&worker, job, attempt).await.unwrap();
+    assert!(site.lease_seconds(job).await > 300.0);
+    drop(first);
+    let body = serde_json::to_string(&result_for(&[ADDRESS])).unwrap();
+    let mut accepted = 0;
+    for _ in 0..100 {
+        let mut again = open_upload(&server, &credential, job, attempt, body.len()).await;
+        again.write_all(body.as_bytes()).await.unwrap();
+        accepted = status_of(&mut again).await;
+        if accepted != 429 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(accepted, 204);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_worker_revoked_while_it_sends_stores_nothing(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let server = site.serve().await;
+    let (worker, credential) = site.worker(site.zone).await;
+    let (job, attempt) = site.held_job(&worker).await;
+    let body = serde_json::to_string(&result_for(&[ADDRESS])).unwrap();
+    let mut upload = open_upload(&server, &credential, job, attempt, body.len()).await;
+    site.upload_accepted(job).await;
+    let mut connection = site.pool.acquire().await.unwrap();
+    zones::revoke_worker(&mut connection, worker.id)
+        .await
+        .unwrap()
+        .unwrap();
+    upload.write_all(body.as_bytes()).await.unwrap();
+    assert_eq!(status_of(&mut upload).await, 401);
+    // Nor does the gateway take it from someone who was authenticated earlier.
+    let late = site
+        .gateway
+        .report(&worker, job, attempt, result_for(&[ADDRESS]))
+        .await;
+    assert!(matches!(late, Err(GatewayError::NotYours)));
+    assert_eq!(
+        site.count("SELECT count(*) FROM assets WHERE kind = 'ip'")
+            .await,
+        0
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_overdue_attempt_reports_nothing(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let (worker, _) = site.worker(site.zone).await;
+    let (job, attempt) = site.held_job(&worker).await;
+    sqlx::query("UPDATE remote_executions SET created_at = now() - interval '25 hours'")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    let begun = site.gateway.begin_report(&worker, job, attempt).await;
+    assert!(matches!(begun, Err(GatewayError::NotYours)));
+    let reported = site
+        .gateway
+        .report(&worker, job, attempt, result_for(&[ADDRESS]))
+        .await;
+    assert!(matches!(reported, Err(GatewayError::NotYours)));
+    assert_eq!(
+        site.gateway.heartbeat(&worker, job, attempt).await.unwrap(),
+        Directive::Lost
+    );
+    assert!(site.lease_seconds(job).await <= 120.0, "not extended");
+    assert_eq!(
+        site.count("SELECT count(*) FROM assets WHERE kind = 'ip'")
+            .await,
+        0
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn each_worker_has_its_own_request_budget(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let server = site.serve().await;
+    let (_, busy) = site.worker(site.zone).await;
+    let (_, quiet) = site.worker(site.zone).await;
+    let client = reqwest::Client::new();
+    let claim = async |credential: &str| {
+        client
+            .post(format!("{server}/worker/v1/claim"))
+            .bearer_auth(credential)
+            .body("{\"protocol\":1}")
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    let mut answers = Vec::new();
+    for _ in 0..241 {
+        answers.push(claim(&busy).await);
+    }
+    assert!(answers[..240].iter().all(|status| *status == 200));
+    assert_eq!(answers[240], 429);
+    assert_eq!(claim(&quiet).await, 200, "same address, another worker");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_used_token_presented_again_is_audited_once(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let server = site.serve().await;
+    let token = site.token(site.zone).await;
+    let file = |name: &str| site.dir.path().join(name);
+    agent::enrol(&server, &token, &file("first")).await.unwrap();
+    for name in ["second", "third"] {
+        let refused = agent::enrol(&server, &token, &file(name)).await;
+        assert!(matches!(refused, Err(AgentError::Refused)));
+    }
+    // A token that was never issued leaves no trace in the log.
+    let unknown = limes_crypto::new_enrolment_token().unwrap();
+    let refused = agent::enrol(&server, &unknown.token, &file("fourth")).await;
+    assert!(matches!(refused, Err(AgentError::Refused)));
+    let events: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT target, detail ->> 'reason', project_id FROM audit_events WHERE action = 'remote_worker_token_refused'",
+    )
+    .fetch_all(&site.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        events,
+        [("box".to_owned(), "used".to_owned(), site.project)]
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn unused_tokens_end_with_a_revocation_and_when_the_zone_is_turned_off(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let mut connection = site.pool.acquire().await.unwrap();
+    let credential = limes_crypto::new_worker_token().unwrap();
+    let revoked = site.token(site.zone).await;
+    let open = zones::list_open_enrolments(&site.pool, site.project)
+        .await
+        .unwrap();
+    assert!(
+        zones::revoke_enrolment(&mut connection, open[0].id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let forgotten = site.token(site.zone).await;
+    for enabled in [false, true] {
+        zones::set_zone_enabled(&mut connection, site.zone, enabled)
+            .await
+            .unwrap();
+    }
+    for token in [revoked, forgotten] {
+        let outcome = zones::enrol(&mut connection, &token, &credential, "1")
+            .await
+            .unwrap();
+        assert!(
+            outcome.enrolled().is_none(),
+            "turning the zone on again revives nothing"
+        );
+    }
 }

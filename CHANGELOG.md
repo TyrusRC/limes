@@ -47,8 +47,6 @@ First release: attack-surface management for the root domains you own.
 - The web pages' CSS, scripts, icons and font are part of the binary, so it runs without the source tree.
 - PostgreSQL 15 or later is accepted.
 
-#### Remote workers (groundwork)
-
 #### Internal zones and remote workers
 - Private networks can be port-scanned by a remote worker inside them (`limes remote-worker`), which connects out over
   HTTPS and has no database access. Off by default (`LIMES_REMOTE_WORKERS`). A global administrator creates the zone,

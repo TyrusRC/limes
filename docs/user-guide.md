@@ -437,7 +437,8 @@ A zone is a private network that the server cannot reach, scanned for open ports
 operator must first switch remote workers on (`LIMES_REMOTE_WORKERS`, see `docs/configuration.md`).
 
 1. A global administrator opens "Internal zones" in the project, adds a zone, and creates an enrolment token for a
-   worker. The token is shown once, works once and expires after 60 minutes.
+   worker. The token is shown once, works once and expires after 60 minutes. The page lists unused tokens and can revoke
+   them.
 2. On a Linux machine inside the network, install `limes` and `groma`, then run the commands below as an unprivileged
    user. The first asks for the token and prints the worker's name.
 3. The global administrator approves the worker on the zones page, **if the name there is the one the machine printed**.
@@ -462,6 +463,8 @@ trusts the certificate authorities of its system: add your own there if the serv
 - Machines found appear as assets of the project. Networks of one project may not overlap, also across zones; use a
   second project for a site that reuses the same addresses.
 - Exclusions apply: add addresses that must not be touched before the first scan.
+- Only project admins start or retry scans of a zone, also through the API and MCP. While remote workers are switched off
+  on the server, zones can only be turned off and approvals revoked.
 - An approval ends by itself. Approve the network again to renew it. Revoking it, or turning the zone off, stops running
   scans within about half a minute, and what they found is not stored.
 - Both versions of Limes should match. A worker that speaks another protocol version stops with a message.
