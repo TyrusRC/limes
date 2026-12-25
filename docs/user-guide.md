@@ -363,6 +363,14 @@ to this version are counted for none. An auditor sees the project name and the e
 download, the stage and kinds of run that use each, and which parts of the templates each scan level runs. Nothing can
 be installed or uploaded. A worker image built with other build arguments is not reflected.
 
+## Checking a native install
+Without Compose, run `limes doctor` as the service user with the service's environment. It prints one line per check,
+`OK`, `WARN` or `FAIL`, with a fix, and exits non-zero only on a `FAIL`. It checks the settings, the mode of secret
+files (no group write and nothing for others), the database connection, PostgreSQL version (15 or later) and migrations, each scan
+tool against the version pinned in the build, the work directory, and bubblewrap with unprivileged user namespaces
+(optional, only for screenshots without a container). It changes nothing in the database and prints no secret.
+nmap comes from your distribution, so another version of it only warns.
+
 ## Audit log
 Project admins find it under Settings: who did what in the project, newest first, with filters for the dates (UTC), the
 user name and the action, and a CSV download of the filtered entries (the newest 20,000 at most). Global admins also
