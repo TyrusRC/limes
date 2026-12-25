@@ -20,6 +20,7 @@ const NAMES: [(&str, &str); 56] = [
     ("http", "HTTP"),
     ("github", "GitHub"),
     ("gitlab", "GitLab"),
+    ("azure_devops", "Azure DevOps"),
     ("os", "Operating system"),
     ("tech", "Technology"),
     ("tls", "TLS"),

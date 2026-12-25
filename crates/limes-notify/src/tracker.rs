@@ -1,7 +1,7 @@
-//! GitHub and GitLab issues. The issue carries a title, a severity, a link to Limes and a random reference; the
+//! GitHub and GitLab issues (Azure DevOps work items are in [`crate::azure`]). The issue carries a title, a severity, a link to Limes and a random reference; the
 //! reference is how a retry finds an issue that was opened although its reply never arrived.
 
-use crate::{HttpTransport, SendError};
+use crate::{HttpTransport, SendError, azure};
 use limes_db::alerts::IntegrationKind;
 use limes_net::{Fetched, vet_url};
 use serde_json::{Value, json};
@@ -25,6 +25,9 @@ const MAX_LIMIT_SECONDS: u64 = 24 * 60 * 60;
 /// The non-secret settings, normalised. An empty base address means the public service. A self-hosted address
 /// must be a public https address: requests only go through the guarded client.
 pub(crate) fn validate(kind: IntegrationKind, config: &Value) -> Result<Value, &'static str> {
+    if kind == IntegrationKind::AzureDevops {
+        return azure::validate(config);
+    }
     let text = |key: &str| config.get(key).and_then(Value::as_str).map(str::trim);
     let is_github = kind == IntegrationKind::Github;
     let public = if is_github { GITHUB_WEB } else { GITLAB_WEB };
@@ -132,19 +135,7 @@ impl<'a> Tracker<'a> {
         url: &str,
         body: Option<&[u8]>,
     ) -> Result<Value, SendError> {
-        let reply = http.exchange(url, &self.headers(), body).await?;
-        if let Some(seconds) = rate_limit_wait(&reply) {
-            return Err(SendError::rate_limited(seconds));
-        }
-        match reply.status {
-            200..=299 => {
-                serde_json::from_slice(&reply.body).map_err(|_| SendError::transient("bad_reply"))
-            }
-            300..=399 => Err(SendError::permanent("redirect_refused")),
-            403 => Err(SendError::permanent("http_403")),
-            500..=599 => Err(SendError::transient("http_5xx")),
-            _ => Err(SendError::permanent("http_4xx")),
-        }
+        read_reply(&http.exchange(url, &self.headers(), body).await?)
     }
 
     /// The address of an issue, built from its number so that nothing in a reply becomes a link.
@@ -212,6 +203,22 @@ impl<'a> Tracker<'a> {
     }
 }
 
+/// The JSON of a successful tracker reply, or what the failure means for a retry.
+pub(crate) fn read_reply(reply: &Fetched) -> Result<Value, SendError> {
+    if let Some(seconds) = rate_limit_wait(reply) {
+        return Err(SendError::rate_limited(seconds));
+    }
+    match reply.status {
+        200..=299 => {
+            serde_json::from_slice(&reply.body).map_err(|_| SendError::transient("bad_reply"))
+        }
+        300..=399 => Err(SendError::permanent("redirect_refused")),
+        403 => Err(SendError::permanent("http_403")),
+        500..=599 => Err(SendError::transient("http_5xx")),
+        _ => Err(SendError::permanent("http_4xx")),
+    }
+}
+
 /// How long to wait, when the reply is a rate limit. GitHub also uses 403, which without rate-limit headers is a
 /// refusal that no retry will change.
 fn rate_limit_wait(reply: &Fetched) -> Option<u32> {
@@ -258,6 +265,9 @@ pub(crate) async fn open_issue(
     issue: &NewIssue<'_>,
     http: &dyn HttpTransport,
 ) -> Result<String, SendError> {
+    if kind == IntegrationKind::AzureDevops {
+        return azure::open_work_item(config, token, issue, http).await;
+    }
     let tracker = Tracker::new(kind, config, token)?;
     let marker = format!("limes-ref:{}", issue.reference);
     if !issue.is_first_attempt
@@ -298,6 +308,9 @@ pub(crate) async fn check_access(
     token: &str,
     http: &dyn HttpTransport,
 ) -> Result<(), SendError> {
+    if kind == IntegrationKind::AzureDevops {
+        return azure::check_access(config, token, http).await;
+    }
     let tracker = Tracker::new(kind, config, token)?;
     tracker
         .request(http, &tracker.api(), None)

@@ -275,10 +275,13 @@ Scan targets are third-party systems: only scan assets you are authorised to tes
 
 ## Issue trackers
 
-GitHub and GitLab requests go through the same guarded client as every other integration, so a self-hosted server
+GitHub, GitLab and Azure DevOps requests go through the same guarded client as every other integration, so a self-hosted server
 must be on a public https address. The access token is sealed like other integration secrets. An edit that changes
 where a secret is sent (webhook URL, server, repository, project) requires the secret again. Issue links shown in
 Limes are built from the configured server and the issue number, never copied from the tracker's reply.
+
+Azure DevOps renders a work item's description as HTML, so every value put into it is escaped. Its lookup query (WIQL)
+holds only the random reference, quoted, and names the project through `@project`; no other input enters a query.
 
 ## Verifying alert webhooks
 

@@ -278,7 +278,8 @@ A project admin connects destinations under Integrations and then adds alert rul
 until both exist. Secrets are stored encrypted and never shown again.
 
 **Edit** changes an integration without typing its secret again. The secret is needed again when the destination
-changes: a webhook's endpoint URL, a Jira site or project key, or a GitHub or GitLab server, repository or project.
+changes: a webhook's endpoint URL, a Jira site or project key, a GitHub or GitLab server, repository or project, or an Azure DevOps
+organization URL or project.
 For Slack and Teams the webhook URL is both the destination and the secret, so leave it empty to keep it.
 
 ### GitHub and GitLab issues
@@ -300,6 +301,24 @@ At most 60 issues an hour are opened per integration; the rest wait, and any sti
 At most 1440 can wait per integration; findings beyond that get no issue. When GitHub or GitLab limits the rate,
 Limes waits as long as it asks. A plain "403 Forbidden" is final: check the token's permissions.
 A finding whose issue could not be opened is not tried again; its page names the integration and the error code.
+
+### Azure DevOps work items
+
+An Azure DevOps integration works like the GitHub and GitLab ones above: one work item for each new finding, the same
+hourly and backlog limits, the same rate-limit waiting, and Limes does not close or update work items.
+
+- Organization URL: `https://dev.azure.com/<organization>`, or for Azure DevOps Server (2020 or later) the collection
+  address, such as `https://devops.example.com/tfs/DefaultCollection`. It must be a public https address.
+- Project: its name. Use a private project.
+- Work item type: `Issue` when left empty (the Basic and Agile processes have it); Scrum and CMMI projects need another,
+  such as `Bug`. For `Bug` the text is also put in Repro Steps.
+- Area path: optional, such as `Security\Web`.
+- A personal access token with the **Work Items (read and write)** scope. Tokens expire: edit the integration to
+  enter a new one.
+- **Send test** reads the work item type with the token. It creates nothing, so it does not prove the token may write.
+
+The work item's title ends with `[limes-ref:...]`. A retry searches the project for it, so that a lost reply does not
+create a second work item: leave it in the title.
 
 ## Workers and scan tools
 Global administrators and auditors see **Workers** and **Scan tools** in the sidebar outside a project. Both only read.

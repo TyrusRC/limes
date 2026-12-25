@@ -19,6 +19,10 @@ First release: attack-surface management for the root domains you own.
   services inventory. A separate renderer container with no secrets or database access runs the browser; its only way
   out is an egress proxy that refuses every non-public address. Compose profile `screenshots`.
 
+#### Azure DevOps work items
+- Azure DevOps (Services or Server) integrations open one work item for each new finding that an alert rule matches,
+  and the finding links to it. Off until a project admin adds one.
+
 #### Workers and scan tools
 - A Workers page shows each worker's version, queues, slots, last report, stale or offline state, running jobs and the
   jobs that failed on it in the last 7 days. An auditor sees a job's project and error only for projects they belong to.

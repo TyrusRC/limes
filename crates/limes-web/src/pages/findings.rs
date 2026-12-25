@@ -122,7 +122,7 @@ struct FindingPage {
     recheck_asset_id: Option<i64>,
     /// The page a "page was replaced" finding would accept; `None` hides the button.
     accept_page: Option<u64>,
-    /// Issues opened for this finding in GitHub or GitLab.
+    /// Issues opened for this finding in GitHub, GitLab or Azure DevOps.
     issues: Vec<String>,
     /// Trackers that gave up opening an issue, with the error code.
     failed_issues: Vec<(String, Option<String>)>,

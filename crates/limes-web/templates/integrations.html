@@ -47,6 +47,16 @@
       <p class="hint" id="i-repo-hint">{% if kind == "github" %}As owner/name.{% else %}As group/name.{% endif %} Use a private one: issues name your assets and their weaknesses.</p></div>
     <div class="field"><label for="i-secret">Access token</label><input id="i-secret" name="secret" type="password" maxlength="1000" autocomplete="new-password"{% if editing == 0 %} required{% endif %} aria-describedby="i-secret-hint">
       <p class="hint" id="i-secret-hint">{% if kind == "github" %}A fine-grained token with read and write access to issues of this repository only.{% else %}A project access token with the api scope.{% endif %} The test button reads the repository and opens no issue.</p></div>
+    {% elif kind == "azure_devops" %}
+    <div class="field"><label for="i-url">Organization URL</label><input id="i-url" name="url" type="text" maxlength="200" required aria-describedby="i-url-hint" value="{{ url_value }}">
+      <p class="hint" id="i-url-hint">https://dev.azure.com/your-organization, or the collection address of Azure DevOps Server (public https).</p></div>
+    <div class="field"><label for="i-project">Project</label><input id="i-project" name="project" type="text" maxlength="64" required aria-describedby="i-project-hint" value="{{ project_value }}">
+      <p class="hint" id="i-project-hint">Use a private one: work items name your assets and their weaknesses.</p></div>
+    <div class="field"><label for="i-type">Work item type</label><input id="i-type" name="issue_type" type="text" maxlength="50" aria-describedby="i-type-hint" value="{{ issue_type_value }}">
+      <p class="hint" id="i-type-hint">Empty means Issue. Use a type your project has, such as Bug.</p></div>
+    <div class="field"><label for="i-area">Area path (optional)</label><input id="i-area" name="area_path" type="text" maxlength="400" value="{{ area_path_value }}"></div>
+    <div class="field"><label for="i-secret">Personal access token</label><input id="i-secret" name="secret" type="password" maxlength="1000" autocomplete="new-password"{% if editing == 0 %} required{% endif %} aria-describedby="i-secret-hint">
+      <p class="hint" id="i-secret-hint">With the Work Items (read and write) scope. The test button reads the work item type and creates nothing.</p></div>
     {% elif kind == "email" %}
     <div class="field"><label for="i-rcpt">Recipients</label><input id="i-rcpt" name="recipients" type="text" maxlength="500" required aria-describedby="i-rcpt-hint" value="{{ recipients_value }}">
       <p class="hint" id="i-rcpt-hint">Separate several addresses with commas.</p></div>
@@ -60,7 +70,7 @@
 {% endif %}
 {% if integrations.is_empty() %}
 {% if kind.is_empty() %}
-{% call ui::empty("plug", "No integration yet", "Connect Microsoft Teams, Slack, email, Jira, GitHub, GitLab or a webhook, then add an alert rule that uses it.") %}<button type="button" popovertarget="add-integration">Add an integration</button>{% endcall %}
+{% call ui::empty("plug", "No integration yet", "Connect Microsoft Teams, Slack, email, Jira, GitHub, GitLab, Azure DevOps or a webhook, then add an alert rule that uses it.") %}<button type="button" popovertarget="add-integration">Add an integration</button>{% endcall %}
 {% endif %}
 {% else %}
 <table>

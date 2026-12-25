@@ -36,10 +36,11 @@ pub enum IntegrationKind {
     Email,
     Github,
     Gitlab,
+    AzureDevops,
 }
 
 impl IntegrationKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Webhook,
         Self::Slack,
         Self::Teams,
@@ -47,6 +48,7 @@ impl IntegrationKind {
         Self::Email,
         Self::Github,
         Self::Gitlab,
+        Self::AzureDevops,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -58,6 +60,7 @@ impl IntegrationKind {
             Self::Email => "email",
             Self::Github => "github",
             Self::Gitlab => "gitlab",
+            Self::AzureDevops => "azure_devops",
         }
     }
 
@@ -67,7 +70,7 @@ impl IntegrationKind {
 
     /// Opens an issue per new finding instead of sending messages.
     pub fn is_tracker(self) -> bool {
-        matches!(self, Self::Github | Self::Gitlab)
+        matches!(self, Self::Github | Self::Gitlab | Self::AzureDevops)
     }
 }
 
@@ -287,7 +290,7 @@ pub async fn failed_finding_issues(
          FROM change_events e
          JOIN deliveries d ON d.project_id = e.project_id AND d.event_id = e.id AND d.status = 'failed'
          JOIN alert_integrations i ON i.project_id = d.project_id AND i.id = d.integration_id
-         WHERE e.project_id = $1 AND e.finding_id = $2 AND i.kind IN ('github', 'gitlab')
+         WHERE e.project_id = $1 AND e.finding_id = $2 AND i.kind IN ('github', 'gitlab', 'azure_devops')
            AND NOT EXISTS (SELECT 1 FROM finding_issues f
                            WHERE f.integration_id = i.id AND f.finding_id = e.finding_id
                              AND f.issue_url IS NOT NULL)

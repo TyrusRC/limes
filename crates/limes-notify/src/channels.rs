@@ -138,7 +138,9 @@ pub fn validate_config(kind: IntegrationKind, config: &Value) -> Result<Value, &
             }
             Ok(json!({ "recipients": recipients }))
         }
-        IntegrationKind::Github | IntegrationKind::Gitlab => tracker::validate(kind, config),
+        IntegrationKind::Github | IntegrationKind::Gitlab | IntegrationKind::AzureDevops => {
+            tracker::validate(kind, config)
+        }
     }
 }
 
@@ -175,12 +177,11 @@ pub fn validate_secret(kind: IntegrationKind, secret: Option<&str>) -> Result<()
         return Err("The secret has unexpected characters or is too long.");
     }
     match (kind, secret) {
-        (IntegrationKind::Github | IntegrationKind::Gitlab, Some(s))
-            if !s.is_empty() && s.chars().all(|c| c.is_ascii_graphic()) =>
-        {
-            Ok(())
-        }
-        (IntegrationKind::Github | IntegrationKind::Gitlab, _) => {
+        (
+            IntegrationKind::Github | IntegrationKind::Gitlab | IntegrationKind::AzureDevops,
+            Some(s),
+        ) if !s.is_empty() && s.chars().all(|c| c.is_ascii_graphic()) => Ok(()),
+        (IntegrationKind::Github | IntegrationKind::Gitlab | IntegrationKind::AzureDevops, _) => {
             Err("An access token is required, without spaces.")
         }
         (IntegrationKind::Email, None) => Ok(()),
@@ -322,7 +323,7 @@ pub async fn send(
                 .await
         }
         // Issues are opened by the worker, one per finding; only the test message comes through here.
-        IntegrationKind::Github | IntegrationKind::Gitlab => {
+        IntegrationKind::Github | IntegrationKind::Gitlab | IntegrationKind::AzureDevops => {
             if message.kind != "test" {
                 return Err(SendError::permanent("not_supported"));
             }
