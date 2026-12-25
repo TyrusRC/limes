@@ -29,6 +29,8 @@ RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# No cloud metadata or other link-local hosts. Loopback, where a local DNS stub listens, stays reachable.
+IPAddressDeny=169.254.0.0/16 fe80::/10
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native

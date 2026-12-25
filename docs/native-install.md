@@ -35,7 +35,7 @@ sudo scripts/install.sh --binary "$FILE" --sha256 "$(sha256sum "$FILE" | cut -d'
 | `/etc/limes/limes.env` | settings (`docs/configuration.md`); add any variable here |
 | `/etc/limes/secret_key`, `database_url` | secrets, `root:limes` mode 0640 |
 | `/opt/limes` | program and scanner tools (replaced on upgrade) |
-| `/var/lib/limes` | scan work files and `geoip/` (`country.mmdb`, `asn.mmdb`) |
+| `/var/lib/limes` | `work/` (scan files) and `geoip/` (root-owned: `sudo scripts/fetch-geoip.sh /var/lib/limes/geoip`) |
 
 Services: `limes-migrate` (runs first), `limes-web`, `limes-worker`. Logs: `journalctl -u limes-web -u limes-worker`.
 After a change to the settings: `sudo systemctl restart limes-web limes-worker`. Check them with
@@ -47,7 +47,9 @@ The web server listens on 127.0.0.1 only. For access from other machines put a T
 **Differences from the image.** nmap is the distribution's package, not the version the Scan tools page shows. The
 services are confined by systemd rather than a container: the worker shares the host's network, so it can reach other
 services that listen on this machine as far as they allow it. Limes' own scope checks refuse non-public targets;
-prefer a dedicated host or VM.
+prefer a dedicated host or VM. The worker cannot reach link-local addresses (cloud metadata); name servers on one are
+allowed by a drop-in the script writes from `/etc/resolv.conf`, except `169.254.169.254`. Run the script again when
+they change.
 
 ## Upgrade
 Read `CHANGELOG.md`. Migrations are forward-only, so take a backup first:

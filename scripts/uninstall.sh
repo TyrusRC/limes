@@ -9,7 +9,7 @@ set -euo pipefail
 
 systemctl disable --now limes-web.service limes-worker.service limes-migrate.service 2>/dev/null || true
 rm -f /etc/systemd/system/limes-{web,worker,migrate}.service /usr/local/sbin/limesctl
-rm -rf /opt/limes
+rm -rf /opt/limes /etc/systemd/system/limes-worker.service.d
 systemctl daemon-reload
 
 echo "Limes is removed. Kept: the 'limes' database, /etc/limes, /var/lib/limes and the 'limes' user."

@@ -21,13 +21,13 @@ readonly ASSET=limes-x86_64-unknown-linux-musl
 die() { echo "error: $*" >&2; exit 1; }
 step() { echo "==> $*"; }
 
-version="${LIMES_VERSION:-}" sha256="" binary="" allowed_hosts="localhost,127.0.0.1"
+version="${LIMES_VERSION:-}" sha256="" binary="" allowed_hosts="localhost,127.0.0.1" hosts_given=""
 while (($#)); do
   case "$1" in
     --version) version="${2:?--version needs a value}"; shift 2 ;;
     --sha256) sha256="${2:?--sha256 needs a value}"; shift 2 ;;
     --binary) binary="${2:?--binary needs a value}"; shift 2 ;;
-    --allowed-hosts) allowed_hosts="${2:?--allowed-hosts needs a value}"; shift 2 ;;
+    --allowed-hosts) allowed_hosts="${2:?--allowed-hosts needs a value}"; hosts_given=1; shift 2 ;;
     -h | --help) sed -n '2,/^set /s/^# \{0,1\}//p' "$0"; exit 0 ;;
     *) die "unknown option $1" ;;
   esac
@@ -86,7 +86,16 @@ getent passwd limes >/dev/null \
   || useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin limes
 install -d -m 0755 "${PREFIX}" "${PREFIX}/bin"
 install -d -m 0750 -o root -g limes "${ETC}"
-install -d -m 0750 -o limes -g limes "${STATE}" "${STATE}/geoip"
+# Root writes into the state directory, so the service user must not be able to redirect it with a symlink. The parent
+# is taken over first: after that the service user can no longer replace its entries.
+[[ ! -L "${STATE}" ]] || die "${STATE} is a symlink"
+install -d -m 0750 -o root -g limes "${STATE}"
+for directory in "${STATE}/geoip" "${STATE}/work"; do
+  [[ ! -L "${directory}" ]] || die "${directory} is a symlink"
+done
+install -d -m 0750 -o root -g limes "${STATE}/geoip"
+[[ -z "$(find "${STATE}/geoip" -type l)" ]] || die "there is a symlink in ${STATE}/geoip"
+chown -R -h root:limes "${STATE}/geoip"
 install -d -m 0700 -o limes -g limes "${STATE}/work"
 
 # The scanner pins are the ARG lines of the checkout's Dockerfile, the same list the image is built from.
@@ -95,53 +104,74 @@ pins=()
 while IFS= read -r line; do pins+=("${line}"); done \
   < <(sed -nE 's/^ARG ([A-Z_]+_(VERSION|SHA256)=[0-9a-f.]+)$/\1/p' "${checkout}/Dockerfile" | grep -v '^NMAP_')
 stamp="$(cd "${checkout}" && { printf '%s\n' "${pins[@]}"; cat scripts/fetch-tools.sh scripts/*.awk scripts/allow* scripts/denied*; } | sha256sum)"
+# Built beside the installed tools now, so a failed download changes nothing; swapped in once the services are stopped.
+new_tools=""
 if [[ -f "${PREFIX}/tools/.stamp" && "$(<"${PREFIX}/tools/.stamp")" == "${stamp}" ]]; then
   echo "already up to date"
 else
-  rm -rf "${PREFIX}/tools.new"
-  env "${pins[@]}" bash "${checkout}/scripts/fetch-tools.sh" "${PREFIX}/tools.new"
-  chmod -R a+rX,go-w "${PREFIX}/tools.new"
-  echo "${stamp}" >"${PREFIX}/tools.new/.stamp"
-  rm -rf "${PREFIX}/tools"
-  mv "${PREFIX}/tools.new" "${PREFIX}/tools"
+  new_tools="${PREFIX}/tools.new"
+  rm -rf "${new_tools}"
+  env "${pins[@]}" bash "${checkout}/scripts/fetch-tools.sh" "${new_tools}"
+  chown -R root:root "${new_tools}"
+  chmod -R a+rX,go-w "${new_tools}"
+  echo "${stamp}" >"${new_tools}/.stamp"
 fi
-ln -sfn /usr/bin/nmap "${PREFIX}/tools/nmap"
 
 # A database_url file that this script did not write points at the operator's own database: leave PostgreSQL alone.
 readonly url_file="${ETC}/database_url"
-ours='^postgres://limes:([0-9a-f]{48})@127\.0\.0\.1:[0-9]+/limes$'
+ours='^postgres://limes:([0-9a-f]{48})@127\.0\.0\.1:([0-9]+)/limes$'
 url=""
 if [[ -f "${url_file}" ]]; then url="$(<"${url_file}")"; fi
 if [[ -z "${url}" || "${url}" =~ ${ours} ]]; then
   step "PostgreSQL ${PG_MINIMUM} or newer"
-  find_cluster() {
-    pg_lsclusters --no-header | awk -v min="${PG_MINIMUM}" '$1+0 >= min && $2 == "main" { print $1, $3 }' \
-      | sort -rn | head -n 1
-  }
-  cluster="$(find_cluster)"
-  if [[ -z "${cluster}" ]]; then
-    # The distribution's own server: 15 (Debian 12), 16 (Ubuntu 24.04) or newer.
-    apt-get install -y -q postgresql
-    cluster="$(find_cluster)"
-    [[ -n "${cluster}" ]] || die "no PostgreSQL ${PG_MINIMUM}+ cluster: create one with pg_createcluster <version> main --start"
+  # Clusters that are new enough, as "version name port".
+  clusters() { pg_lsclusters --no-header | awk -v min="${PG_MINIMUM}" '$1+0 >= min { print $1, $2, $3 }'; }
+  if [[ "${url}" =~ ${ours} ]]; then
+    # An installation stays on its own cluster, also when a newer one has appeared since.
+    password="${BASH_REMATCH[1]}" pg_port="${BASH_REMATCH[2]}"
+    cluster="$(clusters | awk -v port="${pg_port}" '$3 == port')"
+    [[ -n "${cluster}" ]] \
+      || die "no PostgreSQL ${PG_MINIMUM}+ cluster on port ${pg_port}, the one in ${url_file} (see pg_lsclusters)"
+  else
+    password="$(openssl rand -hex 24)"
+    highest() { clusters | awk '$2 == "main"' | sort -rn | head -n 1; }
+    cluster="$(highest)"
+    if [[ -z "${cluster}" ]]; then
+      # The distribution's own server: 15 (Debian 12), 16 (Ubuntu 24.04) or newer.
+      apt-get install -y -q postgresql
+      cluster="$(highest)"
+      [[ -n "${cluster}" ]] || die "no PostgreSQL ${PG_MINIMUM}+ cluster: create one with pg_createcluster <version> main --start"
+    fi
   fi
-  read -r pg_version pg_port <<<"${cluster}"
-  systemctl enable --now "postgresql@${pg_version}-main.service"
-  if [[ "${url}" =~ ${ours} ]]; then password="${BASH_REMATCH[1]}"; else password="$(openssl rand -hex 24)"; fi
+  read -r pg_version pg_cluster pg_port <<<"${cluster}"
+  systemctl enable --now "postgresql@${pg_version}-${pg_cluster}.service"
   # On stdin, so the password is never in a process argument list.
-  as_postgres() { (cd / && runuser -u postgres -- psql -p "${pg_port}" -v ON_ERROR_STOP=1 -q -At "$@"); }
+  as_postgres() { (cd / && runuser -u postgres -- psql -p "${pg_port}" -v ON_ERROR_STOP=1 -q -At); }
   [[ -n "$(as_postgres <<<"SELECT 1 FROM pg_roles WHERE rolname = 'limes'")" ]] \
     || as_postgres <<<"CREATE ROLE limes LOGIN"
-  as_postgres <<<"ALTER ROLE limes PASSWORD '${password}'"
+  # The statement holds the password: keep it out of the server log, also when it fails.
+  as_postgres <<SQL
+SET log_statement = 'none';
+SET log_min_duration_statement = -1;
+SET log_min_duration_sample = -1;
+SET log_transaction_sample_rate = 0;
+SET log_min_error_statement = 'panic';
+ALTER ROLE limes PASSWORD '${password}';
+SQL
   [[ -n "$(as_postgres <<<"SELECT 1 FROM pg_database WHERE datname = 'limes'")" ]] \
     || as_postgres <<<"CREATE DATABASE limes OWNER limes"
-  (umask 077 && printf 'postgres://limes:%s@127.0.0.1:%s/limes\n' "${password}" "${pg_port}" >"${url_file}")
+  (umask 077 && printf 'postgres://limes:%s@127.0.0.1:%s/limes\n' "${password}" "${pg_port}" >"${url_file}.new")
+  mv -f "${url_file}.new" "${url_file}"
 else
   echo "==> using the database in ${url_file} (PostgreSQL ${PG_MINIMUM}+ is required)"
 fi
 
 step "secrets and configuration"
-[[ -f "${ETC}/secret_key" ]] || (umask 077 && openssl rand -base64 32 >"${ETC}/secret_key")
+# Written beside the file and renamed, so an interrupted run leaves no partial key. An empty file is not a key.
+if [[ ! -s "${ETC}/secret_key" ]]; then
+  (umask 077 && openssl rand -base64 32 >"${ETC}/secret_key.new")
+  mv -f "${ETC}/secret_key.new" "${ETC}/secret_key"
+fi
 chown root:limes "${ETC}/secret_key" "${url_file}"
 chmod 0640 "${ETC}/secret_key" "${url_file}"
 if [[ ! -f "${ETC}/limes.env" ]]; then
@@ -157,6 +187,8 @@ LIMES_TOOLS_DIR=${PREFIX}/tools
 LIMES_WORK_DIR=${STATE}/work
 LIMES_GEOIP_DIR=${STATE}/geoip
 CONFIG
+elif [[ -n "${hosts_given}" ]]; then
+  echo "warning: --allowed-hosts is ignored, ${ETC}/limes.env exists: set LIMES_ALLOWED_HOSTS there" >&2
 fi
 chown root:limes "${ETC}/limes.env"
 chmod 0640 "${ETC}/limes.env"
@@ -164,6 +196,11 @@ chmod 0640 "${ETC}/limes.env"
 step "program and services"
 systemctl stop limes-web.service limes-worker.service limes-migrate.service 2>/dev/null || true
 install -m 0755 "${program}" "${PREFIX}/bin/limes"
+if [[ -n "${new_tools}" ]]; then
+  rm -rf "${PREFIX}/tools"
+  mv "${new_tools}" "${PREFIX}/tools"
+fi
+ln -sfn /usr/bin/nmap "${PREFIX}/tools/nmap"
 # Runs the program as the service user with the services' settings.
 cat >/usr/local/sbin/limesctl <<'CTL'
 #!/bin/sh
@@ -176,6 +213,21 @@ chmod 0755 /usr/local/sbin/limesctl
 for unit in migrate web worker; do
   install -m 0644 "${checkout}/deploy/systemd/limes-${unit}.service" /etc/systemd/system/
 done
+# The worker unit denies link-local addresses (cloud metadata). A name server on one, as some networks announce,
+# has to stay reachable; the metadata address itself is never opened.
+dropin=/etc/systemd/system/limes-worker.service.d
+rm -f "${dropin}/local-dns.conf"
+while read -r resolver; do
+  if [[ "${resolver}" == 169.254.169.254 ]]; then
+    echo "warning: ${resolver} is the name server and the metadata address, which the worker may not reach:" \
+      "use a local resolver such as systemd-resolved" >&2
+    continue
+  fi
+  install -d -m 0755 "${dropin}"
+  [[ -f "${dropin}/local-dns.conf" ]] || echo "[Service]" >"${dropin}/local-dns.conf"
+  echo "IPAddressAllow=${resolver}" >>"${dropin}/local-dns.conf"
+done < <(awk '$1 == "nameserver" && (index($2, "169.254.") == 1 || tolower($2) ~ /^fe[89ab][0-9a-f]:/) {
+  sub(/%.*/, "", $2); print $2 }' /etc/resolv.conf)
 systemctl daemon-reload
 systemctl enable --quiet limes-web.service limes-worker.service
 systemctl start limes-web.service limes-worker.service \

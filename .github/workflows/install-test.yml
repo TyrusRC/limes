@@ -34,7 +34,7 @@ jobs:
         with:
           persist-credentials: false
           # install.sh takes units and scanner pins from the checkout, so it must be the tag under test.
-          ref: ${{ inputs.version }}
+          ref: refs/tags/${{ inputs.version }}
       - name: Install and smoke test
         env:
           IMAGE: ${{ matrix.image }}

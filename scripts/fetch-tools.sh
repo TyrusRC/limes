@@ -61,7 +61,7 @@ done
 
 asset="gau_${GAU_VERSION}_linux_amd64.tar.gz"
 fetch gau "${github}/lc/gau/releases/download/v${GAU_VERSION}/${asset}" "${asset}"
-tar -xzf "${work}/${asset}" -C "${DESTINATION}" gau
+tar --no-same-owner -xzf "${work}/${asset}" -C "${DESTINATION}" gau
 
 fetch vigil "${github}/TyrusRC/vigil/releases/download/v${VIGIL_VERSION}/vigil-linux-amd64" "vigil-linux-amd64"
 install -m 0755 "${work}/vigil-linux-amd64" "${DESTINATION}/vigil"
@@ -77,7 +77,7 @@ install -m 0755 "${work}/groma_linux_amd64" "${DESTINATION}/groma"
 asset="nuclei-templates-${NUCLEI_TEMPLATES_VERSION}.tar.gz"
 fetch nuclei_templates "${github}/projectdiscovery/nuclei-templates/archive/refs/tags/v${NUCLEI_TEMPLATES_VERSION}.tar.gz" "${asset}"
 templates="${work}/nuclei-templates-${NUCLEI_TEMPLATES_VERSION}"
-tar -xzf "${work}/${asset}" -C "${work}"
+tar --no-same-owner -xzf "${work}/${asset}" -C "${work}"
 # Every part a scan level can run (crates/limes-pipeline/src/nuclei_stage.rs).
 parts=(http/{cnvd,cves,exposed-panels,exposures,iot,miscellaneous,misconfiguration,takeovers,technologies,vulnerabilities})
 find "${parts[@]/#/${templates}/}" -type f -name '*.yaml' -print0 \
@@ -117,7 +117,7 @@ for part in "${parts[@]}"; do
 done
 # A finding names only its template's id, so one id must not mean checks of two protocols.
 duplicate="$(for protocol in http "${protocols[@]}"; do
-  find "${bundle}/${protocol}" -type f -name '*.yaml' -exec sed -n 's/^id: *//p' {} + | tr 'A-Z' 'a-z' | sort -u
+  find "${bundle}/${protocol}" -type f -name '*.yaml' -exec sed -n 's/^id: *//p' {} + | tr '[:upper:]' '[:lower:]' | sort -u
 done | sort | uniq -d)"
 if [[ -n "${duplicate}" ]]; then echo "error: template ids used by two protocols: ${duplicate}" >&2; exit 1; fi
 cp -r "${gated}" "${bundle}/"
