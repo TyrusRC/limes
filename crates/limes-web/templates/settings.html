@@ -24,13 +24,15 @@
     <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
     <div class="field">
       <label class="check"><input name="enabled" type="checkbox" value="yes"{% if screenshots %} checked{% endif %}> Take screenshots of web services</label>
-      <p class="hint">Off by default. A browser opens the front page of each web service of the assets that may be actively tested, about once a week. It runs in the renderer container, which the server operator has to start; without it nothing is captured. Screenshots already taken are kept when this is turned off.</p>
+      <p class="hint">Off by default. A browser opens the front page of each web service of the assets that may be actively tested, about once a week. It runs in an isolated renderer that the server operator has to set up; without one nothing is captured. Screenshots already taken are kept when this is turned off.</p>
     </div>
     <button type="submit" class="secondary">Save</button>
   </form>
 </section>
-<section class="panel">
-  <h2>Archive</h2>
+<section class="panel danger-zone" aria-labelledby="end-heading">
+<h2 id="end-heading">Take this project out of use</h2>
+<section>
+  <h3>Archive</h3>
   {% if is_archived %}
   <p>This project is archived: it is not listed and starts no scan. Its data is kept.</p>
   <form method="post" action="{{ base }}/settings/restore">
@@ -42,11 +44,12 @@
   {% call ui::confirm("archive-project", "Archive", "secondary", "this project", "Archive this project?", "Scans that are running are stopped. You can restore the project later.", format!("{}/settings/archive", self.base), page.csrf_token) %}{% endcall %}
   {% endif %}
 </section>
-<section class="panel">
-  <h2>Delete</h2>
+<section>
+  <h3>Delete</h3>
   <p>Deletes the project with its assets, findings, scans, reports, settings and members. This cannot be undone. The deletion is recorded in the instance audit log.</p>
   {% call ui::confirm("delete-project", "Delete", "danger-outline", "this project", "Delete this project and all its data?", "This cannot be undone.", format!("{}/settings/delete", self.base), page.csrf_token) %}
   <div class="field"><label for="p-confirm">Type the project name, {{ name }}, to confirm</label><input id="p-confirm" name="confirm" type="text" maxlength="200" required autocomplete="off"></div>
   {% endcall %}
+</section>
 </section>
 {% endblock %}

@@ -12,76 +12,59 @@
     {% if can_act %}<a class="button" href="{{ base }}/scans#start-scan">{% call ui::icon("play") %}{% endcall %}Start scan</a>{% endif %}
   </div>
 </header>
-{% if total_assets == 0 && attention.is_empty() %}
+{% if !has_assets && attention.is_empty() %}
 {% call ui::empty("globe", "Nothing to watch yet", "Limes finds hosts, services and weaknesses from the domains you own.") %}<a class="button" href="{{ base }}/assets#add-asset">Add your first domain</a>{% endcall %}
-{% endif %}
+{% else %}
 <div class="dash">
 
-<a class="kpi kpi-rating span-3" href="#rating">
-  {% if let Some(grade) = grade %}<span class="grade grade-{{ grade|lower }}" aria-hidden="true">{{ grade }}</span>{% else %}<span class="grade grade-none" aria-hidden="true">&ndash;</span>{% endif %}
-  <span>
-    <span class="kpi-label">Security rating</span>
-    {% if let Some(score) = score %}
-    <span class="kpi-value">{{ score }} <span class="muted">of 950{% if let Some(grade) = grade %}<span class="visually-hidden">, grade {{ grade }}</span>{% endif %}</span></span>
-    <span class="kpi-note">{% if let Some(delta) = delta %}{% if delta.points == 0 %}No change{% elif delta.down %}<span class="down">&#9660; {{ delta.points }} down</span>{% else %}<span class="up">&#9650; {{ delta.points }} up</span>{% endif %} since the previous scan day{% else %}First scan day{% endif %}</span>
-    {% else %}
-    <span class="score">Not assessed</span>
-    <span class="kpi-note">No category is checked yet</span>
-    {% endif %}
-  </span>
-</a>
-<a class="kpi span-3" href="{{ base }}/findings/issues">
-  <span class="kpi-label">High and critical findings</span>
-  <span class="kpi-value{% if urgent > 0 %} sev-high{% endif %}">{{ urgent }}</span>
-  <span class="kpi-note">of {{ open_findings }} open</span>
-</a>
-<a class="kpi span-3" href="{{ base }}/findings?exploitation=kev">
-  <span class="kpi-label">Actively exploited</span>
-  <span class="kpi-value{% if exploited > 0 %} sev-critical{% endif %}">{{ exploited }}</span>
-  <span class="kpi-note">{% if exploited == 1 %}finding{% else %}findings{% endif %} with a CVE attackers use now (CISA KEV)</span>
-</a>
-<a class="kpi span-3" href="{{ base }}/assets/certificates?expiry={% if expired_certificates > 0 && expiring_certificates == 0 %}expired{% else %}30_days{% endif %}">
-  <span class="kpi-label">Certificates ending in 30 days</span>
-  <span class="kpi-value{% if expiring_certificates > 0 %} sev-medium{% endif %}">{{ expiring_certificates }}</span>
-  <span class="kpi-note">{% if expired_certificates > 0 %}<strong class="sev-high">and {{ expired_certificates }} already expired</strong>{% else %}None has expired{% endif %}</span>
-</a>
-
-{% if explain_grade %}
-<span class="info-hint span-12">
-  <button type="button" class="info-toggle" aria-expanded="false" aria-controls="grade-hint">{% call ui::icon("info") %}{% endcall %}<span class="visually-hidden">Why the rating differs from the findings</span></button>
-  <span class="info-bubble" id="grade-hint" role="tooltip" hidden>The rating follows the weakest tenth of scored assets, and a finding based only on a version number does not cap a score. {% if exploited > 0 %}The {{ exploited }} actively exploited finding{% if exploited != 1 %}s{% endif %} still come{% if exploited == 1 %}s{% endif %} first, whatever the grade. {% endif %}<a href="#rating-method">How this is scored</a></span>
-</span>
-{% endif %}
-
-<section class="tile span-8" id="rating" aria-labelledby="score-heading">
-  <h2 id="score-heading">Rating over time</h2>
-  {% if let Some(trend) = trend %}
-  <div class="trend-box">
-    <ol class="trend-scale" aria-hidden="true"><li>800</li><li>600</li><li>400</li><li>200</li><li>0</li></ol>
+<section class="verdict night span-8" id="rating" aria-labelledby="score-heading">
+  <div class="verdict-score">
+    {% if let Some(grade) = grade %}<span class="grade grade-{{ grade|lower }}" aria-hidden="true">{{ grade }}</span>{% else %}<span class="grade grade-none" aria-hidden="true">&ndash;</span>{% endif %}
+    <div>
+      <h2 id="score-heading">Security rating</h2>
+      {% if let Some(score) = score %}
+      <p class="score">{{ score }} <span class="muted">of 950{% if let Some(grade) = grade %}<span class="visually-hidden">, grade {{ grade }}</span>{% endif %}</span></p>
+      <p class="verdict-delta">{% if let Some(delta) = delta %}{% if delta.points == 0 %}No change{% elif delta.down %}<span class="down">{% call ui::icon("trending-down") %}{% endcall %}{{ delta.points }} down</span>{% else %}<span class="up">{% call ui::icon("trending-up") %}{% endcall %}{{ delta.points }} up</span>{% endif %} since the previous scan day{% else %}First scan day{% endif %}</p>
+      {% else %}
+      <p class="score">Not assessed</p>
+      <p class="verdict-delta">No category is checked yet</p>
+      {% endif %}
+    </div>
+  </div>
+  <div class="verdict-trend">
+    {% if let Some(trend) = trend %}
     <svg class="trend" viewBox="0 0 1000 950" preserveAspectRatio="none" role="img" aria-label="Score over the last snapshots; the table under History has the numbers">
       <line x1="0" y1="150" x2="1000" y2="150" vector-effect="non-scaling-stroke"/><line x1="0" y1="350" x2="1000" y2="350" vector-effect="non-scaling-stroke"/><line x1="0" y1="550" x2="1000" y2="550" vector-effect="non-scaling-stroke"/><line x1="0" y1="750" x2="1000" y2="750" vector-effect="non-scaling-stroke"/><line x1="0" y1="950" x2="1000" y2="950" vector-effect="non-scaling-stroke"/>
       <polygon points="{{ trend.area }}"/><polyline points="{{ trend.line }}" vector-effect="non-scaling-stroke"/>
     </svg>
     <p class="trend-dates"><span>{{ trend.first_date }}</span><span>{{ trend.last_date }}</span></p>
+    {% else %}
+    <p class="muted">The line starts with the second scan day that has a score.</p>
+    {% endif %}
   </div>
-  {% else %}
-  <p class="muted">The line starts with the second scan day that has a score.</p>
-  {% endif %}
-  <p class="muted">Grade A starts at 800 of 950, B at 600, C at 400 and D at 200. {{ scored_assets }} of {{ total_assets }} assets have a score.</p>
+  <div class="wall-box">
+    <svg class="wall" viewBox="0 0 950 64" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <pattern id="posts-gone" width="10" height="64" patternUnits="userSpaceOnUse"><path class="post-gone" d="M1.5 64V19L5 13l3.5 6v45Z"/></pattern>
+        <pattern id="posts" width="10" height="64" patternUnits="userSpaceOnUse"><path class="post" d="M1.5 64V19L5 13l3.5 6v45Z"/></pattern>
+      </defs>
+      <rect width="950" height="64" fill="url(#posts-gone)"/>
+      {% if let Some(score) = score %}<rect class="wall-standing" width="{{ score }}" height="64" fill="url(#posts)"/>{% endif %}
+      <path class="wall-tower" d="M197 0h6v64h-6ZM397 0h6v64h-6ZM597 0h6v64h-6ZM797 0h6v64h-6Z"/>
+    </svg>
+    <ol class="wall-scale" aria-hidden="true">{% for (letter, from) in [("F", 0), ("D", 200), ("C", 400), ("B", 600), ("A", 800)] %}<li{% if grade.as_deref() == Some(*letter) %} class="is-here"{% endif %}><strong>{{ letter }}</strong> {{ from }}</li>{% endfor %}</ol>
+  </div>
+  <p class="verdict-note">{% if explain_grade %}The rating follows the weakest tenth of scored assets, and a finding based only on a version number does not cap a score.{% if exploited > 0 %} The {{ exploited }} actively exploited finding{% if exploited != 1 %}s{% endif %} still come{% if exploited == 1 %}s{% endif %} first, whatever the grade.{% endif %} {% endif %}{{ scored_assets }} of {{ total_assets }} assets have a score. <a href="#rating-method">How this is scored</a></p>
 </section>
 
-<section class="tile span-4" aria-labelledby="attention-heading">
-  <h2 id="attention-heading">Needs attention</h2>
-  {% if attention.is_empty() %}
-  <p class="muted">Nothing is waiting on you.</p>
-  {% else %}
-  <ul class="attention">
-    {% for item in attention %}<li><a href="{{ item.href }}"><strong>{{ item.count }}</strong> <span>{{ item.label }}</span></a></li>{% endfor %}
-  </ul>
-  {% endif %}
-</section>
+<ul class="stats span-4" aria-label="Headline numbers">
+  <li><a href="{{ base }}/findings?exploitation=kev"{% if exploited > 0 %} class="stat-critical"{% endif %}><strong>{{ exploited }}</strong><span>{% call ui::icon("flame") %}{% endcall %}Actively exploited<span class="sub">{% if exploited == 1 %}Finding{% else %}Findings{% endif %} with a CVE attackers use now (CISA KEV)</span></span></a></li>
+  <li><a href="{{ base }}/findings/issues"{% if urgent > 0 %} class="stat-high"{% endif %}><strong>{{ urgent }}</strong><span>{% call ui::icon("shield-alert") %}{% endcall %}High or critical<span class="sub">of {{ open_findings }} open findings</span></span></a></li>
+  <li><a href="{{ base }}/assets/certificates?expiry={% if expired_certificates > 0 && expiring_certificates == 0 %}expired{% else %}30_days{% endif %}"{% if expiring_certificates + expired_certificates > 0 %} class="stat-medium"{% endif %}><strong>{{ expiring_certificates }}</strong><span>{% call ui::icon("file-badge") %}{% endcall %}Certificates end in 30 days<span class="sub">{% if expired_certificates > 0 %}and {{ expired_certificates }} already expired{% else %}None has expired{% endif %}</span></span></a></li>
+</ul>
 
-<section class="tile span-8" aria-labelledby="fix-heading">
+<div class="column span-8">
+<section class="tile tile-lead" aria-labelledby="fix-heading">
   <div class="tile-head"><h2 id="fix-heading">Fix first</h2><a href="{{ base }}/findings/issues">All issues</a></div>
   {% if fixes.is_empty() %}
   <p class="muted">There are no open issues to fix.</p>
@@ -90,7 +73,7 @@
     <thead><tr><th scope="col">Severity</th><th scope="col">Issue</th><th scope="col" class="num">Assets</th><th scope="col">If fixed</th></tr></thead>
     <tbody>
       {% for fix in fixes %}
-      <tr><td>{% call ui::severity(fix.severity) %}{% endcall %}</td><th scope="row"><a href="{{ fix.href }}">{{ fix.title }}</a>{% if fix.manual %} <span class="pill">Manual</span>{% endif %}</th><td class="num">{{ fix.assets }}</td><td class="nowrap">{% if fix.gain > 0 %}<strong class="up">+{{ fix.gain }}</strong> rating{% else if fix.asset_gain > 0 %}<span class="muted">+{{ fix.asset_gain }} asset points</span>{% else %}<span class="muted">No points</span>{% endif %}</td></tr>
+      <tr><td>{% call ui::severity(fix.severity) %}{% endcall %}</td><th scope="row"><a href="{{ fix.href }}">{{ fix.title }}</a>{% if fix.exploited %} <span class="tag-exploited">Exploited now</span>{% endif %}{% if fix.manual %} <span class="pill">Manual</span>{% endif %}</th><td class="num">{{ fix.assets }}</td><td class="nowrap">{% if fix.gain > 0 %}<strong class="up">+{{ fix.gain }}</strong> rating{% else if fix.asset_gain > 0 %}<span class="muted">+{{ fix.asset_gain }} asset points</span>{% else %}<span class="muted">No points</span>{% endif %}</td></tr>
       {% endfor %}
     </tbody>
   </table>
@@ -98,19 +81,7 @@
   {% endif %}
 </section>
 
-<section class="tile span-4" aria-labelledby="severity-heading">
-  <h2 id="severity-heading">Open findings by severity</h2>
-  {% if open_findings > 0 %}
-  <svg class="stack" viewBox="0 0 1000 20" preserveAspectRatio="none" aria-hidden="true">
-    {% for severity in severities %}{% if severity.count > 0 %}<rect class="fill-{{ severity.label }}" x="{{ severity.x }}" width="{{ severity.width }}" height="20"/>{% endif %}{% endfor %}
-  </svg>
-  {% endif %}
-  <ul class="legend">
-    {% for severity in severities %}<li><a href="{{ severity.href }}"><span class="swatch swatch-{{ severity.label }}"></span>{{ severity.label }} <strong>{{ severity.count }}</strong></a></li>{% endfor %}
-  </ul>
-</section>
-
-<section class="tile span-8" aria-labelledby="host-heading">
+<section class="tile" aria-labelledby="host-heading">
   <div class="tile-head"><h2 id="host-heading">Riskiest assets</h2><a href="{{ base }}/assets">All assets</a></div>
   {% if hosts.is_empty() %}
   <p class="muted">No asset has an open finding.</p>
@@ -125,9 +96,44 @@
   </table>
   {% endif %}
 </section>
+</div>
 
-<section class="tile span-4" aria-labelledby="category-heading">
-  <h2 id="category-heading">Categories</h2>
+<div class="column span-4">
+<section class="aside" aria-labelledby="attention-heading">
+  <h2 id="attention-heading">Needs attention</h2>
+  {% if attention.is_empty() %}
+  <p class="muted">Nothing is waiting on you.</p>
+  {% else %}
+  <ul class="attention">
+    {% for item in attention %}<li><a href="{{ item.href }}"><strong>{{ item.count }}</strong> <span>{{ item.label }}</span></a></li>{% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="tile" aria-labelledby="severity-heading">
+  <h2 id="severity-heading">Open findings by severity</h2>
+  <ul class="tally">
+    {% for severity in severities %}<li class="sev-{{ severity.label }}{% if severity.count == 0 %} is-zero{% endif %}"><a href="{{ severity.href }}"><strong>{{ severity.count }}</strong> <span>{{ severity.label }}</span></a></li>{% endfor %}
+  </ul>
+</section>
+
+<section class="tile" aria-labelledby="technology-heading">
+  <div class="tile-head">
+    <h2 id="technology-heading">Technologies</h2>
+    <a href="{{ technologies_href }}">All technologies</a>
+  </div>
+  {% if technologies.is_empty() %}
+  <p class="muted">No scan has identified a technology yet.</p>
+  {% else %}
+  <ul class="counts">{% for item in technologies %}<li><a href="{{ item.href }}">{{ item.label }} <strong>{{ item.count }}</strong></a></li>{% endfor %}</ul>
+  {% endif %}
+</section>
+</div>
+
+<h2 class="band span-12">Posture detail</h2>
+<div class="slab span-12">
+<section class="slab-cell" aria-labelledby="category-heading">
+  <h3 id="category-heading">Categories</h3>
   <table class="plain">
     <caption class="visually-hidden">Score per category</caption>
     <thead><tr><th scope="col">Category</th><th scope="col">Score</th><th scope="col" class="num">Open</th></tr></thead>
@@ -143,9 +149,8 @@
   </table>
   {% if !unchecked.is_empty() %}<p class="hint">Not checked yet: {{ unchecked }}.</p>{% endif %}
 </section>
-
-<section class="tile span-4" aria-labelledby="port-heading">
-  <div class="tile-head"><h2 id="port-heading">Open ports</h2><a href="{{ base }}/assets/ports">All ports</a></div>
+<section class="slab-cell" aria-labelledby="port-heading">
+  <div class="tile-head"><h3 id="port-heading">Open ports</h3><a href="{{ base }}/assets/ports">All ports</a></div>
   {% if ports.is_empty() %}
   <p class="muted">No open port has been recorded.</p>
   {% else %}
@@ -155,16 +160,18 @@
   <p class="hint">Hosts with each port open.</p>
   {% endif %}
 </section>
-
-<section class="tile span-4" aria-labelledby="certificate-heading">
-  <div class="tile-head"><h2 id="certificate-heading">Certificates by time left</h2><a href="{{ base }}/assets/certificates">All certificates</a></div>
+<section class="slab-cell" aria-labelledby="certificate-heading">
+  <div class="tile-head"><h3 id="certificate-heading">Certificates by time left</h3><a href="{{ base }}/assets/certificates">All certificates</a></div>
   <ul class="bars">
     {% for item in certificates %}<li><a href="{{ item.href }}">{{ item.label }}</a><svg class="hbar" viewBox="0 0 1000 8" preserveAspectRatio="none" aria-hidden="true"><rect class="{{ item.class }}" width="{{ item.width }}" height="8"/></svg><span class="bars-count">{{ item.count }}</span></li>{% endfor %}
   </ul>
 </section>
+</div>
 
-<section class="tile span-4" aria-labelledby="week-heading">
-  <h2 id="week-heading">Last 7 days</h2>
+<h2 class="band span-12">What changed</h2>
+<div class="slab slab-changes span-12">
+<section class="slab-cell" aria-labelledby="week-heading">
+  <h3 id="week-heading">Last 7 days</h3>
   <ul class="counts">
     <li><a href="{{ base }}/findings?status=all&amp;age=last-7"><strong>{{ week.new_findings }}</strong> new findings</a></li>
     <li><a href="{{ base }}/findings?status=fixed"><strong>{{ week.fixed }}</strong> verified fixes</a></li>
@@ -174,9 +181,18 @@
   </ul>
   {% if week.is_first_week %}<p class="hint">This is the first week of scanning: most of these are the first inventory being filled and corrected, not a trend.</p>{% endif %}
 </section>
-
-<section class="tile span-8" aria-labelledby="weekly-heading">
-  <h2 id="weekly-heading">Assets and findings by week</h2>
+<section class="slab-cell" aria-labelledby="activity-heading">
+  <div class="tile-head"><h3 id="activity-heading">Recent activity</h3><a href="{{ base }}/changes">All changes</a></div>
+  {% if activity.is_empty() %}
+  <p class="muted">Nothing has changed yet.</p>
+  {% else %}
+  <ul class="activity">
+    {% for event in activity %}<li>{% call ui::severity(event.severity) %}{% endcall %} <a href="{{ event.href }}">{{ event.title }}</a><span class="sub">{% if let Some(asset) = event.asset.as_ref() %}{{ asset }} &middot; {% endif %}{% call ui::when(event.created_at) %}{% endcall %}</span></li>{% endfor %}
+  </ul>
+  {% endif %}
+</section>
+<section class="slab-cell" aria-labelledby="weekly-heading">
+  <h3 id="weekly-heading">Assets and findings by week</h3>
   {% if let Some(weekly) = weekly %}
   <div class="weekly">
     {% for series in weekly.lines %}
@@ -190,37 +206,22 @@
     </figure>
     {% endfor %}
   </div>
-  <table class="visually-hidden">
+  <div class="visually-hidden"><table>
     <caption>Assets and open findings at the end of each week</caption>
     <thead><tr><th scope="col">Week of</th><th scope="col">Assets</th><th scope="col">Open findings</th></tr></thead>
     <tbody>{% for week in weekly.weeks %}<tr><th scope="row">{{ week.week }}</th><td>{{ week.assets }}</td><td>{{ week.findings }}</td></tr>{% endfor %}</tbody>
-  </table>
+  </table></div>
   <p class="hint">Worked out from when each item was first seen and fixed. Waived findings and retired assets are left out.</p>
   {% else %}
   <p class="muted">The lines start in the second week of scanning.</p>
   {% endif %}
 </section>
-
-<section class="tile span-4" aria-labelledby="activity-heading">
-  <div class="tile-head"><h2 id="activity-heading">Recent activity</h2><a href="{{ base }}/changes">All changes</a></div>
-  {% if activity.is_empty() %}
-  <p class="muted">Nothing has changed yet.</p>
-  {% else %}
-  <ul class="activity">
-    {% for event in activity %}<li>{% call ui::severity(event.severity) %}{% endcall %} <a href="{{ event.href }}">{{ event.title }}</a><span class="sub">{% if let Some(asset) = event.asset.as_ref() %}{{ asset }} &middot; {% endif %}{% call ui::when(event.created_at) %}{% endcall %}</span></li>{% endfor %}
-  </ul>
-  {% endif %}
-</section>
+</div>
 
 <details class="fold span-12" id="rating-method">
   <summary><h2>How this is scored</h2>{% call ui::icon("chevron-down") %}{% endcall %}</summary>
   <div class="prose">
-    <svg class="ruler" viewBox="0 0 950 34" preserveAspectRatio="none" aria-hidden="true">
-      <rect class="band-f" x="0" y="8" width="198" height="14"/><rect class="band-d" x="200" y="8" width="198" height="14"/><rect class="band-c" x="400" y="8" width="198" height="14"/><rect class="band-b" x="600" y="8" width="198" height="14"/><rect class="band-a" x="800" y="8" width="150" height="14"/>
-      {% if let Some(score) = score %}<rect class="marker" x="{{ score }}" y="0" width="4" height="30"/>{% endif %}
-    </svg>
-    <ol class="ruler-scale" aria-hidden="true"><li>F</li><li>D</li><li>C</li><li>B</li><li>A</li></ol>
-    <p>Every asset gets a score from the categories that were checked on it; open findings take points off. A confirmed critical finding caps its asset at grade C, a confirmed high one at B. The rating is the score that nine in ten scored assets reach, so the weakest assets decide it.</p>
+    <p>Grade A starts at 800 of 950, B at 600, C at 400 and D at 200. Every asset gets a score from the categories that were checked on it; open findings take points off. A confirmed critical finding caps its asset at grade C, a confirmed high one at B. The rating is the score that nine in ten scored assets reach, so the weakest assets decide it.</p>
     <p><strong>{{ scored_assets }} of {{ total_assets }}</strong> assets have a score; the rest are not counted in it. <span class="muted">Coverage {{ coverage_percent }}%, {{ unscored_assets }} assets without a score.</span></p>
     {% if score.is_some() %}{% if let Some(unrated) = unrated %}<p><strong>Not in this rating:</strong> {{ unrated.findings }} open finding{% if unrated.findings != 1 %}s{% endif %} in categories without a score ({{ unrated.categories }}). They cost no points; only a confirmed high or critical one limits the score of its asset.</p>{% endif %}{% endif %}
     {% if let Some(score) = preview.score %}<p class="muted">Preview, not your rating: the proposed model {{ preview.model_version }} would give {{ score }} of 950, with {{ preview.included_assets }} assets included.</p>{% endif %}
@@ -253,4 +254,5 @@
   </div>
 </details>
 </div>
+{% endif %}
 {% endblock %}

@@ -27,7 +27,8 @@ configured, people can sign in through the provider but still see nothing until 
 
 ## Project settings
 
-Project admins find **Project** under Settings.
+Project admins have one **Settings** link in the sidebar. Its tabs lead to the project itself, integrations, alert rules,
+scan identity, exclusions, SLA policy, remediation rules, members and the audit log. Under **Project**:
 
 - **Rename** changes the name only; the address of the project stays.
 - **Archive** takes the project off the project lists (the start page shows it under "Archived projects" to its admins),

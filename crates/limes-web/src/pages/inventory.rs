@@ -696,7 +696,7 @@ pub async fn technologies(
     Ok(views::render(
         StatusCode::OK,
         &TechnologiesPage {
-            page: principal.page_in(&scope, Section::Assets),
+            page: principal.page_in(&scope, Section::Technologies),
             links: Links::around(&base, "technologies", &filters, &mut rows),
             rows: rows
                 .into_iter()

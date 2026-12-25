@@ -11,8 +11,8 @@
 </header>
 {% let tab = "waf" %}
 {% include "_inventory_tabs.html" %}
-<ul class="counts waf-counts">
-  {% for item in counts %}<li><a href="{{ item.href }}"><strong>{{ item.count }}</strong>{{ item.label }}</a></li>{% endfor %}
+<ul class="cards" aria-label="Web services by verdict">
+  {% for item in counts %}<li><a class="kpi" href="{{ item.href }}"><strong class="kpi-value">{{ item.count }}</strong>{{ item.label }}</a></li>{% endfor %}
 </ul>
 <form class="filter-bar" method="get" action="{{ base }}/assets/waf">
   <div class="field">

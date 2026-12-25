@@ -1,7 +1,7 @@
 {# Pieces the pages share. Import them with `import "_ui.html" as ui`. #}
 
-{# An icon of static/icons.svg. It is decoration: the text beside it, or an aria-label, says what it means. #}
-{% macro icon(name) %}<svg class="icon" aria-hidden="true"><use href="/static/icons.svg#{{ name }}"/></svg>{% endmacro %}
+{# An icon of src/icons.svg, drawn inline. It is decoration: the text beside it, or an aria-label, says what it means. #}
+{% macro icon(name) %}{{ crate::icons::icon(name) }}{% endmacro %}
 
 {# A time as people say it, with the exact one on hover. #}
 {% macro when(at) %}<time title="{{ at|when }}">{{ at|ago }}</time>{% endmacro %}
@@ -14,7 +14,7 @@
 {# Nothing to list: why, and in the body the one thing to do about it. #}
 {% macro empty(symbol, title, why) %}
 <div class="empty">
-  <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#{{ symbol }}"/></svg>
+  {{ crate::icons::icon(symbol) }}
   <h2>{{ title }}</h2>
   <p>{{ why }}</p>
   {{ caller() }}
@@ -23,7 +23,7 @@
 
 {# The button that opens a `drawer`. When the drawer is already part of the page, it leads there. #}
 {% macro opener(id, text, symbol, class, is_open) %}
-{% if is_open %}<a class="button {{ class }}" href="#{{ id }}">{% else %}<button type="button" class="{{ class }}" popovertarget="{{ id }}">{% endif %}<svg class="icon" aria-hidden="true"><use href="/static/icons.svg#{{ symbol }}"/></svg>{{ text }}{% if is_open %}</a>{% else %}</button>{% endif %}
+{% if is_open %}<a class="button {{ class }}" href="#{{ id }}">{% else %}<button type="button" class="{{ class }}" popovertarget="{{ id }}">{% endif %}{{ crate::icons::icon(symbol) }}{{ text }}{% if is_open %}</a>{% else %}</button>{% endif %}
 {% endmacro %}
 
 {# A form beside the page, opened by an `opener` or by its id in the address. After a refused form it is `is_open`:
@@ -32,7 +32,7 @@
 <section class="{% if is_open %}panel form-panel{% else %}drawer{% endif %}" id="{{ id }}" aria-labelledby="{{ id }}-title"{% if !is_open %} popover{% endif %}>
   <div class="drawer-head">
     <h2 id="{{ id }}-title">{{ title }}</h2>
-    {% if !is_open %}<button type="button" class="quiet icon-only" popovertarget="{{ id }}" popovertargetaction="hide" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>{% endif %}
+    {% if !is_open %}<button type="button" class="quiet icon-only" popovertarget="{{ id }}" popovertargetaction="hide" aria-label="Close">{{ crate::icons::icon("x") }}</button>{% endif %}
   </div>
   {{ caller() }}
 </section>

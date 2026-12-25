@@ -75,21 +75,26 @@
 {% endif %}
 {% if let Some(manual) = manual.as_ref() %}
 {% if !manual.reference_urls.is_empty() %}
+<section class="panel">
 <h2>References</h2>
 <ul>
   {% for url in manual.reference_urls.iter() %}<li><a href="{{ url }}" rel="noopener noreferrer nofollow" target="_blank">{{ url }}</a></li>{% endfor %}
 </ul>
+</section>
 {% endif %}
 {% endif %}
 {% if !resolutions.is_empty() %}
+<section class="panel">
 <h2>Resolution notes</h2>
 <ul class="notes">
   {% for entry in resolutions %}<li><strong>{{ entry.author }}</strong> <span class="muted">{{ entry.created_at|when }}</span><br>{{ entry.body }}</li>{% endfor %}
 </ul>
+</section>
 {% endif %}
 {% if !cves.is_empty() %}
+<section class="panel">
 <h2>Known vulnerabilities</h2>
-<table{% if cves.len() > 1 %} data-sortable{% endif %}>
+<table class="plain"{% if cves.len() > 1 %} data-sortable{% endif %}>
   <caption class="visually-hidden">CVEs of this finding</caption>
   <thead><tr><th scope="col">CVE</th><th scope="col">Exploited</th><th scope="col">EPSS</th><th scope="col">CVSS</th></tr></thead>
   <tbody>
@@ -103,18 +108,20 @@
     {% endfor %}
   </tbody>
 </table>
+</section>
 {% endif %}
 {% if !evidence.is_empty() %}
+<section class="panel evidence">
 <h2>Evidence</h2>
-<section class="panel">
 <dl>
   {% for row in evidence %}<dt>{{ row.key|label }}</dt><dd><pre>{{ row.value }}</pre></dd>{% endfor %}
 </dl>
 </section>
 {% endif %}
 {% if !waivers.is_empty() %}
+<section class="panel">
 <h2>Decisions</h2>
-<table>
+<table class="plain">
   <caption class="visually-hidden">Decisions that cover this finding</caption>
   <thead><tr><th scope="col">Decision</th><th scope="col">Applies to</th><th scope="col">Justification</th><th scope="col">Expires</th></tr></thead>
   <tbody>
@@ -123,14 +130,18 @@
     {% endfor %}
   </tbody>
 </table>
+</section>
 {% endif %}
 {% if !claims.is_empty() %}
+<section class="panel">
 <h2>Fix claims</h2>
 <ul class="notes">
   {% for claim in claims %}<li><strong>{{ claim.author }}</strong> <span class="muted">{{ claim.created_at|when }}</span><br>{{ claim.body }}</li>{% endfor %}
 </ul>
+</section>
 {% endif %}
 {% if !timeline.is_empty() %}
+<section class="panel">
 <h2>Timeline</h2>
 <ol class="timeline">
   {% for event in timeline %}
@@ -140,6 +151,7 @@
   </li>
   {% endfor %}
 </ol>
+</section>
 {% endif %}
 {% let notes_action = format!("{}/findings/{}/notes", self.base, self.finding.id) %}
 {% let can_add_note = can_note %}

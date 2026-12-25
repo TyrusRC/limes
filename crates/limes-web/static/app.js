@@ -163,24 +163,3 @@ if (railToggle) {
     }
   });
 }
-
-/* Info hint toggle */
-document.addEventListener("click", function(e) {
-  var btn = e.target.closest(".info-toggle");
-  if (btn) {
-    var bubble = document.getElementById(btn.getAttribute("aria-controls"));
-    if (bubble) {
-      var show = bubble.hidden;
-      bubble.hidden = !show;
-      btn.setAttribute("aria-expanded", show ? "true" : "false");
-    }
-    e.stopPropagation();
-    return;
-  }
-  /* Close open bubbles when clicking outside */
-  document.querySelectorAll(".info-bubble:not([hidden])").forEach(function(b) {
-    b.hidden = true;
-    var t = document.querySelector('[aria-controls="' + b.id + '"]');
-    if (t) t.setAttribute("aria-expanded", "false");
-  });
-});

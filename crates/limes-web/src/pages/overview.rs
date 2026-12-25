@@ -6,7 +6,7 @@ use limes_db::{
     briefing,
     dashboard::{self, TargetProblem, WeekChanges, WeekTotal},
     findings,
-    inventory::{self, PortFilter, Slice},
+    inventory::{self, PortFilter, Slice, TechnologyFilter},
     manual_findings,
     overview::{self, CategoryView, PreviewView, SnapshotRow},
 };
@@ -42,9 +42,6 @@ pub struct SeverityCount {
     pub label: &'static str,
     pub count: i64,
     pub href: String,
-    /// The segment of the stacked bar, in a box [`BAR_WIDTH`] wide.
-    pub x: i64,
-    pub width: i64,
 }
 
 /// A labelled number that links to the list behind it. `width` is its bar against the largest of its group.
@@ -66,6 +63,8 @@ pub struct FixRow {
     pub asset_gain: u32,
     pub href: String,
     pub manual: bool,
+    /// An open finding of this issue has a CVE that attackers use now.
+    pub exploited: bool,
 }
 
 pub struct HostRow {
@@ -102,19 +101,6 @@ fn scale(mut items: Vec<Item>) -> Vec<Item> {
         };
     }
     items
-}
-
-/// Lays the severities side by side, leaving a gap between segments.
-fn stack(counts: &mut [SeverityCount]) {
-    const GAP: i64 = 4;
-    let total: i64 = counts.iter().map(|entry| entry.count).sum();
-    let mut x = 0;
-    for entry in counts.iter_mut().filter(|entry| entry.count > 0) {
-        let share = entry.count * BAR_WIDTH / total.max(1);
-        entry.x = x;
-        entry.width = (share - GAP).max(6);
-        x += entry.width + GAP;
-    }
 }
 
 /// SVG points for the score history, oldest to the left, in a 1000 by 950 box.
@@ -300,6 +286,7 @@ pub struct OverviewPage {
     delta: Option<Delta>,
     scored_assets: i64,
     total_assets: i64,
+    has_assets: bool,
     open_findings: i64,
     /// Open findings of high or critical severity.
     urgent: i64,
@@ -312,6 +299,9 @@ pub struct OverviewPage {
     /// Some issue to fix gives the rating no points.
     has_asset_only_fix: bool,
     severities: Vec<SeverityCount>,
+    /// The technologies seen on the most hosts.
+    technologies: Vec<Item>,
+    technologies_href: String,
     attention: Vec<Item>,
     fixes: Vec<FixRow>,
     week: WeekChanges,
@@ -352,10 +342,12 @@ fn delta(history: &[SnapshotRow]) -> Option<Delta> {
 async fn fix_first(state: &AppState, project_id: i64, base: &str) -> Result<Vec<FixRow>, AppError> {
     let mut groups = findings::list_issue_groups(&state.pool, project_id).await?;
     let gains = overview::issue_gains(&state.pool, project_id).await?;
+    let exploited = dashboard::exploited_definitions(&state.pool, project_id).await?;
     let gain = |id: &str| gains.get(id).copied();
     groups.sort_by_key(|group| {
         let gain = gain(&group.definition_id);
         std::cmp::Reverse((
+            exploited.contains(&group.definition_id),
             group.worst_severity,
             gain.map_or(0, |gain| gain.project),
             gain.map_or(0, |gain| gain.assets),
@@ -373,6 +365,7 @@ async fn fix_first(state: &AppState, project_id: i64, base: &str) -> Result<Vec<
                 "{base}/findings?{}",
                 query_string(&[("definition", &group.definition_id)])
             ),
+            exploited: exploited.contains(&group.definition_id),
             title: group.title,
             manual: group.manual,
         })
@@ -448,50 +441,37 @@ pub async fn show(
         )
     };
 
-    let mut severities: Vec<SeverityCount> = SEVERITY_ORDER
+    let severities: Vec<SeverityCount> = SEVERITY_ORDER
         .iter()
         .map(|(index, label)| SeverityCount {
             label,
             count: counts[*index],
             href: findings_link("severity", label),
-            x: 0,
-            width: 0,
         })
         .collect();
-    stack(&mut severities);
 
+    let technologies = inventory::technologies(
+        pool,
+        project_id,
+        &TechnologyFilter {
+            search: None,
+            source: None,
+            sort: None,
+        },
+        Slice {
+            limit: 8,
+            offset: 0,
+        },
+    )
+    .await?;
     let certificates = inventory::certificate_expiry(pool, project_id).await?;
     let waiting = dashboard::waiting(pool, project_id).await?;
     let exploited = dashboard::known_exploited(pool, project_id).await?;
     let overdue = dashboard::overdue_findings(pool, project_id).await?;
     let urgent = counts[3] + counts[4];
     let targets = dashboard::target_problems(pool, project_id, None).await?;
+    // The counts beside this list (exploited, severe, certificates) are not repeated in it.
     let mut attention: Vec<Item> = [
-        (
-            "Findings with an actively exploited CVE",
-            exploited,
-            findings_link("exploitation", "kev"),
-        ),
-        (
-            "Critical findings",
-            counts[4],
-            findings_link("severity", "critical"),
-        ),
-        (
-            "High findings",
-            counts[3],
-            findings_link("severity", "high"),
-        ),
-        (
-            "Expired certificates",
-            certificates.expired,
-            certificates_link("expired"),
-        ),
-        (
-            "Certificates expiring within 30 days",
-            certificates.within_30_days,
-            certificates_link("30_days"),
-        ),
         (
             "Findings past their SLA due date",
             overdue,
@@ -562,14 +542,19 @@ pub async fn show(
     );
     let certificate_bars = scale(
         [
-            ("Expired", certificates.expired, "expired", "fill-high"),
+            ("Expired", certificates.expired, "expired", "fill-critical"),
             (
                 "Within 30 days",
                 certificates.within_30_days,
                 "30_days",
+                "fill-high",
+            ),
+            (
+                "31 to 90 days",
+                certificates.within_90_days,
+                "90_days",
                 "fill-medium",
             ),
-            ("31 to 90 days", certificates.within_90_days, "90_days", ""),
             ("Later", certificates.later, "later", ""),
         ]
         .into_iter()
@@ -595,6 +580,8 @@ pub async fn show(
         .collect();
     let (checked, scored_assets, total_assets) =
         dashboard::assessed_per_category(pool, project_id).await?;
+    // Scores appear only after a scoring run, so they cannot tell whether the project is empty.
+    let has_assets = dashboard::has_assets(pool, project_id).await?;
     let open = findings::category_counts(pool, project_id).await?;
     let categories = category_rows(score.categories, &open, &checked, &base);
     let fixes = fix_first(&state, project_id, &base).await?;
@@ -614,6 +601,7 @@ pub async fn show(
             delta: delta(&history),
             scored_assets,
             total_assets,
+            has_assets,
             open_findings: counts.iter().sum(),
             urgent,
             exploited,
@@ -621,6 +609,20 @@ pub async fn show(
             expiring_certificates: certificates.within_30_days,
             has_asset_only_fix: fixes.iter().any(|fix| fix.gain == 0),
             severities,
+            technologies: technologies
+                .into_iter()
+                .map(|technology| Item {
+                    href: format!(
+                        "{base}/assets/services?{}",
+                        query_string(&[("technology", &technology.name)])
+                    ),
+                    label: technology.name,
+                    count: technology.host_count,
+                    width: 0,
+                    class: "",
+                })
+                .collect(),
+            technologies_href: format!("{base}/assets/technologies"),
             attention,
             fixes,
             week: dashboard::week_changes(pool, project_id).await?,

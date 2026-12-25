@@ -41,13 +41,15 @@ pub struct ProjectNav {
     pub name: String,
     pub slug: String,
     pub items: Vec<NavItem>,
+    /// The pages under Settings, as tabs; empty outside them.
+    pub settings: Vec<NavItem>,
     pub is_archived: bool,
 }
 
 #[derive(Clone)]
 pub struct NavItem {
     pub label: &'static str,
-    /// The icon's name in `static/icons.svg`.
+    /// The icon's name in `src/icons.svg`.
     pub icon: &'static str,
     pub href: String,
     pub is_current: bool,
@@ -74,6 +76,7 @@ pub enum Section {
     Targets,
     Subsidiaries,
     Assets,
+    Technologies,
     Review,
     Scans,
     Findings,
@@ -114,13 +117,14 @@ impl Section {
         )
     }
 
-    const ALL: [(Self, &'static str, &'static str); 23] = [
+    const ALL: [(Self, &'static str, &'static str); 24] = [
         (Self::Overview, "Overview", ""),
         (Self::Findings, "Findings", "/findings"),
         (Self::AttackPaths, "Attack paths", "/attack-paths"),
         (Self::Targets, "Targets", "/targets"),
         (Self::Subsidiaries, "Subsidiaries", "/subsidiaries"),
         (Self::Assets, "Assets", "/assets"),
+        (Self::Technologies, "Technologies", "/assets/technologies"),
         (Self::Review, "Review", "/review"),
         (Self::Scans, "Scans", "/scans"),
         (Self::Monitoring, "Monitoring", "/monitoring"),
@@ -128,6 +132,7 @@ impl Section {
         (Self::Remediation, "Remediation", "/remediation"),
         (Self::Notifications, "Notifications", "/notifications"),
         (Self::Reports, "Reports", "/reports"),
+        (Self::Settings, "Project", "/settings"),
         (Self::Integrations, "Integrations", "/integrations"),
         (Self::AlertRules, "Alert rules", "/alert-rules"),
         (Self::ScanIdentity, "Scan identity", "/scan-identity"),
@@ -141,7 +146,6 @@ impl Section {
         ),
         (Self::Members, "Members", "/members"),
         (Self::Audit, "Audit log", "/audit"),
-        (Self::Settings, "Project", "/settings"),
     ];
 
     /// The navigation group a section starts, if it is the first of one.
@@ -150,7 +154,6 @@ impl Section {
             Self::Overview => Some("Posture"),
             Self::Targets => Some("Inventory"),
             Self::Remediation => Some("Respond"),
-            Self::Integrations => Some("Settings"),
             _ => None,
         }
     }
@@ -158,11 +161,12 @@ impl Section {
     fn icon(self) -> &'static str {
         match self {
             Self::Overview => "layout-dashboard",
-            Self::Findings => "triangle-alert",
+            Self::Findings => "shield-alert",
             Self::AttackPaths => "route",
             Self::Targets => "globe",
-            Self::Subsidiaries => "folder",
+            Self::Subsidiaries => "building-2",
             Self::Assets => "boxes",
+            Self::Technologies => "cpu",
             Self::Review => "inbox",
             Self::Scans => "radar",
             Self::Monitoring => "activity",
@@ -174,17 +178,18 @@ impl Section {
             Self::AlertRules => "siren",
             Self::ScanIdentity => "fingerprint",
             Self::Sla => "calendar-clock",
-            Self::Exclusions => "shield-check",
+            Self::Exclusions => "ban",
             Self::Zones => "network",
-            Self::RemediationRules => "wrench",
+            Self::RemediationRules => "list-checks",
             Self::Members => "users",
             Self::Audit => "scroll-text",
-            Self::Settings => "settings",
+            Self::Settings => "sliders-horizontal",
             Self::Search => "search",
         }
     }
 
-    /// The links for `slug`; the pages under Settings are only offered to admins.
+    /// The links for `slug`. The pages under Settings are only offered to admins: one link in the sidebar leads to
+    /// them, and on each of them `settings` holds the way to the others.
     pub fn nav(
         self,
         name: &str,
@@ -192,26 +197,42 @@ impl Section {
         can_manage: bool,
         unread_notifications: i64,
     ) -> ProjectNav {
-        let items = Self::ALL
+        let link = |(section, label, path): &(Self, &'static str, &'static str)| NavItem {
+            label,
+            icon: section.icon(),
+            href: format!("/projects/{slug}{path}"),
+            is_current: *section == self,
+            heading: section.heading(),
+            badge: if *section == Self::Notifications {
+                badge_text(unread_notifications)
+            } else {
+                None
+            },
+        };
+        let (settings, sections): (Vec<_>, Vec<_>) = Self::ALL
             .iter()
-            .filter(|(section, _, _)| can_manage || !section.is_admin_only())
-            .map(|(section, label, path)| NavItem {
-                label,
-                icon: section.icon(),
-                href: format!("/projects/{slug}{path}"),
-                is_current: *section == self,
-                heading: section.heading(),
-                badge: if *section == Self::Notifications {
-                    badge_text(unread_notifications)
-                } else {
-                    None
-                },
-            })
-            .collect();
+            .partition(|(section, _, _)| section.is_admin_only());
+        let mut items: Vec<NavItem> = sections.into_iter().map(link).collect();
+        if can_manage {
+            items.push(NavItem {
+                label: "Settings",
+                icon: "settings",
+                href: format!("/projects/{slug}/settings"),
+                is_current: self.is_admin_only(),
+                heading: Some("Project"),
+                badge: None,
+            });
+        }
+        let settings = if can_manage && self.is_admin_only() {
+            settings.into_iter().map(link).collect()
+        } else {
+            Vec::new()
+        };
         ProjectNav {
             name: name.to_owned(),
             slug: slug.to_owned(),
             items,
+            settings,
             is_archived: false,
         }
     }
