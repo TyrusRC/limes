@@ -8,6 +8,9 @@ Notable changes for people who run or use Limes. The format follows
 
 First release: attack-surface management for the root domains you own.
 
+### Fixed
+- The SLA policy page no longer fails with an error once a project has a fixed finding.
+
 ### Added
 - A new look, in light and dark: the rating as a wall raised up to the score, severity marks that read without colour, and
   motion that is off when the system asks for less of it. The overview puts what is exploited first and marks it, an
