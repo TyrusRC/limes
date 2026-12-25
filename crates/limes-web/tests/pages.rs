@@ -4955,6 +4955,19 @@ async fn the_out_of_band_server_must_be_public_https_and_is_audited(pool: PgPool
         StatusCode::UNPROCESSABLE_ENTITY
     );
     assert_eq!(
+        save("https://oob.example.com,evil.example.com").await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let short = lab
+        .app
+        .post(
+            &lab.admin,
+            "/projects/alpha/settings/oob",
+            &[("url", "https://oob.example.com"), ("token", "abc")],
+        )
+        .await;
+    assert_eq!(short.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
         save("https://oob.example.com/").await,
         StatusCode::SEE_OTHER
     );

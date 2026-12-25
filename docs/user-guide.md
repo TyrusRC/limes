@@ -37,7 +37,8 @@ Project admins find **Project** under Settings.
 - **Out-of-band server** (off by default): some checks only work when the target calls back to a server that listens
   for it ([interactsh](https://github.com/projectdiscovery/interactsh)). Enter your own server as `https://host`, with
   its token if it asks for one. `maximum` and `custom` scans then run those checks, and whatever the targets send back
-  goes to that server; without it they do not run. Scans never close the findings of these checks: resolve them
+  goes to that server; without it they do not run. The checks are a short reviewed list
+  (`scripts/oob-templates.txt`), not every callback check of nuclei. Scans never close the findings of these checks: resolve them
   yourself. The address must be public. Empty the field to switch it off.
 - **Delete** asks you to type the project name. It removes the project with its assets, findings, scans, reports,
   settings and members and cannot be undone. The instance audit log records it; earlier audit events stay there.

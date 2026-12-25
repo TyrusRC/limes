@@ -12,7 +12,9 @@
 # signed templates of that release; nuclei-user.crt next to this script verifies them at scan time.
 set -euo pipefail
 
-readonly DESTINATION="${1:?usage: fetch-tools.sh <destination-directory>}"
+# Absolute: parts of this script change directory.
+DESTINATION="$(realpath -m -- "${1:?usage: fetch-tools.sh <destination-directory>}")"
+readonly DESTINATION
 readonly TOOLS=(subfinder dnsx httpx katana gau vigil groma nuclei)
 
 if [[ "$(uname -m)" != "x86_64" ]]; then
@@ -164,6 +166,8 @@ cp -r "${gated}" "${bundle}/"
 ids_of() { find "$@" -type f -name '*.yaml' -exec sed -n 's/^id: *//p' {} + | tr 'A-Z' 'a-z' | sort -u; }
 duplicate="$(comm -12 <(ids_of "${bundle}/custom") <(ids_of "${bundle}/http" "${bundle}/gated" "${bundle}/network" "${bundle}/dns" "${bundle}/ssl"))"
 if [[ -n "${duplicate}" ]]; then echo "error: custom template ids already used: ${duplicate}" >&2; exit 1; fi
+# Of the templates that wait for a callback, only the reviewed ones stay.
+bash "$(dirname "$0")/oob-templates.sh" "$(dirname "$0")/oob-templates.txt" "${bundle}"
 cp "${templates}/LICENSE.md" "${bundle}/"
 grep -rhoE 'helpers/(payloads|wordlists)/[A-Za-z0-9_.-]+' "${bundle}" | sort -u | while read -r helper; do
   if [[ -f "${templates}/${helper}" ]]; then install -D -m 0644 "${templates}/${helper}" "${bundle}/${helper}"; fi

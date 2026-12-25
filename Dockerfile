@@ -46,7 +46,7 @@ ARG CUSTOM_TEMPLATES_SHA256=95cbce9b7800d9df1623c6ee84faeaf0fa7476efd6cc2fcc50e2
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl unzip \
     && rm -rf /var/lib/apt/lists/*
-COPY scripts/fetch-tools.sh scripts/unsafe-templates.awk scripts/intrusive-templates.awk scripts/protocol-templates.awk scripts/denied-templates.txt scripts/allow-templates.sh scripts/allowed-templates.txt scripts/gated-templates.txt scripts/network-templates.txt scripts/nuclei-user.crt /usr/local/bin/
+COPY scripts/fetch-tools.sh scripts/unsafe-templates.awk scripts/intrusive-templates.awk scripts/protocol-templates.awk scripts/denied-templates.txt scripts/allow-templates.sh scripts/allowed-templates.txt scripts/gated-templates.txt scripts/network-templates.txt scripts/nuclei-user.crt scripts/oob-templates.sh scripts/oob-templates.txt /usr/local/bin/
 RUN SUBFINDER_VERSION="$SUBFINDER_VERSION" SUBFINDER_SHA256="$SUBFINDER_SHA256" \
     DNSX_VERSION="$DNSX_VERSION" DNSX_SHA256="$DNSX_SHA256" \
     HTTPX_VERSION="$HTTPX_VERSION" HTTPX_SHA256="$HTTPX_SHA256" \

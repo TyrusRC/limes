@@ -1,0 +1,63 @@
+# The only templates shipped that wait for an out-of-band callback (they run when a project set its own server). Each
+# request was read: GET only, the target is only asked to fetch a URL on that server; no command or file inclusion,
+# nothing written, sent or created on the target, no login and no third party. Every other template naming interactsh
+# is deleted from the bundle (oob-templates.sh). The lines are `sha256sum` output, so a changed template stops the
+# image build until someone has read it again.
+805bb3d9886d8ce500e0e3257eca9823047d7ef1cc0701533772f3ab41ee69d4  http/cves/2014/CVE-2014-4210.yaml
+82544d230e2a20ab6bfeac7653e465efb368998535693aab36c7215e0c4d458c  http/cves/2015/CVE-2015-8813.yaml
+79281edf851e1349f60ec38b983be38375ff96a09834f995c36fd093cb6990b0  http/cves/2017/CVE-2017-0929.yaml
+626ace454802b2480a1f8446a00ef1057479716ffbfec594de325250fa98ba14  http/cves/2017/CVE-2017-18598.yaml
+5a52de5b44b1ed3aa742b8a9c0cc2de648b8255df9e624963f3920f67814debc  http/cves/2017/CVE-2017-9506.yaml
+c61cbb5193c60a58a337a91f750ab120db278dbe8b2340a4fc42b48abb5fe569  http/cves/2020/CVE-2020-10770.yaml
+75ec092819aa1ac459c9cbb525c3b7cf00431b6628e8b928bcfc12b3897ece02  http/cves/2020/CVE-2020-16248.yaml
+8e206e3c7f0826bf9b205a89b7cc284d9392313a07841c02997ac785f7c366e5  http/cves/2020/CVE-2020-28976.yaml
+fcbbac43585a1104626c9d987566c97924aca6d4710b12657f961948b654c05c  http/cves/2020/CVE-2020-36884.yaml
+819587fdace2050005d96569e11adc7ff9b865567b35d2ae5ae2f4e43f87c0c7  http/cves/2020/CVE-2020-5412.yaml
+092053339187ec3708e6ac4965c14e96a1051e2515db32d7c38b7912e8b70ce4  http/cves/2020/CVE-2020-5775.yaml
+bdcb98ff0bf82514c8fd41f200e9d2616fad43a3a4e66d1c67b61e232ab0e801  http/cves/2020/CVE-2020-7796.yaml
+85905e817b2828a547332d5a0e781c2fc98e3e83a166984e1cb88831154d6a6a  http/cves/2021/CVE-2021-26072.yaml
+7aaf0efed8d1922594532d7a17def1fe032f8e66ee25f941fc1dcf7f21f37391  http/cves/2021/CVE-2021-40438.yaml
+f740a23fea36a61f2280ef2a8e977a7013746ef5f4357c0045982842be08d4f4  http/cves/2021/CVE-2021-45967.yaml
+d9d25c5f1b483291c16a99c1145d2b4d88ee5f59df8874d7a70ea899ebf182bc  http/cves/2022/CVE-2022-0591.yaml
+5ed2dcab8a6a12eafb7b836aa16905a1ded7b5fadfa865ef957d07f13d6d349d  http/cves/2022/CVE-2022-1711.yaml
+80a71319a44138df0c3bc404ddaab84ad0ec45625e6382bbee425092f67b465a  http/cves/2022/CVE-2022-24129.yaml
+a93d10d08daf40b52acb48dd760289ee61d286f54e0878766377c47eca9ef6b9  http/cves/2023/CVE-2023-27159.yaml
+1276a020caf6e26b279550b4507afc0336ca0c4b0ec42de9dc7eb80ff98596e7  http/cves/2023/CVE-2023-30019.yaml
+9ac4274383144c2463614516b85b738f654b6ae35408397e941bd0d6e45bc806  http/cves/2023/CVE-2023-3578.yaml
+35559bfcf6e552b2b7341872325fdf82d8b9f7ac0a3ff1d6cdebc80d250e1f9c  http/cves/2023/CVE-2023-41763.yaml
+7896574567f7b36fd68fdd1f40ce82504acb11763d757e8ee1905e542660f0fa  http/cves/2023/CVE-2023-48023.yaml
+48d5d17850374b20ee1219aca9bffa790b7967f887cca465a2ed3d9650694e32  http/cves/2023/CVE-2023-5974.yaml
+d8fc167e637aea45767ebabf72b9de302a535e7c9495f558df0863cf48202e98  http/cves/2024/CVE-2024-24759.yaml
+c78d425baf9431ab1651eb4c54e66a189e4b734947ccbd4394c1e343bcff7936  http/cves/2024/CVE-2024-29028.yaml
+d90f4ce623d4e7e1a924997322e3462e7f2de990595f3c52c2d681f7f07159e3  http/cves/2024/CVE-2024-29030.yaml
+eec23bc3791be21003c30a9fa1b087c3e04685e40d7e8dd1edb7f26572808090  http/cves/2024/CVE-2024-36675.yaml
+03911acf4fa1acc01b2da489ef99f5978dab6941a0573945e94790588acc4567  http/cves/2024/CVE-2024-38514.yaml
+ccefd2390f87e970add89d72ab870e8023404aff2ea714123f26e3a5a7b26c3f  http/cves/2024/CVE-2024-4399.yaml
+5a6ab38dbeece79fd85c0b3ede90125884e7e61994c9c9bee9a90df482c2586c  http/cves/2024/CVE-2024-54330.yaml
+3324c1f09dc71f09bef7a96babba77dcb94b6020cd652392355e94cc2b700334  http/cves/2025/CVE-2025-24354.yaml
+b98bf33f3b06ca57e7a9c267d123956f4ddb1d04f2bbf527141dffdbce1dcc72  http/cves/2025/CVE-2025-27888.yaml
+b2264966701107405d5400875d4c68f86271c71f36d5e38263203e608ea336b0  http/cves/2025/CVE-2025-55303.yaml
+b0aa36e3f8fde3427b6154b6986f31892b154a742b8c40a8999ea075a33d8a9d  http/cves/2025/CVE-2025-56520.yaml
+5e64774aa2eb48d64f71ee07a85b0c8db50dce0a030cb7e2341430c012b59294  http/cves/2025/CVE-2025-57822.yaml
+310fa78a601d871dee71bb9cdec28dddea1e49033098269525d5ae27dfbc7611  http/cves/2025/CVE-2025-64525.yaml
+f04070b61f48e4697fb7a30cde5c85808d3a4035968159156d3ec1dd0750fb69  http/cves/2025/CVE-2025-71258.yaml
+977c1d8cbc7ec74831444e2b0ae8ac7ed23d3faddaf4d81d84d2966bcc80e182  http/cves/2025/CVE-2025-71259.yaml
+ee8fa47c113de00904dc6a960869eb84c577b47d03751658e9803aa1094d1eb7  http/cves/2026/CVE-2026-116205.yaml
+9044000e9f0417b9f315deaaba45daf29d88ab64ad0cc2c9bc5592d4ff408d88  http/cves/2026/CVE-2026-13147.yaml
+2146f55ce379b1a07b00d472e8755e722aa47594a6e47bf0b7e9e109c8c16a5c  http/cves/2026/CVE-2026-27797.yaml
+5fb63ea21ec73577df6a65ecb274a5e14f239e076cb75c26bed336e9c6d70644  http/cves/2026/CVE-2026-34577.yaml
+11a7a7ef72c9c42b089319f7374b834d89482604c1da859f51c8ffc258896656  http/cves/2026/CVE-2026-35037.yaml
+19ee81788180ba71ea5e14343150f50167a44316e9af2af2630b48a3bb4d9ab0  http/cves/2026/CVE-2026-40242.yaml
+44d346af8c5b03a94c4a937da5d0d45b62f45983ccbac6a57ddb800daf38e374  http/cves/2026/CVE-2026-41130.yaml
+be97f08edbbe6b1d96deee42badd87a0f64ea7a95e55f585944ffe1a1f4ad68b  http/cves/2026/CVE-2026-65442.yaml
+5e61fc3a81ef1b87ac75a1770d5adfedfa1c191131d6dcb03f7c36881afd7854  http/miscellaneous/external-service-interaction.yaml
+850996aa53e469b13264610f74bd34702218dcf37352a5b7578217f278e5573b  http/misconfiguration/cloudflare-image-ssrf.yaml
+3df5c0a77abdcdd26bc49d7cbd07284ae1230666c325a1db3f79dac00372dc06  http/misconfiguration/linkerd-ssrf-detect.yaml
+8b5e05d8e26f786d5e3d8605531c828a88a80069e5e16d7b723334fce1ab7253  http/misconfiguration/titiler-ssrf.yaml
+5e094aa933d7e99a31b8347e2b1d3f122366a00d03941ab681c66bda4e5c6da2  http/misconfiguration/tls-sni-proxy.yaml
+0e6e6c16ee061ca4e892f3b5b87ded69b5bd56104bb2cc92c5d984f4e7b00817  http/vulnerabilities/generic/oob-header-based-interaction.yaml
+24866f82b43c6df89f1f1fade5232bc4331234174cb380c5f36aeef918597caa  http/vulnerabilities/generic/oob-param-based-interaction.yaml
+a833fb378c48fd99896c7526b49f976732408d34124ec1ea2e55f281e9221390  http/vulnerabilities/generic/request-based-interaction.yaml
+bc5b142f7e5b557b2b868549da64190eab6840f5a78cb0c8a68fed912d3745e0  http/vulnerabilities/other/umbraco-base-ssrf.yaml
+53f29401c96ab2885e4914f4d0e17ad26ce30f89ae3f430bf839724088776776  http/vulnerabilities/other/zimbra-preauth-ssrf.yaml
+0087230a28fca14c417af5330b450e3a0a4edb37ea060e79d47a32d0e87b7d27  http/vulnerabilities/wordpress/wordpress-ssrf-oembed.yaml

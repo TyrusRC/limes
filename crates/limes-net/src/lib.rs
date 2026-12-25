@@ -19,4 +19,4 @@ pub use fetch::{
 };
 pub use records::{MAX_RECORD_CHARS, MAX_RECORDS, RecordAnswer, RecordKind, SystemRecordResolver};
 pub use resolve::{Resolve, SystemResolver, resolve_vetted};
-pub use url_policy::vet_url;
+pub use url_policy::{vet_oob_origin, vet_url};

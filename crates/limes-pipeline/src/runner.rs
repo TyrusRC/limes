@@ -1629,9 +1629,10 @@ where
             return None;
         }
     };
-    // Checked when it was saved; the name can point elsewhere by now.
-    let url = limes_net::vet_url(&server.url).ok()?;
-    // `vet_url` has refused a non-public literal address.
+    // Checked when it was saved; the name can point elsewhere by now. nuclei resolves it again on its own, so this
+    // is no guard against a server that answers differently then (docs/security-model.md).
+    let origin = limes_net::vet_oob_origin(&server.url)?;
+    let url = limes_net::vet_url(&origin).ok()?;
     if let Some(name) = url.domain()
         && limes_net::resolve_vetted(env.resolver.as_ref(), name)
             .await
@@ -1643,7 +1644,10 @@ where
         );
         return None;
     }
-    Some(server)
+    Some(OobServer {
+        url: origin,
+        ..server
+    })
 }
 
 /// Ports of the vetted hosts on which TLS was seen: a certificate the web probe read, or a port the network scan named

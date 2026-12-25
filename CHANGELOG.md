@@ -14,7 +14,8 @@ First release: attack-surface management for the root domains you own.
   network-service checks (unauthenticated Redis, MongoDB, memcached, ZooKeeper, Docker, JDWP and others) on the open
   ports they are for. Custom can pick TCP. The build needs `CUSTOM_TEMPLATES_VERSION` and `CUSTOM_TEMPLATES_SHA256`.
 - A per-project out-of-band (interactsh) server, off by default, enables the checks that wait for a callback in maximum
-  and custom scans.
+  and custom scans. Only a reviewed list of callback-only templates waits for it; all other
+  interactsh templates, including some that named public interactsh hosts and ran before, are no longer shipped.
 - More tables sort by their column headings (workers, exclusions, portfolios, subsidiaries, remediation).
 
 - WAF audit (off by default, per project): two normal requests and one harmless attack-looking query string per web

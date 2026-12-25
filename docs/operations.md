@@ -53,6 +53,8 @@ For an installation that runs a released image instead of building from source, 
   something on a target to `scripts/denied-templates.txt`.
 - Network templates: after a nuclei templates bump the build fails if a file in `scripts/network-templates.txt`
   changed. Read it again before updating its line.
+- Out-of-band templates: `scripts/oob-templates.txt` pins the reviewed ones by content. After a bump the build fails on
+  a changed one: read it again. New ones are deleted until listed.
 - Screenshot browser: `OBSCURA_VERSION` and `OBSCURA_SHA256` in `Dockerfile`, the `obscura-x86_64-linux.tar.gz` line
   of the release's `SHA256SUMS` (github.com/h4ckf0r0day/obscura). The browser has no sandbox of its own and is young:
   read the release notes, and after a bump check again that every request goes to `--proxy` (run

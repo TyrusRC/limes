@@ -50,6 +50,25 @@ pub fn vet_url(raw: &str) -> Result<Url, NetError> {
     }
 }
 
+/// An out-of-band server as it is handed to nuclei: the `https` origin of a public host, or `None`. The host is
+/// letters, digits, dots and hyphens, or a bracketed IPv6 address: nuclei reads a comma as a list of servers, which a
+/// URL parser lets through.
+pub fn vet_oob_origin(raw: &str) -> Option<String> {
+    let url = vet_url(raw).ok()?;
+    let is_plain_host = match url.host()? {
+        Host::Domain(name) => name.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-".contains(&byte)
+        }),
+        Host::Ipv4(_) | Host::Ipv6(_) => true,
+    };
+    let is_origin = url.scheme() == "https"
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none();
+    let origin = url.as_str().trim_end_matches('/');
+    (is_plain_host && is_origin && origin.len() <= 300).then(|| origin.to_owned())
+}
+
 fn vet_domain(domain: &str) -> Result<(), NetError> {
     let name = domain.trim_end_matches('.');
     if !name.contains('.') {
@@ -92,6 +111,35 @@ mod tests {
             "data:text/plain,x",
         ] {
             assert!(refused(raw), "{raw}");
+        }
+    }
+
+    #[test]
+    fn an_oob_server_is_one_public_https_origin() {
+        assert_eq!(
+            vet_oob_origin("https://OOB.Example.com/").as_deref(),
+            Some("https://oob.example.com")
+        );
+        assert_eq!(
+            vet_oob_origin("https://[2606:4700::1111]:8443").as_deref(),
+            Some("https://[2606:4700::1111]:8443")
+        );
+        for refused in [
+            "http://oob.example.com",
+            "https://oob.example.com,evil.example.com",
+            "https://a,b.example.com",
+            "https://oob_x.example.com",
+            "https://127.0.0.1",
+            "https://10.0.0.1",
+            "https://[::1]",
+            "https://[fd00::1]",
+            "https://oob.internal",
+            "https://user:pw@oob.example.com",
+            "https://oob.example.com/path",
+            "https://oob.example.com?x=1",
+            "oob.example.com",
+        ] {
+            assert_eq!(vet_oob_origin(refused), None, "{refused}");
         }
     }
 

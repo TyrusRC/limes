@@ -2331,6 +2331,7 @@ dependencies = [
  "limes-core",
  "limes-crypto",
  "limes-db",
+ "limes-exec",
  "limes-graph",
  "limes-net",
  "limes-notify",

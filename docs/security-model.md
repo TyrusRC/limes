@@ -120,7 +120,13 @@ What is built, and how it is protected.
   port, only against hosts the network scan found that port open on (nuclei connects to the port of its input; IPv6 address targets are left out), with
   no scan identity, never outside the owned roots, and with the same restricted environment as the `ssl` run.
 - **Out-of-band server.** Off by default, set per project by a project admin (audited; the token is sealed). It must be
-  an `https` origin on a public address, checked when saved and again before each run; the token reaches nuclei in a
+  an `https` origin on a public address (a host name of letters, digits, dots and hyphens, or a bracketed IPv6
+  address), checked when saved and again before each run. nuclei resolves the name and follows the server's answers on
+  its own: the check does not pin the address, so a name that changes its answer (DNS rebinding) or a server that
+  redirects can make the worker's nuclei connect to an internal address. Set only a server you operate or trust. Only
+  the templates of `scripts/oob-templates.txt` wait for a callback: each was read (GET only, fetch this URL, nothing
+  run or written), and the image build deletes every other template that names interactsh. A changed listed template
+  fails the build; the token reaches nuclei in a
   `0600` `-config` file, not the argument vector. It applies to `maximum` and `custom` runs, never to the default-login
   runs. nuclei talks to that server itself, outside the scope gate, and targets contact it too. nuclei ignores an
   unreachable server silently, so these templates never count as coverage.

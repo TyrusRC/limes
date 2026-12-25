@@ -4,6 +4,7 @@ use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
 use limes_db::oob::{self, OobSetting};
 use limes_db::{projects, record_audit_event, scans, screenshots};
+use limes_exec::MIN_SECRET_LEN;
 use serde::Deserialize;
 
 use super::support::base_url;
@@ -98,17 +99,6 @@ pub struct OobForm {
 
 const MAX_OOB_TOKEN_CHARS: usize = 200;
 
-/// The server as stored: an `https` origin on a public host, or why not.
-fn oob_url(raw: &str) -> Option<String> {
-    let url = limes_net::vet_url(raw).ok()?;
-    let is_origin = url.scheme() == "https"
-        && url.path() == "/"
-        && url.query().is_none()
-        && url.fragment().is_none();
-    let origin = url.as_str().trim_end_matches('/');
-    (is_origin && origin.len() <= 300).then(|| origin.to_owned())
-}
-
 pub async fn set_oob(
     State(state): State<AppState>,
     principal: Principal,
@@ -121,7 +111,7 @@ pub async fn set_oob(
     let setting = if raw.is_empty() {
         None
     } else {
-        let Some(url) = oob_url(raw) else {
+        let Some(url) = limes_net::vet_oob_origin(raw) else {
             let errors = refused(
                 "Enter the server as https://host, with no path, on a public address. Nothing was saved.",
             );
@@ -141,7 +131,8 @@ pub async fn set_oob(
                 .filter(|stored| stored.url == url)
                 .and_then(|stored| stored.sealed_token)
         } else {
-            let is_plain = token.chars().count() <= MAX_OOB_TOKEN_CHARS
+            // A shorter one could not be redacted from tool output, and the run would fail on it.
+            let is_plain = (MIN_SECRET_LEN..=MAX_OOB_TOKEN_CHARS).contains(&token.len())
                 && token.chars().all(|c| c.is_ascii_graphic());
             let sealed = state
                 .secrets
@@ -154,7 +145,7 @@ pub async fn set_oob(
                 });
             let Some(sealed) = sealed else {
                 let errors = refused(
-                    "The token cannot be stored: it is up to 200 characters without spaces, and needs the server's secret key. Nothing was saved.",
+                    "The token cannot be stored: it is 4 to 200 characters without spaces, and needs the server's secret key. Nothing was saved.",
                 );
                 return render(
                     &state,
@@ -177,31 +168,6 @@ pub async fn set_oob(
     )
     .await?;
     Ok(back(&state, &scope, Flash::OobSaved))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::oob_url;
-
-    #[test]
-    fn only_a_public_https_origin_is_a_server() {
-        assert_eq!(
-            oob_url("https://oob.example.com/").as_deref(),
-            Some("https://oob.example.com")
-        );
-        for refused in [
-            "http://oob.example.com",
-            "https://127.0.0.1",
-            "https://10.0.0.1",
-            "https://oob.internal",
-            "https://user:pw@oob.example.com",
-            "https://oob.example.com/path",
-            "https://oob.example.com?x=1",
-            "oob.example.com",
-        ] {
-            assert_eq!(oob_url(refused), None, "{refused}");
-        }
-    }
 }
 
 async fn audit(

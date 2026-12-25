@@ -5,6 +5,7 @@ use crate::sink::{BoxFuture, IdentityError, IdentityHeader, IdentityProvider};
 use limes_crypto::SecretBox;
 use limes_db::oob;
 use limes_db::scan_identity::{self, StoredHeader, seal_context};
+use limes_exec::MIN_SECRET_LEN;
 use sqlx::PgPool;
 use std::sync::Arc;
 
@@ -65,7 +66,9 @@ impl IdentityProvider for DatabaseIdentity {
                     let opened = secrets
                         .decrypt(&sealed, &oob::seal_context(project_id))
                         .map_err(|_| IdentityError)?;
-                    Some(String::from_utf8(opened.to_vec()).map_err(|_| IdentityError)?)
+                    let token = String::from_utf8(opened.to_vec()).map_err(|_| IdentityError)?;
+                    // Too short to redact: left out rather than failing the stage.
+                    Some(token).filter(|token| token.len() >= MIN_SECRET_LEN)
                 }
             };
             Ok(Some(OobServer {
