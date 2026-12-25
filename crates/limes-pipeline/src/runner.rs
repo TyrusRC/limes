@@ -465,7 +465,7 @@ where
     // nuclei fails when it is left without a template, which a selection can do to one protocol.
     invocations.retain(|invocation| {
         invocation.batch.as_ref().is_none_or(|batch| {
-            batch.gated.is_some()
+            batch.is_extra()
                 || nuclei_templates
                     .ids
                     .iter()
@@ -482,7 +482,7 @@ where
     let planned_services: BTreeSet<String> = invocations
         .iter()
         .filter_map(|invocation| invocation.batch.as_ref())
-        .filter(|batch| batch.gated.is_none())
+        .filter(|batch| !batch.is_extra())
         .flat_map(|batch| nuclei_stage::service_keys(batch.protocol, &batch.services))
         .collect();
     // Tool output that may quote the identity headers goes when the stage ends, on every path including a panic.
@@ -627,12 +627,13 @@ where
                 )?;
             }
         }
-        // Gated runs come last. A stage that is about to fail stores nothing, so it must not use one up.
+        // Out-of-band and gated runs come last. A stage that is about to fail stores nothing, so it must not use a
+        // gated run up.
         if !has_finished_batch
             && invocation
                 .batch
                 .as_ref()
-                .is_some_and(|batch| batch.gated.is_some())
+                .is_some_and(plan::ServiceBatch::is_extra)
         {
             continue;
         }
@@ -653,7 +654,7 @@ where
                     nuclei_stage::service_keys(batch.protocol, &batch.services),
                 )
             });
-            if batch.gated.is_none() {
+            if !batch.is_extra() {
                 untested_services.extend(refused);
             }
             let allowed = match batch.gated {
@@ -733,7 +734,8 @@ where
                         vigil_targets.extend(report.targets);
                     }
                     Ok(Report::Nuclei(mut found, errors)) => {
-                        has_finished_batch = true;
+                        let is_oob = invocation.batch.as_ref().is_some_and(|batch| batch.oob);
+                        has_finished_batch |= !is_oob;
                         let gated_template =
                             invocation.batch.as_ref().and_then(|batch| batch.gated);
                         crate::observation_redaction::redact_observations(&redactor, &mut found);
@@ -762,6 +764,10 @@ where
                                         .map(|service| (service, template)),
                                 );
                             }
+                            continue;
+                        }
+                        // Its templates prove nothing, so what it could not ask holds nothing open.
+                        if is_oob {
                             continue;
                         }
                         nuclei_errors.given_up.extend(errors.given_up);
@@ -816,7 +822,7 @@ where
                         let error = "the scanner report could not be read";
                         if let Some(batch) = &invocation.batch {
                             tracing::warn!(run_id = info.run_id, error, "nuclei batch failed");
-                            if batch.gated.is_some() {
+                            if batch.is_extra() {
                                 continue;
                             }
                             untested_services.extend(nuclei_stage::service_keys(
@@ -849,7 +855,7 @@ where
                 // A stop, a lost lease or a shutdown ends the job; a failed or timed-out batch does not.
                 (Some(batch), Finish::Failed { error, .. }) if !control.token.is_cancelled() => {
                     tracing::warn!(run_id = info.run_id, %error, "nuclei batch failed");
-                    if batch.gated.is_none() {
+                    if !batch.is_extra() {
                         untested_services
                             .extend(nuclei_stage::service_keys(batch.protocol, &batch.services));
                         batch_failure = Some(*finish);
@@ -1617,6 +1623,17 @@ where
     R: Resolve + Send + Sync + 'static,
 {
     if info.stage != Stage::Nuclei || !info.profile.level.takes_timeout() {
+        return None;
+    }
+    let reviewed = env
+        .tools
+        .nuclei_templates_dir()
+        .join(nuclei_stage::OOB_REVIEWED);
+    if !reviewed.is_file() {
+        tracing::warn!(
+            run_id = info.run_id,
+            "the template bundle has no reviewed out-of-band templates"
+        );
         return None;
     }
     let server = match env.identity.oob_server(info.project_id).await {

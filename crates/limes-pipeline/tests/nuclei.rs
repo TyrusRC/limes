@@ -9,7 +9,7 @@ use limes_db::oob;
 use limes_db::scans::RunMode;
 use limes_pipeline::{
     BoxFuture, DatabaseFindingSink, DatabaseIdentity, IdentityError, IdentityHeader,
-    IdentityProvider, NoIdentity, Worker,
+    IdentityProvider, NoIdentity, OobServer, Worker,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -952,6 +952,13 @@ async fn light_and_custom_scans_never_run_a_gated_template(pool: PgPool) {
 }
 
 /// A secret header and a plain one.
+/// What the image build leaves behind.
+fn mark_reviewed(lab: &Lab) {
+    let bundle = lab.tools_dir().join("nuclei-templates");
+    std::fs::create_dir_all(bundle.join("oob")).unwrap();
+    std::fs::write(bundle.join(".oob-reviewed"), "").unwrap();
+}
+
 struct MixedIdentity;
 
 impl IdentityProvider for MixedIdentity {
@@ -972,6 +979,47 @@ impl IdentityProvider for MixedIdentity {
             ])
         })
     }
+
+    fn oob_server<'a>(
+        &'a self,
+        _project_id: i64,
+    ) -> BoxFuture<'a, Result<Option<OobServer>, IdentityError>> {
+        Box::pin(async {
+            Ok(Some(OobServer {
+                url: "https://oob.example.net".to_owned(),
+                token: None,
+            }))
+        })
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_out_of_band_pass_sends_no_identity_secret(pool: PgPool) {
+    let lab = lab(pool).await;
+    mark_reviewed(&lab);
+    let tools = lab.tools_dir();
+    lab.tool(
+        "nuclei",
+        &format!(
+            "case \"$*\" in *-iserver*) out='{0}/oob.headers';; *) out='{0}/main.headers';; esac\n\
+             while [ $# -gt 0 ]; do [ \"$1\" = -H ] && cat \"$2\" >> \"$out\"; shift; done",
+            tools.display()
+        ),
+    );
+    let mut config = lab.config();
+    config.nuclei = true;
+    let worker = lab.worker_with(
+        config,
+        FakeResolver::public(),
+        Arc::new(MixedIdentity),
+        Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+    );
+    scan_level(&lab, &worker, ScanLevel::Maximum).await;
+    let sent = |name: &str| std::fs::read_to_string(tools.join(name)).unwrap();
+    assert!(sent("main.headers").contains("scan-secret"));
+    let oob = sent("oob.headers");
+    assert!(oob.contains("X-Scan-Marker: limes-marker"), "{oob}");
+    assert!(!oob.contains("scan-secret"), "{oob}");
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
@@ -1047,8 +1095,22 @@ async fn an_oob_server_is_used_by_a_maximum_run_and_its_token_stays_out_of_the_c
         (read("nuclei.argv"), read("nuclei.config"))
     };
 
+    // A bundle that was not pruned keeps every callback template switched off.
     set("https://oob.example.net", "tok-12345678").await;
+    let (argv, _) = run(ScanLevel::Maximum, FakeResolver::public()).await;
+    assert!(argv.contains("-ni") && !argv.contains("-iserver"), "{argv}");
+    mark_reviewed(&lab);
+
     let (argv, config) = run(ScanLevel::Maximum, FakeResolver::public()).await;
+    // Only the pass with the reviewed templates gets the server.
+    for line in argv.lines() {
+        assert_eq!(
+            line.contains("nuclei-templates/oob "),
+            line.contains("-iserver"),
+            "{line}"
+        );
+        assert_eq!(line.contains("-iserver"), !line.contains(" -ni "), "{line}");
+    }
     assert!(argv.contains("-iserver https://oob.example.net"), "{argv}");
     assert!(!argv.contains("tok-12345678"), "{argv}");
     assert_eq!(config.trim(), "interactsh-token: 'tok-12345678'");

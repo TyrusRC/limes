@@ -166,12 +166,12 @@ cp -r "${gated}" "${bundle}/"
 ids_of() { find "$@" -type f -name '*.yaml' -exec sed -n 's/^id: *//p' {} + | tr 'A-Z' 'a-z' | sort -u; }
 duplicate="$(comm -12 <(ids_of "${bundle}/custom") <(ids_of "${bundle}/http" "${bundle}/gated" "${bundle}/network" "${bundle}/dns" "${bundle}/ssl"))"
 if [[ -n "${duplicate}" ]]; then echo "error: custom template ids already used: ${duplicate}" >&2; exit 1; fi
-# Of the templates that wait for a callback, only the reviewed ones stay.
-bash "$(dirname "$0")/oob-templates.sh" "$(dirname "$0")/oob-templates.txt" "${bundle}"
 cp "${templates}/LICENSE.md" "${bundle}/"
 grep -rhoE 'helpers/(payloads|wordlists)/[A-Za-z0-9_.-]+' "${bundle}" | sort -u | while read -r helper; do
   if [[ -f "${templates}/${helper}" ]]; then install -D -m 0644 "${templates}/${helper}" "${bundle}/${helper}"; fi
 done
+# Of the templates that wait for a callback, only the reviewed ones stay.
+bash "$(dirname "$0")/oob-templates.sh" "$(dirname "$0")/oob-templates.txt" "${bundle}"
 chmod -R u=rwX,go=rX "${bundle}"
 echo "nuclei templates: $(find "${bundle}" -name '*.yaml' | wc -l) kept, $(sort -u "${work}/dropped-templates" | wc -l) dropped"
 

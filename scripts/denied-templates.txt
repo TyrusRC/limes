@@ -42,3 +42,7 @@ sqli-json-body-differential
 xxe-xml-body-file-read
 owasp-top10-a10-ssrf-metadata-endpoint
 ssrf-waf-bypass-ip-encoding
+# Read files of the target (/etc/passwd), or post XML to upload and import paths.
+path-traversal-waf-bypass-encoding
+nginx-alias-traversal-misconfiguration
+xxe-error-disclosure

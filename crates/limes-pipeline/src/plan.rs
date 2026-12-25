@@ -4,7 +4,7 @@
 use crate::config::Tool;
 use crate::error::PipelineError;
 use crate::ingest::UrlParts;
-use crate::nuclei_stage::{NETWORK_DIRECTORY, port_of_folder, template_directories};
+use crate::nuclei_stage::{NETWORK_DIRECTORY, OOB_DIRECTORY, port_of_folder, template_directories};
 use crate::scope::VettedTargets;
 use crate::sink::IdentityHeader;
 use crate::stage::Stage;
@@ -125,6 +125,15 @@ pub struct ServiceBatch {
     pub protocol: ScanProtocol,
     /// The lines of the list: service URLs (`http`), host names (`dns`) or `host:port` (`ssl`, `tcp`).
     pub services: Vec<String>,
+    /// The pass with the templates that wait for a callback.
+    pub oob: bool,
+}
+
+impl ServiceBatch {
+    /// A run on top of the normal ones: it proves nothing, and its failure does not count.
+    pub(crate) fn is_extra(&self) -> bool {
+        self.oob || self.gated.is_some()
+    }
 }
 
 pub struct PlanInput<'a> {
@@ -527,7 +536,9 @@ fn nuclei_invocations(
         }
         None => None,
     };
-    // The headers file of a gated run, per identity group.
+    // The pass for the templates that wait for a callback, after all the others.
+    let mut oob_runs = Vec::new();
+    // The headers file without identity secrets, per identity group.
     let mut gated_headers = BTreeMap::new();
     for (index, group) in input.identity_groups.iter().enumerate() {
         if !protocols.contains(&ScanProtocol::Http) {
@@ -549,8 +560,9 @@ fn nuclei_invocations(
             )?;
             Some(secret_file_path(&reference)?)
         };
-        // No identity secret goes with a gated run: a login by the scan identity would look like a default password
-        // that works. The other headers (User-Agent, markers) still do.
+        // No identity secret goes with a gated or out-of-band run: a login by the scan identity would look like a
+        // default password that works, and a target that forwards a request would hand the secret to the
+        // out-of-band server. The other headers (User-Agent, markers) still do.
         let gated_file = if has_secret(&group.headers) {
             let plain: Vec<IdentityHeader> = group
                 .headers
@@ -570,14 +582,18 @@ fn nuclei_invocations(
         } else {
             headers_file.clone()
         };
-        gated_headers.insert(index, gated_file);
-        let lines = urls.iter().map(ToString::to_string).collect();
+        gated_headers.insert(index, gated_file.clone());
+        let lines: Vec<String> = urls.iter().map(ToString::to_string).collect();
+        if oob.is_some() {
+            oob_runs.push((index, lines.clone(), gated_file));
+        }
         runs.push((
             ScanProtocol::Http,
             index,
             lines,
             headers_file,
             directories(ScanProtocol::Http),
+            false,
         ));
     }
     // A host outside the owned roots is tested as a web site only. The others send no identity, so they need no
@@ -592,6 +608,7 @@ fn nuclei_invocations(
                 lines,
                 None,
                 directories(ScanProtocol::Dns),
+                false,
             ));
         }
         if protocols.contains(&ScanProtocol::Ssl) {
@@ -611,6 +628,7 @@ fn nuclei_invocations(
                 lines,
                 None,
                 directories(ScanProtocol::Ssl),
+                false,
             ));
         }
         if protocols.contains(&ScanProtocol::Tcp) {
@@ -636,15 +654,28 @@ fn nuclei_invocations(
                     lines,
                     None,
                     vec![folder],
+                    false,
                 ));
             }
         }
     }
 
+    for (index, lines, headers_file) in oob_runs {
+        let directory = vec![OOB_DIRECTORY.to_owned()];
+        runs.push((
+            ScanProtocol::Http,
+            index,
+            lines,
+            headers_file,
+            directory,
+            true,
+        ));
+    }
+
     let mut invocations = Vec::new();
     let mut gated = Vec::new();
-    for (protocol, index, lines, headers_file, directories) in runs {
-        let name = protocol.as_str();
+    for (protocol, index, lines, headers_file, directories, is_oob) in runs {
+        let name = if is_oob { "oob" } else { protocol.as_str() };
         for (batch, chunk) in lines.chunks(NUCLEI_BATCH_SERVICES).enumerate() {
             let error_log = input
                 .job_dir
@@ -653,7 +684,7 @@ fn nuclei_invocations(
                 .job_dir
                 .join(format!("urls-{name}-{index}-{batch}.txt"));
             let input_of_run = NucleiInput {
-                protocol: name,
+                protocol: protocol.as_str(),
                 urls_file: FilePath::parse(&urls_file).map_err(invalid)?,
                 templates_dir: templates_dir.clone(),
                 directories: directories.clone(),
@@ -664,13 +695,14 @@ fn nuclei_invocations(
                 headers_file: headers_file.clone(),
                 rate: input.nuclei_rate,
                 gated: None,
-                oob: oob.clone(),
+                oob: oob.clone().filter(|_| is_oob),
             };
             let argv = build_nuclei_argv(&input_of_run);
             invocations.push(Invocation {
                 report_file: Some(error_log),
                 batch: Some(ServiceBatch {
                     gated: None,
+                    oob: is_oob,
                     urls_file,
                     protocol,
                     services: chunk.to_vec(),
@@ -694,6 +726,7 @@ fn nuclei_invocations(
             // Only a maximum scan, and only of a target inside the owned roots, tries default credentials. Not of an
             // address or network: the limit is per `host:port`, so the same service would be tried again by address.
             if protocol == ScanProtocol::Http
+                && !is_oob
                 && input.scan_profile.level == ScanLevel::Maximum
                 && !input.targets.web_only
                 && !input.targets.root.is_address_kind()
@@ -727,6 +760,7 @@ fn nuclei_invocations(
                 report_file: Some(error_log),
                 batch: Some(ServiceBatch {
                     gated: Some(id),
+                    oob: false,
                     urls_file,
                     protocol: ScanProtocol::Http,
                     services: services.clone(),

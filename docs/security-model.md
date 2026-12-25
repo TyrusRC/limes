@@ -125,10 +125,11 @@ What is built, and how it is protected.
   its own: the check does not pin the address, so a name that changes its answer (DNS rebinding) or a server that
   redirects can make the worker's nuclei connect to an internal address. Set only a server you operate or trust. Only
   the templates of `scripts/oob-templates.txt` wait for a callback: each was read (GET only, fetch this URL, nothing
-  run or written), and the image build deletes every other template that names interactsh. A changed listed template
-  fails the build; the token reaches nuclei in a
-  `0600` `-config` file, not the argument vector. It applies to `maximum` and `custom` runs, never to the default-login
-  runs. nuclei talks to that server itself, outside the scope gate, and targets contact it too. nuclei ignores an
+  run or written), and the image build moves them to `oob/`, deletes every other template that names interactsh and
+  fails if a listed one changed or another file names it. They run in a separate web pass with no secret identity
+  header, so a target that forwards a request cannot hand the secret to the server; every other run keeps `-ni`. A
+  bundle without the build's `.oob-reviewed` file gets no server. The token reaches nuclei in a `0600` `-config`
+  file, not the argument vector. The pass belongs to `maximum` and `custom` runs. nuclei talks to that server itself, outside the scope gate, and targets contact it too. nuclei ignores an
   unreachable server silently, so these templates never count as coverage.
 - **Templates with side effects.** `scripts/gated-templates.txt` is a short reviewed list of default-login templates
   (a failed login can lock an account). The image build puts them in `gated/`, outside every directory a level runs,

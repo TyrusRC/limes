@@ -39,6 +39,10 @@ const CUSTOM_DIRECTORY: &str = "custom";
 pub(crate) const USER_CERTIFICATE: &str = "nuclei-user.crt";
 /// One folder per port inside it, with the network templates that declare that port.
 pub(crate) const NETWORK_DIRECTORY: &str = "network";
+/// The reviewed templates that wait for a callback, run by a pass of their own.
+pub(crate) const OOB_DIRECTORY: &str = "oob";
+/// Written by the image build once every other such template is gone (scripts/oob-templates.sh).
+pub(crate) const OOB_REVIEWED: &str = ".oob-reviewed";
 
 /// The parts of the bundle a level runs for a protocol.
 pub(crate) fn template_directories(

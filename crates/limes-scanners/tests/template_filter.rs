@@ -399,7 +399,9 @@ fn only_reviewed_out_of_band_templates_stay_in_the_bundle() {
     };
     assert!(run());
     let kept = |name: &str| bundle.join(name).is_file();
-    assert!(kept("http/listed.yaml") && kept("http/plain.yaml"));
+    // The reviewed one moves to the folder of the out-of-band pass.
+    assert!(kept("oob/http/listed.yaml") && kept("http/plain.yaml"));
+    assert!(!kept("http/listed.yaml") && kept(".oob-reviewed"));
     for gone in [
         "http/unlisted.yaml",
         "custom/copy.yaml",
@@ -408,5 +410,11 @@ fn only_reviewed_out_of_band_templates_stay_in_the_bundle() {
         assert!(!kept(gone), "{gone}");
     }
     write("http/listed.yaml", "changed\n");
+    assert!(!run());
+    // Nor may any other file name a callback server.
+    write("http/listed.yaml", "url: '{{interactsh-url}}'\n");
+    assert!(run());
+    write("http/listed.yaml", "url: '{{interactsh-url}}'\n");
+    write("payloads.txt", "http://x.interactsh.com\n");
     assert!(!run());
 }
