@@ -929,3 +929,116 @@ async fn unused_tokens_end_with_a_revocation_and_when_the_zone_is_turned_off(poo
         );
     }
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn hanging_up_makes_no_room_while_the_result_is_stored(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let server = site.serve().await;
+    let (worker, credential) = site.worker(site.zone).await;
+    let (job, attempt) = site.held_job(&worker).await;
+    let run: i64 = sqlx::query_scalar("SELECT run_id FROM jobs WHERE id = $1")
+        .bind(job)
+        .fetch_one(&site.pool)
+        .await
+        .unwrap();
+    let body = serde_json::to_string(&result_for(&[ADDRESS])).unwrap();
+    let mut upload = open_upload(&server, &credential, job, attempt, body.len()).await;
+    site.upload_accepted(job).await;
+    // Storing begins with this row, so it waits for as long as the test holds it.
+    let mut blocker = site.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM remote_executions WHERE job_id = $1 FOR UPDATE")
+        .bind(job)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    upload.write_all(body.as_bytes()).await.unwrap();
+    let mut is_storing = false;
+    for _ in 0..200 {
+        let waiting = site
+            .count(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .await;
+        is_storing = waiting > 0;
+        if is_storing {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(is_storing);
+
+    drop(upload);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut second = open_upload(&server, &credential, job, attempt, 1000).await;
+    assert_eq!(status_of(&mut second).await, 429);
+
+    // The result is stored all the same, and then there is room again.
+    blocker.rollback().await.unwrap();
+    for _ in 0..200 {
+        if site.run_status(run).await.0 == "succeeded" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(site.run_status(run).await.0, "succeeded");
+    let mut status = 0;
+    for _ in 0..100 {
+        let mut third = open_upload(&server, &credential, job, attempt, 1000).await;
+        status = status_of(&mut third).await;
+        if status != 429 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(status, 409);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_worker_cannot_hold_a_job_by_starting_to_report_again_and_again(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let (worker, _) = site.worker(site.zone).await;
+    let (job, attempt) = site.held_job(&worker).await;
+    for _ in 0..limes_pipeline::remote::MAX_REPORT_STARTS {
+        site.gateway
+            .begin_report(&worker, job, attempt)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE jobs SET lease_until = now() + interval '10 seconds'")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    let refused = site.gateway.begin_report(&worker, job, attempt).await;
+    assert!(matches!(refused, Err(GatewayError::NotYours)));
+    assert!(site.lease_seconds(job).await <= 10.0, "not extended");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_job_of_a_revoked_worker_goes_to_another_one(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let (worker, _) = site.worker(site.zone).await;
+    let (other, _) = site.worker(site.zone).await;
+    let (job, attempt) = site.held_job(&worker).await;
+    site.gateway
+        .begin_report(&worker, job, attempt)
+        .await
+        .unwrap();
+    let mut connection = site.pool.acquire().await.unwrap();
+    // Another worker's revocation leaves the job alone.
+    let (third, _) = site.worker(site.zone).await;
+    zones::revoke_worker(&mut connection, third.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(site.lease_seconds(job).await > 300.0);
+    zones::revoke_worker(&mut connection, worker.id)
+        .await
+        .unwrap()
+        .unwrap();
+    limes_pipeline::reap_expired_leases(&site.pool)
+        .await
+        .unwrap();
+    let order = site.gateway.claim(&other).await.unwrap().unwrap();
+    assert_eq!((order.job_id(), order.attempt()), (job, attempt + 1));
+}

@@ -98,14 +98,14 @@ pub async fn run() -> Result<(), String> {
             trusted_proxies.clone(),
         ));
     }
-    let mut reaper = None;
+    // Also with remote workers off: they may have been switched off while one held a job, and a server without a worker of
+    // its own has nobody else to give it back.
+    let reaper = tokio::spawn(reap_leases(
+        remote_pool.clone(),
+        REAP_INTERVAL,
+        stop_sender.subscribe(),
+    ));
     if config.remote_workers {
-        // A server whose only workers are remote has nobody else to give back the jobs of one that disappeared.
-        reaper = Some(tokio::spawn(reap_leases(
-            remote_pool.clone(),
-            REAP_INTERVAL,
-            stop_sender.subscribe(),
-        )));
         let ports = std::env::var("LIMES_GROMA_PORTS").ok();
         let ports = ports
             .as_deref()
@@ -131,9 +131,7 @@ pub async fn run() -> Result<(), String> {
     .with_graceful_shutdown(shutdown_signal())
     .await;
     stop_purger(stop_sender, purger).await;
-    if let Some(reaper) = reaper {
-        let _ = reaper.await;
-    }
+    let _ = reaper.await;
     served.map_err(|error| format!("server error: {error}"))
 }
 

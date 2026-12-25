@@ -3,8 +3,8 @@
 
 use crate::{ClaimRequest, ClaimResponse, EnrolRequest, EnrolResponse, HeartbeatResponse};
 use limes_pipeline::remote::{
-    Addresses, Directive, JobControl, LocalNetworks, PROTOCOL, RemoteOrder, RemoteOutcome,
-    RemoteResult, RemoteTools, Vetting, execute_order,
+    Addresses, Directive, JobControl, LocalNetworks, MAX_REPORT_STARTS, PROTOCOL, RemoteOrder,
+    RemoteOutcome, RemoteResult, RemoteTools, Vetting, execute_order,
 };
 use reqwest::{Client, StatusCode, Url, header, redirect::Policy};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -33,6 +33,10 @@ const ATTEMPT_PAUSE: Duration = Duration::from_secs(5);
 /// A finished scan is worth waiting for: the server may be restarting or busy with other results.
 const DELIVERY_ATTEMPTS: u32 = 20;
 const DELIVERY_PAUSE: Duration = Duration::from_secs(15);
+// The server must not run out of patience first.
+const _: () = assert!(DELIVERY_ATTEMPTS < MAX_REPORT_STARTS as u32);
+/// Below what service managers wait before they kill a process.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
 const MAX_STATE_BYTES: u64 = 16 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -53,6 +57,8 @@ pub enum AgentError {
     Status(u16),
     #[error("the server cannot be reached")]
     Unreachable,
+    #[error("the worker is shutting down")]
+    ShuttingDown,
     #[error("the state file {0}")]
     State(&'static str),
 }
@@ -122,12 +128,20 @@ pub async fn server_addresses(server: &str) -> Result<Vec<IpAddr>, AgentError> {
     Ok(found)
 }
 
+/// How long the worker waits between and for things; tests shorten it.
+#[derive(Clone, Copy)]
+struct Pace {
+    heartbeat: Duration,
+    delivery_pause: Duration,
+    shutdown_grace: Duration,
+}
+
 #[derive(Clone)]
 struct Api {
     client: Client,
     server: Url,
     credential: Option<Arc<str>>,
-    heartbeat_interval: Duration,
+    pace: Pace,
 }
 
 impl Api {
@@ -142,7 +156,11 @@ impl Api {
             client,
             server: parse_server(server)?,
             credential: credential.map(Arc::from),
-            heartbeat_interval: HEARTBEAT_INTERVAL,
+            pace: Pace {
+                heartbeat: HEARTBEAT_INTERVAL,
+                delivery_pause: DELIVERY_PAUSE,
+                shutdown_grace: SHUTDOWN_GRACE,
+            },
         })
     }
 
@@ -336,20 +354,35 @@ async fn run_job(
         tracing::warn!(job, "the job was lost; reporting nothing");
         return;
     }
-    match deliver(api, &job, &result).await {
+    match deliver(api, &job, &result, shutdown).await {
         Ok(()) => tracing::info!(job, outcome = ?result.outcome, "scan reported"),
         Err(error) => tracing::warn!(job, %error, "the result could not be delivered"),
     }
 }
 
-async fn deliver(api: &Api, job: &str, result: &RemoteResult) -> Result<(), AgentError> {
+/// Sends the result, again while the server is away or busy. After `shutdown` it tries nothing new, and what is under way
+/// gets a short time to end: the server gives the job to another worker, or to this one once it is back.
+async fn deliver(
+    api: &Api,
+    job: &str,
+    result: &RemoteResult,
+    shutdown: &CancellationToken,
+) -> Result<(), AgentError> {
     let path = format!("{job}/result");
     let mut body = serde_json::to_string(result).map_err(|_| AgentError::Protocol)?;
-    let mut attempt = 1;
-    loop {
-        match api.post(&path, body.clone(), RESULT_TIMEOUT).await {
+    let mut is_reduced = result.steps.is_empty();
+    for attempt in 1..=DELIVERY_ATTEMPTS {
+        let grace_over = async {
+            shutdown.cancelled().await;
+            sleep(api.pace.shutdown_grace).await;
+        };
+        let answer = tokio::select! {
+            answer = api.post(&path, body.clone(), RESULT_TIMEOUT) => answer,
+            () = grace_over => return Err(AgentError::ShuttingDown),
+        };
+        match answer {
             Ok(_) => return Ok(()),
-            Err(AgentError::Status(413)) if !result.steps.is_empty() && attempt == 1 => {
+            Err(AgentError::Status(413)) if !is_reduced => {
                 let failed = RemoteResult {
                     steps: Vec::new(),
                     outcome: RemoteOutcome::Failed {
@@ -358,22 +391,25 @@ async fn deliver(api: &Api, job: &str, result: &RemoteResult) -> Result<(), Agen
                     },
                 };
                 body = serde_json::to_string(&failed).map_err(|_| AgentError::Protocol)?;
+                is_reduced = true;
             }
-            Err(AgentError::Unreachable | AgentError::Status(408 | 429 | 500..))
-                if attempt < DELIVERY_ATTEMPTS =>
-            {
-                sleep(DELIVERY_PAUSE).await;
+            Err(error @ (AgentError::Unreachable | AgentError::Status(408 | 429 | 500..))) => {
+                tracing::warn!(job, %error, attempt, "delivering the result failed");
+                tokio::select! {
+                    () = shutdown.cancelled() => return Err(AgentError::ShuttingDown),
+                    () = sleep(api.pace.delivery_pause) => {}
+                }
             }
             Err(error) => return Err(error),
         }
-        attempt += 1;
     }
+    Err(AgentError::Unreachable)
 }
 
 async fn keep_alive(api: Api, job: String, control: JobControl, is_lost: Arc<AtomicBool>) {
     let mut last_answer = Instant::now();
     loop {
-        sleep(api.heartbeat_interval).await;
+        sleep(api.pace.heartbeat).await;
         match api.heartbeat(&job).await {
             Ok(Directive::Continue) => last_answer = Instant::now(),
             Ok(Directive::Stop) => {
@@ -383,7 +419,7 @@ async fn keep_alive(api: Api, job: String, control: JobControl, is_lost: Arc<Ato
             Ok(Directive::Lost) | Err(AgentError::Refused | AgentError::NotApproved) => break,
             Err(error) => {
                 tracing::warn!(%error, "a heartbeat failed");
-                if last_answer.elapsed() + api.heartbeat_interval > SILENCE_LIMIT {
+                if last_answer.elapsed() + api.pace.heartbeat > SILENCE_LIMIT {
                     break;
                 }
             }
@@ -476,7 +512,7 @@ mod tests {
         let server = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let mut api = Api::new(&server, Some("x")).unwrap();
-        api.heartbeat_interval = Duration::from_millis(50);
+        api.pace.heartbeat = Duration::from_millis(50);
         // Refused by the worker itself, so there is a result at once and no tool runs.
         let order: RemoteOrder = serde_json::from_value(serde_json::json!({
             "project_id": 1, "run_id": 1, "scan_job_id": 1, "queue_job_id": 7, "attempt": 1, "stage": "network",
@@ -501,6 +537,86 @@ mod tests {
             beats.load(Ordering::SeqCst) <= after + 1,
             "it stops afterwards"
         );
+    }
+
+    /// A server whose result endpoint gives `answers` in turn and then the last one again; `None` never answers.
+    async fn result_server(
+        answers: Vec<Option<u16>>,
+    ) -> (Api, Arc<std::sync::atomic::AtomicUsize>) {
+        use axum::{Router, routing::post};
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = calls.clone();
+        let app = Router::new().route(
+            "/worker/v1/j/result",
+            post(async move || {
+                let call = counted.fetch_add(1, Ordering::SeqCst);
+                match answers[call.min(answers.len() - 1)] {
+                    Some(status) => StatusCode::from_u16(status).unwrap(),
+                    None => std::future::pending().await,
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut api = Api::new(&server, Some("x")).unwrap();
+        api.pace.delivery_pause = Duration::from_millis(10);
+        (api, calls)
+    }
+
+    fn some_result() -> RemoteResult {
+        RemoteResult {
+            steps: vec![Default::default()],
+            outcome: RemoteOutcome::Completed,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_busy_server_is_asked_again_and_a_refusal_is_final() {
+        let going = CancellationToken::new();
+        // Too large only at the third try: the reduced result still goes out.
+        let answers = vec![Some(503), Some(429), Some(413), Some(204)];
+        let (api, calls) = result_server(answers).await;
+        deliver(&api, "j", &some_result(), &going).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+
+        let (api, calls) = result_server(vec![Some(409)]).await;
+        let refused = deliver(&api, "j", &some_result(), &going).await;
+        assert!(matches!(refused, Err(AgentError::NotYours)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let (api, calls) = result_server(vec![Some(503)]).await;
+        assert!(deliver(&api, "j", &some_result(), &going).await.is_err());
+        let calls = calls.load(Ordering::SeqCst);
+        assert_eq!(calls, usize::try_from(DELIVERY_ATTEMPTS).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_ends_the_delivery() {
+        // Once while it waits for the next try, once while the server does not answer.
+        for answer in [Some(503), None] {
+            let (mut api, calls) = result_server(vec![answer]).await;
+            api.pace.delivery_pause = Duration::from_secs(600);
+            api.pace.shutdown_grace = Duration::from_millis(50);
+            let shutdown = CancellationToken::new();
+            let stop = shutdown.clone();
+            tokio::spawn(async move {
+                while calls.load(Ordering::SeqCst) == 0 {
+                    sleep(Duration::from_millis(5)).await;
+                }
+                stop.cancel();
+            });
+            let result = some_result();
+            let delivery = deliver(&api, "j", &result, &shutdown);
+            let ended = tokio::time::timeout(Duration::from_secs(10), delivery).await;
+            assert!(matches!(ended, Ok(Err(AgentError::ShuttingDown))));
+        }
+        // A result that is ready when the shutdown comes is still sent once.
+        let (api, calls) = result_server(vec![Some(204)]).await;
+        let shutdown = CancellationToken::new();
+        shutdown.cancel();
+        deliver(&api, "j", &some_result(), &shutdown).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]

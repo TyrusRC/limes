@@ -314,12 +314,13 @@ pub struct Enrolled {
     pub project_id: i64,
 }
 
-/// A genuine token that can no longer be used was presented: whoever has it should not.
+/// A genuine token that can no longer be used was presented. After `used`, somebody else has or had the token; `expired`
+/// and `zone_off` can as well be the right operator who came too late.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefusedToken {
     pub project_id: i64,
     pub label: String,
-    /// `used`, `expired` or `zone_off`.
+    /// `used`, `expired` (which includes revoked) or `zone_off`.
     pub reason: &'static str,
 }
 
@@ -549,19 +550,30 @@ pub async fn approve_worker(
     .await?)
 }
 
-/// Ends a worker's credential for good. What it is running is given back when its lease runs out.
+/// Ends a worker's credential for good. The lease of what it is running ends as well, so that the next reaping gives the
+/// job to another worker.
 pub async fn revoke_worker(
     connection: &mut PgConnection,
     worker_id: i64,
 ) -> Result<Decided, DbError> {
-    Ok(sqlx::query_as(
+    let decided: Decided = sqlx::query_as(
         "UPDATE workers w SET revoked_at = now() FROM internal_zones z
          WHERE w.id = $1 AND w.kind = 'remote' AND w.revoked_at IS NULL AND z.id = w.zone_id
          RETURNING z.project_id, w.name",
     )
     .bind(worker_id)
-    .fetch_optional(connection)
-    .await?)
+    .fetch_optional(&mut *connection)
+    .await?;
+    if let Some((_, name)) = &decided {
+        sqlx::query(
+            "UPDATE jobs SET lease_until = now()
+             WHERE queue = 'remote' AND worker_id = $1 AND status = 'running'",
+        )
+        .bind(name)
+        .execute(connection)
+        .await?;
+    }
+    Ok(decided)
 }
 
 // ---- executions ----------------------------------------------------------------------------------------------
@@ -626,6 +638,25 @@ pub async fn find_execution(
     .bind(max_hours)
     .fetch_optional(pool)
     .await?)
+}
+
+/// Counts one more start of sending a result; `false` once the attempt had `max_starts` of them.
+pub async fn count_report_start(
+    pool: &PgPool,
+    job_id: i64,
+    attempt: i32,
+    max_starts: i32,
+) -> Result<bool, DbError> {
+    let counted = sqlx::query(
+        "UPDATE remote_executions SET report_starts = report_starts + 1
+         WHERE job_id = $1 AND attempt = $2 AND report_starts < $3",
+    )
+    .bind(job_id)
+    .bind(attempt)
+    .bind(max_starts)
+    .execute(pool)
+    .await?;
+    Ok(counted.rows_affected() == 1)
 }
 
 /// Takes the right to report the attempt; `false` when a result was already accepted.

@@ -30,7 +30,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 const MAX_BODY_BYTES: usize = 128 * 1024;
 /// Enrolling and asking for work.
@@ -352,8 +352,8 @@ impl Drop for Upload {
     }
 }
 
-async fn slot(slots: &Semaphore, patience: Duration) -> Result<SemaphorePermit<'_>, Refused> {
-    tokio::time::timeout(patience, slots.acquire())
+async fn slot(slots: &Arc<Semaphore>, patience: Duration) -> Result<OwnedSemaphorePermit, Refused> {
+    tokio::time::timeout(patience, Arc::clone(slots).acquire_owned())
         .await
         .map_err(|_| Refused(StatusCode::SERVICE_UNAVAILABLE, "busy"))?
         .map_err(|_| UNAVAILABLE)
@@ -367,16 +367,19 @@ async fn result(
     request: Request,
 ) -> Result<Response, Refused> {
     let worker = admitted_worker(&state, &headers).await?;
-    let _upload = Upload::begin(&state, worker.id)?;
+    let upload = Upload::begin(&state, worker.id)?;
     state.gateway.begin_report(&worker, job, attempt).await?;
-    let _slot = slot(&state.results, SLOT_PATIENCE).await?;
+    let slot = slot(&state.results, SLOT_PATIENCE).await?;
     let reported: RemoteResult = read(request, MAX_RESULT_BYTES, RESULT_TIMEOUT).await?;
     let worker = still_admitted(&state, &headers).await?;
-    // On its own task: a worker that hangs up cannot leave a result half stored.
+    // On its own task: a worker that hangs up cannot leave a result half stored. The task holds the places, so hanging up
+    // does not make room for another result while this one is still being stored either.
     let gateway = state.gateway.clone();
-    tokio::spawn(async move { gateway.report(&worker, job, attempt, reported).await })
-        .await
-        .map_err(|_| UNAVAILABLE)??;
+    let storing = async move {
+        let _places = (upload, slot);
+        gateway.report(&worker, job, attempt, reported).await
+    };
+    tokio::spawn(storing).await.map_err(|_| UNAVAILABLE)??;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -386,7 +389,7 @@ mod tests {
 
     #[tokio::test]
     async fn waiting_for_a_slot_ends() {
-        let slots = Semaphore::new(1);
+        let slots = Arc::new(Semaphore::new(1));
         let taken = slot(&slots, Duration::from_millis(10)).await;
         assert!(taken.is_ok());
         let refused = slot(&slots, Duration::from_millis(10)).await;

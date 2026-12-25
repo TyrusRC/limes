@@ -75,6 +75,8 @@ CREATE TABLE remote_executions (
     ports         text             NOT NULL,
     started_epoch double precision NOT NULL,
     created_at    timestamptz      NOT NULL DEFAULT now(),
+    -- How often the worker began to send a result.
+    report_starts integer          NOT NULL DEFAULT 0,
     -- Set by the first result; a second one is refused.
     reported_at   timestamptz,
     PRIMARY KEY (job_id, attempt)

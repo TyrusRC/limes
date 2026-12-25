@@ -336,12 +336,15 @@ instance (database, keys, other projects) from a taken-over worker machine; and 
 - **A stolen enrolment token.** It works once, for 60 minutes, for one zone, and only its hash is stored. The worker it
   creates gets no job until a global administrator approves it by the name the real machine printed. An unused token can
   be revoked, and turning its zone off ends it for good. A genuine token presented after it was used or ended is refused
-  and audited (`remote_worker_token_refused`, at most once an hour for each token): somebody else had it, so revoke the
-  worker that is waiting.
+  and audited (`remote_worker_token_refused`, at most once an hour for each token). Look at the reason in the event:
+  `used` means that two machines had the token, so revoke the worker that is waiting unless the same operator tried
+  twice. `expired` (also after a revocation) and `zone_off` are often just the right operator coming too late; if it was
+  not, no harm was done, because the token gave no access.
 - **A stolen worker credential.** Each worker has its own, stored as a hash on the server and in a file of mode 0600 on
   the worker. The holder can take the jobs of that zone, which reveals its approved networks, and can report false
   results for them. It gives no access to the pages, the API, the database or other zones. Revoking takes effect with
-  the next request, and for a result that is being sent, before it is stored. There is no second factor such as a client certificate: restrict `/worker/v1` to known source
+  the next request, and for a result that is being sent, before it is stored. Its running job goes to
+  another worker within about half a minute. There is no second factor such as a client certificate: restrict `/worker/v1` to known source
   addresses in the reverse proxy where you can.
 - **A taken-over worker.** A job contains addresses, ports and ids; no scan identity, host name or key. The server
   stores a result only for the worker that holds this attempt, once, and reads only port-scan reports for addresses that

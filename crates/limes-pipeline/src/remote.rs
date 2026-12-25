@@ -57,6 +57,9 @@ const LEASE_SECONDS: i32 = 120;
 const REPORT_LEASE_SECONDS: i32 = 600;
 /// No scan runs longer: a worker cannot hold a job by heartbeats alone.
 const MAX_EXECUTION_HOURS: i32 = 24;
+/// How often a worker may begin to send the result of one attempt. Each start keeps the job for
+/// [`REPORT_LEASE_SECONDS`], so without an end a worker could hold it by starting over.
+pub const MAX_REPORT_STARTS: i32 = 25;
 const JOBS_PER_PROJECT: i64 = 4;
 const MAX_STEPS: usize = 2048;
 const MAX_ARGUMENTS: usize = 256;
@@ -430,6 +433,9 @@ impl Gateway {
         attempt: i32,
     ) -> Result<(), GatewayError> {
         self.reportable(worker, job_id, attempt).await?;
+        if !zones::count_report_start(&self.pool, job_id, attempt, MAX_REPORT_STARTS).await? {
+            return Err(GatewayError::NotYours);
+        }
         self.keep_for_report(worker, job_id).await
     }
 
