@@ -2,6 +2,7 @@
 
 use crate::error::PipelineError;
 use crate::ingest::{self, BATCH_SIZE, IngestContext};
+use crate::intake::Fence;
 use crate::observation_redaction::redact_observation;
 use crate::plan::Parser;
 use limes_scanners::{Observation, Scope};
@@ -26,6 +27,7 @@ pub(crate) struct Streamed {
 
 pub(crate) struct StreamSettings<'a> {
     pub pool: &'a PgPool,
+    pub fence: &'a Fence,
     pub context: &'a IngestContext<'a>,
     pub parser: Parser,
     pub scope: &'a Scope,
@@ -96,7 +98,7 @@ async fn flush(
     if batch.is_empty() {
         return Ok(());
     }
-    let result = apply(settings.pool, settings.context, batch).await;
+    let result = apply(settings.pool, settings.fence, settings.context, batch).await;
     if result.is_err() {
         settings.abort_tool.cancel();
         return result;
@@ -105,13 +107,18 @@ async fn flush(
     Ok(())
 }
 
-/// One batch, one transaction: dropping the transaction on an error rolls everything back.
+/// One batch, one transaction: dropping the transaction on an error rolls everything back. A batch of an attempt
+/// that no longer owns the job is refused.
 pub(crate) async fn apply(
     pool: &PgPool,
+    fence: &Fence,
     context: &IngestContext<'_>,
     batch: &[Observation],
 ) -> Result<(), PipelineError> {
     let mut transaction = pool.begin().await?;
+    if !fence.holds(&mut transaction).await? {
+        return Err(PipelineError::Superseded);
+    }
     ingest::apply_batch(&mut transaction, context, batch).await?;
     transaction.commit().await?;
     Ok(())

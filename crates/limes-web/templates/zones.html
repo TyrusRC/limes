@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Internal zones - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Internal zones</h1>
+    <p class="lede">Private networks, scanned for open ports by a remote worker inside them. Nothing is scanned without an approval of the network, and an approval ends by itself.</p>
+  </div>
+  {% if page.is_global_admin && !is_off %}<div class="page-actions">{% call ui::opener("add-zone", "Add zone", "plus", "", false) %}{% endcall %}</div>{% endif %}
+</header>
+{% if is_off %}<div class="notice" role="status"><p>Remote workers are switched off on this server (<code>LIMES_REMOTE_WORKERS</code>), so nothing here can be added, approved or scanned. Approvals can still be revoked.</p></div>{% endif %}
+{% include "_errors.html" %}
+{% if page.is_global_admin && !is_off %}
+{% call ui::drawer("add-zone", "Add an internal zone", false) %}
+<form method="post" action="/admin/zones">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <input type="hidden" name="project" value="{{ slug }}">
+  <div class="field"><label for="zone-name">Name</label>
+    <input id="zone-name" name="name" type="text" maxlength="{{ max_name }}" required aria-describedby="zone-name-hint">
+    <p class="hint" id="zone-name-hint">The site or network segment, such as "Lyon office".</p></div>
+  <button type="submit">Add zone</button>
+</form>
+{% endcall %}
+{% endif %}
+{% if zones.is_empty() %}
+{% call ui::empty("network", "No internal zone", "A global administrator adds zones and enrols their workers. Remote workers must also be switched on for this server.") %}{% endcall %}
+{% endif %}
+{% for view in zones %}
+{% let zone = view.zone.id %}
+<section class="panel" aria-labelledby="zone-{{ zone }}">
+  <h2 id="zone-{{ zone }}">{{ view.zone.name }}{% if !view.zone.is_enabled %} <span class="badge">off</span>{% endif %}</h2>
+  <h3>Networks</h3>
+  {% if view.networks.is_empty() %}<p class="muted">No network is approved, so nothing is scanned.</p>{% else %}
+  <table>
+    <caption class="visually-hidden">Networks of {{ view.zone.name }}</caption>
+    <thead><tr><th scope="col">Network</th><th scope="col">Approved until</th><th scope="col">Approved by</th><th scope="col">Actions</th></tr></thead>
+    <tbody>
+      {% for network in view.networks %}
+      <tr>
+        <th scope="row"><code>{{ network.network }}</code></th>
+        <td>{{ network.expires_at }}{% if network.is_expired %} <span class="badge">expired</span>{% endif %}</td>
+        <td>{% if network.approved_by.is_empty() %}<span class="muted">deleted user</span>{% else %}{{ network.approved_by }}{% endif %}</td>
+        <td>
+          {% if !network.is_expired && view.zone.is_enabled && !is_off %}
+          <form method="post" action="{{ base }}/scans">
+            <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+            <input type="hidden" name="asset_id" value="{{ network.asset_id }}">
+            <input type="hidden" name="mode" value="asm">
+            <button type="submit" class="secondary">Scan<span class="visually-hidden"> {{ network.network }}</span></button>
+          </form>
+          {% endif %}
+          {% call ui::confirm(format!("revoke-network-{}", network.id), "Revoke", "danger-outline", network.network, format!("Revoke the approval of {}?", network.network), "A running scan of it is stopped and its results are not stored.", format!("{}/zones/{}/networks/{}/revoke", self.base, zone, network.id), page.csrf_token) %}{% endcall %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if !is_off %}<form class="filter-bar" method="post" action="{{ base }}/zones/{{ zone }}/networks">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <div class="field"><label for="network-{{ zone }}">Private network</label>
+      <input id="network-{{ zone }}" name="network" type="text" maxlength="60" placeholder="10.1.0.0/24" required></div>
+    <div class="field"><label for="days-{{ zone }}">Days</label>
+      <input id="days-{{ zone }}" name="days" type="number" min="1" max="{{ max_days }}" value="{{ default_days }}" required></div>
+    <button type="submit">Approve for scanning</button>
+  </form>{% endif %}
+  <h3>Remote workers</h3>
+  {% if view.workers.is_empty() %}<p class="muted">No worker is enrolled, so scans of this zone wait.</p>{% else %}
+  <table>
+    <caption class="visually-hidden">Remote workers of {{ view.zone.name }}</caption>
+    <thead><tr><th scope="col">Worker</th><th scope="col">Name printed at enrolment</th><th scope="col">State</th><th scope="col">Last seen</th><th scope="col">Version</th>{% if page.is_global_admin %}<th scope="col">Actions</th>{% endif %}</tr></thead>
+    <tbody>
+      {% for worker in view.workers %}
+      <tr>
+        <th scope="row">{{ worker.label }}</th>
+        <td><code>{{ worker.name }}</code></td>
+        <td>{% if !worker.is_approved %}waiting for approval{% else if worker.is_online %}online{% else %}offline{% endif %}</td>
+        <td>{{ worker.last_seen }}</td>
+        <td>{{ worker.version }}</td>
+        {% if page.is_global_admin %}
+        <td>
+          {% if !worker.is_approved && !is_off %}
+          <form method="post" action="/admin/remote-workers/{{ worker.id }}/approve">
+            <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+            <button type="submit">Approve<span class="visually-hidden"> {{ worker.label }}</span></button>
+          </form>
+          {% endif %}
+          {% call ui::confirm(format!("revoke-worker-{}", worker.id), "Revoke", "danger-outline", worker.label, format!("Revoke {}?", worker.label), "Its credential stops working at once and cannot be restored. Enrol the machine again to use it later.", format!("/admin/remote-workers/{}/revoke", worker.id), page.csrf_token) %}{% endcall %}
+        </td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if page.is_global_admin %}
+  {% for enrolment in view.enrolments %}
+  <p>An enrolment token for "{{ enrolment.label }}" is unused and works until {{ enrolment.expires_at }}.
+    {% call ui::confirm(format!("revoke-enrolment-{}", enrolment.id), "Revoke", "danger-outline", enrolment.label, format!("Revoke the token for {}?", enrolment.label), "The token stops working at once.", format!("/admin/worker-enrolments/{}/revoke", enrolment.id), page.csrf_token) %}{% endcall %}</p>
+  {% endfor %}
+  {% if view.zone.is_enabled && !is_off %}
+  <form class="filter-bar" method="post" action="/admin/zones/{{ zone }}/workers">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <div class="field"><label for="label-{{ zone }}">New worker</label>
+      <input id="label-{{ zone }}" name="label" type="text" maxlength="{{ max_name }}" required></div>
+    <button type="submit" class="secondary">Create enrolment token</button>
+  </form>
+  {% endif %}
+  {% if view.zone.is_enabled || !is_off %}<form method="post" action="/admin/zones/{{ zone }}/state">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <input type="hidden" name="enabled" value="{% if view.zone.is_enabled %}false{% else %}true{% endif %}">
+    <button type="submit" class="secondary">{% if view.zone.is_enabled %}Turn the zone off{% else %}Turn the zone on{% endif %}</button>
+  </form>{% endif %}
+  {% endif %}
+</section>
+{% endfor %}
+{% endblock %}

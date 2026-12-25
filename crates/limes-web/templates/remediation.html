@@ -38,7 +38,7 @@
       <td>{{ row.priority|label }}</td>
       <td>{{ row.status|label }}{% if row.is_ready_to_verify() %} <span class="badge">ready to verify</span>{% endif %}</td>
       <td>{% if row.owner.is_empty() %}<span class="muted">Nobody yet</span>{% else %}{{ row.owner }}{% endif %}</td>
-      <td class="nowrap">{% if row.due_date.is_empty() %}<span class="muted">No date</span>{% else %}{{ row.due_date }}{% endif %}{% if row.is_overdue %} <span class="badge sev-high">overdue</span>{% endif %}</td>
+      <td class="nowrap">{% if row.due_date.is_empty() %}<span class="muted">No date</span>{% else %}{{ row.due_date }}{% endif %}{% if row.is_overdue %} <span class="tag-exploited">Overdue</span>{% endif %}</td>
       <td>{{ row.fixed_count }} of {{ row.item_count }}</td>
     </tr>
     {% endfor %}

@@ -45,7 +45,7 @@
   <ul class="counts">{% for item in attention %}<li><a href="{{ item.href }}">{{ item.text }}</a></li>{% endfor %}</ul>
   {% endif %}
   {% if !severities.is_empty() %}
-  <ul class="legend">{% for severity in severities %}<li><a href="{{ base }}/findings?target={{ target.id }}&amp;severity={{ severity.label }}"><span class="swatch swatch-{{ severity.label }}"></span>{{ severity.label }} <strong>{{ severity.count }}</strong></a></li>{% endfor %}</ul>
+  <ul class="tally">{% for severity in severities %}<li class="sev-{{ severity.label }}"><a href="{{ base }}/findings?target={{ target.id }}&amp;severity={{ severity.label }}"><strong>{{ severity.count }}</strong> <span>{{ severity.label }}</span></a></li>{% endfor %}</ul>
   {% endif %}
 </section>
 

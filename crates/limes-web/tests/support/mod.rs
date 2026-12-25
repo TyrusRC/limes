@@ -45,6 +45,7 @@ pub fn config(cookie_secure: bool) -> WebConfig {
         allowed_hosts: vec![HOST.to_owned()],
         cookie_secure,
         trusted_proxies: Vec::new(),
+        remote_workers: true,
     }
 }
 

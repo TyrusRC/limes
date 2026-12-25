@@ -82,7 +82,7 @@
       <dt>Status</dt><dd>{{ request.status|label }}</dd>
       <dt>Priority</dt><dd>{{ request.priority|label }}</dd>
       <dt>Owner</dt><dd>{% if request.owner.is_empty() %}Nobody yet{% else %}{{ request.owner }}{% endif %}</dd>
-      <dt>Due</dt><dd{% if request.is_overdue %} class="overdue"{% endif %}>{% if request.due_date.is_empty() %}No due date{% else %}{{ request.due_date }}{% endif %}{% if request.is_overdue %} <span class="badge sev-high">overdue</span>{% endif %}</dd>
+      <dt>Due</dt><dd{% if request.is_overdue %} class="overdue"{% endif %}>{% if request.due_date.is_empty() %}No due date{% else %}{{ request.due_date }}{% endif %}{% if request.is_overdue %} <span class="tag-exploited">Overdue</span>{% endif %}</dd>
       <dt>Created</dt><dd>{{ request.created_at|when }}</dd>
     </dl>
     {% if can_act && !status_choices.is_empty() %}

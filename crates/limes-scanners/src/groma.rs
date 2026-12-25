@@ -93,6 +93,11 @@ impl PortSpec {
         }
     }
 
+    /// The selection as written, which [`Self::parse`] accepts again.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
     /// The selected ports as sorted ranges that neither overlap nor touch.
     pub fn ranges(&self) -> Vec<(u16, u16)> {
         let mut ranges: Vec<(u16, u16)> = self

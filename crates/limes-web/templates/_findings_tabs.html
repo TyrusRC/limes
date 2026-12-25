@@ -1,8 +1,9 @@
+{% import "_ui.html" as ui %}
 <nav class="tabs" aria-label="Findings views">
   <ul>
-    <li><a href="{{ base }}/findings"{% if tab == "all" %} aria-current="page"{% endif %}>All findings</a></li>
-    <li><a href="{{ base }}/findings/issues"{% if tab == "issues" %} aria-current="page"{% endif %}>By issue</a></li>
-    <li><a href="{{ base }}/findings/cves"{% if tab == "cves" %} aria-current="page"{% endif %}>By CVE</a></li>
-    <li><a href="{{ base }}/findings/waivers"{% if tab == "waivers" %} aria-current="page"{% endif %}>Waivers</a></li>
+    <li><a href="{{ base }}/findings"{% if tab == "all" %} aria-current="page"{% endif %}>{% call ui::icon("shield-alert") %}{% endcall %}All findings</a></li>
+    <li><a href="{{ base }}/findings/issues"{% if tab == "issues" %} aria-current="page"{% endif %}>{% call ui::icon("layers") %}{% endcall %}By issue</a></li>
+    <li><a href="{{ base }}/findings/cves"{% if tab == "cves" %} aria-current="page"{% endif %}>{% call ui::icon("bug") %}{% endcall %}By CVE</a></li>
+    <li><a href="{{ base }}/findings/waivers"{% if tab == "waivers" %} aria-current="page"{% endif %}>{% call ui::icon("shield-check") %}{% endcall %}Waivers</a></li>
   </ul>
 </nav>

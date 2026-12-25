@@ -11,6 +11,8 @@ const BASE_BACKOFF_SECONDS: i64 = 30;
 pub enum Queue {
     Scan,
     Io,
+    /// Scans of internal zones, claimed only on behalf of an enrolled remote worker.
+    Remote,
 }
 
 impl Queue {
@@ -18,6 +20,7 @@ impl Queue {
         match self {
             Self::Scan => "scan",
             Self::Io => "io",
+            Self::Remote => "remote",
         }
     }
 }
@@ -175,7 +178,7 @@ pub async fn extend_lease(
     lease_seconds: i32,
 ) -> Result<LeaseState, JobsError> {
     let cancel_requested: Option<bool> = sqlx::query_scalar(
-        "UPDATE jobs SET lease_until = now() + make_interval(secs => $3)
+        "UPDATE jobs SET lease_until = GREATEST(lease_until, now() + make_interval(secs => $3))
          WHERE id = $1 AND worker_id = $2 AND status = 'running' RETURNING cancel_requested",
     )
     .bind(job_id)

@@ -332,6 +332,8 @@ struct Head {
     /// The `aria-sort` of the column the list is sorted by now.
     order: Option<&'static str>,
     is_shown: bool,
+    /// A second value in the same column that the list can be sorted by: its name, the query, and whether it is.
+    also: Option<(&'static str, String, bool)>,
 }
 
 fn heads(filters: &Filters, has_exploitation: bool) -> Vec<Head> {
@@ -349,13 +351,16 @@ fn heads(filters: &Filters, has_exploitation: bool) -> Vec<Head> {
             .is_some_and(|sort| sort == current)
             .then_some("descending"),
         is_shown: true,
+        also: None,
     };
     let first_seen = Head {
         order: match current {
             "newest" => Some("descending"),
             "oldest" => Some("ascending"),
+            "last_seen" => Some("descending"),
             _ => None,
         },
+        also: sorted_by("last_seen").map(|query| ("last seen", query, current == "last_seen")),
         // A second click turns the order round.
         ..column(
             "First seen",
@@ -376,8 +381,6 @@ fn heads(filters: &Filters, has_exploitation: bool) -> Vec<Head> {
         },
         column("Status", None),
         first_seen,
-        column("Last seen", Some("last_seen")),
-        column("Due", None),
     ]
 }
 

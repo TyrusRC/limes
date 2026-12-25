@@ -115,9 +115,17 @@ pub enum Flash {
     WafAuditSaved,
     WafAuditQueued,
     WafAuditNotQueued,
+    ZoneSaved,
+    ZoneNetworkApproved,
+    ZoneNetworkRevoked,
+    RemoteWorkerApproved,
+    RemoteWorkerRevoked,
+    EnrolmentRevoked,
+    ZoneScanNeedsAdmin,
+    RemoteWorkersOff,
 }
 
-const ALL: [Flash; 86] = [
+const ALL: [Flash; 94] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -204,6 +212,14 @@ const ALL: [Flash; 86] = [
     Flash::WafAuditSaved,
     Flash::WafAuditQueued,
     Flash::WafAuditNotQueued,
+    Flash::ZoneSaved,
+    Flash::ZoneNetworkApproved,
+    Flash::ZoneNetworkRevoked,
+    Flash::RemoteWorkerApproved,
+    Flash::RemoteWorkerRevoked,
+    Flash::EnrolmentRevoked,
+    Flash::ZoneScanNeedsAdmin,
+    Flash::RemoteWorkersOff,
 ];
 
 impl Flash {
@@ -262,6 +278,11 @@ impl Flash {
             Self::TotpReset => "totp_reset",
             Self::SlaSaved => "sla_saved",
             Self::ExclusionAdded => "exclusion_added",
+            Self::ZoneSaved => "zone_saved",
+            Self::ZoneNetworkApproved => "zone_network_approved",
+            Self::ZoneNetworkRevoked => "zone_network_revoked",
+            Self::RemoteWorkerApproved => "remote_worker_approved",
+            Self::RemoteWorkerRevoked => "remote_worker_revoked",
             Self::ExclusionRemoved => "exclusion_removed",
             Self::RemediationPrioritySaved => "remediation_priority_saved",
             Self::FindingAddedToRequest => "finding_added_to_request",
@@ -284,6 +305,9 @@ impl Flash {
             Self::RetryNotPossible => "retry_not_possible",
             Self::RetryNotApproved => "retry_not_approved",
             Self::RetryInFlight => "retry_in_flight",
+            Self::EnrolmentRevoked => "enrolment_revoked",
+            Self::ZoneScanNeedsAdmin => "zone_scan_needs_admin",
+            Self::RemoteWorkersOff => "remote_workers_off",
             Self::JobRequeued => "job_requeued",
             Self::JobNotRetried => "job_not_retried",
             Self::ManualFindingAdded => "manual_finding_added",
@@ -309,6 +333,8 @@ impl Flash {
             | Self::RetryNotPossible
             | Self::RetryNotApproved
             | Self::RetryInFlight
+            | Self::ZoneScanNeedsAdmin
+            | Self::RemoteWorkersOff
             | Self::JobNotRetried
             | Self::WafAuditNotQueued => FlashKind::Problem,
             _ => FlashKind::Success,
@@ -411,6 +437,13 @@ impl Flash {
                 "The rule was added. Scan steps that start from now on leave it out."
             }
             Self::ExclusionRemoved => "The rule was removed.",
+            Self::ZoneSaved => "The zone was saved.",
+            Self::ZoneNetworkApproved => "The network was approved. Scan it from this page.",
+            Self::ZoneNetworkRevoked => "The approval was revoked.",
+            Self::RemoteWorkerApproved => {
+                "The worker was approved and may now take scans of its zone."
+            }
+            Self::RemoteWorkerRevoked => "The worker was revoked. Its credential no longer works.",
             Self::RemediationPrioritySaved => "The priority was saved.",
             Self::FindingAddedToRequest => "The finding was added to the request.",
             Self::FindingRemovedFromRequest => "The finding was removed from the request.",
@@ -431,6 +464,13 @@ impl Flash {
             Self::StepRetried => "The failed step was queued again as a new scan.",
             Self::RetryNotPossible => {
                 "Nothing was retried: there is no failed step from the last 7 days, or a newer scan of this target exists."
+            }
+            Self::EnrolmentRevoked => "The enrolment token was revoked.",
+            Self::ZoneScanNeedsAdmin => {
+                "Nothing was started: only a project admin starts scans of an internal zone."
+            }
+            Self::RemoteWorkersOff => {
+                "Nothing was started: remote workers are switched off on this server."
             }
             Self::RetryNotApproved => "Nothing was retried: this target may no longer be scanned.",
             Self::RetryInFlight => {

@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Enrolment token - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Enrolment token</h1>
+    <p class="lede">For the worker "{{ label }}" of the zone "{{ zone }}".</p>
+  </div>
+</header>
+<div class="notice" role="status">
+  <p>Copy it now. It is shown only once, works once and expires in {{ minutes }} minutes.</p>
+  <code class="secret">{{ token }}</code>
+  <p>On the machine inside the zone, run <code>limes remote-worker enroll --server https://...</code> with the address of this server and paste the token when asked. The command prints the name of the worker. Approve the worker on the zones page only if the name there is the same.</p>
+</div>
+<p><a class="button" href="{{ back }}">Back to the zones</a></p>
+{% endblock %}

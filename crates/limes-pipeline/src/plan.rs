@@ -5,7 +5,7 @@ use crate::config::Tool;
 use crate::error::PipelineError;
 use crate::ingest::UrlParts;
 use crate::nuclei_stage::{NETWORK_DIRECTORY, OOB_DIRECTORY, port_of_folder, template_directories};
-use crate::scope::VettedTargets;
+use crate::scope::{VettedHost, VettedTargets};
 use crate::sink::IdentityHeader;
 use crate::stage::Stage;
 use limes_core::scan_level::{ScanLevel, ScanProfile, ScanProtocol};
@@ -21,6 +21,7 @@ use limes_scanners::{
     gated_ids, parse_dnsx_line, parse_gau_line, parse_httpx_line, parse_katana_line,
     parse_subfinder_line, redacted_httpx_argv,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs::OpenOptions;
@@ -101,7 +102,6 @@ pub struct Invocation {
     /// What to store in `command_logs` before the redactor runs over it.
     pub stored_args: Vec<OsString>,
     pub parser: Parser,
-    pub scope: Scope,
     /// The file the tool writes its report to ([`Parser::GromaReport`]) or its error log ([`Parser::NucleiReport`]).
     pub report_file: Option<PathBuf>,
     /// Directories the tool fills with output that may hold request headers (vigil reports quote them). They are
@@ -114,6 +114,47 @@ pub struct Invocation {
     /// Only for groma: the addresses of this batch, so an unreadable or oversized report can mark just them
     /// incomplete instead of failing the whole stage.
     pub addresses: Vec<IpAddr>,
+}
+
+/// The vetted targets of one stage, as a work order carries them.
+pub struct PlanTargets {
+    /// The value of the run's root asset.
+    pub root: String,
+    /// The root is an address or a network.
+    pub is_address_root: bool,
+    pub web_only: bool,
+    pub hosts: Vec<VettedHost>,
+}
+
+impl PlanTargets {
+    pub fn addresses(&self) -> Vec<IpAddr> {
+        crate::scope::addresses_of(&self.hosts)
+    }
+
+    /// The DNS names among the hosts; address targets have none.
+    pub fn names(&self) -> Vec<Hostname> {
+        self.hosts
+            .iter()
+            .filter_map(|host| host.name.name().cloned())
+            .collect()
+    }
+}
+
+/// What the output of one invocation may name. The server derives it from the targets it vetted itself, never from
+/// anything a worker says.
+pub(crate) fn output_scope(
+    targets: &VettedTargets,
+    dns_names: &[Hostname],
+    parser: Parser,
+    protocol: Option<ScanProtocol>,
+) -> Scope {
+    match (parser, protocol) {
+        // Only passive discovery output: the names are data for the inventory's scope gate.
+        (Parser::Subfinder, _) => Scope::any_name(),
+        (Parser::Dnsx, _) => targets.scope(Vec::new()),
+        (_, Some(ScanProtocol::Dns)) => Scope::new(dns_names.to_vec(), Vec::new()),
+        _ => targets.scope(targets.addresses()),
+    }
 }
 
 /// The targets of one nuclei run. The runner vets their hosts again and writes the list just before the run.
@@ -138,7 +179,7 @@ impl ServiceBatch {
 
 pub struct PlanInput<'a> {
     pub stage: Stage,
-    pub targets: &'a VettedTargets,
+    pub targets: &'a PlanTargets,
     /// The names for nuclei's `dns` templates, which need no address ([`crate::scope::dns_targets`]).
     pub dns_names: &'a [Hostname],
     pub job_dir: &'a Path,
@@ -167,10 +208,20 @@ pub struct PlanInput<'a> {
 }
 
 /// The project's own out-of-band server, checked for use in a run.
-#[derive(Debug, Clone)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OobServer {
     pub url: String,
     pub token: Option<String>,
+}
+
+impl std::fmt::Debug for OobServer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OobServer")
+            .field("url", &self.url)
+            .field("token", &self.token.as_ref().map(|_| "..."))
+            .finish()
+    }
 }
 
 /// Hosts that share one effective identity. A group without headers is a plain run.
@@ -191,22 +242,16 @@ pub struct UnidentifiedPort {
 pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
     let names = input.targets.names();
     let addresses = input.targets.addresses();
-    let target_scope = input.targets.scope(addresses.clone());
     match input.stage {
         Stage::Discovery => {
-            let domain = Hostname::parse(&input.targets.root.value).map_err(invalid)?;
+            let domain = Hostname::parse(&input.targets.root).map_err(invalid)?;
             let argv = build_subfinder_argv(&SubfinderInput {
                 domain,
                 proxy: None,
                 timeout_seconds: NonZeroU32::new(SUBFINDER_TIMEOUT_SECONDS),
                 threads: None,
             });
-            Ok(vec![plain(
-                Tool::Subfinder,
-                argv,
-                Parser::Subfinder,
-                Scope::any_name(),
-            )])
+            Ok(vec![plain(Tool::Subfinder, argv, Parser::Subfinder)])
         }
         Stage::Resolve => {
             let hosts_file = write_list(
@@ -218,15 +263,10 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                 hosts_file,
                 resolvers: system_nameservers(),
             });
-            Ok(vec![plain(
-                Tool::Dnsx,
-                argv,
-                Parser::Dnsx,
-                input.targets.scope(Vec::new()),
-            )])
+            Ok(vec![plain(Tool::Dnsx, argv, Parser::Dnsx)])
         }
-        Stage::Network => groma_invocations(input, &addresses, &target_scope, 0),
-        Stage::NmapFallback => nmap_invocations(input, &target_scope),
+        Stage::Network => groma_invocations(input, &addresses, 0),
+        Stage::NmapFallback => nmap_invocations(input),
         Stage::Probe => {
             let mut invocations = Vec::new();
             // Nothing was found on any address of the target.
@@ -262,7 +302,6 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                     args: build_httpx_argv(&httpx),
                     stored_args: redacted_httpx_argv(&httpx),
                     parser: Parser::Httpx,
-                    scope: target_scope.clone(),
                     report_file: None,
                     scratch_dirs: Vec::new(),
                     batch: None,
@@ -273,7 +312,7 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
             Ok(invocations)
         }
         Stage::Checks | Stage::Dns => Ok(Vec::new()),
-        Stage::Nuclei => nuclei_invocations(input, &target_scope),
+        Stage::Nuclei => nuclei_invocations(input),
         Stage::Crawl => {
             let mut invocations = Vec::new();
             for (index, group) in input.identity_groups.iter().enumerate() {
@@ -297,21 +336,16 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                     threads: None,
                     proxy: None,
                 });
-                invocations.push(plain(
-                    Tool::Katana,
-                    argv,
-                    Parser::Katana,
-                    target_scope.clone(),
-                ));
+                invocations.push(plain(Tool::Katana, argv, Parser::Katana));
             }
             // gau only asks public archives about the host; it never receives an identity.
-            let host = Hostname::parse(&input.targets.root.value).map_err(invalid)?;
+            let host = Hostname::parse(&input.targets.root).map_err(invalid)?;
             let argv = build_gau_argv(&GauInput {
                 host,
                 threads: None,
                 proxy: None,
             });
-            invocations.push(plain(Tool::Gau, argv, Parser::Gau, target_scope));
+            invocations.push(plain(Tool::Gau, argv, Parser::Gau));
             Ok(invocations)
         }
         Stage::Dast => {
@@ -346,9 +380,9 @@ pub fn build(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
                     // vigil keeps its history under HOME and its work files under TMPDIR; both can quote the headers.
                     scratch_dirs: vec![
                         input.job_dir.join(".vigil"),
-                        input.job_dir.join(crate::runner::TOOL_TMP_DIR),
+                        input.job_dir.join(crate::execute::TOOL_TMP_DIR),
                     ],
-                    ..plain(Tool::Vigil, argv, Parser::VigilReport, target_scope.clone())
+                    ..plain(Tool::Vigil, argv, Parser::VigilReport)
                 });
             }
             Ok(invocations)
@@ -394,13 +428,12 @@ fn indexed(base: &str, extension: &str, index: usize) -> String {
     }
 }
 
-fn plain(tool: Tool, args: Vec<OsString>, parser: Parser, scope: Scope) -> Invocation {
+fn plain(tool: Tool, args: Vec<OsString>, parser: Parser) -> Invocation {
     Invocation {
         tool,
         stored_args: args.clone(),
         args,
         parser,
-        scope,
         report_file: None,
         scratch_dirs: Vec::new(),
         batch: None,
@@ -413,7 +446,6 @@ fn plain(tool: Tool, args: Vec<OsString>, parser: Parser, scope: Scope) -> Invoc
 pub(crate) fn groma_invocations(
     input: &PlanInput<'_>,
     addresses: &[IpAddr],
-    target_scope: &Scope,
     round: usize,
 ) -> Result<Vec<Invocation>, PipelineError> {
     let batch_addresses = if input.groma_ports.count() > GROMA_WIDE_PORTS {
@@ -445,7 +477,7 @@ pub(crate) fn groma_invocations(
             Ok(Invocation {
                 report_file: Some(report_path),
                 addresses: chunk.to_vec(),
-                ..plain(Tool::Groma, argv, Parser::GromaReport, target_scope.clone())
+                ..plain(Tool::Groma, argv, Parser::GromaReport)
             })
         })
         .collect()
@@ -457,7 +489,6 @@ pub(crate) fn groma_invocations(
 pub(crate) fn groma_invocation_for_addresses(
     input: &PlanInput<'_>,
     addresses: &[IpAddr],
-    target_scope: &Scope,
     report_path: &Path,
 ) -> Result<Invocation, PipelineError> {
     let targets = addresses
@@ -479,7 +510,7 @@ pub(crate) fn groma_invocation_for_addresses(
     Ok(Invocation {
         report_file: Some(report_path.to_path_buf()),
         addresses: addresses.to_vec(),
-        ..plain(Tool::Groma, argv, Parser::GromaReport, target_scope.clone())
+        ..plain(Tool::Groma, argv, Parser::GromaReport)
     })
 }
 
@@ -499,10 +530,7 @@ fn yaml_quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
-fn nuclei_invocations(
-    input: &PlanInput<'_>,
-    target_scope: &Scope,
-) -> Result<Vec<Invocation>, PipelineError> {
+fn nuclei_invocations(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
     let templates_dir = FilePath::parse(input.nuclei_templates_dir).map_err(invalid)?;
     let resolvers = system_nameservers();
     let resolvers_file = if resolvers.is_empty() {
@@ -712,16 +740,7 @@ fn nuclei_invocations(
                 } else {
                     &[]
                 },
-                ..plain(
-                    Tool::Nuclei,
-                    argv,
-                    Parser::NucleiReport,
-                    if protocol == ScanProtocol::Dns {
-                        Scope::new(input.dns_names.to_vec(), Vec::new())
-                    } else {
-                        target_scope.clone()
-                    },
-                )
+                ..plain(Tool::Nuclei, argv, Parser::NucleiReport)
             });
             // Only a maximum scan, and only of a target inside the owned roots, tries default credentials. Not of an
             // address or network: the limit is per `host:port`, so the same service would be tried again by address.
@@ -729,7 +748,7 @@ fn nuclei_invocations(
                 && !is_oob
                 && input.scan_profile.level == ScanLevel::Maximum
                 && !input.targets.web_only
-                && !input.targets.root.is_address_kind()
+                && !input.targets.is_address_root
             {
                 gated.push((index, batch, input_of_run, chunk.to_vec()));
             }
@@ -765,12 +784,7 @@ fn nuclei_invocations(
                     protocol: ScanProtocol::Http,
                     services: services.clone(),
                 }),
-                ..plain(
-                    Tool::Nuclei,
-                    argv,
-                    Parser::NucleiReport,
-                    target_scope.clone(),
-                )
+                ..plain(Tool::Nuclei, argv, Parser::NucleiReport)
             });
         }
     }
@@ -779,10 +793,7 @@ fn nuclei_invocations(
 
 /// One nmap `-sV` run per vetted address that has unidentified ports. Addresses outside the vetted set and
 /// duplicate ports are ignored.
-fn nmap_invocations(
-    input: &PlanInput<'_>,
-    target_scope: &Scope,
-) -> Result<Vec<Invocation>, PipelineError> {
+fn nmap_invocations(input: &PlanInput<'_>) -> Result<Vec<Invocation>, PipelineError> {
     let vetted: HashSet<IpAddr> = input.targets.addresses().into_iter().collect();
     let mut by_address: BTreeMap<IpAddr, Vec<u16>> = BTreeMap::new();
     for unidentified in input.unidentified_ports {
@@ -803,12 +814,7 @@ fn nmap_invocations(
             ports: PortList::new(ports).map_err(invalid)?,
             max_rate: NonZeroU32::new(NMAP_MAX_RATE),
         });
-        invocations.push(plain(
-            Tool::Nmap,
-            argv,
-            Parser::NmapXml,
-            target_scope.clone(),
-        ));
+        invocations.push(plain(Tool::Nmap, argv, Parser::NmapXml));
     }
     Ok(invocations)
 }

@@ -15,6 +15,7 @@ use crate::{
     failure::ToolFailure,
     limits::{LimitConfig, Limits},
     scope::{ProjectAccess, Scope, resolve_project},
+    shared::Shared,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,6 +60,7 @@ pub struct Engine {
     pool: PgPool,
     limits: Arc<Limits>,
     writes_enabled: bool,
+    remote_workers: bool,
 }
 
 impl Engine {
@@ -73,6 +75,15 @@ impl Engine {
             pool,
             limits,
             writes_enabled,
+            remote_workers: false,
+        }
+    }
+
+    /// An engine for one interface with the budget and switches that all of them share.
+    pub fn with_shared(pool: PgPool, writes_enabled: bool, shared: &Shared) -> Self {
+        Self {
+            remote_workers: shared.remote_workers,
+            ..Self::with_limits(pool, writes_enabled, shared.limits.clone())
         }
     }
 
@@ -187,6 +198,7 @@ impl Engine {
             pool: self.pool.clone(),
             caller: caller.clone(),
             project: access,
+            remote_workers: self.remote_workers,
         };
         (project_id, body(scope).await)
     }

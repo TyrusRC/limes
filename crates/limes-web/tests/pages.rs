@@ -1442,9 +1442,41 @@ async fn the_shell_has_a_switcher_a_user_menu_and_role_aware_navigation(pool: Pg
             && html.contains("action=\"/logout\"")
     );
     let admin_html = text(lab.app.get(&lab.admin, "/projects/alpha").await).await;
-    assert!(admin_html.contains("href=\"/projects/alpha/members\""));
+    // One link leads to the settings; each page there has the way to the others.
+    assert!(admin_html.contains("href=\"/projects/alpha/settings\""));
+    assert!(!admin_html.contains("href=\"/projects/alpha/members\""));
+    let settings = text(lab.app.get(&lab.admin, "/projects/alpha/audit").await).await;
+    assert!(settings.contains("href=\"/projects/alpha/members\""));
+    assert!(
+        is_current_section(&settings, "Settings") && is_current_section(&settings, "Audit log")
+    );
     assert!(is_current_section(&admin_html, "Overview"));
     assert!(admin_html.contains("hx-headers"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_exploited_issue_is_marked_on_the_overview(pool: PgPool) {
+    let lab = lab(pool).await;
+    let before = text(lab.app.get(&lab.reader, "/projects/alpha").await).await;
+    assert!(before.contains("Cross-site scripting") && !before.contains("Exploited now"));
+    sqlx::query(
+        "INSERT INTO finding_cves (project_id, finding_id, cve) VALUES ($1, $2, 'CVE-2024-0002')",
+    )
+    .bind(lab.project)
+    .bind(lab.ids.finding)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO cve_intel (cve, epss, kev) VALUES ('CVE-2024-0002', 0.5, true)")
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let after = text(lab.app.get(&lab.reader, "/projects/alpha").await).await;
+    assert!(after.contains("Exploited now"), "{after}");
+    // Another project's finding with the same issue does not mark it there.
+    let other = lab.app.signed_in(lab.other_admin).await;
+    let beta = text(lab.app.get(&other, "/projects/beta").await).await;
+    assert!(!beta.contains("Exploited now"));
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
@@ -1589,7 +1621,7 @@ async fn remediation_is_created_from_findings_with_roles_audit_and_the_ready_hin
             .await,
     )
     .await;
-    assert!(list.contains("ready to verify") && list.contains("overdue"));
+    assert!(list.contains("ready to verify") && list.contains(">Overdue<"));
     let status_url = format!("{detail_url}/status");
 
     // Standard may progress and resolve, but verifying and closing are admin decisions.
@@ -3113,10 +3145,10 @@ async fn the_old_findings_addresses_lead_to_the_tabs(pool: PgPool) {
                 .await,
         )
         .await;
-        assert!(
-            html.contains(&format!("aria-current=\"page\">{label}</a>")),
-            "{tab}: {html}"
-        );
+        let current = html
+            .split("aria-current=\"page\">")
+            .any(|rest| rest.split("</a>").next().unwrap().ends_with(label));
+        assert!(current, "{tab}: {html}");
         assert!(is_current_section(&html, "Findings"), "{tab}");
         for gone in ["/issues\"", "/vulnerabilities\"", "/waivers\""] {
             assert!(
@@ -4211,6 +4243,50 @@ async fn the_overview_lists_weekly_lines_activity_and_targets_to_look_at(pool: P
     assert!(html.contains("class=\"weekly\""), "{html}");
     assert!(!html.contains(HOSTILE), "activity titles are escaped");
     assert!(!html.contains(" style="), "no inline style");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_overview_names_stale_targets_and_shows_only_its_own_activity(pool: PgPool) {
+    let lab = lab(pool).await;
+    let overview = async || text(lab.app.get(&lab.reader, "/projects/alpha").await).await;
+    assert!(!overview().await.contains("Targets not scanned in 30 days"));
+
+    // Known for longer than 30 days, and its only good run is older than that.
+    sqlx::query("UPDATE assets SET first_seen = now() - interval '60 days'")
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE scan_runs SET finished_at = now() - interval '40 days'")
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO change_events (project_id, kind, asset_id, severity, title)
+         VALUES ($1, 'fact_new', $2, 3, 'Port 5432 opened'), ($3, 'fact_new', $4, 3, 'Foreign port opened')",
+    )
+    .bind(lab.project)
+    .bind(lab.ids.root)
+    .bind(lab.other_project)
+    .bind(lab.other.root)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    let html = overview().await;
+    assert!(
+        html.contains("Targets not scanned in 30 days: example.com"),
+        "{html}"
+    );
+    // One line for the assets and one for the findings, with the numbers in a table for screen readers.
+    assert!(html.contains("aria-label=\"Assets at the end of each week"));
+    assert!(html.contains("aria-label=\"Open findings at the end of each week"));
+    assert!(html.contains("<caption>Assets and open findings at the end of each week</caption>"));
+    let activity = html.split("id=\"activity-heading\"").nth(1).unwrap();
+    let activity = activity.split("</section>").next().unwrap();
+    assert!(activity.contains(&format!(
+        "href=\"/projects/alpha/assets/{}\">Port 5432 opened</a>",
+        lab.ids.root
+    )));
+    assert!(!html.contains("Foreign port opened"));
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]

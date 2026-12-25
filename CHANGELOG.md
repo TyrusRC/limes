@@ -9,6 +9,13 @@ Notable changes for people who run or use Limes. The format follows
 First release: attack-surface management for the root domains you own.
 
 ### Added
+- A new look, in light and dark: the rating as a wall raised up to the score, severity marks that read without colour, and
+  motion that is off when the system asks for less of it. The overview puts what is exploited first and marks it, an
+  empty project shows only its first step, and one Settings link leads to all project settings.
+- WAF audit (off by default, per project): two normal requests and one harmless attack-looking query string per web
+  service show whether it is blocked, and owned addresses are checked for answering directly for a host behind a WAF
+  or CDN. A WAF in detect-only mode cannot be proven from outside.
+
 #### Maximum scans
 - Maximum and custom scans also run the signed templates of `TyrusRC/custom-nuclei-templates` and a reviewed list of
   network-service checks (unauthenticated Redis, MongoDB, memcached, ZooKeeper, Docker, JDWP and others) on the open
@@ -18,10 +25,6 @@ First release: attack-surface management for the root domains you own.
   secret identity header; all other
   interactsh templates, including some that named public interactsh hosts and ran before, are no longer shipped.
 - More tables sort by their column headings (workers, exclusions, portfolios, subsidiaries, remediation).
-
-- WAF audit (off by default, per project): two normal requests and one harmless attack-looking query string per web
-  service show whether it is blocked, and owned addresses are checked for answering directly for a host behind a WAF
-  or CDN. A WAF in detect-only mode cannot be proven from outside.
 
 #### Default-login checks
 - Maximum scans try default passwords on a few common admin panels, once per service until a person resolves the
@@ -56,6 +59,14 @@ First release: attack-surface management for the root domains you own.
   ones.
 - The web pages' CSS, scripts, icons and font are part of the binary, so it runs without the source tree.
 - PostgreSQL 15 or later is accepted.
+
+#### Internal zones and remote workers
+- Private networks can be port-scanned by a remote worker inside them (`limes remote-worker`), which connects out over
+  HTTPS and has no database access. Off by default (`LIMES_REMOTE_WORKERS`). A global administrator creates the zone,
+  enrols the worker with a one-time token and approves it; a project admin approves each network for a limited time.
+  Threat model: `docs/security-model.md`.
+- The worker runs a stage as work order, execution and intake of raw reports, and refuses results from an attempt that
+  no longer owns its job.
 
 #### Workers and scan tools
 - A Workers page shows each worker's version, queues, slots, last report, stale or offline state, running jobs and the

@@ -2017,6 +2017,7 @@ dependencies = [
  "limes-notify",
  "limes-pipeline",
  "limes-query",
+ "limes-remote",
  "limes-render",
  "limes-web",
  "rpassword",
@@ -2127,6 +2128,7 @@ name = "limes-db"
 version = "0.1.0"
 dependencies = [
  "limes-core",
+ "limes-crypto",
  "limes-jobs",
  "limes-scoring",
  "rust_xlsxwriter",
@@ -2275,6 +2277,28 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "tracing",
+]
+
+[[package]]
+name = "limes-remote"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "limes-auth",
+ "limes-core",
+ "limes-crypto",
+ "limes-db",
+ "limes-jobs",
+ "limes-pipeline",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
  "tracing",
 ]
 

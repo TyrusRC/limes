@@ -1,6 +1,8 @@
 //! The read-only aggregates behind the project overview. Everything counts the inventory the project answers for:
 //! candidates and rejected assets are left out, and so are waived findings.
 
+use std::collections::HashSet;
+
 use sqlx::PgPool;
 
 use crate::{DbError, findings::waiver_lateral, sla};
@@ -101,6 +103,25 @@ pub async fn known_exploited(pool: &PgPool, project_id: i64) -> Result<i64, DbEr
         .bind(project_id)
         .fetch_one(pool)
         .await?)
+}
+
+/// The issues (definition ids) behind the findings [`known_exploited`] counts.
+pub async fn exploited_definitions(
+    pool: &PgPool,
+    project_id: i64,
+) -> Result<HashSet<String>, DbError> {
+    let sql = format!(
+        "SELECT DISTINCT f.definition_id FROM findings f {lateral}
+         WHERE f.project_id = $1 AND f.status IN ('open', 'regressed') AND active_waiver.kind IS NULL
+           AND EXISTS (SELECT 1 FROM finding_cves c JOIN cve_intel i ON i.cve = c.cve
+                       WHERE c.project_id = f.project_id AND c.finding_id = f.id AND i.kev)",
+        lateral = waiver_lateral("now()")
+    );
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .fetch_all(pool)
+        .await?;
+    Ok(ids.into_iter().collect())
 }
 
 /// Work waiting on a person.
@@ -259,6 +280,16 @@ pub async fn week_changes(pool: &PgPool, project_id: i64) -> Result<WeekChanges,
         .bind(project_id)
         .fetch_one(pool)
         .await?)
+}
+
+/// Whether the project has any asset. Score rows appear only after a scoring run, so they cannot tell this.
+pub async fn has_assets(pool: &PgPool, project_id: i64) -> Result<bool, DbError> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM assets WHERE project_id = $1)")
+            .bind(project_id)
+            .fetch_one(pool)
+            .await?,
+    )
 }
 
 /// How many assets each category was checked on (`assessed` only), and how many assets have a score row.

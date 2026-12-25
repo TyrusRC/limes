@@ -2,7 +2,6 @@
 //! stage proved.
 
 use crate::ingest::UrlParts;
-use crate::plan::ServiceBatch;
 use crate::runner::Env;
 use crate::scope::{self, ScopeRefusal, VettedHost};
 use crate::sink::{NucleiCoverage, service_key};
@@ -205,15 +204,16 @@ pub(crate) async fn vet_batch<R>(
     env: &Env<R>,
     project_id: i64,
     root_asset_id: i64,
-    batch: &ServiceBatch,
+    protocol: ScanProtocol,
+    services: &[String],
 ) -> Result<(Vec<String>, BTreeSet<String>), ScopeRefusal>
 where
     R: Resolve + Send + Sync + 'static,
 {
-    let host_of = |line: &String| target_of(batch.protocol, line).map(|(host, _)| host);
-    let names: HashSet<String> = batch.services.iter().filter_map(host_of).collect();
+    let host_of = |line: &String| target_of(protocol, line).map(|(host, _)| host);
+    let names: HashSet<String> = services.iter().filter_map(host_of).collect();
     // dns templates only ask the resolvers, so their names need no address.
-    let vetted = if batch.protocol == ScanProtocol::Dns {
+    let vetted = if protocol == ScanProtocol::Dns {
         scope::dns_targets(&env.pool, &env.resolver, project_id, root_asset_id)
             .await?
             .hosts
@@ -229,11 +229,11 @@ where
         .await?
     };
     let (allowed, refused): (Vec<String>, Vec<String>) =
-        batch.services.iter().cloned().partition(|line| {
+        services.iter().cloned().partition(|line| {
             host_of(line)
                 .is_some_and(|host| vetted.iter().any(|found| found.name.to_string() == host))
         });
-    let refused = service_keys(batch.protocol, &refused);
+    let refused = service_keys(protocol, &refused);
     Ok((allowed, refused))
 }
 

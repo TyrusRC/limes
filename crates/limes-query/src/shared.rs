@@ -18,6 +18,8 @@ pub struct Shared {
     pub limits: Arc<Limits>,
     pub verifier: Arc<TokenVerifier>,
     pub address_limiter: Arc<KeyedRateLimiter>,
+    /// Whether remote workers are on (`LIMES_REMOTE_WORKERS`); without them no scan of an internal zone starts.
+    pub remote_workers: bool,
 }
 
 impl Shared {
@@ -29,6 +31,12 @@ impl Shared {
                 REQUESTS_PER_MINUTE_PER_ADDRESS,
                 ADDRESS_WINDOW,
             )),
+            remote_workers: false,
         }
+    }
+
+    pub fn with_remote_workers(mut self, remote_workers: bool) -> Self {
+        self.remote_workers = remote_workers;
+        self
     }
 }

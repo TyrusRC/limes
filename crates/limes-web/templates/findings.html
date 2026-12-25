@@ -81,7 +81,7 @@
 </div>
 <table>
   <caption class="visually-hidden">Findings</caption>
-  <thead><tr>{% if can_act %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}{% for head in heads %}{% if head.is_shown %}<th scope="col"{% if let Some(order) = head.order %} aria-sort="{{ order }}"{% endif %}>{% if let Some(query) = head.query.as_ref() %}<a href="{{ base }}/findings?{{ query }}">{{ head.label }}<span class="sort-mark"></span></a>{% else %}{{ head.label }}{% endif %}</th>{% endif %}{% endfor %}</tr></thead>
+  <thead><tr>{% if can_act %}<th scope="col"><span class="visually-hidden">Select</span></th>{% endif %}{% for head in heads %}{% if head.is_shown %}<th scope="col"{% if let Some(order) = head.order %} aria-sort="{{ order }}"{% endif %}>{% if let Some(query) = head.query.as_ref() %}<a href="{{ base }}/findings?{{ query }}">{{ head.label }}{% if let Some((_, _, true)) = head.also %}{% else %}<span class="sort-mark"></span>{% endif %}</a>{% if let Some((name, query, is_current)) = head.also.as_ref() %}, <a href="{{ base }}/findings?{{ query }}">{{ name }}{% if *is_current %}<span class="sort-mark"></span>{% endif %}</a>{% endif %}{% else %}{{ head.label }}{% endif %}</th>{% endif %}{% endfor %}</tr></thead>
   <tbody>
     {% for row in rows %}
     <tr>
@@ -90,10 +90,8 @@
       <th scope="row"><a href="{{ base }}/findings/{{ row.id }}">{{ row.title }}</a> <span class="pill">{{ row.category|label }}</span>{% if let Some(author) = row.author.as_ref() %} <span class="pill">Manual</span> <span class="muted">{{ author }}</span>{% endif %}</th>
       <td class="host"><a href="{{ base }}/assets/{{ row.asset_id }}">{{ row.asset }}</a><br><code class="muted">{{ row.location }}</code></td>
       {% if has_exploitation %}<td class="nowrap">{% if row.kev %}<span class="tag-exploited" title="In CISA's list of known exploited vulnerabilities">KEV</span><br>{% endif %}{% if let Some(epss) = row.epss %}EPSS {{ epss }}<br>{% endif %}{% if let Some(cvss) = row.cvss %}CVSS {{ cvss }}{% endif %}</td>{% endif %}
-      <td class="nowrap">{{ row.status|label }}</td>
-      <td>{% call ui::when(row.first_seen) %}{% endcall %}</td>
-      <td>{% call ui::when(row.last_seen) %}{% endcall %}</td>
-      <td class="nowrap">{% call ui::when(row.due_at) %}{% endcall %}{% if row.is_overdue %}<br><span class="tag-exploited">Overdue</span>{% endif %}</td>
+      <td class="nowrap">{{ row.status|label }}{% if !row.due_at.is_empty() %}<span class="sub">{% if row.is_overdue %}<span class="tag-exploited">Overdue</span> {% endif %}due {% call ui::when(row.due_at) %}{% endcall %}</span>{% endif %}</td>
+      <td>{% call ui::when(row.first_seen) %}{% endcall %}<span class="sub">seen {% call ui::when(row.last_seen) %}{% endcall %}</span></td>
     </tr>
     {% endfor %}
   </tbody>

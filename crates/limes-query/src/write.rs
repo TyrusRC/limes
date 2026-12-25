@@ -9,7 +9,7 @@ use limes_db::{
     DbError,
     assets::{self, CandidateOutcome},
     record_audit_event,
-    scans::{self, RunMode, ScanError},
+    scans::{self, RunMode, ScanError, ZoneScans},
     tags::{self, Assigned, Tag},
 };
 use limes_pipeline::{PipelineError, start_run};
@@ -91,7 +91,8 @@ pub async fn start_scan(
         .begin()
         .await
         .map_err(|_| ToolFailure::Internal)?;
-    match scans::ensure_can_start_run(&mut transaction, project_id, asset_id).await {
+    let zone_scans = ZoneScans::of(scope.access()?.role, scope.remote_workers);
+    match scans::ensure_can_start_run(&mut transaction, project_id, asset_id, zone_scans).await {
         Ok(_) => {}
         Err(ScanError::NotFound) => return Err(ToolFailure::NotFound),
         Err(ScanError::NotScannableRoot) => {
@@ -100,6 +101,16 @@ pub async fn start_scan(
             ));
         }
         Err(ScanError::RunInFlight) => return Err(RUN_IN_FLIGHT),
+        Err(ScanError::ZoneNeedsAdmin) => {
+            return Err(ToolFailure::Invalid(
+                "only a project admin starts scans of an internal zone",
+            ));
+        }
+        Err(ScanError::ZonesOff) => {
+            return Err(ToolFailure::Invalid(
+                "remote workers are switched off on this server, so internal zones are not scanned",
+            ));
+        }
         Err(ScanError::ProjectArchived) => {
             return Err(ToolFailure::Invalid(
                 "the project is archived, so it starts no scan",
