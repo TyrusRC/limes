@@ -26,6 +26,8 @@ pub enum PipelineError {
     TemplatesMissing,
     #[error("no vetted template matches the tags and severities of this custom scan")]
     NothingSelected,
+    #[error("a newer attempt owns this job")]
+    Superseded,
     #[error("the job payload is invalid")]
     InvalidPayload,
     #[error("a target or identity header was refused by validation")]

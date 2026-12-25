@@ -47,6 +47,10 @@ First release: attack-surface management for the root domains you own.
 - The web pages' CSS, scripts, icons and font are part of the binary, so it runs without the source tree.
 - PostgreSQL 15 or later is accepted.
 
+#### Remote workers (groundwork)
+- The worker runs a stage as work order, execution and intake of raw reports, and refuses results from an attempt that
+  no longer owns its job. No behaviour or configuration change.
+
 #### Workers and scan tools
 - A Workers page shows each worker's version, queues, slots, last report, stale or offline state, running jobs and the
   jobs that failed on it in the last 7 days. An auditor sees a job's project and error only for projects they belong to.
