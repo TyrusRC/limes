@@ -31,7 +31,7 @@ Decisions the user has already made, which this plan does not reopen:
 | Approach | **A big-bang rewrite in a new repository whose root is the Cargo workspace, with feature parity reached slice by slice.** No strangler. The Django repository stays frozen as the reference implementation and is archived at cut-over; no Django code is copied. |
 | MVP | Parity of today's features with plain screens (M0–M7). New features, the two client islands (score chart, graph explorer), remote workers and S3 are post-MVP (§9.2). |
 | Web | axum 0.8 + **Askama 0.16** templates + **htmx 2**. Small client-side "islands" only for the score chart and the graph explorer. |
-| DB | PostgreSQL 17+ through **sqlx 0.9** (compile-time-checked queries, built-in migrations). No ORM. |
+| DB | PostgreSQL 15+ through **sqlx 0.9** (compile-time-checked queries, built-in migrations). No ORM. |
 | Datastores | **Postgres plus the filesystem only.** Redis, pgbouncer and django-celery-beat are dropped. No search engine, no columnar store (justified in §4.6). |
 | Queue | **A thin custom Postgres queue** (`FOR UPDATE SKIP LOCKED`, leases, LISTEN/NOTIFY wake-ups). `apalis-postgres` 1.2 is the fallback if the M0 spike shows it covers cancel-by-run and per-project caps. |
 | Scheduler | A `schedules` table claimed atomically with `UPDATE … WHERE next_run_at <= now() RETURNING`, plus a per-asset `next_due_at`. Safe with several instances and needs no leader. |

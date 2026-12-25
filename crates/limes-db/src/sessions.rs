@@ -149,12 +149,14 @@ pub async fn take_data(
     key: &str,
 ) -> Result<Option<serde_json::Value>, DbError> {
     let taken: Option<Option<Json<serde_json::Value>>> = sqlx::query_scalar(
-        "UPDATE sessions s SET data = s.data - $2::text
-         FROM (SELECT id_hash, data -> $2::text AS taken FROM sessions
-               WHERE id_hash = $1 AND expires_at > now() AND last_seen_at > now() - make_interval(secs => $3)
-               FOR UPDATE) old
-         WHERE s.id_hash = old.id_hash
-         RETURNING old.taken",
+        "WITH previous AS (
+             SELECT id_hash, data -> $2::text AS taken FROM sessions
+             WHERE id_hash = $1 AND expires_at > now() AND last_seen_at > now() - make_interval(secs => $3)
+             FOR UPDATE)
+         UPDATE sessions s SET data = s.data - $2::text
+         FROM previous
+         WHERE s.id_hash = previous.id_hash
+         RETURNING previous.taken",
     )
     .bind(id_hash)
     .bind(key)

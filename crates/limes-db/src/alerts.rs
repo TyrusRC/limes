@@ -871,11 +871,14 @@ pub async fn close_digest_window(
     rule_id: i64,
 ) -> Result<Option<i64>, DbError> {
     let sql = format!(
-        "UPDATE alert_rules SET overflow_pending = false, last_digest_at = now()
-         FROM (SELECT id, last_digest_at FROM alert_rules WHERE project_id = $3 AND id = $4 AND {DUE_RULE_PREDICATE}
-               FOR UPDATE) old
-         WHERE alert_rules.id = old.id
-         RETURNING old.last_digest_at::text, alert_rules.last_digest_at::text, alert_rules.integration_id"
+        "WITH previous AS (
+             SELECT id, last_digest_at FROM alert_rules
+             WHERE project_id = $3 AND id = $4 AND {DUE_RULE_PREDICATE}
+             FOR UPDATE)
+         UPDATE alert_rules SET overflow_pending = false, last_digest_at = now()
+         FROM previous
+         WHERE alert_rules.id = previous.id
+         RETURNING previous.last_digest_at::text, alert_rules.last_digest_at::text, alert_rules.integration_id"
     );
     let window: Option<(String, String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(DAILY_DIGEST_SECONDS)
