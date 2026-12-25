@@ -33,6 +33,10 @@ First release: attack-surface management for the root domains you own.
   checks on what is open. Scheduled scans of them are off until turned on.
   A project admin confirms each address or network before it is scanned, those added before the upgrade included.
 
+#### Static binaries
+- Releases also carry static (musl) `limes` binaries for x86_64 and aarch64 Linux, with `SHA256SUMS` and build
+  provenance, and an install test on clean Debian and Ubuntu containers.
+
 #### Workers and scan tools
 - A Workers page shows each worker's version, queues, slots, last report, stale or offline state, running jobs and the
   jobs that failed on it in the last 7 days. An auditor sees a job's project and error only for projects they belong to.

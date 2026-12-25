@@ -9,6 +9,19 @@ The examples use version `0.1.0`; use the one you are installing. You need Docke
 [cosign](https://github.com/sigstore/cosign) 3 or later and the [GitHub CLI](https://cli.github.com/), signed in
 (`gh auth login`).
 
+## Static binaries
+The GitHub release also carries `limes-x86_64-unknown-linux-musl`, `limes-aarch64-unknown-linux-musl` and
+`SHA256SUMS`. Verify a download before you run it:
+```
+gh release download "v$VERSION" --repo TyrusRC/limes --pattern 'limes-*' --pattern SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify limes-x86_64-unknown-linux-musl --repo TyrusRC/limes \
+  --signer-workflow TyrusRC/limes/.github/workflows/release.yml --source-ref "refs/tags/v$VERSION"
+```
+The binary alone is not a complete install: the web interface's static files are still looked up at the path of the
+build machine, and the scanner tools are not included. `.github/workflows/install-test.yml` installs a release on clean
+Debian and Ubuntu containers after publishing (it can also be started by hand).
+
 ## Verify the image
 Get the digest of the version, then verify and run that digest, so that a moved tag cannot change what you run.
 ```

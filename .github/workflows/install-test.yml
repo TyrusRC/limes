@@ -1,0 +1,51 @@
+# Installs a published release on clean Debian and Ubuntu containers and runs a smoke test. Called by release.yml
+# after publishing; can also be started by hand. Needs scripts/install.sh and `limes doctor`.
+name: install-test
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Release tag to install, for example v0.1.0
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release tag to install, for example v0.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        image:
+          - debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+          - ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install and smoke test
+        env:
+          IMAGE: ${{ matrix.image }}
+          LIMES_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ ! -f scripts/install.sh ]]; then
+            echo "::error::scripts/install.sh does not exist yet"; exit 1
+          fi
+          docker run --rm --env LIMES_VERSION --volume "$PWD:/src:ro" --workdir /src "$IMAGE" sh -euc '
+            apt-get update
+            apt-get install -y --no-install-recommends ca-certificates curl
+            sh scripts/install.sh
+            limes --version
+            limes doctor
+          '
