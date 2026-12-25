@@ -55,6 +55,9 @@ pub struct Config {
     pub mcp_writes_enabled: bool,
     /// Whether `limes serve` mounts the JSON API at `/api/v1` (`LIMES_API_ENABLED`, default false).
     pub api_enabled: bool,
+    /// Whether `limes serve` lets enrolled remote workers connect at `/worker/v1` (`LIMES_REMOTE_WORKERS`, default
+    /// false). Needs the secure cookie profile, which says that the server is behind TLS.
+    pub remote_workers: bool,
     /// Whether `read_write` tokens may start and stop scans through the API (`LIMES_API_WRITES_ENABLED`, default
     /// false).
     pub api_writes_enabled: bool,
@@ -75,6 +78,7 @@ impl std::fmt::Debug for Config {
             .field("mcp_enabled", &self.mcp_enabled)
             .field("mcp_writes_enabled", &self.mcp_writes_enabled)
             .field("api_enabled", &self.api_enabled)
+            .field("remote_workers", &self.remote_workers)
             .field("api_writes_enabled", &self.api_writes_enabled)
             .field("secret_key", &"[redacted]")
             .finish()
@@ -179,6 +183,18 @@ impl Config {
             ));
         }
 
+        let remote_workers = sso::parse_bool(
+            "LIMES_REMOTE_WORKERS",
+            lookup("LIMES_REMOTE_WORKERS"),
+            false,
+        )?;
+        if remote_workers && !cookie_secure {
+            return Err(ConfigError::Invalid(
+                "LIMES_REMOTE_WORKERS",
+                "needs TLS in front of the server and LIMES_COOKIE_SECURE=true",
+            ));
+        }
+
         let key_path = required("LIMES_SECRET_KEY_FILE")?;
         let key_text = read_file(&key_path).ok_or(ConfigError::Invalid(
             "LIMES_SECRET_KEY_FILE",
@@ -199,6 +215,7 @@ impl Config {
             mcp_enabled,
             mcp_writes_enabled,
             api_enabled,
+            remote_workers,
             api_writes_enabled,
             secret_key: SecretString::from(secret_key),
         })
@@ -644,6 +661,17 @@ mod tests {
         pairs.push(("LIMES_MCP_ENABLED", "true"));
         let config = load(&pairs, GOOD_KEY).unwrap();
         assert!(config.mcp_enabled && config.mcp_writes_enabled);
+    }
+
+    #[test]
+    fn remote_workers_are_off_by_default_and_need_the_secure_profile() {
+        assert!(!load(&good(), GOOD_KEY).unwrap().remote_workers);
+        for (secure, is_accepted) in [("false", false), ("true", true)] {
+            let mut pairs = good();
+            pairs.push(("LIMES_REMOTE_WORKERS", "true"));
+            pairs.push(("LIMES_COOKIE_SECURE", secure));
+            assert_eq!(load(&pairs, GOOD_KEY).is_ok(), is_accepted);
+        }
     }
 
     #[test]

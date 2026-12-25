@@ -338,6 +338,9 @@ pub(super) fn asset_error_message(error: &AssetError) -> String {
             "That address is not public. Private, loopback and reserved addresses cannot be added."
                 .to_owned()
         }
+        AssetError::NotInternalAddress => {
+            "That is not a private address or network.".to_owned()
+        }
         AssetError::InvalidAddress(reason) => {
             format!("That is not a valid address or network: {reason}.")
         }

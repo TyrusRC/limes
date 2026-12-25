@@ -41,6 +41,7 @@ pub async fn run() -> Result<(), String> {
     ));
     let mcp_pool = pool.clone();
     let api_pool = pool.clone();
+    let remote_pool = pool.clone();
     let mut state = AppState::new(
         pool,
         WebConfig {
@@ -90,8 +91,23 @@ pub async fn run() -> Result<(), String> {
         app = app.merge(limes_api::router(
             context,
             config.allowed_hosts.clone(),
+            trusted_proxies.clone(),
+        ));
+    }
+    if config.remote_workers {
+        let ports = std::env::var("LIMES_GROMA_PORTS").ok();
+        let ports = ports
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        let gateway = limes_pipeline::remote::Gateway::new(remote_pool, ports)
+            .map_err(|_| "LIMES_GROMA_PORTS: expected nmap-style ports such as 1-1024,8080")?;
+        app = app.merge(limes_remote::server::router(
+            gateway,
+            config.allowed_hosts.clone(),
             trusted_proxies,
         ));
+        tracing::info!("remote workers can connect at /worker/v1");
     }
     let listener = TcpListener::bind(config.bind)
         .await
@@ -138,7 +154,7 @@ pub async fn purge_expired_sessions(
     }
 }
 
-async fn shutdown_signal() {
+pub async fn shutdown_signal() {
     let terminate = async {
         match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
             Ok(mut signal) => {

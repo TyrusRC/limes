@@ -45,10 +45,11 @@ pub const INCOMING_NEIGHBOUR_ASSETS: &str = "SELECT DISTINCT src.asset_id
      WHERE dst.project_id = $1 AND dst.kind = 'asset' AND dst.asset_id = ANY($2)
      LIMIT 500";
 
-/// Owned, active assets of the anchor kind among the given ids.
+/// Owned, active assets of the anchor kind among the given ids. The rules speak of what the internet can reach, so the
+/// private addresses of an internal zone are none.
 pub const ELIGIBLE_ANCHORS: &str = "SELECT id FROM assets
      WHERE project_id = $1 AND id = ANY($2) AND kind = $3
-       AND scope_tier IN ('owned_root', 'owned_host') AND state = 'active'
+       AND scope_tier IN ('owned_root', 'owned_host') AND state = 'active' AND zone_id IS NULL
      ORDER BY id";
 
 /// Outbound walk from one node over the given edge kinds, bounded by depth and cycle-free. Returns each reached

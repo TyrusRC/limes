@@ -180,10 +180,10 @@ pub async fn worker_failed_jobs(
     .await?)
 }
 
-/// Whether any worker is alive. Without one, scans, monitoring and reports only queue up.
+/// Whether any worker of the instance is alive; remote ones only scan their zone. Without one, scans, monitoring and reports only queue up.
 pub async fn has_online_worker(pool: &PgPool) -> Result<bool, DbError> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM workers WHERE revoked_at IS NULL
+        "SELECT EXISTS (SELECT 1 FROM workers WHERE revoked_at IS NULL AND kind = 'local'
                         AND last_heartbeat_at > now() - make_interval(secs => $1))",
     )
     .bind(f64::from(OFFLINE_AFTER_SECONDS))

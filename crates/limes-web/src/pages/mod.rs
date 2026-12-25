@@ -50,6 +50,7 @@ mod tokens;
 mod users;
 mod waivers;
 mod workers;
+mod zones;
 
 use limes_core::role::Role;
 
@@ -584,6 +585,42 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             "/projects/{slug}/exclusions/{exclusion_id}/delete",
             Policy::ProjectRole(Role::Admin),
             exclusions::remove,
+        )
+        .get(
+            "/projects/{slug}/zones",
+            Policy::ProjectRole(Role::Admin),
+            zones::page,
+        )
+        .post(
+            "/projects/{slug}/zones/{zone_id}/networks",
+            Policy::ProjectRole(Role::Admin),
+            zones::approve_network,
+        )
+        .post(
+            "/projects/{slug}/zones/{zone_id}/networks/{network_id}/revoke",
+            Policy::ProjectRole(Role::Admin),
+            zones::revoke_network,
+        )
+        .post("/admin/zones", Policy::GlobalAdmin, zones::create)
+        .post(
+            "/admin/zones/{zone_id}/state",
+            Policy::GlobalAdmin,
+            zones::set_state,
+        )
+        .post(
+            "/admin/zones/{zone_id}/workers",
+            Policy::GlobalAdmin,
+            zones::create_enrolment,
+        )
+        .post(
+            "/admin/remote-workers/{remote_worker_id}/approve",
+            Policy::GlobalAdmin,
+            zones::approve_worker,
+        )
+        .post(
+            "/admin/remote-workers/{remote_worker_id}/revoke",
+            Policy::GlobalAdmin,
+            zones::revoke_worker,
         )
         .get(
             "/projects/{slug}/remediation-rules",

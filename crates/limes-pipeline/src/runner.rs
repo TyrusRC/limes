@@ -87,6 +87,8 @@ pub(crate) struct JobInfo {
     pub profile: ScanProfile,
     pub attempt: i32,
     pub queue_job_id: i64,
+    /// The internal zone a remote worker scans; `None` for every job of the instance's own workers.
+    pub zone_id: Option<i64>,
 }
 
 /// Observations parsed but not yet stored, with what is needed to store them.
@@ -263,7 +265,7 @@ pub(crate) fn failure_kind(error: &PipelineError) -> FailureKind {
     }
 }
 
-async fn job_info<R>(env: &Env<R>, job: &Job) -> Result<JobInfo, PipelineError> {
+pub(crate) async fn job_info<R>(env: &Env<R>, job: &Job) -> Result<JobInfo, PipelineError> {
     let payload: StagePayload =
         serde_json::from_value(job.payload.clone()).map_err(|_| PipelineError::InvalidPayload)?;
     let stage = Stage::parse(&payload.stage).ok_or(PipelineError::InvalidPayload)?;
@@ -283,6 +285,7 @@ async fn job_info<R>(env: &Env<R>, job: &Job) -> Result<JobInfo, PipelineError> 
         profile,
         attempt: job.attempts,
         queue_job_id: job.id,
+        zone_id: None,
     })
 }
 
@@ -322,7 +325,11 @@ pub(crate) fn fence_of<R>(env: &Env<R>, info: &JobInfo) -> Fence {
 
 // ---- ending a job ------------------------------------------------------------------------------------------
 
-async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(), PipelineError> {
+pub(crate) async fn finalize<R>(
+    env: &Env<R>,
+    info: &JobInfo,
+    finish: Finish,
+) -> Result<(), PipelineError> {
     match finish {
         Finish::LeaseLost => {
             tracing::warn!(
@@ -414,6 +421,7 @@ async fn complete_job<R>(
     }
     let context = IngestContext {
         project_id: info.project_id,
+        zone_id: info.zone_id,
         source: pending.source,
         address_hosts: &pending.address_hosts,
     };
@@ -502,6 +510,7 @@ async fn end_job<R>(
     if info.stage.keeps_partial_output() && !pending.observations.is_empty() {
         let context = IngestContext {
             project_id: info.project_id,
+            zone_id: info.zone_id,
             source: pending.source,
             address_hosts: &pending.address_hosts,
         };

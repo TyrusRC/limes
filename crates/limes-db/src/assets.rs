@@ -1096,6 +1096,7 @@ pub async fn set_active_authorized(
     let result = sqlx::query(
         "UPDATE assets SET active_authorized = $3
          WHERE project_id = $1 AND id = $2
+           AND zone_id IS NULL
            AND (scope_tier = 'co_brand' OR (kind IN ('ip', 'cidr') AND scope_tier = 'owned_host'))",
     )
     .bind(project_id)

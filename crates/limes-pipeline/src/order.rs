@@ -447,7 +447,7 @@ pub(crate) async fn database_epoch(pool: &PgPool) -> Result<f64, PipelineError> 
 
 /// Moves the run and the stage job to `running` under the run lock. `false` means Stop won the race (or the run
 /// is already over): the job must end cancelled without touching a target.
-async fn mark_started<R>(env: &Env<R>, info: &JobInfo) -> Result<bool, PipelineError> {
+pub(crate) async fn mark_started<R>(env: &Env<R>, info: &JobInfo) -> Result<bool, PipelineError> {
     let mut transaction = env.pool.begin().await?;
     let run = scans::lock_run(&mut transaction, info.project_id, info.run_id).await?;
     match run.run_status() {

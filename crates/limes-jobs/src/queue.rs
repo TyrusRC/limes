@@ -11,6 +11,8 @@ const BASE_BACKOFF_SECONDS: i64 = 30;
 pub enum Queue {
     Scan,
     Io,
+    /// Scans of internal zones, claimed only on behalf of an enrolled remote worker.
+    Remote,
 }
 
 impl Queue {
@@ -18,6 +20,7 @@ impl Queue {
         match self {
             Self::Scan => "scan",
             Self::Io => "io",
+            Self::Remote => "remote",
         }
     }
 }

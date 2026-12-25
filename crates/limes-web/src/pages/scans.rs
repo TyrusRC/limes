@@ -5,7 +5,6 @@
 //! finished run carries no polling attributes, so the polling stops by itself.
 
 use std::collections::HashMap;
-use std::net::IpAddr;
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
@@ -216,12 +215,13 @@ async fn progress(
         .await
         .map_err(limes_db::DbError::from)?;
     // The root of an address run is shown as the address or network itself.
-    let reach = if root
-        .split('/')
-        .next()
-        .is_some_and(|text| text.parse::<IpAddr>().is_ok())
-    {
-        Reach::Addresses
+    let address = root.split('/').next().and_then(|text| text.parse().ok());
+    let reach = if let Some(address) = address {
+        if limes_core::ip::is_zone_target(address) {
+            Reach::Zone
+        } else {
+            Reach::Addresses
+        }
     } else if scans::is_web_only(&mut connection, project_id, root).await? {
         Reach::WebOnly
     } else {

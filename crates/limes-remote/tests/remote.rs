@@ -1,0 +1,674 @@
+//! Remote workers end to end: a real HTTP server, a real worker with a fake groma, and Postgres (`DATABASE_URL`).
+
+use axum::Router;
+use limes_core::asset::AssetKind;
+use limes_db::scans::{RunMode, RunTrigger};
+use limes_db::users::{self, NewUser};
+use limes_db::zones::{self, RemoteWorker};
+use limes_db::{assets, projects, scans};
+use limes_pipeline::remote::{
+    Directive, Gateway, GatewayError, LocalNetworks, RemoteOutcome, RemoteResult, RemoteStep,
+    RemoteTools,
+};
+use limes_pipeline::{PipelineError, start_run};
+use limes_remote::agent::{self, AgentError, State};
+use limes_remote::server;
+use sqlx::PgPool;
+use std::net::{IpAddr, SocketAddr};
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use tempfile::TempDir;
+
+const NETWORK: &str = "10.20.0.0/30";
+const ADDRESS: &str = "10.20.0.1";
+
+struct Site {
+    pool: PgPool,
+    admin: i64,
+    project: i64,
+    zone: i64,
+    gateway: Gateway,
+    dir: TempDir,
+}
+
+async fn project(pool: &PgPool, name: &str, admin: i64) -> i64 {
+    projects::create(pool, name, name, admin).await.unwrap().id
+}
+
+impl Site {
+    async fn new(pool: PgPool) -> Self {
+        let user = NewUser {
+            username: "root",
+            email: None,
+            password_hash: None,
+            is_global_admin: true,
+        };
+        let admin = users::create(&pool, &user).await.unwrap().id;
+        let project = project(&pool, "alpha", admin).await;
+        let mut connection = pool.acquire().await.unwrap();
+        let zone = zones::create_zone(&mut connection, project, "Lyon", admin)
+            .await
+            .unwrap()
+            .id;
+        drop(connection);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("tools")).unwrap();
+        Self {
+            gateway: Gateway::new(pool.clone(), Some("22,80")).unwrap(),
+            pool,
+            admin,
+            project,
+            zone,
+            dir,
+        }
+    }
+
+    async fn approve(&self, network: &str) -> i64 {
+        let mut connection = self.pool.acquire().await.unwrap();
+        zones::approve_network(
+            &mut connection,
+            self.project,
+            self.zone,
+            network,
+            30,
+            self.admin,
+        )
+        .await
+        .unwrap();
+        self.asset(network).await
+    }
+
+    async fn asset(&self, value: &str) -> i64 {
+        sqlx::query_scalar("SELECT id FROM assets WHERE project_id = $1 AND value = $2")
+            .bind(self.project)
+            .bind(value)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn start(&self, asset: i64) -> Result<i64, PipelineError> {
+        let mut transaction = self.pool.begin().await.unwrap();
+        let run = start_run(
+            &mut transaction,
+            self.project,
+            asset,
+            RunMode::Asm,
+            RunTrigger::Manual,
+            Some(self.admin),
+        )
+        .await?;
+        transaction.commit().await.unwrap();
+        Ok(run)
+    }
+
+    async fn token(&self, zone: i64) -> String {
+        let token = limes_crypto::new_enrolment_token().unwrap();
+        let mut connection = self.pool.acquire().await.unwrap();
+        zones::create_enrolment(&mut connection, zone, "box", &token, self.admin)
+            .await
+            .unwrap();
+        token.token
+    }
+
+    /// An approved worker of the zone and its credential.
+    async fn worker(&self, zone: i64) -> (RemoteWorker, String) {
+        let token = self.token(zone).await;
+        let credential = limes_crypto::new_worker_token().unwrap();
+        let mut connection = self.pool.acquire().await.unwrap();
+        let enrolled = zones::enrol(&mut connection, &token, &credential, "0.1.0")
+            .await
+            .unwrap()
+            .unwrap();
+        zones::approve_worker(&mut connection, enrolled.worker_id, self.admin)
+            .await
+            .unwrap()
+            .unwrap();
+        let worker = zones::authenticate_worker(&self.pool, &credential.token)
+            .await
+            .unwrap()
+            .unwrap();
+        (worker, credential.token)
+    }
+
+    async fn run_status(&self, run: i64) -> (String, Option<String>) {
+        sqlx::query_as(
+            "SELECT r.status, (SELECT max(error) FROM scan_jobs WHERE run_id = r.id) FROM scan_runs r WHERE r.id = $1",
+        )
+        .bind(run)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn count(&self, sql: &'static str) -> i64 {
+        sqlx::query_scalar(sql).fetch_one(&self.pool).await.unwrap()
+    }
+
+    /// Serves the worker endpoints on loopback and returns the address.
+    async fn serve(&self) -> String {
+        let app: Router = server::router(
+            self.gateway.clone(),
+            vec!["127.0.0.1".to_owned()],
+            Vec::new(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        format!("http://{address}")
+    }
+
+    /// A fake groma that reports port 22 of `addresses`, and notes the arguments it was given.
+    fn groma(&self, addresses: &[&str]) {
+        let path = self.dir.path().join("tools/groma");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nwhile [ $# -gt 0 ]; do if [ \"$1\" = -o ]; then out=\"$2\"; fi; shift; done\ncat > \"$out\" <<'LIMES_EOF'\n{}\nLIMES_EOF\n",
+            self.argv().display(),
+            report(addresses),
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn argv(&self) -> PathBuf {
+        self.dir.path().join("groma.argv")
+    }
+
+    fn tools(&self) -> RemoteTools {
+        RemoteTools {
+            tools_dir: self.dir.path().join("tools"),
+            work_dir: self.dir.path().join("work"),
+            groma_cache_dir: None,
+        }
+    }
+}
+
+fn report(addresses: &[&str]) -> String {
+    let findings: Vec<_> = addresses
+        .iter()
+        .map(|address| {
+            serde_json::json!({
+                "id": format!("port-{address}"), "tool": "groma", "type": "open_port", "severity": "info",
+                "title": "Port 22/tcp open", "host": address, "port": 22, "protocol": "tcp", "service": "ssh",
+                "product": "OpenSSH", "version": "9.6"
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "version": "1.0.0", "tool": "groma", "targets": addresses, "findings": findings,
+        "summary": {"total_findings": addresses.len(), "critical": 0, "high": 0, "medium": 0, "low": 0,
+                    "info": addresses.len()},
+        "kev_checked": true
+    })
+    .to_string()
+}
+
+fn result_for(addresses: &[&str]) -> RemoteResult {
+    RemoteResult {
+        steps: vec![RemoteStep {
+            addresses: addresses.iter().map(|text| text.parse().unwrap()).collect(),
+            log: None,
+            report: Some(report(addresses)),
+        }],
+        outcome: RemoteOutcome::Completed,
+    }
+}
+
+fn networks(text: &str) -> LocalNetworks {
+    LocalNetworks::parse(text, Vec::new()).unwrap()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_worker_enrols_waits_for_approval_scans_and_reports(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let network = site.approve(NETWORK).await;
+    let run = site.start(network).await.unwrap();
+    // The first address answers; the report also names an address outside the order.
+    site.groma(&[ADDRESS, "10.99.0.1"]);
+    let server = site.serve().await;
+    let state_file = site.dir.path().join("state");
+    let token = site.token(site.zone).await;
+
+    let name = agent::enrol(&server, &token, &state_file).await.unwrap();
+    let mode = std::fs::metadata(&state_file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    // The token works once.
+    let again = agent::enrol(&server, &token, &site.dir.path().join("other")).await;
+    assert!(matches!(again, Err(AgentError::Refused)));
+    assert!(!site.dir.path().join("other").exists());
+
+    let state = State::load(&state_file).unwrap();
+    let allowed = networks("10.20.0.0/16");
+    let waiting = agent::run_once(&state, &site.tools(), &allowed).await;
+    assert!(matches!(waiting, Err(AgentError::NotApproved)));
+    let worker: i64 = sqlx::query_scalar("SELECT id FROM workers WHERE name = $1")
+        .bind(&name)
+        .fetch_one(&site.pool)
+        .await
+        .unwrap();
+    let mut connection = site.pool.acquire().await.unwrap();
+    zones::approve_worker(&mut connection, worker, site.admin)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(
+        agent::run_once(&state, &site.tools(), &allowed)
+            .await
+            .unwrap()
+    );
+    let (status, error) = site.run_status(run).await;
+    assert_eq!(status, "succeeded", "{error:?}");
+    let argv = std::fs::read_to_string(site.argv()).unwrap();
+    assert!(argv.contains(ADDRESS) && argv.contains("--safe") && argv.contains("--offline"));
+
+    let host = site.asset(ADDRESS).await;
+    let facts = assets::facts(&site.pool, site.project, host).await.unwrap();
+    let port = facts.iter().find(|fact| fact.key == "tcp:22").unwrap();
+    assert_eq!(port.value["service"], "ssh");
+    let (zone, authorised): (Option<i64>, bool) =
+        sqlx::query_as("SELECT zone_id, active_authorized FROM assets WHERE id = $1")
+            .bind(host)
+            .fetch_one(&site.pool)
+            .await
+            .unwrap();
+    assert_eq!((zone, authorised), (Some(site.zone), false));
+    assert_eq!(
+        site.count("SELECT count(*) FROM assets WHERE value = '10.99.0.1'")
+            .await,
+        0
+    );
+    // A port scan is all a zone gets.
+    assert_eq!(
+        site.count("SELECT count(*) FROM scan_jobs WHERE stage <> 'network'")
+            .await,
+        0
+    );
+    assert_eq!(
+        site.count("SELECT count(*) FROM audit_events WHERE action = 'remote_worker_enrolled'")
+            .await,
+        1
+    );
+    assert!(
+        !agent::run_once(&state, &site.tools(), &allowed)
+            .await
+            .unwrap()
+    );
+
+    // Revoking ends the credential at once.
+    zones::revoke_worker(&mut connection, worker)
+        .await
+        .unwrap()
+        .unwrap();
+    let revoked = agent::run_once(&state, &site.tools(), &allowed).await;
+    assert!(matches!(revoked, Err(AgentError::Refused)));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_worker_scans_nothing_outside_its_own_list(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let network = site.approve(NETWORK).await;
+    let run = site.start(network).await.unwrap();
+    site.groma(&[ADDRESS]);
+    let server = site.serve().await;
+    let (worker, credential) = site.worker(site.zone).await;
+    let state: State = serde_json::from_value(serde_json::json!({
+        "server": server, "worker": worker.name, "credential": credential
+    }))
+    .unwrap();
+    assert!(
+        agent::run_once(&state, &site.tools(), &networks("192.168.0.0/16"))
+            .await
+            .unwrap()
+    );
+    assert!(!site.argv().exists(), "no tool may run");
+    let (status, error) = site.run_status(run).await;
+    assert_eq!(status, "failed");
+    assert!(error.unwrap().contains("refused"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn enrolment_tokens_expire_and_die_with_their_zone(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let mut connection = site.pool.acquire().await.unwrap();
+    let credential = limes_crypto::new_worker_token().unwrap();
+
+    let token = site.token(site.zone).await;
+    sqlx::query("UPDATE worker_enrolments SET expires_at = now()")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    assert!(
+        zones::enrol(&mut connection, &token, &credential, "1")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let token = site.token(site.zone).await;
+    // The right token with another secret, and a credential in the place of a token.
+    let mut forged = token.clone();
+    let last = forged.pop().unwrap();
+    forged.push(if last == 'A' { 'B' } else { 'A' });
+    for wrong in [forged.as_str(), &credential.token, "", "lme_x"] {
+        assert!(
+            zones::enrol(&mut connection, wrong, &credential, "1")
+                .await
+                .unwrap()
+                .is_none(),
+            "{wrong}"
+        );
+        assert!(
+            zones::authenticate_worker(&site.pool, wrong)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    zones::set_zone_enabled(&mut connection, site.zone, false)
+        .await
+        .unwrap();
+    assert!(
+        zones::enrol(&mut connection, &token, &credential, "1")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Only hashes are stored.
+    let secret = token.rsplit('_').next().unwrap().to_owned();
+    let stored: String =
+        sqlx::query_scalar("SELECT string_agg(row_to_json(e)::text, '') FROM worker_enrolments e")
+            .fetch_one(&site.pool)
+            .await
+            .unwrap();
+    assert!(!stored.contains(&secret));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_worker_only_touches_its_own_jobs(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let network = site.approve(NETWORK).await;
+    let run = site.start(network).await.unwrap();
+    let mut connection = site.pool.acquire().await.unwrap();
+    let other_zone = zones::create_zone(&mut connection, site.project, "Paris", site.admin)
+        .await
+        .unwrap()
+        .id;
+    let (worker, _) = site.worker(site.zone).await;
+    let (neighbour, _) = site.worker(site.zone).await;
+    let (stranger, _) = site.worker(other_zone).await;
+
+    // A worker of another zone is not offered the job.
+    assert!(site.gateway.claim(&stranger).await.unwrap().is_none());
+    let order = site.gateway.claim(&worker).await.unwrap().unwrap();
+    let (job, attempt) = (order.job_id(), order.attempt());
+    let order_text = serde_json::to_string(&order).unwrap();
+    assert!(!order_text.contains("alpha") && !order_text.contains("Lyon"));
+
+    for other in [&neighbour, &stranger] {
+        assert_eq!(
+            site.gateway.heartbeat(other, job, attempt).await.unwrap(),
+            Directive::Lost
+        );
+        let vetted = site
+            .gateway
+            .vet(other, job, attempt, &[ADDRESS.parse().unwrap()])
+            .await;
+        assert!(matches!(vetted, Err(GatewayError::NotYours)));
+        let reported = site
+            .gateway
+            .report(other, job, attempt, result_for(&[ADDRESS]))
+            .await;
+        assert!(matches!(reported, Err(GatewayError::NotYours)));
+    }
+    let wrong_attempt = site
+        .gateway
+        .report(&worker, job, attempt + 1, result_for(&[ADDRESS]))
+        .await;
+    assert!(matches!(wrong_attempt, Err(GatewayError::NotYours)));
+    assert_eq!(
+        site.gateway.heartbeat(&worker, job, attempt).await.unwrap(),
+        Directive::Continue
+    );
+
+    // Vetting answers with the addresses of the order only.
+    let asked: Vec<IpAddr> = [ADDRESS, "10.20.0.77", "169.254.169.254", "8.8.8.8"]
+        .iter()
+        .map(|text| text.parse().unwrap())
+        .collect();
+    let vetted = site
+        .gateway
+        .vet(&worker, job, attempt, &asked)
+        .await
+        .unwrap();
+    assert_eq!(vetted, asked[..1]);
+
+    // Results outside the order are dropped, even when the step claims a good address.
+    let mut result = result_for(&[ADDRESS]);
+    result.steps[0].report = Some(report(&[ADDRESS, "10.20.0.77", "8.8.8.8"]));
+    result
+        .steps
+        .extend(result_for(&["10.30.0.1", "93.184.216.34"]).steps);
+    site.gateway
+        .report(&worker, job, attempt, result.clone())
+        .await
+        .unwrap();
+    assert_eq!(site.run_status(run).await.0, "succeeded");
+    let stored: Vec<String> =
+        sqlx::query_scalar("SELECT value FROM assets WHERE kind = 'ip' ORDER BY value")
+            .fetch_all(&site.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, [ADDRESS]);
+
+    let twice = site.gateway.report(&worker, job, attempt, result).await;
+    assert!(matches!(twice, Err(GatewayError::NotYours)));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_withdrawn_approval_stops_the_scan_and_drops_its_results(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let network = site.approve(NETWORK).await;
+    let run = site.start(network).await.unwrap();
+    let (worker, _) = site.worker(site.zone).await;
+    let order = site.gateway.claim(&worker).await.unwrap().unwrap();
+    let (job, attempt) = (order.job_id(), order.attempt());
+    sqlx::query("UPDATE zone_networks SET expires_at = now()")
+        .execute(&site.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        site.gateway.heartbeat(&worker, job, attempt).await.unwrap(),
+        Directive::Stop
+    );
+    let vetted = site
+        .gateway
+        .vet(&worker, job, attempt, &[ADDRESS.parse().unwrap()])
+        .await
+        .unwrap();
+    assert!(vetted.is_empty());
+    site.gateway
+        .report(&worker, job, attempt, result_for(&[ADDRESS]))
+        .await
+        .unwrap();
+    let (status, error) = site.run_status(run).await;
+    assert_eq!(status, "failed");
+    assert!(error.unwrap().starts_with("scope_refused"));
+    assert_eq!(
+        site.count("SELECT count(*) FROM assets WHERE kind = 'ip'")
+            .await,
+        0
+    );
+    let mut connection = site.pool.acquire().await.unwrap();
+    let again = scans::ensure_can_start_run(&mut connection, site.project, network).await;
+    assert!(again.is_err(), "no new run either");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_exclusion_rule_leaves_an_address_out_of_the_order(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let network = site.approve(NETWORK).await;
+    limes_db::scope_rules::add_rule(&site.pool, site.project, "cidr", ADDRESS, None, site.admin)
+        .await
+        .unwrap();
+    site.start(network).await.unwrap();
+    let (worker, _) = site.worker(site.zone).await;
+    let order = site.gateway.claim(&worker).await.unwrap().unwrap();
+    let text = serde_json::to_string(&order).unwrap();
+    assert!(text.contains("\"10.20.0.2\"") && !text.contains("\"10.20.0.1\""));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_disabled_zone_locks_its_workers_out(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let (_, credential) = site.worker(site.zone).await;
+    let mut connection = site.pool.acquire().await.unwrap();
+    zones::set_zone_enabled(&mut connection, site.zone, false)
+        .await
+        .unwrap();
+    let locked_out = zones::authenticate_worker(&site.pool, &credential)
+        .await
+        .unwrap();
+    assert!(locked_out.is_none());
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn only_private_networks_that_do_not_overlap_are_approved(pool: PgPool) {
+    let site = Site::new(pool).await;
+    site.approve("10.20.0.0/24").await;
+    // Renewing is fine.
+    site.approve("10.20.0.0/24").await;
+    let mut connection = site.pool.acquire().await.unwrap();
+    let other = zones::create_zone(&mut connection, site.project, "Paris", site.admin)
+        .await
+        .unwrap()
+        .id;
+    for (zone, network, days) in [
+        (site.zone, "8.8.8.0/24", 30),
+        (site.zone, "169.254.169.0/24", 30),
+        (site.zone, "127.0.0.0/24", 30),
+        (site.zone, "10.0.0.0/8", 30),
+        (site.zone, "app.example.com", 30),
+        (site.zone, "10.50.0.0/24", 0),
+        (site.zone, "10.50.0.0/24", 366),
+        (site.zone, "10.20.0.128/25", 30),
+        (other, "10.20.0.0/24", 30),
+        (other + 100, "10.50.0.0/24", 30),
+    ] {
+        let refused = zones::approve_network(
+            &mut connection,
+            site.project,
+            zone,
+            network,
+            days,
+            site.admin,
+        )
+        .await;
+        assert!(refused.is_err(), "{zone} {network} {days}");
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn zone_assets_never_reach_the_instances_own_workers(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let network = site.approve(NETWORK).await;
+    site.start(network).await.unwrap();
+    assert_eq!(
+        site.count("SELECT count(*) FROM jobs WHERE queue <> 'remote'")
+            .await,
+        0
+    );
+    let options = limes_jobs::ClaimOptions {
+        worker_id: "local".to_owned(),
+        batch: 10,
+        lease_seconds: 60,
+        per_project_cap: 10,
+    };
+    for queue in [limes_jobs::Queue::Scan, limes_jobs::Queue::Io] {
+        assert!(
+            limes_jobs::claim(&site.pool, queue, &options)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let mut connection = site.pool.acquire().await.unwrap();
+    assert!(
+        !scans::is_approved_address(&mut connection, site.project, network)
+            .await
+            .unwrap()
+    );
+    // The table itself refuses the flag that would admit it to the ordinary scans.
+    let flagged = sqlx::query("UPDATE assets SET active_authorized = true WHERE id = $1")
+        .bind(network)
+        .execute(&site.pool)
+        .await;
+    assert!(flagged.is_err());
+    // An ordinary private address is still no target.
+    assert!(
+        assets::add_manual(
+            &site.pool,
+            site.project,
+            AssetKind::Cidr,
+            "10.60.0.0/24",
+            site.admin
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn requests_without_a_good_credential_all_get_the_same_answer(pool: PgPool) {
+    let site = Site::new(pool).await;
+    let server = site.serve().await;
+    let (_, credential) = site.worker(site.zone).await;
+    let client = reqwest::Client::new();
+    let mut answers = Vec::new();
+    for token in [None, Some("nonsense"), Some("lmw_unknown_secret")] {
+        let mut request = client
+            .post(format!("{server}/worker/v1/claim"))
+            .body("{\"protocol\":1}");
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        let response = request.send().await.unwrap();
+        answers.push((response.status().as_u16(), response.text().await.unwrap()));
+    }
+    assert_eq!(answers[0].0, 401);
+    assert!(answers.iter().all(|answer| *answer == answers[0]));
+    let ask = |path: &str| {
+        client
+            .post(format!("{server}/worker/v1/{path}"))
+            .bearer_auth(&credential)
+    };
+    let old = ask("claim").body("{\"protocol\":0}").send().await.unwrap();
+    assert_eq!(old.status(), 426);
+    let browser = ask("claim")
+        .header("cookie", "a=b")
+        .body("{\"protocol\":1}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(browser.status(), 401);
+    let elsewhere = ask("claim")
+        .header("host", "evil.example")
+        .body("{\"protocol\":1}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(elsewhere.status(), 421);
+    let foreign = ask("jobs/999/1/result")
+        .body("{\"steps\":[],\"outcome\":\"completed\"}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), 409);
+}

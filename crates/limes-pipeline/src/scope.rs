@@ -2,11 +2,11 @@
 //! job runs only against targets that passed, and any error refuses it.
 
 use crate::stage::Stage;
-use limes_core::asset::scan_addresses;
+use limes_core::asset::{scan_addresses, zone_addresses};
 use limes_core::ip::is_public_ip;
 use limes_core::scope_exclusion::{Cidr, ExclusionRule, is_excluded_address, is_excluded_host};
 use limes_db::scans::{self, ScanAsset};
-use limes_db::scope_rules;
+use limes_db::{scope_rules, zones};
 use limes_net::{Resolve, resolve_vetted};
 use limes_scanners::{Host, Hostname, IpAddress, Scope};
 use sqlx::{PgConnection, PgPool};
@@ -31,6 +31,8 @@ pub enum ScopeRefusal {
     TierNotScannable,
     #[error("this stage cannot run for this kind of asset")]
     UnsupportedTarget,
+    #[error("an internal zone is scanned only by its own remote workers")]
+    InternalZone,
     #[error("the address or network is not approved for scanning")]
     NotApproved,
     #[error("only public networks of at most a /24 (IPv4) or /120 (IPv6) can be scanned")]
@@ -300,7 +302,56 @@ async fn load_root(
     if !root.is_actively_scannable() {
         return Err(ScopeRefusal::TierNotScannable);
     }
+    if root.zone_id.is_some() {
+        return Err(ScopeRefusal::InternalZone);
+    }
     Ok(root)
+}
+
+/// The gate for a scan by a remote worker of `zone_id`, and the only one that admits private addresses. The network must
+/// belong to that zone and have an approval in force ([`zones::is_approved_network`]). Cloud metadata addresses,
+/// exclusion rules and addresses a person ruled out are left out one by one.
+pub(crate) async fn authorise_zone(
+    pool: &PgPool,
+    project_id: i64,
+    zone_id: i64,
+    root_asset_id: i64,
+    stage: Stage,
+) -> Result<VettedTargets, ScopeRefusal> {
+    if stage != Stage::Network {
+        return Err(ScopeRefusal::UnsupportedTarget);
+    }
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|_| ScopeRefusal::CheckFailed)?;
+    let root = scans::find_scan_asset(&mut connection, project_id, root_asset_id)
+        .await
+        .map_err(|_| ScopeRefusal::CheckFailed)?
+        .ok_or(ScopeRefusal::AssetMissing)?;
+    if root.zone_id != Some(zone_id) {
+        return Err(ScopeRefusal::InternalZone);
+    }
+    if !zones::is_approved_network(&mut connection, project_id, root.id)
+        .await
+        .map_err(|_| ScopeRefusal::CheckFailed)?
+    {
+        return Err(ScopeRefusal::NotApproved);
+    }
+    let all = zone_addresses(&root.value).map_err(|_| ScopeRefusal::NetworkNotScannable)?;
+    let (hosts, was_excluded) = without_ruled_out(&mut connection, project_id, all).await?;
+    if hosts.is_empty() {
+        return Err(if was_excluded {
+            ScopeRefusal::Excluded
+        } else {
+            ScopeRefusal::NoVettedTargets
+        });
+    }
+    Ok(VettedTargets {
+        root,
+        web_only: false,
+        hosts,
+    })
 }
 
 /// The addresses of an address or network root that may be touched now, and whether an exclusion rule left any out.

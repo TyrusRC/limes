@@ -3,7 +3,7 @@
 //! Every function takes the project id and filters on it. Status changes go through a transition table, so a
 //! finished run can never be revived and a stop request can never be undone.
 
-use crate::DbError;
+use crate::{DbError, zones};
 use limes_core::scan_level::{ScanProfile, ScanProtocol};
 use limes_core::shared_hosting;
 use limes_jobs::JobsError;
@@ -881,6 +881,7 @@ pub async fn register_worker(
         "INSERT INTO workers (name, queues, slots, version) VALUES ($1, $2, $3, $4)
          ON CONFLICT (name) DO UPDATE SET queues = $2, slots = $3, version = $4,
              last_heartbeat_at = now(), revoked_at = NULL
+         WHERE workers.kind = 'local'
          RETURNING id",
     )
     .bind(name)
@@ -908,6 +909,8 @@ pub struct ScanAsset {
     pub scope_tier: String,
     pub active_authorized: bool,
     pub state: String,
+    /// The internal zone a private address or network belongs to. Only a remote worker of the zone scans it.
+    pub zone_id: Option<i64>,
 }
 
 impl ScanAsset {
@@ -925,7 +928,7 @@ impl ScanAsset {
 
 macro_rules! scan_asset_columns {
     () => {
-        "id, kind, value, scope_tier, active_authorized, state"
+        "id, kind, value, scope_tier, active_authorized, state, zone_id"
     };
 }
 
@@ -947,7 +950,7 @@ pub async fn is_approved_address(
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM assets a
          WHERE a.project_id = $1 AND a.id = $2 AND a.kind IN ('ip', 'cidr') AND a.scope_tier = 'owned_host'
-           AND a.active_authorized AND a.state <> 'retired'
+           AND a.zone_id IS NULL AND a.active_authorized AND a.state <> 'retired'
            AND (NOT a.derived_from_network OR EXISTS (
                 SELECT 1 FROM assets n
                 WHERE n.project_id = $1 AND n.kind = 'cidr' AND n.scope_tier = 'owned_host'
@@ -1162,8 +1165,8 @@ pub async fn list_command_logs(
 }
 
 /// The one rule for starting a scan, shared by the web form, the API and MCP: the asset must be an owned root domain,
-/// a host outside the owned roots that may be actively tested, or an approved public address or network (at most a /24
-/// or /120), with no run in flight. The unique index
+/// a host outside the owned roots that may be actively tested, an approved public address or network (at most a /24
+/// or /120), or an approved network of an internal zone, with no run in flight. The unique index
 /// `scan_runs_one_active_per_root` backs the check against a racing start.
 pub async fn ensure_can_start_run(
     connection: &mut PgConnection,
@@ -1185,11 +1188,13 @@ pub async fn ensure_can_start_run(
     let is_address = root.is_address_kind()
         && limes_core::asset::scan_addresses(&root.value).is_ok()
         && is_approved_address(connection, project_id, root.id).await?;
+    let is_zone_network = root.zone_id.is_some()
+        && zones::is_approved_network(connection, project_id, root.id).await?;
     let is_standalone = !is_owned_root
         && root.kind == "hostname"
         && root.is_actively_scannable()
         && is_web_only(connection, project_id, &root.value).await?;
-    if !is_owned_root && !is_standalone && !is_address {
+    if !is_owned_root && !is_standalone && !is_address && !is_zone_network {
         return Err(ScanError::NotScannableRoot);
     }
     let in_flight: bool = sqlx::query_scalar(

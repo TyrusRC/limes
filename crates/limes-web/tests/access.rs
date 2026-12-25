@@ -112,6 +112,13 @@ struct AlertIds {
     waiver: i64,
 }
 
+#[derive(Clone, Copy)]
+struct ZoneIds {
+    zone: i64,
+    network: i64,
+    worker: i64,
+}
+
 struct Fixture {
     alerts: AlertIds,
     app: TestApp,
@@ -120,6 +127,7 @@ struct Fixture {
     users: [i64; 6],
     target_id: i64,
     worker_id: i64,
+    zone: ZoneIds,
     ids: ProjectIds,
     /// The ids of `alpha` and `beta`.
     projects: [i64; 2],
@@ -177,9 +185,11 @@ async fn fixture(pool: PgPool) -> Fixture {
     .fetch_one(&pool)
     .await
     .unwrap();
+    let zone = seed_zone(&pool, alpha, global).await;
     let app = app(pool);
     let anonymous = app.anonymous().await;
     Fixture {
+        zone,
         alerts,
         app,
         anonymous,
@@ -189,6 +199,33 @@ async fn fixture(pool: PgPool) -> Fixture {
         ids,
         projects: [alpha, beta],
         screenshot_id,
+    }
+}
+
+async fn seed_zone(pool: &PgPool, project: i64, user: i64) -> ZoneIds {
+    use limes_db::zones;
+    let mut connection = pool.acquire().await.unwrap();
+    let zone = zones::create_zone(&mut connection, project, "Lyon", user)
+        .await
+        .unwrap()
+        .id;
+    zones::approve_network(&mut connection, project, zone, "10.7.0.0/24", 30, user)
+        .await
+        .unwrap();
+    let token = limes_crypto::new_enrolment_token().unwrap();
+    zones::create_enrolment(&mut connection, zone, "box", &token, user)
+        .await
+        .unwrap();
+    let credential = limes_crypto::new_worker_token().unwrap();
+    let enrolled = zones::enrol(&mut connection, &token.token, &credential, "0.1.0")
+        .await
+        .unwrap()
+        .unwrap();
+    let network = zones::list_networks(pool, project).await.unwrap()[0].id;
+    ZoneIds {
+        zone,
+        network,
+        worker: enrolled.worker_id,
     }
 }
 
@@ -328,6 +365,9 @@ impl Fixture {
                 .replace("{portfolio_id}", "1")
                 .replace("{project_id}", &beta_id.to_string())
                 .replace("{exclusion_id}", "1")
+                .replace("{zone_id}", &self.zone.zone.to_string())
+                .replace("{network_id}", &self.zone.network.to_string())
+                .replace("{remote_worker_id}", &self.zone.worker.to_string())
                 .replace("{remediation_rule_id}", "1");
             spec(method, template, path, fields)
         };
@@ -905,6 +945,43 @@ impl Fixture {
                 "POST",
                 "/projects/{slug}/exclusions/{exclusion_id}/delete",
                 vec![],
+            ),
+            alpha("GET", "/projects/{slug}/zones", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/zones/{zone_id}/networks",
+                vec![("network", "10.8.0.0/24".into()), ("days", "30".into())],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/zones/{zone_id}/networks/{network_id}/revoke",
+                vec![],
+            ),
+            spec(
+                "POST",
+                "/admin/zones",
+                "/admin/zones".into(),
+                vec![("project", "alpha".into()), ("name", "Matrix".into())],
+            ),
+            alpha(
+                "POST",
+                "/admin/zones/{zone_id}/workers",
+                vec![("label", "matrix".into())],
+            ),
+            alpha(
+                "POST",
+                "/admin/remote-workers/{remote_worker_id}/approve",
+                vec![],
+            ),
+            alpha(
+                "POST",
+                "/admin/remote-workers/{remote_worker_id}/revoke",
+                vec![],
+            ),
+            alpha(
+                "POST",
+                "/admin/zones/{zone_id}/state",
+                vec![("enabled", "false".into())],
             ),
             alpha("GET", "/projects/{slug}/alert-rules", vec![]),
             alpha(

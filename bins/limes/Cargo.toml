@@ -24,6 +24,7 @@ limes-crypto = { version = "0.1.0", path = "../../crates/limes-crypto" }
 limes-notify = { version = "0.1.0", path = "../../crates/limes-notify" }
 limes-pipeline = { path = "../../crates/limes-pipeline" }
 limes-net = { version = "0.1.0", path = "../../crates/limes-net" }
+limes-remote = { version = "0.1.0", path = "../../crates/limes-remote" }
 limes-render = { version = "0.1.0", path = "../../crates/limes-render" }
 tokio-util = "0.7"
 tracing = "0.1.45"

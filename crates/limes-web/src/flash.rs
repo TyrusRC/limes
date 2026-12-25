@@ -114,9 +114,14 @@ pub enum Flash {
     WafAuditSaved,
     WafAuditQueued,
     WafAuditNotQueued,
+    ZoneSaved,
+    ZoneNetworkApproved,
+    ZoneNetworkRevoked,
+    RemoteWorkerApproved,
+    RemoteWorkerRevoked,
 }
 
-const ALL: [Flash; 85] = [
+const ALL: [Flash; 90] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -202,6 +207,11 @@ const ALL: [Flash; 85] = [
     Flash::WafAuditSaved,
     Flash::WafAuditQueued,
     Flash::WafAuditNotQueued,
+    Flash::ZoneSaved,
+    Flash::ZoneNetworkApproved,
+    Flash::ZoneNetworkRevoked,
+    Flash::RemoteWorkerApproved,
+    Flash::RemoteWorkerRevoked,
 ];
 
 impl Flash {
@@ -260,6 +270,11 @@ impl Flash {
             Self::TotpReset => "totp_reset",
             Self::SlaSaved => "sla_saved",
             Self::ExclusionAdded => "exclusion_added",
+            Self::ZoneSaved => "zone_saved",
+            Self::ZoneNetworkApproved => "zone_network_approved",
+            Self::ZoneNetworkRevoked => "zone_network_revoked",
+            Self::RemoteWorkerApproved => "remote_worker_approved",
+            Self::RemoteWorkerRevoked => "remote_worker_revoked",
             Self::ExclusionRemoved => "exclusion_removed",
             Self::RemediationPrioritySaved => "remediation_priority_saved",
             Self::FindingAddedToRequest => "finding_added_to_request",
@@ -408,6 +423,13 @@ impl Flash {
                 "The rule was added. Scan steps that start from now on leave it out."
             }
             Self::ExclusionRemoved => "The rule was removed.",
+            Self::ZoneSaved => "The zone was saved.",
+            Self::ZoneNetworkApproved => "The network was approved. Scan it from this page.",
+            Self::ZoneNetworkRevoked => "The approval was revoked.",
+            Self::RemoteWorkerApproved => {
+                "The worker was approved and may now take scans of its zone."
+            }
+            Self::RemoteWorkerRevoked => "The worker was revoked. Its credential no longer works.",
             Self::RemediationPrioritySaved => "The priority was saved.",
             Self::FindingAddedToRequest => "The finding was added to the request.",
             Self::FindingRemovedFromRequest => "The finding was removed from the request.",

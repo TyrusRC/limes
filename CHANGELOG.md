@@ -48,8 +48,14 @@ First release: attack-surface management for the root domains you own.
 - PostgreSQL 15 or later is accepted.
 
 #### Remote workers (groundwork)
+
+#### Internal zones and remote workers
+- Private networks can be port-scanned by a remote worker inside them (`limes remote-worker`), which connects out over
+  HTTPS and has no database access. Off by default (`LIMES_REMOTE_WORKERS`). A global administrator creates the zone,
+  enrols the worker with a one-time token and approves it; a project admin approves each network for a limited time.
+  Threat model: `docs/security-model.md`.
 - The worker runs a stage as work order, execution and intake of raw reports, and refuses results from an attempt that
-  no longer owns its job. No behaviour or configuration change.
+  no longer owns its job.
 
 #### Workers and scan tools
 - A Workers page shows each worker's version, queues, slots, last report, stale or offline state, running jobs and the

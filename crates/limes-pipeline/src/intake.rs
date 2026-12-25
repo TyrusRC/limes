@@ -151,6 +151,12 @@ where
         })
     }
 
+    /// Judges facts by when the tools started, for an execution that was not waited for here.
+    pub fn started_at(mut self, epoch: f64) -> Self {
+        self.started_epoch = epoch;
+        self
+    }
+
     /// How the job ends, given how the execution did.
     pub async fn finish(mut self, execution: Execution) -> Result<Finish, PipelineError> {
         if self.targets.root.is_address_kind()
@@ -272,6 +278,7 @@ where
         }
         let context = IngestContext {
             project_id: self.info.project_id,
+            zone_id: self.info.zone_id,
             source: self.pending.source,
             address_hosts: &self.pending.address_hosts,
         };
@@ -506,6 +513,7 @@ where
         let scope = self.scope_of(step);
         let context = IngestContext {
             project_id: self.info.project_id,
+            zone_id: self.info.zone_id,
             source: step.tool.binary_name(),
             address_hosts: &self.pending.address_hosts,
         };
