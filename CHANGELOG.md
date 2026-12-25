@@ -10,6 +10,7 @@ First release: attack-surface management for the root domains you own.
 
 ### Fixed
 - The SLA policy page no longer fails with an error once a project has a fixed finding.
+- A mistyped address answers "not found" instead of an authentication error when the API or MCP is on.
 - The address field of a manual finding looks like the other fields, and the Users page fits a laptop window.
 
 ### Added
