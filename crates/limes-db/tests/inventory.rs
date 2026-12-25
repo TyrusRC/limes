@@ -778,3 +778,16 @@ async fn target_counts_stay_inside_the_project_and_skip_undecided_targets(pool: 
         }
     }
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn safe_casts_give_null_for_invalid_text(pool: PgPool) {
+    let valid: (bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT limes_try_inet('2001:db8::1') IS NOT NULL, limes_try_inet('999.1.1.1') IS NULL,
+                limes_try_timestamptz('2026-02-28T00:00:00Z') IS NOT NULL,
+                limes_try_timestamptz('2026-02-30T00:00:00Z') IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(valid, (true, true, true, true));
+}
