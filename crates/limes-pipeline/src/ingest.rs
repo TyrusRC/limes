@@ -2,7 +2,7 @@
 //! so a batch is applied completely or not at all.
 
 use crate::error::PipelineError;
-use limes_db::{assets, findings, remediation_rules};
+use limes_db::{assets, findings, remediation_rules, zones};
 use limes_scanners::{HttpService, Observation, PortService, PortSpec, Protocol};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -30,6 +30,8 @@ pub struct BatchStats {
 /// What the batch needs to know besides the observations.
 pub struct IngestContext<'a> {
     pub project_id: i64,
+    /// The internal zone whose remote worker found this; its addresses are recorded under the zone's own approvals.
+    pub zone_id: Option<i64>,
     /// The tool that produced the batch; stored as the fact source.
     pub source: &'static str,
     /// For port scans of addresses: which hostnames resolved to each vetted address.
@@ -456,7 +458,12 @@ async fn target_asset(
     let Ok(address) = target.parse::<IpAddr>() else {
         return Ok(Some(host_asset(connection, context, target, stats).await?));
     };
-    let found = assets::record_address(connection, context.project_id, address).await?;
+    let found = match context.zone_id {
+        Some(zone_id) => {
+            zones::record_address(connection, context.project_id, zone_id, address).await?
+        }
+        None => assets::record_address(connection, context.project_id, address).await?,
+    };
     Ok(found.map(|(asset_id, is_new)| {
         stats.assets_created += u64::from(is_new);
         asset_id

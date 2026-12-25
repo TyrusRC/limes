@@ -825,6 +825,80 @@ async fn a_second_scan_of_a_root_in_flight_is_refused(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_zone_scan_needs_a_project_admin_and_remote_workers(pool: PgPool) {
+    let world = world_shared(
+        pool.clone(),
+        limes_query::Shared::new(LimitConfig::default()).with_remote_workers(true),
+    )
+    .await;
+    let (project, admin): (i64, i64) = sqlx::query_as(
+        "SELECT p.id, u.id FROM projects p, users u WHERE p.slug = 'alpha' AND u.username = 'gadmin'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    let zone = limes_db::zones::create_zone(&mut connection, project, "Lyon", admin)
+        .await
+        .unwrap()
+        .id;
+    limes_db::zones::approve_network(&mut connection, project, zone, "10.1.0.0/24", 30, admin)
+        .await
+        .unwrap();
+    let asset = limes_db::zones::list_networks(&pool, project)
+        .await
+        .unwrap()[0]
+        .asset_id;
+    let start = json!({"project": "alpha", "asset_id": asset});
+    let reply = call_as(
+        &world,
+        &world.tokens.standard_rw,
+        "start_scan",
+        start.clone(),
+    )
+    .await;
+    assert!(reply.is_error && reply.text.contains("project admin"));
+
+    // The same request on a server without remote workers, by someone who may.
+    let off = limes_query::Engine::with_shared(
+        pool.clone(),
+        true,
+        &limes_query::Shared::new(LimitConfig::default()),
+    );
+    let caller = limes_query::Caller {
+        token_id: 0,
+        username: "gadmin".to_owned(),
+        user_id: admin,
+        is_global_admin: true,
+        global_role: None,
+        scope: TokenScope::ReadWrite,
+        public_id: "off".to_owned(),
+        origin: None,
+    };
+    let params: limes_query::write::StartScanParams =
+        serde_json::from_value(start.clone()).unwrap();
+    let refused = off
+        .call(
+            &caller,
+            limes_query::Surface::Api,
+            "start_scan",
+            limes_query::Kind::Write,
+            Some("alpha"),
+            async |scope| {
+                limes_query::write::start_scan(&scope, &params, limes_query::Surface::Api).await
+            },
+        )
+        .await;
+    assert!(matches!(
+        refused,
+        Err(limes_query::ToolFailure::Invalid(text)) if text.contains("switched off")
+    ));
+    assert_eq!(run_count(&pool).await, 0);
+    let started = call_as(&world, &world.tokens.global_admin_rw, "start_scan", start).await;
+    assert_eq!(started.data()["status"], "queued");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn a_read_token_cannot_write_however_senior_its_user_is(pool: PgPool) {
     let world = default_world(pool.clone()).await;
     let args = json!({"project": "alpha", "asset_id": world.alpha.root_asset});

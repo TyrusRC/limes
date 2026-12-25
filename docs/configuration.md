@@ -354,10 +354,30 @@ API call records 90 days, fact history 24 months, sent deliveries 30 days, repor
 sweep runs daily on any worker. See "Retention" in `docs/operations.md`. Workers also need `LIMES_SECRET_KEY_FILE` to
 open the secret scan-identity headers of a project (a project with secret headers does not scan without it).
 
+## Remote workers
+
+Remote workers scan internal zones (`docs/user-guide.md`, "Internal zones"). On the server:
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `LIMES_REMOTE_WORKERS` | no | `false` | `true` mounts `/worker/v1` in `limes serve`, where enrolled workers connect. Needs TLS in front of the server and `LIMES_COOKIE_SECURE=true`; the server does not start otherwise. The reverse proxy must accept request bodies of 32 MiB there. |
+| `LIMES_TRUSTED_PROXIES` | behind a proxy | none | Set it to the proxy's address, or all workers and strangers count as one client in the limit of requests per address. |
+| `LIMES_GROMA_PORTS` | no | `1-65535` | Set on `limes serve` as well, it is also what remote workers scan. |
+
+On the machine that runs `limes remote-worker`, which needs no other setting and no database:
+
+| Variable | Required | Default | Meaning |
+|---|---|---|---|
+| `LIMES_REMOTE_STATE_FILE` | yes | none | Absolute path of the file that `enroll` creates with the server's address and the worker's credential (mode 0600). |
+| `LIMES_REMOTE_NETWORKS` | for `run` | none | The networks this machine may scan, separated by commas. An order that names any other address is refused. |
+| `LIMES_TOOLS_DIR` | for `run` | none | Absolute path of the directory that holds `groma`. |
+| `LIMES_WORK_DIR` | no | `limes-remote-work` in the temporary directory | Absolute path for reports while a scan runs. |
+| `LIMES_GROMA_CACHE_DIR` | no | unset | As for the local worker. |
+
 ## Compose-only variables (`compose.yaml`, `.env`)
 
 Compose passes into the containers only the variables written in `compose.yaml`: the web settings above, the API, MCP
-and OIDC switches (`LIMES_API_ENABLED`, `LIMES_API_WRITES_ENABLED`, `LIMES_MCP_ENABLED`, `LIMES_MCP_WRITES_ENABLED`,
+and OIDC switches (`LIMES_REMOTE_WORKERS`, `LIMES_API_ENABLED`, `LIMES_API_WRITES_ENABLED`, `LIMES_MCP_ENABLED`, `LIMES_MCP_WRITES_ENABLED`,
 `LIMES_LOCAL_LOGIN`, `LIMES_OIDC_ISSUER`, `LIMES_OIDC_CLIENT_ID`, `LIMES_OIDC_REDIRECT_URL`) and, for the worker, scan
 slots, continuous scans, `LIMES_VULN_INTEL`, `LIMES_NMAP_FALLBACK`, `LIMES_NUCLEI`, `LIMES_NUCLEI_RATE`, `LIMES_GROMA_PORTS`, `LIMES_PUBLIC_URL` and the mail relay (`LIMES_SMTP_*`, the password as a file). Anything else (OIDC secrets and domain lists, monitor intervals) needs an `environment:` entry or a secret in your own override file.
 

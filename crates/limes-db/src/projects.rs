@@ -164,6 +164,16 @@ pub async fn slugs_for_user(
     Ok(slugs)
 }
 
+/// The slug of a project that exists.
+pub async fn slug(pool: &PgPool, project_id: i64) -> Result<String, DbError> {
+    Ok(
+        sqlx::query_scalar("SELECT slug::text FROM projects WHERE id = $1")
+            .bind(project_id)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
 /// The project with this slug, if it exists.
 pub async fn find_by_slug(
     executor: impl PgExecutor<'_>,

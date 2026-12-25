@@ -146,6 +146,9 @@ pub enum Reach {
     WebOnly,
     /// A public address or network the project owns.
     Addresses,
+    /// A network of an internal zone: a port scan by a remote worker. The checks of the later stages describe what the
+    /// internet can reach, which says nothing about a private address.
+    Zone,
 }
 
 impl Reach {
@@ -154,6 +157,7 @@ impl Reach {
             Self::Full => true,
             Self::WebOnly => stage.is_allowed_outside_roots(),
             Self::Addresses => stage.is_allowed_on_addresses(),
+            Self::Zone => stage == Stage::Network,
         }
     }
 }
@@ -395,6 +399,18 @@ mod tests {
             first_stage_for(RunMode::Check, Reach::Addresses),
             Stage::Probe
         );
+    }
+
+    #[test]
+    fn zone_runs_only_scan_ports() {
+        let all = OptionalStages {
+            nmap_fallback: true,
+            nuclei: true,
+        };
+        for mode in [RunMode::Asm, RunMode::Full] {
+            assert_eq!(first_stage_for(mode, Reach::Zone), Stage::Network);
+            assert_eq!(next_stage_for(mode, Stage::Network, all, Reach::Zone), None);
+        }
     }
 
     #[test]

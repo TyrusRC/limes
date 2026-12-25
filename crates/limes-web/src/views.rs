@@ -88,6 +88,7 @@ pub enum Section {
     ScanIdentity,
     Sla,
     Exclusions,
+    Zones,
     RemediationRules,
     Members,
     Audit,
@@ -106,13 +107,14 @@ impl Section {
                 | Self::ScanIdentity
                 | Self::Sla
                 | Self::Exclusions
+                | Self::Zones
                 | Self::RemediationRules
                 | Self::Audit
                 | Self::Settings
         )
     }
 
-    const ALL: [(Self, &'static str, &'static str); 22] = [
+    const ALL: [(Self, &'static str, &'static str); 23] = [
         (Self::Overview, "Overview", ""),
         (Self::Findings, "Findings", "/findings"),
         (Self::AttackPaths, "Attack paths", "/attack-paths"),
@@ -130,6 +132,7 @@ impl Section {
         (Self::AlertRules, "Alert rules", "/alert-rules"),
         (Self::ScanIdentity, "Scan identity", "/scan-identity"),
         (Self::Exclusions, "Exclusions", "/exclusions"),
+        (Self::Zones, "Internal zones", "/zones"),
         (Self::Sla, "SLA policy", "/sla"),
         (
             Self::RemediationRules,
@@ -172,6 +175,7 @@ impl Section {
             Self::ScanIdentity => "fingerprint",
             Self::Sla => "calendar-clock",
             Self::Exclusions => "shield-check",
+            Self::Zones => "network",
             Self::RemediationRules => "wrench",
             Self::Members => "users",
             Self::Audit => "scroll-text",

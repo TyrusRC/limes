@@ -3,6 +3,7 @@ mod doctor;
 mod mcp;
 mod migrate;
 mod notify;
+mod remote;
 mod render;
 mod serve;
 
@@ -42,6 +43,11 @@ enum Command {
     Mcp,
     /// Run a job worker.
     Worker,
+    /// Scan an internal zone for a Limes server elsewhere (docs/user-guide.md, "Internal zones").
+    RemoteWorker {
+        #[command(subcommand)]
+        command: RemoteWorkerCommand,
+    },
     /// Run the screenshot renderer (its own container: no database, no secret).
     Renderer,
     /// Run the renderer's egress proxy, which only reaches public addresses.
@@ -59,6 +65,18 @@ enum Command {
         #[command(subcommand)]
         command: AdminCommand,
     },
+}
+
+#[derive(Subcommand)]
+enum RemoteWorkerCommand {
+    /// Trade a one-time token (read from a prompt or stdin, never from arguments) for this machine's credential.
+    Enroll {
+        /// The address of the server, such as https://limes.example.com.
+        #[arg(long)]
+        server: String,
+    },
+    /// Ask the server for work and run it.
+    Run,
 }
 
 #[derive(Subcommand)]
@@ -115,6 +133,10 @@ fn main() -> ExitCode {
         Command::Serve => run_blocking(serve::run()),
         Command::Mcp => run_blocking(mcp::run()),
         Command::Worker => run_worker(),
+        Command::RemoteWorker { command } => match command {
+            RemoteWorkerCommand::Enroll { server } => run_blocking(remote::enrol(&server)),
+            RemoteWorkerCommand::Run => run_blocking(remote::run()),
+        },
         Command::Renderer => run_blocking(render::renderer()),
         Command::EgressProxy => run_blocking(render::egress_proxy()),
         Command::RenderSandbox { command } => run_blocking(render::sandbox(command)),

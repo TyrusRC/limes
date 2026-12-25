@@ -70,7 +70,7 @@ impl ApiContext {
     /// across both interfaces.
     pub fn with_shared(pool: PgPool, writes_enabled: bool, shared: Shared) -> Self {
         Self {
-            engine: Engine::with_limits(pool, writes_enabled, shared.limits.clone()),
+            engine: Engine::with_shared(pool, writes_enabled, &shared),
             shared,
         }
     }

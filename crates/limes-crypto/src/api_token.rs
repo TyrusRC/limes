@@ -33,7 +33,32 @@ impl std::fmt::Debug for NewApiToken {
     }
 }
 
+/// The credential of an enrolled remote worker (`lmw_...`) and the one-time token that enrols one (`lme_...`) have the
+/// shape of an API token under their own prefix, so none of the three can be mistaken for another.
+const WORKER_PREFIX: &str = "lmw_";
+const ENROLMENT_PREFIX: &str = "lme_";
+
+pub fn new_worker_token() -> Result<NewApiToken, RandomFailed> {
+    new_with_prefix(WORKER_PREFIX)
+}
+
+pub fn new_enrolment_token() -> Result<NewApiToken, RandomFailed> {
+    new_with_prefix(ENROLMENT_PREFIX)
+}
+
+pub fn parse_worker_token(presented: &str) -> Option<&str> {
+    parse_with_prefix(presented, WORKER_PREFIX)
+}
+
+pub fn parse_enrolment_token(presented: &str) -> Option<&str> {
+    parse_with_prefix(presented, ENROLMENT_PREFIX)
+}
+
 pub fn new_api_token() -> Result<NewApiToken, RandomFailed> {
+    new_with_prefix(PREFIX)
+}
+
+fn new_with_prefix(prefix: &str) -> Result<NewApiToken, RandomFailed> {
     let mut id_bytes = [0u8; PUBLIC_ID_LEN];
     let mut secret_bytes = [0u8; SECRET_BYTES];
     getrandom::fill(&mut id_bytes).map_err(|_| RandomFailed)?;
@@ -43,7 +68,7 @@ pub fn new_api_token() -> Result<NewApiToken, RandomFailed> {
         .map(|byte| char::from(ID_ALPHABET[usize::from(byte & 31)]))
         .collect();
     let token = format!(
-        "{PREFIX}{public_id}_{}",
+        "{prefix}{public_id}_{}",
         URL_SAFE_NO_PAD.encode(secret_bytes)
     );
     let sha256 = hash_token_bytes(&token);
@@ -57,10 +82,14 @@ pub fn new_api_token() -> Result<NewApiToken, RandomFailed> {
 /// The public id of a token with exactly the shape we issue, or `None`. No hashing or lookup happens here, so
 /// garbage is rejected before it costs anything.
 pub fn parse_api_token(presented: &str) -> Option<&str> {
+    parse_with_prefix(presented, PREFIX)
+}
+
+fn parse_with_prefix<'a>(presented: &'a str, prefix: &str) -> Option<&'a str> {
     if presented.len() != API_TOKEN_LEN || !presented.is_ascii() {
         return None;
     }
-    let rest = presented.strip_prefix(PREFIX)?;
+    let rest = presented.strip_prefix(prefix)?;
     let (public_id, secret) = rest.split_at(PUBLIC_ID_LEN);
     let secret = secret.strip_prefix('_')?;
     let id_is_valid = public_id.bytes().all(|byte| ID_ALPHABET.contains(&byte));
@@ -98,6 +127,28 @@ mod tests {
         assert_eq!(made.public_id.len(), 8);
         assert_eq!(parse_api_token(&made.token), Some(made.public_id.as_str()));
         assert!(api_token_matches(&made.token, &made.sha256));
+    }
+
+    #[test]
+    fn the_three_kinds_of_token_are_not_interchangeable() {
+        let worker = new_worker_token().unwrap();
+        let enrolment = new_enrolment_token().unwrap();
+        assert_eq!(
+            parse_worker_token(&worker.token),
+            Some(worker.public_id.as_str())
+        );
+        assert_eq!(
+            parse_enrolment_token(&enrolment.token),
+            Some(enrolment.public_id.as_str())
+        );
+        for wrong in [
+            parse_api_token(&worker.token),
+            parse_enrolment_token(&worker.token),
+            parse_worker_token(&enrolment.token),
+            parse_worker_token(&new_api_token().unwrap().token),
+        ] {
+            assert_eq!(wrong, None);
+        }
     }
 
     #[test]
