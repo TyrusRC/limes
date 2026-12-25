@@ -631,6 +631,8 @@ fn work_order(info: &JobInfo, targets: &VettedTargets, ports: &PortSpec) -> Work
         unidentified_ports: Vec::new(),
         web_ports: BTreeMap::new(),
         tls_ports: BTreeMap::new(),
+        open_ports: BTreeMap::new(),
+        oob: None,
         groma_ports: ports.as_str().to_owned(),
         nuclei_rate: 1,
     }
@@ -810,6 +812,9 @@ pub async fn execute_order<V: Vetting>(
 
 fn is_acceptable(order: &WorkOrder, networks: &LocalNetworks) -> bool {
     order.stage == Stage::Network.as_str()
+        // A zone scan carries no scan identity and no out-of-band server.
+        && order.identity_groups.is_empty()
+        && order.oob.is_none()
         && !order.hosts.is_empty()
         && order.hosts.iter().all(|host| {
             matches!(host.addresses[..], [address]
@@ -940,6 +945,13 @@ mod tests {
         ] {
             assert!(!is_acceptable(&refused, &wide), "{refused:?}");
         }
+        let mut with_server = order("network", "10.0.0.5", "10.0.0.5");
+        with_server.oob = Some(crate::plan::OobServer {
+            url: "https://oob.example.net".to_owned(),
+            token: Some("tok-12345678".to_owned()),
+        });
+        assert!(!is_acceptable(&with_server, &wide));
+        assert!(!format!("{with_server:?}").contains("tok-12345678"));
         assert!(LocalNetworks::parse("", Vec::new()).is_none());
         assert!(LocalNetworks::parse("10.0.0.0/8,nonsense", Vec::new()).is_none());
     }

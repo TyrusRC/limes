@@ -4,7 +4,7 @@
 
 use crate::checks::{CheckContext, evaluate_checks};
 use crate::error::PipelineError;
-use crate::plan::{self, IdentityGroup, PlanTargets};
+use crate::plan::{self, IdentityGroup, OobServer, PlanTargets};
 use crate::runner::{Env, Finish, JobControl, JobInfo, Pending};
 use crate::scope::{self, ScopeRefusal, VettedHost, VettedTargets};
 use crate::sink::IdentityHeader;
@@ -44,6 +44,12 @@ pub(crate) struct WorkOrder {
     pub unidentified_ports: Vec<(IpAddr, u16)>,
     pub web_ports: BTreeMap<String, Vec<u16>>,
     pub tls_ports: BTreeMap<String, Vec<u16>>,
+    /// The ports the network stage saw open, for nuclei's network templates.
+    #[serde(default)]
+    pub open_ports: BTreeMap<String, Vec<u16>>,
+    /// The project's out-of-band server. Never set in an order for a remote worker.
+    #[serde(default)]
+    pub oob: Option<OobServer>,
     pub groma_ports: String,
     pub nuclei_rate: u32,
 }
@@ -161,13 +167,14 @@ impl WorkOrder {
         PortSpec::parse(&self.groma_ports).map_err(|_| PipelineError::InvalidTarget)
     }
 
-    /// The values of the identity headers that must never appear in output.
+    /// The values of the identity headers and the out-of-band token, which must never appear in output.
     pub fn secret_values(&self) -> BTreeSet<&str> {
         self.identity_groups
             .iter()
             .flat_map(|group| &group.headers)
             .filter(|header| header.is_secret)
             .map(|header| header.value.as_str())
+            .chain(self.oob.as_ref().and_then(|server| server.token.as_deref()))
             .collect()
     }
 }
@@ -291,7 +298,8 @@ where
     let (service_urls, crawled_urls) = load_urls(env, info, &targets).await?;
     let unidentified_ports = load_unidentified_ports(env, info, &targets).await?;
     let web_ports = load_web_ports(env, info, &targets).await?;
-    let tls_ports = load_tls_ports(env, info, &targets).await?;
+    let (tls_ports, open_ports) = load_service_ports(env, info, &targets).await?;
+    let oob = oob_server(env, info).await;
     let dns_hosts = dns_targets.map(|targets| targets.hosts).unwrap_or_default();
     let order_url = |found: scans::StageUrl| OrderUrl {
         asset_id: found.asset_id,
@@ -335,6 +343,8 @@ where
             .collect(),
         web_ports,
         tls_ports,
+        open_ports,
+        oob,
         groma_ports: env.config.groma_ports.as_str().to_owned(),
         nuclei_rate: env.config.nuclei_rate,
     };
@@ -696,15 +706,55 @@ async fn load_web_ports<R>(
     Ok(web_ports)
 }
 
+/// The out-of-band server a maximum or custom run uses, if the project has one that is still usable. Any problem
+/// means the run goes on without it: the templates that need a callback then do not run.
+async fn oob_server<R>(env: &Env<R>, info: &JobInfo) -> Option<OobServer>
+where
+    R: Resolve + Send + Sync + 'static,
+{
+    if info.stage != Stage::Nuclei || !info.profile.level.takes_timeout() {
+        return None;
+    }
+    let server = match env.identity.oob_server(info.project_id).await {
+        Ok(server) => server?,
+        Err(_) => {
+            tracing::warn!(
+                run_id = info.run_id,
+                "the out-of-band server setting cannot be read"
+            );
+            return None;
+        }
+    };
+    // Checked when it was saved; the name can point elsewhere by now. nuclei resolves it again on its own, so this
+    // is no guard against a server that answers differently then (docs/security-model.md).
+    let origin = limes_net::vet_oob_origin(&server.url)?;
+    let url = limes_net::vet_url(&origin).ok()?;
+    if let Some(name) = url.domain()
+        && limes_net::resolve_vetted(env.resolver.as_ref(), name)
+            .await
+            .is_err()
+    {
+        tracing::warn!(
+            run_id = info.run_id,
+            "the out-of-band server is not at a public address"
+        );
+        return None;
+    }
+    Some(OobServer {
+        url: origin,
+        ..server
+    })
+}
+
 /// Ports of the vetted hosts on which TLS was seen: a certificate the web probe read, or a port the network scan named
 /// as a TLS service at an address the host still has. A port the network scan was told to leave alone never counts.
-async fn load_tls_ports<R>(
+async fn load_service_ports<R>(
     env: &Env<R>,
     info: &JobInfo,
     targets: &VettedTargets,
-) -> Result<BTreeMap<String, Vec<u16>>, PipelineError> {
+) -> Result<(ServicePorts, ServicePorts), PipelineError> {
     if info.stage != Stage::Nuclei || targets.web_only {
-        return Ok(BTreeMap::new());
+        return Ok((BTreeMap::new(), BTreeMap::new()));
     }
     let asset_ids: Vec<i64> = targets.hosts.iter().map(|host| host.asset_id).collect();
     type Row = (i64, String, String, Option<String>, Option<String>, bool);
@@ -720,8 +770,10 @@ async fn load_tls_ports<R>(
     .fetch_all(&env.pool)
     .await?;
     let mut tls_ports = BTreeMap::new();
+    let mut open_ports = BTreeMap::new();
     for host in &targets.hosts {
         let mut ports = BTreeSet::new();
+        let mut open = BTreeSet::new();
         let mut left_alone = BTreeSet::new();
         for (asset_id, kind, key, address, service, not_probed) in &rows {
             let port = key.strip_prefix("tcp:").unwrap_or(key).parse::<u16>();
@@ -732,6 +784,9 @@ async fn load_tls_ports<R>(
                 .as_deref()
                 .and_then(|text| text.parse().ok())
                 .is_some_and(|address| host.addresses.contains(&address));
+            if kind == "ports" && is_current && !*not_probed {
+                open.insert(port);
+            }
             if *not_probed {
                 left_alone.insert(port);
             } else if kind == "tls"
@@ -748,9 +803,15 @@ async fn load_tls_ports<R>(
         if !ports.is_empty() {
             tls_ports.insert(host.name.to_string(), ports);
         }
+        let open: Vec<u16> = open.difference(&left_alone).copied().collect();
+        if !open.is_empty() {
+            open_ports.insert(host.name.to_string(), open);
+        }
     }
-    Ok(tls_ports)
+    Ok((tls_ports, open_ports))
 }
+
+type ServicePorts = BTreeMap<String, Vec<u16>>;
 
 /// Probed service URLs and crawled URLs of the vetted hosts, for the stages that take URLs.
 async fn load_urls<R>(

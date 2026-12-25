@@ -5,7 +5,7 @@
 <header class="page-head">
   <div>
     <h1>Project settings</h1>
-    <p class="lede">Rename this project, choose screenshots, archive or delete it.</p>
+    <p class="lede">Rename this project, choose screenshots and the out-of-band server, archive or delete it.</p>
   </div>
 </header>
 {% include "_errors.html" %}
@@ -26,6 +26,18 @@
       <label class="check"><input name="enabled" type="checkbox" value="yes"{% if screenshots %} checked{% endif %}> Take screenshots of web services</label>
       <p class="hint">Off by default. A browser opens the front page of each web service of the assets that may be actively tested, about once a week. It runs in an isolated renderer that the server operator has to set up; without one nothing is captured. Screenshots already taken are kept when this is turned off.</p>
     </div>
+    <button type="submit" class="secondary">Save</button>
+  </form>
+</section>
+<section class="panel">
+  <h2>Out-of-band server</h2>
+  <form method="post" action="{{ base }}/settings/oob">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <p class="hint">Off by default. Some checks only work when the target calls back to a server that listens for it (interactsh). With your own server set here, Maximum and Custom scans run those checks; what the targets send back goes to that server. Without it they do not run. Their findings are not closed by later scans.</p>
+    <div class="field"><label for="oob-url">Server address</label><input id="oob-url" name="url" type="url" maxlength="300" value="{{ oob_url }}" placeholder="https://oob.example.com" autocomplete="off">
+      <p class="hint">Empty switches it off.</p></div>
+    {% if can_seal %}<div class="field"><label for="oob-token">Token</label><input id="oob-token" name="token" type="password" maxlength="200" autocomplete="off">
+      <p class="hint">{% if has_oob_token %}A token is stored. Leave empty to keep it for the same address.{% else %}Only if the server asks for one. It is stored encrypted.{% endif %}</p></div>{% endif %}
     <button type="submit" class="secondary">Save</button>
   </form>
 </section>

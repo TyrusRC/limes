@@ -55,6 +55,7 @@ pub use findings_sink::DatabaseFindingSink;
 pub use identity::DatabaseIdentity;
 pub use ingest::BATCH_SIZE;
 pub use intel::{FeedSource, SystemFeeds, sync_intel};
+pub use plan::OobServer;
 pub use retention::{RETENTION_JOB_KIND, enqueue_retention_sweep};
 pub use run::{Retried, StagePayload, enqueue_stage, priority_for, retry_failed_step, start_run};
 pub use runner::JobControl;

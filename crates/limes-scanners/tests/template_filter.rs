@@ -366,3 +366,55 @@ fn a_reviewed_template_is_kept_only_with_the_content_that_was_reviewed() {
     std::fs::write(root.join("http/a.yaml"), "changed\n").unwrap();
     assert!(!run());
 }
+
+#[test]
+fn only_reviewed_out_of_band_templates_stay_in_the_bundle() {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("out-of-band");
+    let _ = std::fs::remove_dir_all(&directory);
+    let bundle = directory.join("bundle");
+    std::fs::create_dir_all(bundle.join("http")).unwrap();
+    std::fs::create_dir_all(bundle.join("custom")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(bundle.join(name), text).unwrap();
+    write("http/listed.yaml", "url: '{{interactsh-url}}'\n");
+    let sum = Command::new("sha256sum")
+        .arg("http/listed.yaml")
+        .current_dir(&bundle)
+        .output()
+        .unwrap();
+    let list = directory.join("list.txt");
+    std::fs::write(&list, [b"# a comment\n".as_slice(), &sum.stdout].concat()).unwrap();
+    write("http/unlisted.yaml", "url: '{{interactsh-url}}'\n");
+    // The same content elsewhere is not the reviewed template.
+    write("custom/copy.yaml", "url: '{{interactsh-url}}'\n");
+    write("custom/words.yaml", "words: ['Interactsh Server']\n");
+    write("http/plain.yaml", "path: /\n");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/oob-templates.sh");
+    let run = || {
+        Command::new("bash")
+            .args([&script, &list, &bundle])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(run());
+    let kept = |name: &str| bundle.join(name).is_file();
+    // The reviewed one moves to the folder of the out-of-band pass.
+    assert!(kept("oob/http/listed.yaml") && kept("http/plain.yaml"));
+    assert!(!kept("http/listed.yaml") && kept(".oob-reviewed"));
+    for gone in [
+        "http/unlisted.yaml",
+        "custom/copy.yaml",
+        "custom/words.yaml",
+    ] {
+        assert!(!kept(gone), "{gone}");
+    }
+    write("http/listed.yaml", "changed\n");
+    assert!(!run());
+    // Nor may any other file name a callback server.
+    write("http/listed.yaml", "url: '{{interactsh-url}}'\n");
+    assert!(run());
+    write("http/listed.yaml", "url: '{{interactsh-url}}'\n");
+    write("payloads.txt", "http://x.interactsh.com\n");
+    assert!(!run());
+}

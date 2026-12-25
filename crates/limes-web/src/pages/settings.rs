@@ -2,7 +2,9 @@
 
 use askama::Template;
 use axum::{extract::State, http::StatusCode, response::Response};
+use limes_db::oob::{self, OobSetting};
 use limes_db::{projects, record_audit_event, scans, screenshots};
+use limes_exec::MIN_SECRET_LEN;
 use serde::Deserialize;
 
 use super::support::base_url;
@@ -24,6 +26,9 @@ struct SettingsPage {
     name: String,
     is_archived: bool,
     screenshots: bool,
+    oob_url: String,
+    has_oob_token: bool,
+    can_seal: bool,
     errors: Vec<String>,
 }
 
@@ -34,6 +39,7 @@ async fn render(
     status: StatusCode,
     errors: Vec<String>,
 ) -> Result<Response, AppError> {
+    let oob = oob::get(&state.pool, scope.project().id).await?;
     Ok(views::render(
         status,
         &SettingsPage {
@@ -42,6 +48,11 @@ async fn render(
             name: scope.project().name.clone(),
             is_archived: scope.project().is_archived,
             screenshots: screenshots::setting(&state.pool, scope.project().id).await?,
+            has_oob_token: oob
+                .as_ref()
+                .is_some_and(|setting| setting.sealed_token.is_some()),
+            oob_url: oob.map(|setting| setting.url).unwrap_or_default(),
+            can_seal: state.secrets.is_some(),
             errors,
         },
     ))
@@ -76,6 +87,87 @@ pub async fn set_screenshots(
     )
     .await?;
     Ok(back(&state, &scope, Flash::ScreenshotsSaved))
+}
+
+#[derive(Deserialize)]
+pub struct OobForm {
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    token: String,
+}
+
+const MAX_OOB_TOKEN_CHARS: usize = 200;
+
+pub async fn set_oob(
+    State(state): State<AppState>,
+    principal: Principal,
+    scope: ProjectScope,
+    AppForm(form): AppForm<OobForm>,
+) -> Result<Response, AppError> {
+    let project_id = scope.project().id;
+    let (raw, token) = (form.url.trim(), form.token.trim());
+    let refused = |reason: &str| vec![reason.to_owned()];
+    let setting = if raw.is_empty() {
+        None
+    } else {
+        let Some(url) = limes_net::vet_oob_origin(raw) else {
+            let errors = refused(
+                "Enter the server as https://host, with no path, on a public address. Nothing was saved.",
+            );
+            return render(
+                &state,
+                &principal,
+                &scope,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                errors,
+            )
+            .await;
+        };
+        let sealed_token = if token.is_empty() {
+            // Kept for the same server only: a token must not follow a changed address.
+            oob::get(&state.pool, project_id)
+                .await?
+                .filter(|stored| stored.url == url)
+                .and_then(|stored| stored.sealed_token)
+        } else {
+            // A shorter one could not be redacted from tool output, and the run would fail on it.
+            let is_plain = (MIN_SECRET_LEN..=MAX_OOB_TOKEN_CHARS).contains(&token.len())
+                && token.chars().all(|c| c.is_ascii_graphic());
+            let sealed = state
+                .secrets
+                .as_ref()
+                .filter(|_| is_plain)
+                .and_then(|secrets| {
+                    secrets
+                        .encrypt(token.as_bytes(), &oob::seal_context(project_id))
+                        .ok()
+                });
+            let Some(sealed) = sealed else {
+                let errors = refused(
+                    "The token cannot be stored: it is 4 to 200 characters without spaces, and needs the server's secret key. Nothing was saved.",
+                );
+                return render(
+                    &state,
+                    &principal,
+                    &scope,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    errors,
+                )
+                .await;
+            };
+            Some(sealed)
+        };
+        Some(OobSetting { url, sealed_token })
+    };
+    oob::set(
+        &state.pool,
+        project_id,
+        principal.user_id(),
+        setting.as_ref(),
+    )
+    .await?;
+    Ok(back(&state, &scope, Flash::OobSaved))
 }
 
 async fn audit(

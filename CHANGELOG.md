@@ -16,6 +16,16 @@ First release: attack-surface management for the root domains you own.
   service show whether it is blocked, and owned addresses are checked for answering directly for a host behind a WAF
   or CDN. A WAF in detect-only mode cannot be proven from outside.
 
+#### Maximum scans
+- Maximum and custom scans also run the signed templates of `TyrusRC/custom-nuclei-templates` and a reviewed list of
+  network-service checks (unauthenticated Redis, MongoDB, memcached, ZooKeeper, Docker, JDWP and others) on the open
+  ports they are for. Custom can pick TCP. The build needs `CUSTOM_TEMPLATES_VERSION` and `CUSTOM_TEMPLATES_SHA256`.
+- A per-project out-of-band (interactsh) server, off by default, enables the checks that wait for a callback in maximum
+  and custom scans. Only a reviewed list of callback-only templates waits for it, in a pass of its own that sends no
+  secret identity header; all other
+  interactsh templates, including some that named public interactsh hosts and ran before, are no longer shipped.
+- More tables sort by their column headings (workers, exclusions, portfolios, subsidiaries, remediation).
+
 #### Default-login checks
 - Maximum scans try default passwords on a few common admin panels, once per service until a person resolves the
   finding. The run page lists the checks skipped by this limit.

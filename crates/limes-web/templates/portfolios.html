@@ -12,7 +12,7 @@
 {% if portfolios.is_empty() %}
 {% call ui::empty("folder", "No portfolios", "A global administrator groups projects into portfolios.") %}{% endcall %}
 {% else %}
-<table>
+<table data-sortable>
   <caption class="visually-hidden">Portfolios by name</caption>
   <thead><tr><th scope="col">Portfolio</th><th scope="col" class="num">Projects</th></tr></thead>
   <tbody>

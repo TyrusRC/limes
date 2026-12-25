@@ -350,6 +350,10 @@ where
                     }
                     return Ok(());
                 }
+                // Its templates prove nothing, so what it could not ask holds nothing open.
+                if step.batch.as_ref().is_some_and(|batch| batch.oob) {
+                    return Ok(());
+                }
                 self.nuclei_errors.given_up.extend(errors.given_up);
                 self.nuclei_errors.failed.extend(errors.failed);
                 // Failed requests that cannot be placed could be any of this batch's.
@@ -480,7 +484,9 @@ where
             (Vec::new(), nuclei_stage::service_keys(protocol, services))
         });
         let Some(template) = batch.gated else {
-            self.untested_services.extend(refused);
+            if !batch.oob {
+                self.untested_services.extend(refused);
+            }
             return Ok(allowed);
         };
         let mut claimed = Vec::new();
@@ -576,7 +582,7 @@ where
 
     async fn batch_failed(&mut self, batch: &StepBatch) {
         // A gated run proves nothing about the ordinary templates, so its failure withdraws nothing either.
-        if batch.gated.is_none() {
+        if !batch.is_extra() {
             self.untested_services
                 .extend(nuclei_stage::service_keys(batch.protocol, &batch.services));
         }

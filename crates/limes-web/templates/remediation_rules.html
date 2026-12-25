@@ -35,7 +35,7 @@
 {% if rules.is_empty() %}
 {% call ui::empty("wrench", "No remediation rule yet", "Without a rule, findings are grouped into requests by hand.") %}{% if !is_open %}<button type="button" popovertarget="add-rule">Add the first rule</button>{% endif %}{% endcall %}
 {% else %}
-<table>
+<table data-sortable>
   <caption class="visually-hidden">Remediation rules</caption>
   <thead><tr><th scope="col">Name</th><th scope="col">Matches</th><th scope="col">Priority</th><th scope="col">Current request</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
   <tbody>

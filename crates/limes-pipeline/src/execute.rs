@@ -59,6 +59,15 @@ pub(crate) struct StepBatch {
     pub services: Vec<String>,
     /// The template with side effects this run is for.
     pub gated: Option<&'static str>,
+    /// The pass with the templates that wait for a callback.
+    pub oob: bool,
+}
+
+impl StepBatch {
+    /// A run on top of the normal ones: it proves nothing, and its failure does not count.
+    pub fn is_extra(&self) -> bool {
+        self.oob || self.gated.is_some()
+    }
 }
 
 impl Step {
@@ -70,6 +79,7 @@ impl Step {
                 protocol: batch.protocol,
                 services: batch.services.clone(),
                 gated: batch.gated,
+                oob: batch.oob,
             }),
             addresses: invocation.addresses.clone(),
         }
@@ -212,6 +222,17 @@ pub(crate) async fn execute<L: ServerLink>(
         .map(|&(address, port)| UnidentifiedPort { address, port })
         .collect();
     let nuclei_templates_dir = env.tools.nuclei_templates_dir();
+    // A bundle that was not pruned still holds callback templates nobody reviewed: it gets no server.
+    let is_pruned = nuclei_templates_dir
+        .join(nuclei_stage::OOB_REVIEWED)
+        .is_file();
+    let oob = order.oob.as_ref().filter(|_| is_pruned);
+    if order.oob.is_some() && !is_pruned {
+        tracing::warn!(
+            run_id = order.run_id,
+            "the template bundle has no reviewed out-of-band templates"
+        );
+    }
     let plan_input = PlanInput {
         stage,
         targets: &targets,
@@ -229,6 +250,8 @@ pub(crate) async fn execute<L: ServerLink>(
         unidentified_ports: &unidentified_ports,
         web_ports: &order.web_ports,
         tls_ports: &order.tls_ports,
+        open_ports: &order.open_ports,
+        oob,
     };
     let mut invocations = plan::build(&plan_input)?;
     let nuclei_templates = if stage == Stage::Nuclei && !invocations.is_empty() {
@@ -253,17 +276,24 @@ pub(crate) async fn execute<L: ServerLink>(
     // nuclei fails when it is left without a template, which a selection can do to one protocol.
     invocations.retain(|invocation| {
         invocation.batch.as_ref().is_none_or(|batch| {
-            batch.gated.is_some()
+            batch.is_extra()
                 || nuclei_templates
                     .ids
                     .iter()
                     .any(|(protocol, _)| *protocol == batch.protocol)
+                    && (batch.protocol != ScanProtocol::Tcp
+                        || batch
+                            .services
+                            .first()
+                            .and_then(|line| line.rsplit_once(':'))
+                            .and_then(|(_, port)| port.parse().ok())
+                            .is_some_and(|port| nuclei_templates.tcp_ports.contains(&port)))
         })
     });
     let planned_services: BTreeSet<String> = invocations
         .iter()
         .filter_map(|invocation| invocation.batch.as_ref())
-        .filter(|batch| batch.gated.is_none())
+        .filter(|batch| !batch.is_extra())
         .flat_map(|batch| nuclei_stage::service_keys(batch.protocol, &batch.services))
         .collect();
     // Tool output that may quote the identity headers goes when the stage ends, on every path including a panic.
@@ -281,6 +311,16 @@ pub(crate) async fn execute<L: ServerLink>(
 
     std::fs::create_dir_all(job_dir.join(TOOL_TMP_DIR))?;
     let mut env_vars = tool_environment(env, &job_dir);
+    if stage == Stage::Nuclei {
+        // What nuclei verifies the project's own signed templates with.
+        let certificate = nuclei_templates_dir.join(nuclei_stage::USER_CERTIFICATE);
+        if certificate.is_file() {
+            env_vars.push((
+                OsString::from("NUCLEI_USER_CERTIFICATE"),
+                certificate.into_os_string(),
+            ));
+        }
+    }
     env_vars.shrink_to_fit();
     let run = Run {
         env,
@@ -328,14 +368,19 @@ pub(crate) async fn execute<L: ServerLink>(
                     plan::groma_invocation_for_addresses(&plan_input, &allowed, &report_path)?;
             }
         }
-        // Gated runs come last. A stage that is about to fail stores nothing, so it must not use one up.
+        // Out-of-band and gated runs come last. A stage that is about to fail stores nothing, so it must not use a
+        // gated run up.
+        let is_extra = invocation
+            .batch
+            .as_ref()
+            .is_some_and(plan::ServiceBatch::is_extra);
+        if is_extra && !has_finished_batch {
+            continue;
+        }
         let is_gated = invocation
             .batch
             .as_ref()
             .is_some_and(|batch| batch.gated.is_some());
-        if is_gated && !has_finished_batch {
-            continue;
-        }
         let invocation = &invocation;
         let step = Step::of(invocation);
         server.begin_step(&step).await?;
@@ -346,7 +391,7 @@ pub(crate) async fn execute<L: ServerLink>(
             }
             let allowed = server.vet_services(asked).await?;
             if allowed.is_empty() {
-                if is_gated {
+                if is_extra {
                     continue;
                 }
                 batch_failure = Some(Stopped::failed(
@@ -360,7 +405,8 @@ pub(crate) async fn execute<L: ServerLink>(
         let is_tls_run = invocation
             .batch
             .as_ref()
-            .is_some_and(|batch| batch.protocol == ScanProtocol::Ssl);
+            .is_some_and(|batch| matches!(batch.protocol, ScanProtocol::Ssl | ScanProtocol::Tcp));
+        // Network templates can also try TLS, so they get the same restriction.
         // tlsx falls back to an `openssl` on the PATH, which resolves the name again without nuclei's local-network
         // deny.
         let own_env;
@@ -381,10 +427,13 @@ pub(crate) async fn execute<L: ServerLink>(
             Ran::Done { stdout_truncated } => {
                 let report = read_report(invocation, stdout_truncated, &job_dir).await;
                 match server.report(&step, report).await {
-                    Verdict::Accepted => has_finished_batch |= invocation.batch.is_some(),
+                    Verdict::Accepted => {
+                        has_finished_batch |=
+                            invocation.batch.as_ref().is_some_and(|batch| !batch.oob);
+                    }
                     Verdict::Unreadable => {
                         let error = "the scanner report could not be read";
-                        if is_gated {
+                        if is_extra {
                             tracing::warn!(run_id = order.run_id, error, "nuclei batch failed");
                         } else if invocation.batch.is_some() {
                             tracing::warn!(run_id = order.run_id, error, "nuclei batch failed");
@@ -410,7 +459,7 @@ pub(crate) async fn execute<L: ServerLink>(
                 (Some(batch), Stopped::Failed { error, kind }) if !control.token.is_cancelled() => {
                     tracing::warn!(run_id = order.run_id, %error, "nuclei batch failed");
                     server.batch_failed(batch).await;
-                    if !is_gated {
+                    if !is_extra {
                         batch_failure = Some(Stopped::Failed { error, kind });
                     }
                 }
@@ -736,6 +785,8 @@ mod tests {
             unidentified_ports: Vec::new(),
             web_ports: BTreeMap::new(),
             tls_ports: BTreeMap::new(),
+            open_ports: BTreeMap::new(),
+            oob: None,
             groma_ports: "80,443".to_owned(),
             nuclei_rate: 10,
         };

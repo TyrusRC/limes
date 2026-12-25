@@ -39,10 +39,14 @@ ARG NUCLEI_SHA256=ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835a
 # with this pin; nuclei never updates them.
 ARG NUCLEI_TEMPLATES_VERSION=10.5.4
 ARG NUCLEI_TEMPLATES_SHA256=403b5f3f23386ff59f044f374206125f75d8f777af844c53af12e498a8dc88e2
+# The project's own signed templates: a release of TyrusRC/custom-nuclei-templates, checksum of its
+# signed-templates.tar.gz from the release's SHA256SUMS. scripts/nuclei-user.crt is that release's certificate.
+ARG CUSTOM_TEMPLATES_VERSION=signed-20261225-766c0e503484
+ARG CUSTOM_TEMPLATES_SHA256=95cbce9b7800d9df1623c6ee84faeaf0fa7476efd6cc2fcc50e2cc5de6f16b75
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl unzip \
     && rm -rf /var/lib/apt/lists/*
-COPY scripts/fetch-tools.sh scripts/unsafe-templates.awk scripts/intrusive-templates.awk scripts/protocol-templates.awk scripts/denied-templates.txt scripts/allow-templates.sh scripts/allowed-templates.txt scripts/gated-templates.txt /usr/local/bin/
+COPY scripts/fetch-tools.sh scripts/unsafe-templates.awk scripts/intrusive-templates.awk scripts/protocol-templates.awk scripts/denied-templates.txt scripts/allow-templates.sh scripts/allowed-templates.txt scripts/gated-templates.txt scripts/network-templates.txt scripts/nuclei-user.crt scripts/oob-templates.sh scripts/oob-templates.txt /usr/local/bin/
 RUN SUBFINDER_VERSION="$SUBFINDER_VERSION" SUBFINDER_SHA256="$SUBFINDER_SHA256" \
     DNSX_VERSION="$DNSX_VERSION" DNSX_SHA256="$DNSX_SHA256" \
     HTTPX_VERSION="$HTTPX_VERSION" HTTPX_SHA256="$HTTPX_SHA256" \
@@ -52,6 +56,7 @@ RUN SUBFINDER_VERSION="$SUBFINDER_VERSION" SUBFINDER_SHA256="$SUBFINDER_SHA256" 
     GROMA_VERSION="$GROMA_VERSION" GROMA_SHA256="$GROMA_SHA256" \
     NUCLEI_VERSION="$NUCLEI_VERSION" NUCLEI_SHA256="$NUCLEI_SHA256" \
     NUCLEI_TEMPLATES_VERSION="$NUCLEI_TEMPLATES_VERSION" NUCLEI_TEMPLATES_SHA256="$NUCLEI_TEMPLATES_SHA256" \
+    CUSTOM_TEMPLATES_VERSION="$CUSTOM_TEMPLATES_VERSION" CUSTOM_TEMPLATES_SHA256="$CUSTOM_TEMPLATES_SHA256" \
     fetch-tools.sh /out/tools
 
 # The screenshot renderer (`--target renderer`, compose profile `screenshots`): the Obscura headless browser, pinned

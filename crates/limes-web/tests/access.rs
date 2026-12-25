@@ -645,6 +645,11 @@ impl Fixture {
                 "/projects/{slug}/settings/screenshots",
                 vec![("enabled", "yes".into())],
             ),
+            alpha(
+                "POST",
+                "/projects/{slug}/settings/oob",
+                vec![("url", "https://oob.example.com".into())],
+            ),
             alpha("GET", "/projects/{slug}/assets/{asset_id}", vec![]),
             alpha("POST", "/projects/{slug}/assets/{asset_id}/accept", vec![]),
             alpha("POST", "/projects/{slug}/assets/{asset_id}/reject", vec![]),

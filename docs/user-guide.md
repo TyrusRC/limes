@@ -35,6 +35,12 @@ scan identity, exclusions, SLA policy, remediation rules, members and the audit 
   stops the scans that are running and starts no new scan, monitoring check or scheduled report. The data is kept; open
   the project from the start page to read it or restore it.
 - **Screenshots** turns the pictures of web services on or off (see [Screenshots](#screenshots)).
+- **Out-of-band server** (off by default): some checks only work when the target calls back to a server that listens
+  for it ([interactsh](https://github.com/projectdiscovery/interactsh)). Enter your own server as `https://host`, with
+  its token if it asks for one. `maximum` and `custom` scans then run those checks, and whatever the targets send back
+  goes to that server; without it they do not run. The checks are a short reviewed list
+  (`scripts/oob-templates.txt`), not every callback check of nuclei, and they run without your secret identity headers. Scans never close the findings of these checks: resolve them
+  yourself. The address must be public. Empty the field to switch it off.
 - **Delete** asks you to type the project name. It removes the project with its assets, findings, scans, reports,
   settings and members and cannot be undone. The instance audit log records it; earlier audit events stay there.
   Scanner output files on the worker are removed by the worker's usual clean-up.
@@ -154,9 +160,12 @@ findings and the project score.
 A scan also has a level, set when you start it and, per target, for its scheduled scans:
 - `light`: exposed files and technologies of web services.
 - `standard` (the default): also known CVEs.
-- `maximum`: every vetted web check, DNS checks of each host name (records, e-mail records, signs of takeover) and TLS
-  checks of each port where TLS was seen (certificates, protocol versions, weak ciphers). It takes much longer.
-- `custom`: `maximum` narrowed by protocol (HTTP, DNS, SSL), severity and tag.
+- `maximum`: every vetted web check (the project's own signed templates included), DNS checks of each host name
+  (records, e-mail records, signs of takeover), TLS checks of each port where TLS was seen (certificates, protocol
+  versions, weak ciphers), and a short reviewed list of network-service checks on the open ports they are for (for
+  example Redis, MongoDB, memcached, Docker or JDWP without authentication; `scripts/network-templates.txt`). It takes
+  much longer.
+- `custom`: `maximum` narrowed by protocol (HTTP, DNS, SSL, TCP), severity and tag.
 
 A `maximum` scan also tries the default password of a few common admin panels (`scripts/gated-templates.txt`). Because
 a failed login can lock an account, each of these checks runs once per service: later scans list it under **Skipped
@@ -165,8 +174,8 @@ checks** on the run page. Address and network targets do not get these checks. I
 again on that service. If a run stopped, failed or could not read the result, its page lists the check as "attempted,
 result unknown": verify that service yourself.
 
-Raw network and javascript templates of nuclei are not run at any level. A host outside your root domains gets the web
-checks only. A scan closes only what it asked again: a `standard` scan leaves DNS and TLS findings as they are, a port
+Javascript templates of nuclei are not run at any level. A host outside your root domains gets the web
+checks only. A scan closes only what it asked again: a `standard` scan leaves DNS, TLS and network findings as they are, a port
 that was closed or no longer speaks TLS keeps its findings open (a server that now refuses an old TLS version or weak
 cipher, but still answers the other TLS checks, closes the finding), and so does a DNS check for a name that did not answer
 (a deleted record included: close such a finding yourself).

@@ -44,7 +44,7 @@ pub struct StartScanParams {
     pub mode: Option<String>,
     /// light, standard (default), maximum or custom: how many of the vetted templates an asm or full run uses.
     pub level: Option<String>,
-    /// Custom level only: http, dns or ssl. None means all.
+    /// Custom level only: http, dns, ssl or tcp. None means all.
     pub protocols: Option<Vec<String>>,
     /// Custom level only: critical, high, medium, low, info or unknown. None means all.
     pub severities: Option<Vec<String>>,

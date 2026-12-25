@@ -434,6 +434,11 @@ pub fn routes(router: PolicyRouter) -> PolicyRouter {
             settings::set_screenshots,
         )
         .post(
+            "/projects/{slug}/settings/oob",
+            Policy::ProjectRole(Role::Admin),
+            settings::set_oob,
+        )
+        .post(
             "/projects/{slug}/settings/name",
             Policy::ProjectRole(Role::Admin),
             settings::rename,

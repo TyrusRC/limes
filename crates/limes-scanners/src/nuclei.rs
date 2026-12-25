@@ -94,14 +94,14 @@ pub const FORBIDDEN_FLAGS: [&str; 26] = [
 
 #[derive(Debug, Clone)]
 pub struct NucleiInput {
-    /// `http`, `dns` or `ssl`.
+    /// `http`, `dns`, `ssl` or `tcp`.
     pub protocol: &'static str,
-    /// One target per line: a service URL (`http`), a host name (`dns`) or a `host:port` (`ssl`).
+    /// One target per line: a service URL (`http`), a host name (`dns`) or a `host:port` (`ssl`, `tcp`).
     pub urls_file: FilePath,
     /// The read-only template bundle. nuclei also resolves payload files against it.
     pub templates_dir: FilePath,
     /// The subdirectories of the bundle to run.
-    pub directories: Vec<&'static str>,
+    pub directories: Vec<String>,
     /// Only templates of these severities; empty means all.
     pub severities: Vec<String>,
     /// Only templates with one of these tags; empty means all. It only narrows: excluded tags stay excluded.
@@ -116,6 +116,16 @@ pub struct NucleiInput {
     pub rate: u32,
     /// Run only this template of [`gated_ids`], instead of `directories`.
     pub gated: Option<&'static str>,
+    /// The out-of-band server for templates that wait for a callback; without it they do not run (`-ni`).
+    pub oob: Option<OobArgs>,
+}
+
+/// The project's own out-of-band (interactsh) server.
+#[derive(Debug, Clone)]
+pub struct OobArgs {
+    pub server: String,
+    /// A `0600` configuration file with the server's token, which must not be in the argument vector.
+    pub config_file: Option<FilePath>,
 }
 
 /// The ids of the templates with side effects that a maximum scan may run, once per service.
@@ -150,11 +160,13 @@ pub fn build_argv(input: &NucleiInput) -> Vec<OsString> {
         .filter(|tag| input.gated.is_none() || *tag != GATED_TAG)
         .collect();
     let list = |values: &[String]| (!values.is_empty()).then(|| values.join(","));
+    // A gated run tries one login and waits for no callback.
+    let oob = input.oob.as_ref().filter(|_| input.gated.is_none());
     argv.option_if_some("-s", list(&input.severities).as_ref())
         .option_if_some("-tags", list(&input.tags).as_ref())
         .option("-ud", &input.templates_dir)
         .flag("-duc")
-        .flag("-ni")
+        .flag_if(oob.is_none(), "-ni")
         .flag("-dut")
         .flag("-dr")
         // Without clustering every failed request in the error log names the template it belongs to.
@@ -174,6 +186,8 @@ pub fn build_argv(input: &NucleiInput) -> Vec<OsString> {
         .option("-elog", &input.error_log)
         .option_if_some("-r", input.resolvers_file.as_ref())
         .option_if_some("-H", input.headers_file.as_ref())
+        .option_if_some("-iserver", oob.map(|oob| &oob.server))
+        .option_if_some("-config", oob.and_then(|oob| oob.config_file.as_ref()))
         .build()
 }
 
@@ -324,10 +338,12 @@ fn location_of(finding: &RawFinding, scope: &Scope) -> Option<String> {
     let in_scope = |host: &str| scope.admit_host(host).ok().flatten();
     match finding.protocol.as_deref() {
         Some("dns") => Some(format!("dns://{}", in_scope(finding.host.as_deref()?)?)),
-        Some("ssl") => {
-            let (host, port) = finding.matched_at.rsplit_once(':')?;
+        Some(protocol @ ("ssl" | "tcp")) => {
+            // A network template that speaks TLS reports its address as `tls://host:port`.
+            let address = finding.matched_at.split("://").last()?;
+            let (host, port) = address.rsplit_once(':')?;
             let port: u16 = port.parse().ok().filter(|port| *port != 0)?;
-            Some(format!("ssl://{}:{port}", in_scope(host)?))
+            Some(format!("{protocol}://{}:{port}", in_scope(host)?))
         }
         _ => scope.admit_url(&finding.matched_at),
     }
@@ -417,6 +433,7 @@ struct RawError {
     input: Option<String>,
     address: Option<String>,
     kind: Option<String>,
+    error: Option<String>,
 }
 
 /// Reads the `-elog` file. It never fails: an entry it cannot use sets `unattributed`.
@@ -433,6 +450,16 @@ pub fn parse_errors(log: &str) -> NucleiErrors {
             }
         };
         let protocol = entry.protocol.as_deref();
+        // A network template that also tries TLS gets this from every plain service: the server's answer, not a
+        // failure.
+        if protocol == Some("tcp")
+            && entry
+                .error
+                .as_deref()
+                .is_some_and(|error| error.starts_with("tls: first record does not look like"))
+        {
+            continue;
+        }
         let services = services_of(protocol, entry.input.as_deref(), entry.address.as_deref());
         // The path of the template, or for some protocols only its id.
         let template = entry
@@ -481,13 +508,13 @@ fn services_of(
             .map(|name| format!("dns://{name}"))
             .into_iter()
             .collect(),
-        Some("ssl") => {
+        Some(protocol @ ("ssl" | "tcp")) => {
             let Some(input) = input.filter(is_host_port) else {
                 return BTreeSet::new();
             };
             std::iter::once(input)
                 .chain(address.filter(is_host_port))
-                .map(|service| format!("ssl://{service}"))
+                .map(|service| format!("{protocol}://{service}"))
                 .collect()
         }
         // The request can go to another port than the dialled address says, so both are blamed.
@@ -533,7 +560,7 @@ mod tests {
             protocol: "http",
             urls_file: path("/work/urls.txt"),
             templates_dir: path("/opt/templates"),
-            directories: TEMPLATE_SUBDIRECTORIES.to_vec(),
+            directories: TEMPLATE_SUBDIRECTORIES.map(str::to_owned).to_vec(),
             severities: Vec::new(),
             tags: Vec::new(),
             error_log: path("/work/errors.jsonl"),
@@ -541,6 +568,7 @@ mod tests {
             headers_file: Some(path("/work/secrets/nuclei-headers")),
             rate: 50,
             gated: None,
+            oob: None,
         }
     }
 
@@ -661,6 +689,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_oob_server_replaces_no_interactsh_but_never_for_a_gated_run() {
+        let oob = OobArgs {
+            server: "https://oob.example.com".to_owned(),
+            config_file: Some(FilePath::parse(Path::new("/work/secrets/nuclei-oob")).unwrap()),
+        };
+        let argv = build_argv(&NucleiInput {
+            oob: Some(oob.clone()),
+            ..input()
+        });
+        let built = argv_strings(&argv);
+        assert!(!built.contains(&"-ni"));
+        let joined = built.join(" ");
+        assert!(
+            joined.ends_with("-iserver https://oob.example.com -config /work/secrets/nuclei-oob"),
+            "{joined}"
+        );
+        let argv = build_argv(&NucleiInput {
+            oob: Some(oob),
+            gated: gated_ids().next(),
+            ..input()
+        });
+        let gated = argv_strings(&argv);
+        assert!(gated.contains(&"-ni") && !gated.contains(&"-iserver"));
+    }
+
     const TEMPLATE: &str = "id: CVE-2021-1\n\ninfo:\n  name: x\n  tags: cve,xss\n\nhttp:\n  - method: GET\n# digest: 4a0a\n";
 
     #[test]
@@ -700,6 +754,38 @@ mod tests {
             let mixed = template.replace("# digest", "tcp:\n  - host:\n# digest");
             assert!(runnable_template(&mixed, protocol).is_none());
         }
+    }
+
+    #[test]
+    fn network_matches_and_errors_name_the_port() {
+        let line = |matched_at: &str| {
+            format!(
+                r#"{{"template-id":"t","template":"network/6379/t.yaml","type":"tcp","info":{{"name":"n","severity":"high"}},"matched-at":"{matched_at}"}}"#
+            )
+        };
+        for matched_at in ["a.example.com:6379", "tls://a.example.com:6379"] {
+            let found = parse_report(&line(matched_at), &example_scope()).unwrap();
+            assert!(
+                matches!(&found[..], [Observation::Finding { url, .. }] if url == "tcp://a.example.com:6379"),
+                "{matched_at}: {found:?}"
+            );
+        }
+        let entry = |error: &str| {
+            format!(
+                r#"{{"template":"t.yaml","type":"tcp","input":"a.example.com:6379","address":"a.example.com:6379","error":"{error}"}}"#
+            )
+        };
+        // A check that also tries TLS against a plain service has not failed.
+        let plain = parse_errors(&entry(
+            "tls: first record does not look like a TLS handshake",
+        ));
+        assert_eq!(plain, NucleiErrors::default());
+        let reset = parse_errors(&entry("connection reset"));
+        assert!(
+            reset
+                .failed
+                .contains(&("tcp://a.example.com:6379".to_owned(), "t".to_owned()))
+        );
     }
 
     #[test]

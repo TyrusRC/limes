@@ -4,10 +4,12 @@
 mod support;
 
 use limes_core::scan_level::ScanLevel;
+use limes_crypto::{Key, SecretBox};
+use limes_db::oob;
 use limes_db::scans::RunMode;
 use limes_pipeline::{
-    BoxFuture, DatabaseFindingSink, IdentityError, IdentityHeader, IdentityProvider, NoIdentity,
-    Worker,
+    BoxFuture, DatabaseFindingSink, DatabaseIdentity, IdentityError, IdentityHeader,
+    IdentityProvider, NoIdentity, OobServer, Worker,
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -599,6 +601,16 @@ fn protocol_bundle(lab: &Lab) {
         )
         .unwrap();
     }
+    // One port the network scan reports open, and one it does not.
+    for port in ["443", "6379"] {
+        let directory = bundle.join("network").join(port);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join(format!("tcp-check-{port}.yaml")),
+            format!("id: tcp-check-{port}\ninfo:\n  tags: x\ntcp:\n  - x:\n# digest: 00\n"),
+        )
+        .unwrap();
+    }
 }
 
 /// A fake nuclei that keeps each protocol's target list and the proxy it was given, and prints what
@@ -637,6 +649,18 @@ async fn maximum_also_asks_dns_and_tls_and_closes_only_what_it_asked_again(pool:
     };
     write("nuclei.dns.out", &found("dns", "app.example.com"));
     write("nuclei.ssl.out", &found("ssl", "app.example.com:8443"));
+    write(
+        "nuclei.tcp.out",
+        r#"{"template-id":"tcp-check-443","template":"network/443/tcp-check-443.yaml","type":"tcp","info":{"name":"n","severity":"high"},"matched-at":"app.example.com:443"}"#,
+    );
+    let network = async || {
+        findings(&lab, "nuclei:tcp-check-443")
+            .await
+            .into_iter()
+            .map(|(location, status, _)| (location, status))
+            .collect::<Vec<_>>()
+    };
+    let on_443 = |status: &str| vec![("tcp://app.example.com:443/".to_owned(), status.to_owned())];
     let worker = worker(&lab);
     let stored = async || {
         let mut rows = Vec::new();
@@ -679,13 +703,31 @@ async fn maximum_also_asks_dns_and_tls_and_closes_only_what_it_asked_again(pool:
     assert_eq!(read("nuclei.ssl.path").trim(), tools.to_str().unwrap());
     assert!(read("nuclei.dns.path").contains("/usr/bin"));
     assert_eq!(stored().await, expected("open", "open"));
+    assert_eq!(network().await, on_443("open"));
+    // Only the port that is open is asked.
+    let network_targets = read("nuclei.tcp.list");
+    assert!(
+        network_targets
+            .lines()
+            .any(|line| line == "app.example.com:443")
+    );
+    assert!(
+        network_targets.lines().all(|line| line.ends_with(":443")),
+        "{network_targets}"
+    );
 
-    for name in ["nuclei.dns.out", "nuclei.ssl.out", "nuclei.ssl.list"] {
+    for name in [
+        "nuclei.dns.out",
+        "nuclei.ssl.out",
+        "nuclei.tcp.out",
+        "nuclei.ssl.list",
+    ] {
         std::fs::remove_file(tools.join(name)).unwrap();
     }
     scan_level(&lab, &worker, ScanLevel::Standard).await;
     assert!(read("nuclei.ssl.list").is_empty());
     assert_eq!(stored().await, expected("open", "open"));
+    assert_eq!(network().await, on_443("open"));
 
     // A failed request proves nothing about its template.
     write(
@@ -694,6 +736,7 @@ async fn maximum_also_asks_dns_and_tls_and_closes_only_what_it_asked_again(pool:
     );
     scan_level(&lab, &worker, ScanLevel::Maximum).await;
     assert_eq!(stored().await, expected("fixed", "open"));
+    assert_eq!(network().await, on_443("fixed"));
     std::fs::remove_file(tools.join("nuclei.ssl.errors")).unwrap();
     scan_level(&lab, &worker, ScanLevel::Maximum).await;
     assert_eq!(stored().await, expected("fixed", "fixed"));
@@ -909,6 +952,13 @@ async fn light_and_custom_scans_never_run_a_gated_template(pool: PgPool) {
 }
 
 /// A secret header and a plain one.
+/// What the image build leaves behind.
+fn mark_reviewed(lab: &Lab) {
+    let bundle = lab.tools_dir().join("nuclei-templates");
+    std::fs::create_dir_all(bundle.join("oob")).unwrap();
+    std::fs::write(bundle.join(".oob-reviewed"), "").unwrap();
+}
+
 struct MixedIdentity;
 
 impl IdentityProvider for MixedIdentity {
@@ -929,6 +979,47 @@ impl IdentityProvider for MixedIdentity {
             ])
         })
     }
+
+    fn oob_server<'a>(
+        &'a self,
+        _project_id: i64,
+    ) -> BoxFuture<'a, Result<Option<OobServer>, IdentityError>> {
+        Box::pin(async {
+            Ok(Some(OobServer {
+                url: "https://oob.example.net".to_owned(),
+                token: None,
+            }))
+        })
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_out_of_band_pass_sends_no_identity_secret(pool: PgPool) {
+    let lab = lab(pool).await;
+    mark_reviewed(&lab);
+    let tools = lab.tools_dir();
+    lab.tool(
+        "nuclei",
+        &format!(
+            "case \"$*\" in *-iserver*) out='{0}/oob.headers';; *) out='{0}/main.headers';; esac\n\
+             while [ $# -gt 0 ]; do [ \"$1\" = -H ] && cat \"$2\" >> \"$out\"; shift; done",
+            tools.display()
+        ),
+    );
+    let mut config = lab.config();
+    config.nuclei = true;
+    let worker = lab.worker_with(
+        config,
+        FakeResolver::public(),
+        Arc::new(MixedIdentity),
+        Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+    );
+    scan_level(&lab, &worker, ScanLevel::Maximum).await;
+    let sent = |name: &str| std::fs::read_to_string(tools.join(name)).unwrap();
+    assert!(sent("main.headers").contains("scan-secret"));
+    let oob = sent("oob.headers");
+    assert!(oob.contains("X-Scan-Marker: limes-marker"), "{oob}");
+    assert!(!oob.contains("scan-secret"), "{oob}");
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
@@ -954,4 +1045,95 @@ async fn a_gated_run_sends_the_plain_identity_headers_only(pool: PgPool) {
     let sent = std::fs::read_to_string(sent).unwrap();
     assert!(sent.contains("X-Scan-Marker: limes-marker"), "{sent}");
     assert!(!sent.contains("scan-secret"), "{sent}");
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_oob_server_is_used_by_a_maximum_run_and_its_token_stays_out_of_the_command(
+    pool: PgPool,
+) {
+    let lab = lab(pool).await;
+    let secrets = Arc::new(SecretBox::new(vec![Key::new(1, &[9u8; 32]).unwrap()]).unwrap());
+    let tools = lab.tools_dir();
+    lab.tool(
+        "nuclei",
+        &format!(
+            "printf '%s ' \"$@\" >> '{tools}/nuclei.argv'\nwhile [ $# -gt 0 ]; do case \"$1\" in -config) cat \"$2\" > '{tools}/nuclei.config';; esac; shift; done\necho >> '{tools}/nuclei.argv'",
+            tools = tools.display()
+        ),
+    );
+    let set = async |url: &str, token: &str| {
+        let sealed_token = Some(
+            secrets
+                .encrypt(token.as_bytes(), &oob::seal_context(lab.project))
+                .unwrap(),
+        );
+        let setting = oob::OobSetting {
+            url: url.to_owned(),
+            sealed_token,
+        };
+        oob::set(&lab.pool, lab.project, lab.user, Some(&setting))
+            .await
+            .unwrap();
+    };
+    let run = async |level: ScanLevel, resolver: FakeResolver| {
+        for name in ["nuclei.argv", "nuclei.config"] {
+            let _ = std::fs::remove_file(tools.join(name));
+        }
+        let mut config = lab.config();
+        config.nuclei = true;
+        let worker = lab.worker_with(
+            config,
+            resolver,
+            Arc::new(DatabaseIdentity::new(
+                lab.pool.clone(),
+                Some(secrets.clone()),
+            )),
+            Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+        );
+        scan_level(&lab, &worker, level).await;
+        let read = |name: &str| std::fs::read_to_string(tools.join(name)).unwrap_or_default();
+        (read("nuclei.argv"), read("nuclei.config"))
+    };
+
+    // A bundle that was not pruned keeps every callback template switched off.
+    set("https://oob.example.net", "tok-12345678").await;
+    let (argv, _) = run(ScanLevel::Maximum, FakeResolver::public()).await;
+    assert!(argv.contains("-ni") && !argv.contains("-iserver"), "{argv}");
+    mark_reviewed(&lab);
+
+    let (argv, config) = run(ScanLevel::Maximum, FakeResolver::public()).await;
+    // Only the pass with the reviewed templates gets the server.
+    for line in argv.lines() {
+        assert_eq!(
+            line.contains("nuclei-templates/oob "),
+            line.contains("-iserver"),
+            "{line}"
+        );
+        assert_eq!(line.contains("-iserver"), !line.contains(" -ni "), "{line}");
+    }
+    assert!(argv.contains("-iserver https://oob.example.net"), "{argv}");
+    assert!(!argv.contains("tok-12345678"), "{argv}");
+    assert_eq!(config.trim(), "interactsh-token: 'tok-12345678'");
+
+    let (argv, _) = run(ScanLevel::Standard, FakeResolver::public()).await;
+    assert!(argv.contains("-ni") && !argv.contains("-iserver"), "{argv}");
+
+    // The server's name no longer points at a public address.
+    let resolver = FakeResolver::public().with("oob.example.net", &["10.0.0.1"]);
+    let (argv, _) = run(ScanLevel::Maximum, resolver).await;
+    assert!(argv.contains("-ni") && !argv.contains("-iserver"), "{argv}");
+
+    // A stored token too short to redact is left out instead of failing the stage.
+    set("https://oob.example.net", "ab").await;
+    let (argv, config) = run(ScanLevel::Maximum, FakeResolver::public()).await;
+    assert!(
+        argv.contains("-iserver") && !argv.contains("-config"),
+        "{argv}"
+    );
+    assert!(config.is_empty());
+
+    // Nor is a stored address that would be read as two servers.
+    set("https://oob.example.net,evil.example.net", "tok-12345678").await;
+    let (argv, _) = run(ScanLevel::Maximum, FakeResolver::public()).await;
+    assert!(!argv.contains("-iserver"), "{argv}");
 }

@@ -17,6 +17,7 @@ pub(super) struct LevelFields {
     protocol_dns: Option<String>,
     #[serde(default)]
     protocol_ssl: Option<String>,
+    protocol_tcp: Option<String>,
     #[serde(default)]
     severity_critical: Option<String>,
     #[serde(default)]
@@ -36,10 +37,15 @@ pub(super) struct LevelFields {
 impl LevelFields {
     /// In the order of [`ScanProtocol::ALL`].
     fn protocols(&self) -> impl Iterator<Item = (&'static str, bool)> {
-        ScanProtocol::ALL
-            .map(ScanProtocol::as_str)
-            .into_iter()
-            .zip([&self.protocol_http, &self.protocol_dns, &self.protocol_ssl].map(Option::is_some))
+        ScanProtocol::ALL.map(ScanProtocol::as_str).into_iter().zip(
+            [
+                &self.protocol_http,
+                &self.protocol_dns,
+                &self.protocol_ssl,
+                &self.protocol_tcp,
+            ]
+            .map(Option::is_some),
+        )
     }
 
     pub fn profile(&self) -> Result<ScanProfile, ProfileError> {
