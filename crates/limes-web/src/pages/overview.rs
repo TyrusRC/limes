@@ -6,7 +6,7 @@ use limes_db::{
     briefing,
     dashboard::{self, TargetProblem, WeekChanges, WeekTotal},
     findings,
-    inventory::{self, PortFilter, Slice},
+    inventory::{self, PortFilter, Slice, TechnologyFilter},
     manual_findings,
     overview::{self, CategoryView, PreviewView, SnapshotRow},
 };
@@ -42,9 +42,6 @@ pub struct SeverityCount {
     pub label: &'static str,
     pub count: i64,
     pub href: String,
-    /// The segment of the stacked bar, in a box [`BAR_WIDTH`] wide.
-    pub x: i64,
-    pub width: i64,
 }
 
 /// A labelled number that links to the list behind it. `width` is its bar against the largest of its group.
@@ -104,19 +101,6 @@ fn scale(mut items: Vec<Item>) -> Vec<Item> {
         };
     }
     items
-}
-
-/// Lays the severities side by side, leaving a gap between segments.
-fn stack(counts: &mut [SeverityCount]) {
-    const GAP: i64 = 4;
-    let total: i64 = counts.iter().map(|entry| entry.count).sum();
-    let mut x = 0;
-    for entry in counts.iter_mut().filter(|entry| entry.count > 0) {
-        let share = entry.count * BAR_WIDTH / total.max(1);
-        entry.x = x;
-        entry.width = (share - GAP).max(6);
-        x += entry.width + GAP;
-    }
 }
 
 /// SVG points for the score history, oldest to the left, in a 1000 by 950 box.
@@ -315,6 +299,9 @@ pub struct OverviewPage {
     /// Some issue to fix gives the rating no points.
     has_asset_only_fix: bool,
     severities: Vec<SeverityCount>,
+    /// The technologies seen on the most hosts.
+    technologies: Vec<Item>,
+    technologies_href: String,
     attention: Vec<Item>,
     fixes: Vec<FixRow>,
     week: WeekChanges,
@@ -454,18 +441,29 @@ pub async fn show(
         )
     };
 
-    let mut severities: Vec<SeverityCount> = SEVERITY_ORDER
+    let severities: Vec<SeverityCount> = SEVERITY_ORDER
         .iter()
         .map(|(index, label)| SeverityCount {
             label,
             count: counts[*index],
             href: findings_link("severity", label),
-            x: 0,
-            width: 0,
         })
         .collect();
-    stack(&mut severities);
 
+    let technologies = inventory::technologies(
+        pool,
+        project_id,
+        &TechnologyFilter {
+            search: None,
+            source: None,
+            sort: None,
+        },
+        Slice {
+            limit: 8,
+            offset: 0,
+        },
+    )
+    .await?;
     let certificates = inventory::certificate_expiry(pool, project_id).await?;
     let waiting = dashboard::waiting(pool, project_id).await?;
     let exploited = dashboard::known_exploited(pool, project_id).await?;
@@ -611,6 +609,20 @@ pub async fn show(
             expiring_certificates: certificates.within_30_days,
             has_asset_only_fix: fixes.iter().any(|fix| fix.gain == 0),
             severities,
+            technologies: technologies
+                .into_iter()
+                .map(|technology| Item {
+                    href: format!(
+                        "{base}/assets/services?{}",
+                        query_string(&[("technology", &technology.name)])
+                    ),
+                    label: technology.name,
+                    count: technology.host_count,
+                    width: 0,
+                    class: "",
+                })
+                .collect(),
+            technologies_href: format!("{base}/assets/technologies"),
             attention,
             fixes,
             week: dashboard::week_changes(pool, project_id).await?,

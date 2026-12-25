@@ -76,6 +76,7 @@ pub enum Section {
     Targets,
     Subsidiaries,
     Assets,
+    Technologies,
     Review,
     Scans,
     Findings,
@@ -114,13 +115,14 @@ impl Section {
         )
     }
 
-    const ALL: [(Self, &'static str, &'static str); 22] = [
+    const ALL: [(Self, &'static str, &'static str); 23] = [
         (Self::Overview, "Overview", ""),
         (Self::Findings, "Findings", "/findings"),
         (Self::AttackPaths, "Attack paths", "/attack-paths"),
         (Self::Targets, "Targets", "/targets"),
         (Self::Subsidiaries, "Subsidiaries", "/subsidiaries"),
         (Self::Assets, "Assets", "/assets"),
+        (Self::Technologies, "Technologies", "/assets/technologies"),
         (Self::Review, "Review", "/review"),
         (Self::Scans, "Scans", "/scans"),
         (Self::Monitoring, "Monitoring", "/monitoring"),
@@ -161,6 +163,7 @@ impl Section {
             Self::Targets => "globe",
             Self::Subsidiaries => "building-2",
             Self::Assets => "boxes",
+            Self::Technologies => "cpu",
             Self::Review => "inbox",
             Self::Scans => "radar",
             Self::Monitoring => "activity",

@@ -49,7 +49,7 @@
   <div class="kpi">
     <span class="kpi-label">Open findings</span>
     <span class="kpi-value">{{ open_total }}</span>
-    {% if open_total > 0 %}<ul class="severity-row">{% for item in severities %}{% if item.1 > 0 %}<li><span class="swatch swatch-{{ item.0 }}"></span><strong>{{ item.1 }}</strong> {{ item.0 }}</li>{% endif %}{% endfor %}</ul>{% else %}<span class="kpi-note">Nothing to fix right now</span>{% endif %}
+    {% if open_total > 0 %}<ul class="tally">{% for item in severities %}{% if item.1 > 0 %}<li class="sev-{{ item.0 }}"><strong>{{ item.1 }}</strong> <span>{{ item.0 }}</span></li>{% endif %}{% endfor %}</ul>{% else %}<span class="kpi-note">Nothing to fix right now</span>{% endif %}
   </div>
   <div class="kpi">
     <span class="kpi-label">Worst finding</span>

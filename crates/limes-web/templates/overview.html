@@ -112,14 +112,21 @@
 
 <section class="tile" aria-labelledby="severity-heading">
   <h2 id="severity-heading">Open findings by severity</h2>
-  {% if open_findings > 0 %}
-  <svg class="stack" viewBox="0 0 1000 20" preserveAspectRatio="none" aria-hidden="true">
-    {% for severity in severities %}{% if severity.count > 0 %}<rect class="fill-{{ severity.label }}" x="{{ severity.x }}" width="{{ severity.width }}" height="20"/>{% endif %}{% endfor %}
-  </svg>
-  {% endif %}
-  <ul class="legend">
-    {% for severity in severities %}<li><a href="{{ severity.href }}"><span class="swatch swatch-{{ severity.label }}"></span>{{ severity.label }} <strong>{{ severity.count }}</strong></a></li>{% endfor %}
+  <ul class="tally">
+    {% for severity in severities %}<li class="sev-{{ severity.label }}{% if severity.count == 0 %} is-zero{% endif %}"><a href="{{ severity.href }}"><strong>{{ severity.count }}</strong> <span>{{ severity.label }}</span></a></li>{% endfor %}
   </ul>
+</section>
+
+<section class="tile" aria-labelledby="technology-heading">
+  <div class="tile-head">
+    <h2 id="technology-heading">Technologies</h2>
+    <a href="{{ technologies_href }}">All technologies</a>
+  </div>
+  {% if technologies.is_empty() %}
+  <p class="muted">No scan has identified a technology yet.</p>
+  {% else %}
+  <ul class="counts">{% for item in technologies %}<li><a href="{{ item.href }}">{{ item.label }} <strong>{{ item.count }}</strong></a></li>{% endfor %}</ul>
+  {% endif %}
 </section>
 </div>
 
