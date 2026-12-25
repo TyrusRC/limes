@@ -20,6 +20,7 @@ pub mod manual_findings;
 pub mod monitoring;
 pub mod oidc_identities;
 pub mod oidc_providers;
+pub mod oob;
 pub mod overview;
 pub mod page_watch;
 pub mod portfolios;

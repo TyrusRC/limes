@@ -2,7 +2,7 @@
 {% import "_ui.html" as ui %}
 {% block title %}System - Limes{% endblock %}
 {% macro worker_table(list) %}
-<table>
+<table data-sortable>
   <caption class="visually-hidden">Registered workers</caption>
   <thead><tr><th scope="col">Name</th><th scope="col">State</th><th scope="col">Last heartbeat</th><th scope="col">Queues</th><th scope="col">Slots</th><th scope="col">Version</th></tr></thead>
   <tbody>
@@ -10,7 +10,7 @@
     <tr>
       <th scope="row">{{ worker.name }}</th>
       <td><span class="state{% if worker.online %} state-good{% endif %}">{% if worker.online %}online{% else %}offline{% endif %}</span></td>
-      <td>{% call ui::when(worker.last_heartbeat) %}{% endcall %}</td>
+      <td data-sort="{{ worker.last_heartbeat }}">{% call ui::when(worker.last_heartbeat) %}{% endcall %}</td>
       <td>{{ worker.queues }}</td>
       <td>{{ worker.slots }}</td>
       <td>{{ worker.version }}</td>
@@ -40,19 +40,19 @@
 {% endif %}
 {% if !failed.is_empty() %}
 <h2>Failed jobs</h2>
-<table>
+<table data-sortable>
   <caption class="visually-hidden">Most recent jobs that ended in an error</caption>
   <thead><tr><th scope="col">Job</th><th scope="col">State</th><th scope="col">Project</th><th scope="col">Attempts</th><th scope="col">Ended</th><th scope="col">Problem</th><th scope="col"><span class="visually-hidden">Action</span></th></tr></thead>
   <tbody>
     {% for job in failed %}
-    <tr><th scope="row">{{ job.kind|label }}<span class="sub">#{{ job.id }}, <code>{{ job.kind }}</code></span></th><td><span class="state state-bad">{{ job.status|label }}</span></td><td>{{ job.project }}</td><td>{{ job.attempts }}</td><td>{% call ui::when(job.finished_at) %}{% endcall %}</td><td class="scan-text" title="{{ job.error }}">{{ job.error|problem }}</td><td>{% if job.can_retry %}<form method="post" action="/admin/system/jobs/{{ job.id }}/retry"><input type="hidden" name="csrf_token" value="{{ page.csrf_token }}"><button type="submit" class="secondary">Retry<span class="visually-hidden"> job {{ job.id }}</span></button></form>{% endif %}</td></tr>
+    <tr><th scope="row">{{ job.kind|label }}<span class="sub">#{{ job.id }}, <code>{{ job.kind }}</code></span></th><td><span class="state state-bad">{{ job.status|label }}</span></td><td>{{ job.project }}</td><td>{{ job.attempts }}</td><td data-sort="{{ job.finished_at }}">{% call ui::when(job.finished_at) %}{% endcall %}</td><td class="scan-text" title="{{ job.error }}">{{ job.error|problem }}</td><td>{% if job.can_retry %}<form method="post" action="/admin/system/jobs/{{ job.id }}/retry"><input type="hidden" name="csrf_token" value="{{ page.csrf_token }}"><button type="submit" class="secondary">Retry<span class="visually-hidden"> job {{ job.id }}</span></button></form>{% endif %}</td></tr>
     {% endfor %}
   </tbody>
 </table>
 {% endif %}
 <h2>Jobs</h2>
 {% if counts.is_empty() %}<p class="muted">The job queue is empty.</p>{% else %}
-<table>
+<table data-sortable>
   <caption class="visually-hidden">Jobs by queue and state</caption>
   <thead><tr><th scope="col">Queue</th><th scope="col">State</th><th scope="col">Jobs</th></tr></thead>
   <tbody>

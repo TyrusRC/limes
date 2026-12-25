@@ -4936,3 +4936,41 @@ async fn only_a_project_admin_authorises_scanning_an_address(pool: PgPool) {
         [network.to_string()]
     );
 }
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn the_out_of_band_server_must_be_public_https_and_is_audited(pool: PgPool) {
+    let lab = lab(pool).await;
+    let save = async |url: &str| {
+        lab.app
+            .post(
+                &lab.admin,
+                "/projects/alpha/settings/oob",
+                &[("url", url), ("token", "")],
+            )
+            .await
+            .status()
+    };
+    assert_eq!(
+        save("https://127.0.0.1").await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        save("https://oob.example.com/").await,
+        StatusCode::SEE_OTHER
+    );
+    let stored = limes_db::oob::get(&lab.pool, lab.project).await.unwrap();
+    assert_eq!(stored.unwrap().url, "https://oob.example.com");
+    assert_eq!(save("").await, StatusCode::SEE_OTHER);
+    assert_eq!(
+        limes_db::oob::get(&lab.pool, lab.project).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        count(
+            &lab.pool,
+            "SELECT count(*) FROM audit_events WHERE action LIKE 'oob_server_%'"
+        )
+        .await,
+        2
+    );
+}

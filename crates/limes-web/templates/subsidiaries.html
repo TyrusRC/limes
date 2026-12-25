@@ -12,7 +12,7 @@
 {% if rows.is_empty() %}
 {% call ui::empty("folder", "No subsidiaries yet", "A subsidiary groups the targets of one part of your organisation.") %}{% endcall %}
 {% else %}
-<table>
+<table data-sortable>
   <caption class="visually-hidden">Subsidiaries by name</caption>
   <thead><tr><th scope="col">Subsidiary</th><th scope="col" class="num">Targets</th><th scope="col" class="num">Assets</th><th scope="col">Open findings</th>{% if can_manage %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
   <tbody>
@@ -21,7 +21,7 @@
       <th scope="row">{{ row.name }}</th>
       <td class="num"><a href="{{ base }}/targets?subsidiary={{ row.id }}">{{ row.roots }}</a></td>
       <td class="num"><a href="{{ base }}/assets?subsidiary={{ row.id }}">{{ row.assets }}</a></td>
-      <td>{% if row.open_findings == 0 %}<span class="muted">None</span>{% else %}<a href="{{ base }}/findings?subsidiary={{ row.id }}">{{ row.open_findings }}</a>{% for (label, count) in row.severities %} <span class="badge sev-{{ label }}">{{ count }} {{ label }}</span>{% endfor %}{% endif %}</td>
+      <td data-sort="{{ row.open_findings }}">{% if row.open_findings == 0 %}<span class="muted">None</span>{% else %}<a href="{{ base }}/findings?subsidiary={{ row.id }}">{{ row.open_findings }}</a>{% for (label, count) in row.severities %} <span class="badge sev-{{ label }}">{{ count }} {{ label }}</span>{% endfor %}{% endif %}</td>
       {% if can_manage %}<td>{% call ui::confirm(format!("delete-subsidiary-{}", row.id), "Delete", "danger-outline", row.name, "Delete this subsidiary?", "Its targets become unassigned. No asset or finding is deleted.", format!("{}/subsidiaries/{}/delete", self.base, row.id), page.csrf_token) %}{% endcall %}</td>{% endif %}
     </tr>
     {% endfor %}

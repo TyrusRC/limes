@@ -2332,6 +2332,7 @@ dependencies = [
  "limes-crypto",
  "limes-db",
  "limes-graph",
+ "limes-net",
  "limes-notify",
  "limes-pipeline",
  "maxminddb",

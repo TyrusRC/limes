@@ -51,16 +51,19 @@ pub enum ScanProtocol {
     Http,
     Dns,
     Ssl,
+    /// Network services, by the port they listen on.
+    Tcp,
 }
 
 impl ScanProtocol {
-    pub const ALL: [Self; 3] = [Self::Http, Self::Dns, Self::Ssl];
+    pub const ALL: [Self; 4] = [Self::Http, Self::Dns, Self::Ssl, Self::Tcp];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Http => "http",
             Self::Dns => "dns",
             Self::Ssl => "ssl",
+            Self::Tcp => "tcp",
         }
     }
 
@@ -153,7 +156,7 @@ impl ScanProfile {
     }
 
     /// The protocols whose templates a run of this profile uses: light and standard are web only, maximum is all of
-    /// them, custom is what was chosen (none chosen means all). Raw network and javascript templates are never run.
+    /// them, custom is what was chosen (none chosen means all). Javascript templates are never run.
     pub fn run_protocols(&self) -> Vec<ScanProtocol> {
         match self.level {
             ScanLevel::Light | ScanLevel::Standard => vec![ScanProtocol::Http],
@@ -199,19 +202,19 @@ mod tests {
 
     #[test]
     fn only_maximum_and_custom_leave_the_web() {
-        use ScanProtocol::{Dns, Http, Ssl};
+        use ScanProtocol::{Dns, Http, Ssl, Tcp};
         for level in [ScanLevel::Light, ScanLevel::Standard] {
             assert_eq!(ScanProfile::of_level(level).run_protocols(), [Http]);
         }
         for level in [ScanLevel::Maximum, ScanLevel::Custom] {
             assert_eq!(
                 ScanProfile::of_level(level).run_protocols(),
-                [Http, Dns, Ssl]
+                [Http, Dns, Ssl, Tcp]
             );
         }
         let custom = ScanProfile::parse("custom", &["ssl"], &[], &[], None).unwrap();
         assert_eq!(custom.run_protocols(), [Ssl]);
-        for refused in ["tcp", "network", "javascript"] {
+        for refused in ["udp", "network", "javascript"] {
             assert_eq!(
                 ScanProfile::parse("custom", &[refused], &[], &[], None),
                 Err(ProfileError::Protocol)

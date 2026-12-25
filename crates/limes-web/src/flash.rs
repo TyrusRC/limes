@@ -93,6 +93,7 @@ pub enum Flash {
     ProjectArchived,
     ProjectRestored,
     ScreenshotsSaved,
+    OobSaved,
     ProjectDeleted,
     ReportDeleted,
     SiemSaved,
@@ -116,7 +117,7 @@ pub enum Flash {
     WafAuditNotQueued,
 }
 
-const ALL: [Flash; 85] = [
+const ALL: [Flash; 86] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
@@ -181,6 +182,7 @@ const ALL: [Flash; 85] = [
     Flash::ProjectArchived,
     Flash::ProjectRestored,
     Flash::ScreenshotsSaved,
+    Flash::OobSaved,
     Flash::ProjectDeleted,
     Flash::ReportDeleted,
     Flash::SiemSaved,
@@ -271,6 +273,7 @@ impl Flash {
             Self::ProjectArchived => "project_archived",
             Self::ProjectRestored => "project_restored",
             Self::ScreenshotsSaved => "screenshots_saved",
+            Self::OobSaved => "oob_saved",
             Self::ProjectDeleted => "project_deleted",
             Self::ReportDeleted => "report_deleted",
             Self::SiemSaved => "siem_saved",
@@ -418,6 +421,7 @@ impl Flash {
             Self::ProjectArchived => "The project was archived.",
             Self::ProjectRestored => "The project was restored.",
             Self::ScreenshotsSaved => "Screenshot setting saved.",
+            Self::OobSaved => "Out-of-band server saved.",
             Self::ProjectDeleted => "The project and its data were deleted.",
             Self::ReportDeleted => "The report was deleted.",
             Self::SiemSaved => "The SIEM export settings were saved.",

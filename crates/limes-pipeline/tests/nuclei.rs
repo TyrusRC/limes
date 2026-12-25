@@ -599,6 +599,16 @@ fn protocol_bundle(lab: &Lab) {
         )
         .unwrap();
     }
+    // One port the network scan reports open, and one it does not.
+    for port in ["443", "6379"] {
+        let directory = bundle.join("network").join(port);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join(format!("tcp-check-{port}.yaml")),
+            format!("id: tcp-check-{port}\ninfo:\n  tags: x\ntcp:\n  - x:\n# digest: 00\n"),
+        )
+        .unwrap();
+    }
 }
 
 /// A fake nuclei that keeps each protocol's target list and the proxy it was given, and prints what
@@ -637,6 +647,18 @@ async fn maximum_also_asks_dns_and_tls_and_closes_only_what_it_asked_again(pool:
     };
     write("nuclei.dns.out", &found("dns", "app.example.com"));
     write("nuclei.ssl.out", &found("ssl", "app.example.com:8443"));
+    write(
+        "nuclei.tcp.out",
+        r#"{"template-id":"tcp-check-443","template":"network/443/tcp-check-443.yaml","type":"tcp","info":{"name":"n","severity":"high"},"matched-at":"app.example.com:443"}"#,
+    );
+    let network = async || {
+        findings(&lab, "nuclei:tcp-check-443")
+            .await
+            .into_iter()
+            .map(|(location, status, _)| (location, status))
+            .collect::<Vec<_>>()
+    };
+    let on_443 = |status: &str| vec![("tcp://app.example.com:443/".to_owned(), status.to_owned())];
     let worker = worker(&lab);
     let stored = async || {
         let mut rows = Vec::new();
@@ -679,13 +701,31 @@ async fn maximum_also_asks_dns_and_tls_and_closes_only_what_it_asked_again(pool:
     assert_eq!(read("nuclei.ssl.path").trim(), tools.to_str().unwrap());
     assert!(read("nuclei.dns.path").contains("/usr/bin"));
     assert_eq!(stored().await, expected("open", "open"));
+    assert_eq!(network().await, on_443("open"));
+    // Only the port that is open is asked.
+    let network_targets = read("nuclei.tcp.list");
+    assert!(
+        network_targets
+            .lines()
+            .any(|line| line == "app.example.com:443")
+    );
+    assert!(
+        network_targets.lines().all(|line| line.ends_with(":443")),
+        "{network_targets}"
+    );
 
-    for name in ["nuclei.dns.out", "nuclei.ssl.out", "nuclei.ssl.list"] {
+    for name in [
+        "nuclei.dns.out",
+        "nuclei.ssl.out",
+        "nuclei.tcp.out",
+        "nuclei.ssl.list",
+    ] {
         std::fs::remove_file(tools.join(name)).unwrap();
     }
     scan_level(&lab, &worker, ScanLevel::Standard).await;
     assert!(read("nuclei.ssl.list").is_empty());
     assert_eq!(stored().await, expected("open", "open"));
+    assert_eq!(network().await, on_443("open"));
 
     // A failed request proves nothing about its template.
     write(
@@ -694,6 +734,7 @@ async fn maximum_also_asks_dns_and_tls_and_closes_only_what_it_asked_again(pool:
     );
     scan_level(&lab, &worker, ScanLevel::Maximum).await;
     assert_eq!(stored().await, expected("fixed", "open"));
+    assert_eq!(network().await, on_443("fixed"));
     std::fs::remove_file(tools.join("nuclei.ssl.errors")).unwrap();
     scan_level(&lab, &worker, ScanLevel::Maximum).await;
     assert_eq!(stored().await, expected("fixed", "fixed"));

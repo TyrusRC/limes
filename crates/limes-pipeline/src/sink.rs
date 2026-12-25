@@ -1,5 +1,6 @@
 //! Collaborators the worker is handed rather than owns, so later branches can plug in without touching the runtime.
 
+use crate::plan::OobServer;
 use limes_core::scan_level::ScanProtocol;
 use limes_scanners::{Observation, PortSpec};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -38,7 +39,7 @@ pub struct FindingBatch {
 }
 
 /// What a finished nuclei stage looked for, and where. Services are `host:port` (`http`), `dns://host` or
-/// `ssl://host:port`.
+/// `ssl://host:port` or `tcp://host:port`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NucleiCoverage {
     /// The targets of the covered hosts that were asked to the end.
@@ -70,6 +71,7 @@ pub(crate) fn service_key(protocol: ScanProtocol, host: &str, port: Option<u16>)
         ScanProtocol::Http => port.map(|port| format!("{host}:{port}")),
         ScanProtocol::Dns => Some(format!("dns://{host}")),
         ScanProtocol::Ssl => port.map(|port| format!("ssl://{host}:{port}")),
+        ScanProtocol::Tcp => port.map(|port| format!("tcp://{host}:{port}")),
     }
 }
 
@@ -154,6 +156,14 @@ pub trait IdentityProvider: Send + Sync {
         project_id: i64,
         asset_id: i64,
     ) -> BoxFuture<'a, Result<Vec<IdentityHeader>, IdentityError>>;
+
+    /// The project's out-of-band server, when one is set.
+    fn oob_server<'a>(
+        &'a self,
+        _project_id: i64,
+    ) -> BoxFuture<'a, Result<Option<OobServer>, IdentityError>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 pub struct NoIdentity;

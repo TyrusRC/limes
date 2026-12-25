@@ -87,7 +87,7 @@ pub fn shipped_tools() -> Vec<ShippedTool> {
 }
 
 pub fn template_bundles() -> Vec<TemplateBundle> {
-    let levels = ScanLevel::ALL
+    let levels: Vec<LevelTemplates> = ScanLevel::ALL
         .into_iter()
         .map(|level| {
             let protocols: Vec<ScanProtocol> = ScanProfile::of_level(level).run_protocols();
@@ -101,13 +101,36 @@ pub fn template_bundles() -> Vec<TemplateBundle> {
             }
         })
         .collect();
-    vec![TemplateBundle {
+    // The custom templates are their own download, so they are listed apart.
+    let custom: Vec<LevelTemplates> = levels
+        .iter()
+        .filter(|row| row.directories.contains(&"custom"))
+        .map(|row| LevelTemplates {
+            level: row.level,
+            directories: vec!["custom"],
+        })
+        .collect();
+    let levels: Vec<LevelTemplates> = levels
+        .into_iter()
+        .map(|mut row| {
+            row.directories.retain(|part| *part != "custom");
+            row
+        })
+        .collect();
+    let official = TemplateBundle {
         name: "nuclei-templates",
         pin: pin("NUCLEI_TEMPLATES"),
         stage: Stage::Nuclei,
         modes: modes_of(Stage::Nuclei),
         levels,
-    }]
+    };
+    let own = TemplateBundle {
+        name: "custom-nuclei-templates",
+        pin: pin("CUSTOM_TEMPLATES"),
+        levels: custom,
+        ..official.clone()
+    };
+    vec![official, own]
 }
 
 #[cfg(test)]
@@ -128,8 +151,13 @@ mod tests {
             assert!(pin.sha256.is_none_or(is_sha256), "{}", tool.name);
             assert!(!tool.modes.is_empty(), "{}", tool.name);
         }
-        let bundle = template_bundles().remove(0);
-        assert!(bundle.pin.and_then(|pin| pin.sha256).is_some_and(is_sha256));
+        for bundle in template_bundles() {
+            assert!(
+                bundle.pin.and_then(|pin| pin.sha256).is_some_and(is_sha256),
+                "{}",
+                bundle.name
+            );
+        }
     }
 
     #[test]

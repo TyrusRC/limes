@@ -31,7 +31,7 @@
 {% if rules.is_empty() %}
 {% call ui::empty("shield-check", "Nothing is excluded", "Every accepted name and address in scope can be tested.") %}{% if !is_open %}<button type="button" class="secondary" popovertarget="add-exclusion">Add a rule</button>{% endif %}{% endcall %}
 {% else %}
-<table>
+<table data-sortable>
   <caption class="visually-hidden">Exclusion rules</caption>
   <thead><tr><th scope="col">Rule</th><th scope="col">Kind</th><th scope="col">Reason</th><th scope="col">Added by</th><th scope="col">Added (UTC)</th><th scope="col">Actions</th></tr></thead>
   <tbody>

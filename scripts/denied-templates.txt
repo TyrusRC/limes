@@ -30,3 +30,15 @@ metadata-service-openstack
 metadata-service-oracle
 # Its answer needs the revocation list that the target's certificate names; limes blocks that request.
 revoked-ssl-certificate
+# Custom templates that create something on the target, consume its queue or its paid inference, try to sign in past a
+# password, read its files or make it fetch cloud metadata.
+oauth-dynamic-client-registration-public
+k8s-opa-gatekeeper-port-tag-bypass
+aws-sqs-policy-public-access
+litellm-anonymous-completions-canary
+ollama-anonymous-inference-canary
+nosql-injection-operator-error
+sqli-json-body-differential
+xxe-xml-body-file-read
+owasp-top10-a10-ssrf-metadata-endpoint
+ssrf-waf-bypass-ip-encoding

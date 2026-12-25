@@ -16,6 +16,7 @@ limes-checks = { version = "0.1.0", path = "../limes-checks" }
 limes-config = { version = "0.1.0", path = "../limes-config" }
 limes-auth = { version = "0.1.0", path = "../limes-auth" }
 limes-crypto = { version = "0.1.0", path = "../limes-crypto" }
+limes-net = { version = "0.1.0", path = "../limes-net" }
 limes-core = { version = "0.1.0", path = "../limes-core" }
 limes-db = { version = "0.1.0", path = "../limes-db" }
 limes-graph = { version = "0.1.0", path = "../limes-graph" }

@@ -21,24 +21,24 @@
 <p class="muted">Report and alert jobs, claimed by the notify loop, are not listed.</p>
 <h2>Running jobs</h2>
 {% if running.is_empty() %}<p class="muted">This worker is not running a job.</p>{% else %}
-<table>
+<table data-sortable>
   <caption class="visually-hidden">Jobs this worker is running</caption>
   <thead><tr><th scope="col">Job</th><th scope="col">Project</th><th scope="col">Attempts</th><th scope="col">Queued</th></tr></thead>
   <tbody>
     {% for job in running %}
-    <tr><th scope="row">{{ job.kind|label }}<span class="sub">#{{ job.id }}, <code>{{ job.kind }}</code></span></th><td>{% if job.instance %}instance{% else if job.project.is_empty() %}<span class="muted">not shown</span>{% else %}{{ job.project }}{% if let Some(run) = job.run_id %}<span class="sub">run #{{ run }}</span>{% endif %}{% endif %}</td><td>{{ job.attempts }}</td><td>{% call ui::when(job.at) %}{% endcall %}</td></tr>
+    <tr><th scope="row">{{ job.kind|label }}<span class="sub">#{{ job.id }}, <code>{{ job.kind }}</code></span></th><td>{% if job.instance %}instance{% else if job.project.is_empty() %}<span class="muted">not shown</span>{% else %}{{ job.project }}{% if let Some(run) = job.run_id %}<span class="sub">run #{{ run }}</span>{% endif %}{% endif %}</td><td>{{ job.attempts }}</td><td data-sort="{{ job.at }}">{% call ui::when(job.at) %}{% endcall %}</td></tr>
     {% endfor %}
   </tbody>
 </table>
 {% endif %}
 <h2>Failures in the last {{ failure_days }} days</h2>
 {% if failed.is_empty() %}<p class="muted">No job that ended on this worker failed.</p>{% else %}
-<table>
+<table data-sortable>
   <caption class="visually-hidden">Jobs that ended in an error on this worker</caption>
   <thead><tr><th scope="col">Job</th><th scope="col">Project</th><th scope="col">Attempts</th><th scope="col">State</th><th scope="col">Ended</th><th scope="col">Problem</th></tr></thead>
   <tbody>
     {% for job in failed %}
-    <tr><th scope="row">{{ job.kind|label }}<span class="sub">#{{ job.id }}, <code>{{ job.kind }}</code></span></th><td>{% if job.instance %}instance{% else if job.project.is_empty() %}<span class="muted">not shown</span>{% else %}{{ job.project }}{% if let Some(run) = job.run_id %}<span class="sub">run #{{ run }}</span>{% endif %}{% endif %}</td><td>{{ job.attempts }}</td><td><span class="state state-bad">{{ job.status|label }}</span></td><td>{% call ui::when(job.at) %}{% endcall %}</td><td class="scan-text" title="{{ job.error }}">{% if job.error.is_empty() %}<span class="muted">not shown</span>{% else %}{{ job.error|problem }}{% endif %}</td></tr>
+    <tr><th scope="row">{{ job.kind|label }}<span class="sub">#{{ job.id }}, <code>{{ job.kind }}</code></span></th><td>{% if job.instance %}instance{% else if job.project.is_empty() %}<span class="muted">not shown</span>{% else %}{{ job.project }}{% if let Some(run) = job.run_id %}<span class="sub">run #{{ run }}</span>{% endif %}{% endif %}</td><td>{{ job.attempts }}</td><td><span class="state state-bad">{{ job.status|label }}</span></td><td data-sort="{{ job.at }}">{% call ui::when(job.at) %}{% endcall %}</td><td class="scan-text" title="{{ job.error }}">{% if job.error.is_empty() %}<span class="muted">not shown</span>{% else %}{{ job.error|problem }}{% endif %}</td></tr>
     {% endfor %}
   </tbody>
 </table>

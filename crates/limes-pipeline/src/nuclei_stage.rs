@@ -19,7 +19,7 @@ use std::path::Path;
 const LIGHT_DIRECTORIES: [&str; 2] = ["http/exposures", "http/technologies"];
 /// Every vetted part of the bundle. Default logins, fuzzing, credential stuffing and checks that send tokens or names
 /// to third parties are not among them.
-const ALL_DIRECTORIES: [&str; 10] = [
+const ALL_DIRECTORIES: [&str; 11] = [
     "http/cnvd",
     "http/cves",
     "http/exposed-panels",
@@ -30,7 +30,15 @@ const ALL_DIRECTORIES: [&str; 10] = [
     "http/takeovers",
     "http/technologies",
     "http/vulnerabilities",
+    CUSTOM_DIRECTORY,
 ];
+/// The project's own signed templates. They run only when the certificate that verifies them is in the bundle:
+/// without it nuclei skips them as unsigned, and they would prove nothing.
+const CUSTOM_DIRECTORY: &str = "custom";
+/// Inside the bundle.
+pub(crate) const USER_CERTIFICATE: &str = "nuclei-user.crt";
+/// One folder per port inside it, with the network templates that declare that port.
+pub(crate) const NETWORK_DIRECTORY: &str = "network";
 
 /// The parts of the bundle a level runs for a protocol.
 pub(crate) fn template_directories(
@@ -40,6 +48,7 @@ pub(crate) fn template_directories(
     match (protocol, level) {
         (ScanProtocol::Dns, _) => &["dns"],
         (ScanProtocol::Ssl, _) => &["ssl"],
+        (ScanProtocol::Tcp, _) => &[NETWORK_DIRECTORY],
         (ScanProtocol::Http, ScanLevel::Light) => &LIGHT_DIRECTORIES,
         (ScanProtocol::Http, ScanLevel::Standard) => &NUCLEI_TEMPLATE_SUBDIRECTORIES,
         (ScanProtocol::Http, ScanLevel::Maximum | ScanLevel::Custom) => &ALL_DIRECTORIES,
@@ -59,6 +68,8 @@ fn is_selected(profile: &ScanProfile, template: &NucleiTemplate) -> bool {
 pub(crate) struct Templates {
     /// Each id with its protocol.
     pub ids: BTreeSet<(ScanProtocol, String)>,
+    /// The ports that have a selected network template.
+    pub tcp_ports: BTreeSet<u16>,
     /// The `ssl` ids that ask for a TLS version or cipher suite.
     constrained: BTreeSet<String>,
     /// The ids of templates whose file is named differently: the error log names the file.
@@ -72,6 +83,7 @@ pub(crate) fn runnable_templates(bundle: &Path, profile: &ScanProfile) -> Templa
     for protocol in profile.run_protocols() {
         let mut directories: Vec<_> = template_directories(profile.level, protocol)
             .iter()
+            .filter(|part| **part != CUSTOM_DIRECTORY || bundle.join(USER_CERTIFICATE).is_file())
             .map(|part| bundle.join(part))
             .collect();
         while let Some(directory) = directories.pop() {
@@ -108,6 +120,11 @@ pub(crate) fn runnable_templates(bundle: &Path, profile: &ScanProfile) -> Templa
                         if protocol == ScanProtocol::Ssl && found.constrains_handshake {
                             templates.constrained.insert(found.id.clone());
                         }
+                        if protocol == ScanProtocol::Tcp
+                            && let Some(port) = port_of_folder(&directory)
+                        {
+                            templates.tcp_ports.insert(port);
+                        }
                         templates.ids.insert((protocol, found.id));
                     }
                     _ => {}
@@ -116,6 +133,11 @@ pub(crate) fn runnable_templates(bundle: &Path, profile: &ScanProfile) -> Templa
         }
     }
     templates
+}
+
+/// The port a folder of network templates is for.
+pub(crate) fn port_of_folder(folder: &Path) -> Option<u16> {
+    folder.file_name()?.to_str()?.parse().ok()
 }
 
 /// The failed (target, template id) pairs that prove nothing.
@@ -159,7 +181,7 @@ fn target_of(protocol: ScanProtocol, line: &str) -> Option<(String, Option<u16>)
     match protocol {
         ScanProtocol::Http => UrlParts::parse(line).map(|parts| (parts.host, Some(parts.port))),
         ScanProtocol::Dns => Some((line.to_owned(), None)),
-        ScanProtocol::Ssl => line
+        ScanProtocol::Ssl | ScanProtocol::Tcp => line
             .rsplit_once(':')
             .and_then(|(host, port)| Some((host.to_owned(), Some(port.parse().ok()?)))),
     }
@@ -314,7 +336,13 @@ mod tests {
             .and_then(|line| line.strip_suffix("})"))
             .unwrap();
         let fetched: Vec<String> = line.split(',').map(|part| format!("http/{part}")).collect();
-        assert_eq!(fetched, ALL_DIRECTORIES);
+        assert_eq!(
+            fetched,
+            ALL_DIRECTORIES[..ALL_DIRECTORIES.len() - 1],
+            "the last one is the custom bundle"
+        );
+        assert!(script.contains("${bundle}/custom"));
+        assert!(script.contains("${bundle}/network/${port}"));
         assert!(script.lines().any(|line| line == "protocols=(dns ssl)"));
     }
 
@@ -327,8 +355,14 @@ mod tests {
             ("http/misconfiguration", "open-panel", "low", "misconfig"),
             ("dns", "caa-record", "info", "dns"),
             ("ssl/c2", "bad-cert", "info", "ssl"),
+            ("network/6379", "open-redis", "high", "network"),
+            ("custom/exposures", "own-check", "high", "custom"),
         ] {
-            let protocol = directory.split('/').next().unwrap();
+            let protocol = match directory.split('/').next().unwrap() {
+                "network" => "tcp",
+                "custom" => "http",
+                other => other,
+            };
             let directory = bundle.path().join(directory);
             std::fs::create_dir_all(&directory).unwrap();
             let text = format!(
@@ -353,8 +387,16 @@ mod tests {
                 "env-file",
                 "open-panel",
                 "caa-record",
-                "bad-cert"
+                "bad-cert",
+                "open-redis"
             ]
+        );
+        // Without the certificate nuclei would skip the custom templates, so they count for nothing.
+        std::fs::write(bundle.path().join(USER_CERTIFICATE), "test").unwrap();
+        assert!(ids(&level(ScanLevel::Maximum)).contains(&"own-check".to_owned()));
+        assert_eq!(
+            runnable_templates(bundle.path(), &level(ScanLevel::Maximum)).tcp_ports,
+            [6379].into()
         );
         let only_dns = ScanProfile::parse("custom", &["dns"], &[], &[], None).unwrap();
         assert_eq!(ids(&only_dns), ["caa-record"]);

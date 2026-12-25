@@ -1,0 +1,18 @@
+# Reviewed network templates of the pinned nuclei-templates, shipped for maximum and custom scans. Raw network
+# templates send bytes that no filter can judge, so only these run: each was read, asks only the port it declares,
+# logs in with no password and changes nothing. The lines are `sha256sum` output, so a changed template stops the image
+# build until someone has read it again.
+1ae4c9a0eb4abf0af7e6c27cae39b60f8ef9a52a2cb3fed6cc7dbee213396d47  network/detection/jdwp-detect.yaml
+6a63f920c9c824be856c4fe91e55c04b442495da62cd4c349fe1e2ad3c4e87a3  network/exposures/checkmk-info-disclosure.yaml
+084b7dc6b092151213af1cccd656b422087088cea7159cf216e5f9e016838763  network/exposures/cisco-smi-exposure.yaml
+41556299c099d7e925f0cb5e26e26f7e6a1781091b4d798c0e5389c4cd8c6ff1  network/exposures/exposed-dockerd.yaml
+7ad8fe0c466ae8313944773bd73f1882db6b0762a48abc77e06c3644d966c827  network/exposures/exposed-redis.yaml
+9909c559d6b33a0861e9979a2dab2787b5e55c19df5f69c12b17f66811cc086d  network/exposures/exposed-zookeeper.yaml
+d1c8820d1c2ee1be20cb9b79bb19dc639d5e26f4cf1302e5b1b9a3883648b568  network/misconfig/apache-dubbo-unauth.yaml
+6e4e85285f55efee03bf7fc5da84a8f0a2ef5648e09fe15f22c270b5c8e5acca  network/misconfig/apache-rocketmq-broker-unauth.yaml
+5b3e024c3bc6f1a56fdd9cd6551a137850c5f8ea4e04e253d7ac723bdc133458  network/misconfig/clamav-unauth.yaml
+15d193b420245d3049409b00a089e8ec0a5bf3baaff22b79a0c5db82490f0a1c  network/misconfig/clickhouse-unauth.yaml
+2392b97e025f95a82174c94759337f0e12089f08748a5e24d62f65abf1040476  network/misconfig/ganglia-xml-grid-monitor.yaml
+42e9c6989507464e078e6081476463f6892a868479c2184c2a72ac6f707f5534  network/misconfig/memcached-stats.yaml
+c3edbc6802d3631203bfc454a529e9f955c08daf35e2d1f48f587aef31251044  network/misconfig/mongodb-unauth.yaml
+5ff2acb6bde173bc678dec0fa5aab996771f530efd42f8e2d12e2fc446659d02  network/misconfig/unauth-psql.yaml

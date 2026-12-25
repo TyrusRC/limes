@@ -4,7 +4,7 @@
 use crate::config::Tool;
 use crate::error::PipelineError;
 use crate::ingest::UrlParts;
-use crate::nuclei_stage::template_directories;
+use crate::nuclei_stage::{NETWORK_DIRECTORY, port_of_folder, template_directories};
 use crate::scope::VettedTargets;
 use crate::sink::IdentityHeader;
 use crate::stage::Stage;
@@ -15,7 +15,7 @@ use limes_scanners::CrawlDepth;
 use limes_scanners::{
     DnsxInput, FilePath, GATED_DIRECTORY, GauInput, GromaInput, Header, Headers, Host, Hostname,
     HttpxInput, HttpxTargets, InlineHeaders, IpAddress, KatanaInput, NmapInput, NucleiInput,
-    Observation, ParseError, PortList, PortSpec, Scope, SubfinderInput, Url, VigilInput,
+    NucleiOob, Observation, ParseError, PortList, PortSpec, Scope, SubfinderInput, Url, VigilInput,
     VigilProfile, build_dnsx_argv, build_gau_argv, build_groma_argv, build_httpx_argv,
     build_katana_argv, build_nmap_argv, build_nuclei_argv, build_subfinder_argv, build_vigil_argv,
     gated_ids, parse_dnsx_line, parse_gau_line, parse_httpx_line, parse_katana_line,
@@ -123,7 +123,7 @@ pub struct ServiceBatch {
     pub gated: Option<&'static str>,
     pub urls_file: PathBuf,
     pub protocol: ScanProtocol,
-    /// The lines of the list: service URLs (`http`), host names (`dns`) or `host:port` (`ssl`).
+    /// The lines of the list: service URLs (`http`), host names (`dns`) or `host:port` (`ssl`, `tcp`).
     pub services: Vec<String>,
 }
 
@@ -151,6 +151,17 @@ pub struct PlanInput<'a> {
     pub web_ports: &'a BTreeMap<String, Vec<u16>>,
     /// Ports of the vetted hosts on which TLS was seen, for nuclei's `ssl` templates.
     pub tls_ports: &'a BTreeMap<String, Vec<u16>>,
+    /// Open TCP ports of the vetted hosts, for nuclei's network templates.
+    pub open_ports: &'a BTreeMap<String, Vec<u16>>,
+    /// The project's out-of-band server, for a maximum or custom run.
+    pub oob: Option<&'a OobServer>,
+}
+
+/// The project's own out-of-band server, checked for use in a run.
+#[derive(Debug, Clone)]
+pub struct OobServer {
+    pub url: String,
+    pub token: Option<String>,
 }
 
 /// Hosts that share one effective identity. A group without headers is a plain run.
@@ -464,6 +475,21 @@ pub(crate) fn groma_invocation_for_addresses(
 }
 
 /// One nuclei run per identity and batch of services.
+/// The ports the bundle has network templates for.
+fn network_ports(bundle: &Path) -> BTreeSet<u16> {
+    std::fs::read_dir(bundle.join(NETWORK_DIRECTORY))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| port_of_folder(&entry.path()))
+        .collect()
+}
+
+/// A YAML single-quoted scalar.
+fn yaml_quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
 fn nuclei_invocations(
     input: &PlanInput<'_>,
     target_scope: &Scope,
@@ -478,6 +504,29 @@ fn nuclei_invocations(
     };
     let protocols = input.scan_profile.run_protocols();
     let mut runs = Vec::new();
+    let directories = |protocol| -> Vec<String> {
+        template_directories(input.scan_profile.level, protocol)
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    };
+    let oob = match input.oob {
+        Some(server) => {
+            let config_file = match &server.token {
+                Some(token) => {
+                    let line = format!("interactsh-token: {}\n", yaml_quoted(token));
+                    let reference = input.secrets.add("nuclei-oob", &line)?;
+                    Some(secret_file_path(&reference)?)
+                }
+                None => None,
+            };
+            Some(NucleiOob {
+                server: server.url.clone(),
+                config_file,
+            })
+        }
+        None => None,
+    };
     // The headers file of a gated run, per identity group.
     let mut gated_headers = BTreeMap::new();
     for (index, group) in input.identity_groups.iter().enumerate() {
@@ -523,7 +572,13 @@ fn nuclei_invocations(
         };
         gated_headers.insert(index, gated_file);
         let lines = urls.iter().map(ToString::to_string).collect();
-        runs.push((ScanProtocol::Http, index, lines, headers_file));
+        runs.push((
+            ScanProtocol::Http,
+            index,
+            lines,
+            headers_file,
+            directories(ScanProtocol::Http),
+        ));
     }
     // A host outside the owned roots is tested as a web site only. The others send no identity, so they need no
     // grouping.
@@ -531,7 +586,13 @@ fn nuclei_invocations(
         let names = input.targets.names();
         if protocols.contains(&ScanProtocol::Dns) {
             let lines: Vec<String> = input.dns_names.iter().map(ToString::to_string).collect();
-            runs.push((ScanProtocol::Dns, 0, lines, None));
+            runs.push((
+                ScanProtocol::Dns,
+                0,
+                lines,
+                None,
+                directories(ScanProtocol::Dns),
+            ));
         }
         if protocols.contains(&ScanProtocol::Ssl) {
             let lines: Vec<String> = names
@@ -544,13 +605,45 @@ fn nuclei_invocations(
                         .map(move |port| format!("{name}:{port}"))
                 })
                 .collect();
-            runs.push((ScanProtocol::Ssl, 0, lines, None));
+            runs.push((
+                ScanProtocol::Ssl,
+                0,
+                lines,
+                None,
+                directories(ScanProtocol::Ssl),
+            ));
+        }
+        if protocols.contains(&ScanProtocol::Tcp) {
+            // One run per port: its templates, against the hosts that have the port open. nuclei connects to the
+            // port of its input, so nothing else is contacted.
+            for port in network_ports(input.nuclei_templates_dir) {
+                let lines: Vec<String> = names
+                    .iter()
+                    // An IPv6 address has no unambiguous `host:port` line here.
+                    .filter(|name| !name.as_str().contains(':'))
+                    .filter(|name| {
+                        input
+                            .open_ports
+                            .get(name.as_str())
+                            .is_some_and(|open| open.contains(&port))
+                    })
+                    .map(|name| format!("{name}:{port}"))
+                    .collect();
+                let folder = format!("{NETWORK_DIRECTORY}/{port}");
+                runs.push((
+                    ScanProtocol::Tcp,
+                    usize::from(port),
+                    lines,
+                    None,
+                    vec![folder],
+                ));
+            }
         }
     }
 
     let mut invocations = Vec::new();
     let mut gated = Vec::new();
-    for (protocol, index, lines, headers_file) in runs {
+    for (protocol, index, lines, headers_file, directories) in runs {
         let name = protocol.as_str();
         for (batch, chunk) in lines.chunks(NUCLEI_BATCH_SERVICES).enumerate() {
             let error_log = input
@@ -563,7 +656,7 @@ fn nuclei_invocations(
                 protocol: name,
                 urls_file: FilePath::parse(&urls_file).map_err(invalid)?,
                 templates_dir: templates_dir.clone(),
-                directories: template_directories(input.scan_profile.level, protocol).to_vec(),
+                directories: directories.clone(),
                 severities: input.scan_profile.severities.iter().cloned().collect(),
                 tags: input.scan_profile.tags.iter().cloned().collect(),
                 error_log: FilePath::parse(&error_log).map_err(invalid)?,
@@ -571,6 +664,7 @@ fn nuclei_invocations(
                 headers_file: headers_file.clone(),
                 rate: input.nuclei_rate,
                 gated: None,
+                oob: oob.clone(),
             };
             let argv = build_nuclei_argv(&input_of_run);
             invocations.push(Invocation {
@@ -581,7 +675,7 @@ fn nuclei_invocations(
                     protocol,
                     services: chunk.to_vec(),
                 }),
-                environment: if protocol == ScanProtocol::Ssl {
+                environment: if matches!(protocol, ScanProtocol::Ssl | ScanProtocol::Tcp) {
                     SSL_ENVIRONMENT
                 } else {
                     &[]

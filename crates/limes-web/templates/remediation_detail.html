@@ -16,13 +16,13 @@
 <div class="record">
 <div class="record-main">
 <h2>Findings</h2>
-<table>
+<table data-sortable>
   <caption class="visually-hidden">Findings in this request</caption>
   <thead><tr><th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Asset</th><th scope="col">Status</th>{% if can_edit_items %}<th scope="col">Actions</th>{% endif %}</tr></thead>
   <tbody>
     {% for item in items %}
     <tr>
-      <td>{% call ui::severity(item.severity) %}{% endcall %}</td>
+      <td data-sort="{% if item.severity == "critical" %}5{% elif item.severity == "high" %}4{% elif item.severity == "medium" %}3{% elif item.severity == "low" %}2{% else %}1{% endif %}">{% call ui::severity(item.severity) %}{% endcall %}</td>
       <th scope="row"><a href="{{ base }}/findings/{{ item.finding_id }}">{{ item.title }}</a>{% if item.manual %} <span class="pill">Manual</span>{% endif %}</th>
       <td>{{ item.asset }}<br><code class="muted">{{ item.location }}</code></td>
       <td>{{ item.status|label }}</td>

@@ -102,8 +102,8 @@ install -d -m 0700 -o limes -g limes "${STATE}/work"
 step "scanner tools"
 pins=()
 while IFS= read -r line; do pins+=("${line}"); done \
-  < <(sed -nE 's/^ARG ([A-Z_]+_(VERSION|SHA256)=[0-9a-f.]+)$/\1/p' "${checkout}/Dockerfile" | grep -v '^NMAP_')
-stamp="$(cd "${checkout}" && { printf '%s\n' "${pins[@]}"; cat scripts/fetch-tools.sh scripts/*.awk scripts/allow* scripts/denied*; } | sha256sum)"
+  < <(sed -nE 's/^ARG ([A-Z_]+_(VERSION|SHA256)=[0-9a-z.-]+)$/\1/p' "${checkout}/Dockerfile" | grep -v '^NMAP_')
+stamp="$(cd "${checkout}" && { printf '%s\n' "${pins[@]}"; cat scripts/fetch-tools.sh scripts/*.awk scripts/allow* scripts/denied* scripts/gated* scripts/network-templates.txt scripts/nuclei-user.crt; } | sha256sum)"
 # Built beside the installed tools now, so a failed download changes nothing; swapped in once the services are stopped.
 new_tools=""
 if [[ -f "${PREFIX}/tools/.stamp" && "$(<"${PREFIX}/tools/.stamp")" == "${stamp}" ]]; then

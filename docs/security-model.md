@@ -93,9 +93,9 @@ What is built, and how it is protected.
   nmap, when the fallback is enabled, runs `-n -Pn -sV` on the open ports groma could not identify, with no scripts, and
   never on ports groma reports as `not_probed` (printers and industrial control).
 - **CVE scanner (nuclei).** The argv is fixed and asserted by a unit test: signed templates only (`-dut`), one protocol
-  per run (`http`, and at maximum and custom level `dns` and `ssl`; never raw network, javascript, code, file or
+  per run (`http`, and at maximum and custom level `dns`, `ssl` and `tcp`; never javascript, code, file or
   headless),
-  no redirects (`-dr`), no interactsh callbacks (`-ni`), no private or local addresses (`-lna`), no updates (`-duc`),
+  no redirects (`-dr`), no interactsh callbacks (`-ni`, unless the project set its own out-of-band server, below), no private or local addresses (`-lna`), no updates (`-duc`),
   a fixed request rate (`LIMES_NUCLEI_RATE`, 50 per second), and none of the flags that run code or a browser, fuzz,
   read the environment or upload results. Templates and nuclei are pinned by version and SHA-256. The image build
   keeps only templates that provably send every request to the probed service (`scripts/unsafe-templates.awk`, which
@@ -109,6 +109,21 @@ What is built, and how it is protected.
   the list. Not covered: a template
   that builds an `@Host:` annotation at run time, from an answer of the scanned service or with an encoding function.
   The scope gate runs again before each batch of services. Findings on hosts outside the scope are dropped.
+- **The custom templates.** A release of `TyrusRC/custom-nuclei-templates`, signed in that repository's CI, is pinned
+  by tag and SHA-256; its certificate is committed as `scripts/nuclei-user.crt`, and the worker names it to nuclei in
+  `NUCLEI_USER_CERTIFICATE`, so `-dut` stays. Without the certificate they are not run and count for nothing. The same
+  filters as for the official templates apply (web templates only; default logins, command execution and file writes
+  are dropped, and `scripts/denied-templates.txt` names those the rules cannot see). Its network templates are not
+  shipped.
+- **Network templates.** They send raw bytes that no filter can judge, so only the reviewed list
+  `scripts/network-templates.txt` ships, each pinned by SHA-256. They run at `maximum` and `custom` level, one run per
+  port, only against hosts the network scan found that port open on (nuclei connects to the port of its input; IPv6 address targets are left out), with
+  no scan identity, never outside the owned roots, and with the same restricted environment as the `ssl` run.
+- **Out-of-band server.** Off by default, set per project by a project admin (audited; the token is sealed). It must be
+  an `https` origin on a public address, checked when saved and again before each run; the token reaches nuclei in a
+  `0600` `-config` file, not the argument vector. It applies to `maximum` and `custom` runs, never to the default-login
+  runs. nuclei talks to that server itself, outside the scope gate, and targets contact it too. nuclei ignores an
+  unreachable server silently, so these templates never count as coverage.
 - **Templates with side effects.** `scripts/gated-templates.txt` is a short reviewed list of default-login templates
   (a failed login can lock an account). The image build puts them in `gated/`, outside every directory a level runs,
   and fails if one is missing or could contact another service. Only a `maximum` scan (started by a person or by a

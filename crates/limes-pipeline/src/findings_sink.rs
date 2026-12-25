@@ -922,6 +922,7 @@ mod tests {
         for (location, target) in [
             ("dns://a.example.com/", ("a.example.com", None)),
             ("ssl://a.example.com:443/", ("a.example.com", Some(443))),
+            ("tcp://a.example.com:6379/", ("a.example.com", Some(6379))),
             ("https://a.example.com/", ("a.example.com", Some(443))),
             ("a.example.com:8443", ("a.example.com", Some(8443))),
             ("a.example.com", ("a.example.com", None)),

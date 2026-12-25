@@ -9,6 +9,14 @@ Notable changes for people who run or use Limes. The format follows
 First release: attack-surface management for the root domains you own.
 
 ### Added
+#### Maximum scans
+- Maximum and custom scans also run the signed templates of `TyrusRC/custom-nuclei-templates` and a reviewed list of
+  network-service checks (unauthenticated Redis, MongoDB, memcached, ZooKeeper, Docker, JDWP and others) on the open
+  ports they are for. Custom can pick TCP. The build needs `CUSTOM_TEMPLATES_VERSION` and `CUSTOM_TEMPLATES_SHA256`.
+- A per-project out-of-band (interactsh) server, off by default, enables the checks that wait for a callback in maximum
+  and custom scans.
+- More tables sort by their column headings (workers, exclusions, portfolios, subsidiaries, remediation).
+
 - WAF audit (off by default, per project): two normal requests and one harmless attack-looking query string per web
   service show whether it is blocked, and owned addresses are checked for answering directly for a host behind a WAF
   or CDN. A WAF in detect-only mode cannot be proven from outside.
