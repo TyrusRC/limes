@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Vendors - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Vendors</h1>
+    <p class="lede">Third parties you do not own. Limes only looks from outside: public DNS, certificate transparency and one ordinary visit to the home page, about once a week. They are never scanned. The score is that passive outside view, not an assessment of the vendor's security.</p>
+  </div>
+  <p><a href="{{ base }}/vendors.csv">Export CSV</a></p>
+</header>
+{% include "_errors.html" %}
+{% if rows.is_empty() %}
+{% call ui::empty("building-2", "No vendors yet", "Add a company whose services you depend on.") %}{% endcall %}
+{% else %}
+<table data-sortable>
+  <caption class="visually-hidden">Vendors, most critical first</caption>
+  <thead><tr><th scope="col">Vendor</th><th scope="col">Domains</th><th scope="col">Criticality</th><th scope="col">Owner</th><th scope="col" class="num">Outside view</th><th scope="col">Coverage</th><th scope="col">Last check (UTC)</th><th scope="col" class="num">Open questionnaires</th></tr></thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <th scope="row"><a href="{{ base }}/vendors/{{ row.id }}">{{ row.name }}</a></th>
+      <td>{{ row.domains }}</td>
+      <td>{{ row.tier }}</td>
+      <td>{{ row.owner }}</td>
+      <td class="num">{% if let Some(score) = row.score %}{{ score }}{% else %}<span class="muted">No score</span>{% endif %}</td>
+      <td>{% if row.domains_checked == 0 %}<span class="muted">Not checked</span>{% else %}{{ row.signals_read }} signals on {{ row.domains_checked }} domains{% endif %}</td>
+      <td>{{ row.checked_at }}</td>
+      <td class="num">{{ row.open_questionnaires }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+<p class="muted">The score is the lowest of the vendor's domains. A full check reads {{ signals }} signals per domain.</p>
+{% endif %}
+<section class="panel">
+  <h2>Checks</h2>
+  <p>{% if checks_enabled %}Passive checks are on.{% else %}Passive checks are off: nothing is sent to any vendor or looked up.{% endif %}</p>
+  {% if can_admin %}
+  <form method="post" action="{{ base }}/vendors/settings">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <label><input type="checkbox" name="enabled"{% if checks_enabled %} checked{% endif %}> Look at vendors from outside</label>
+    <button type="submit">Save</button>
+  </form>
+  {% endif %}
+</section>
+{% if can_admin %}
+<section class="panel">
+  <h2>Add a vendor</h2>
+  <form method="post" action="{{ base }}/vendors">
+    {% include "_vendor_fields.html" %}
+    <button type="submit">Add vendor</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

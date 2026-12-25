@@ -3,6 +3,8 @@
 Limes is an attack-surface management platform written in Rust. You give it the root domains you own; it discovers
 hostnames, addresses and services, scans them, turns the results into scored findings and tracks their fix.
 
+**Goal:** one open-source platform that covers what UpGuard and Tenable Nessus do. This is a goal, not a claim of parity.
+
 **Status: MVP.** The core flows work and are tested. Some planned items are not built yet (for example subsidiaries and
 portfolios, a live feed); `docs/MVP-STATUS.md` lists exactly what is done, partial and missing.
 
@@ -11,14 +13,22 @@ portfolios, a live feed); `docs/MVP-STATUS.md` lists exactly what is done, parti
   networks, a review queue for discovered candidates, per-asset facts with history and notes, and views
   of the services, ports, technologies, certificates and addresses found, each with filters and a CSV export. A WAF view
   says what is in front of each web service (WAF, CDN only, nothing seen) without sending attack traffic.
+- **Address tags:** each scan tags hosts and addresses automatically: public, private, CGNAT or reserved, country,
+  network number, and the cloud or CDN provider when its published ranges hold the address. Detected technologies show
+  a logo or a generic icon.
 - **Scans** (`asm`, `full`, `check`): subfinder discovery, DNS (dnsx), a network stage with groma (port sweep, service
-  fingerprints, version-matched CVEs, KEV and EPSS when cached), an optional nmap `-sV` fallback for services groma
-  cannot name, httpx probing, signed nuclei templates for known CVEs, exposed files and technology fingerprints (and, at the maximum level, DNS, TLS and network-service checks), katana and gau crawling, and a vigil web vulnerability scan. Every active stage re-checks
+  fingerprints, version-matched CVEs, KEV and EPSS when cached), nmap service detection with safe scripts for ports groma
+  does not fully identify, httpx probing, signed nuclei templates for known CVEs, exposed files and technology fingerprints (and, at the maximum level, DNS, TLS and network-service checks), katana and gau crawling, and a vigil web vulnerability scan. Every active stage re-checks
   that the target is in scope and public.
 - **Findings:** configuration checks (TLS, DNS and email, HTTP headers, risky ports), scanner findings and
   security-graph combination rules share one lifecycle, a score (`limes-score-v2`), waivers that always expire, and
   views grouped by issue and by CVE.
-- **Monitoring:** certificate-transparency watch (Cert Spotter) and DNS change watch per root domain.
+- **Monitoring:** certificate-transparency watch (Cert Spotter) and DNS change watch per root domain. Off by default per
+  project: a lookalike-domain watch (names are resolved in DNS only, never contacted or scanned) and leaked-credential
+  checks with the operator's own Have I Been Pwned key (no passwords are stored).
+- **Vendors:** a passive outside view of third parties (public DNS, certificate transparency, one visit to the home
+  page), with score, history, change alerts, questionnaires and CSV export. Off by default; vendor domains are excluded
+  from every scan.
 - **Workflow:** remediation requests, alerts (webhook, Slack, Microsoft Teams, Jira, email), in-app notifications, printable reports,
   CSV and Excel exports and scheduled reports.
 - **Access:** local accounts, optional OpenID Connect, per-user API tokens, a JSON API (`/api/v1`) and an MCP server
@@ -34,9 +44,9 @@ A Cargo workspace: `bins/limes` is the single binary (`serve`, `worker`, `migrat
   `limes-exec` (supervised subprocesses), `limes-checks`.
 - Delivery: `limes-notify`.
 
-Scan pipeline: `discovery (subfinder) -> resolve and DNS records (dnsx) -> network (groma) -> [nmap fallback] -> probe
-(httpx) -> checks`, for `full` runs `-> crawl (katana, gau) -> web scan (vigil)`, and last `-> nuclei`. The nmap fallback runs only when
-`LIMES_NMAP_FALLBACK=true`, and only on open ports groma could not identify; `LIMES_NUCLEI=false` leaves nuclei out. Results are ingested in batches, findings
+Scan pipeline: `discovery (subfinder) -> resolve and DNS records (dnsx) -> network (groma) -> nmap -> probe
+(httpx) -> checks`, for `full` runs `-> crawl (katana, gau) -> web scan (vigil)`, and last `-> nuclei`. nmap (the distribution package, `LIMES_NMAP=false` leaves it out)
+runs only on open ports groma did not fully identify; `LIMES_NUCLEI=false` leaves nuclei out. Results are ingested in batches, findings
 are closed only where the scan covered them, and the score is recomputed. The design is in
 `docs/ARCHITECTURE-PLAN.md`.
 

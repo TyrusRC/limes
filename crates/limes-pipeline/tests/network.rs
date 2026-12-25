@@ -101,7 +101,7 @@ async fn the_nmap_fallback_runs_only_for_unidentified_ports_when_enabled(pool: P
         ),
     );
     let mut config = lab.config();
-    config.nmap_fallback = true;
+    config.nmap = true;
     let worker = lab.worker_with(
         config,
         FakeResolver::public(),
@@ -124,15 +124,26 @@ async fn the_nmap_fallback_runs_only_for_unidentified_ports_when_enabled(pool: P
         ]
     );
 
-    // Only the port groma could not identify went to nmap, once per address, with scripts never enabled.
+    // Only the ports groma did not fully identify went to nmap, once per address, with named safe scripts only.
     let argv = std::fs::read_to_string(lab.tools_dir().join("nmap.argv")).unwrap();
     let argv: Vec<&str> = argv.lines().collect();
+    // The private script database is in the job's directory.
+    let data_dir = argv[argv.iter().position(|arg| *arg == "--datadir").unwrap() + 1];
+    assert!(data_dir.ends_with("/nmap-data"), "{data_dir}");
     assert_eq!(
         argv,
         [
+            "--unprivileged",
+            "-sT",
             "-n",
             "-Pn",
             "-sV",
+            "--datadir",
+            data_dir,
+            "--script",
+            limes_scanners::NMAP_SCRIPT_SELECTION,
+            "--script-timeout",
+            "30s",
             "-oX",
             "-",
             "-p",
@@ -191,7 +202,7 @@ async fn the_nmap_fallback_takes_guessed_services_and_leaves_unprobed_and_old_po
     .unwrap();
     drop(connection);
     let mut config = lab.config();
-    config.nmap_fallback = true;
+    config.nmap = true;
     let worker = lab.worker_with(
         config,
         FakeResolver::public(),
@@ -312,13 +323,62 @@ async fn findings_groma_did_not_check_again_stay_open(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn nmap_is_never_pointed_at_brokers_or_industrial_controllers(pool: PgPool) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    let open: Vec<String> = [102, 1883, 6379, 7000, 8883, 44818]
+        .iter()
+        .map(|port| {
+            let service = if *port == 7000 {
+                r#","service":"mqtt""#
+            } else {
+                ""
+            };
+            format!(
+                r#"{{"type":"open_port","severity":"info","host":"{PUBLIC_IP}","port":{port},"protocol":"tcp"{service}}}"#
+            )
+        })
+        .collect();
+    lab.groma_report(&format!(r#"{{"findings":[{}]}}"#, open.join(",")));
+    lab.tool(
+        "nmap",
+        &format!(
+            "printf '%s\\n' \"$@\" >> '{tools}/nmap.argv'\ncat <<'LIMES_EOF'\n{NMAP_REDIS_XML}\nLIMES_EOF",
+            tools = lab.tools_dir().display()
+        ),
+    );
+    let mut config = lab.config();
+    config.nmap = true;
+    let worker = lab.worker_with(
+        config,
+        FakeResolver::public(),
+        Arc::new(NoIdentity),
+        Arc::new(limes_pipeline::LoggingFindingSink),
+    );
+    let run = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    assert_eq!(lab.run_status(run).await, "succeeded");
+    let argv = std::fs::read_to_string(lab.tools_dir().join("nmap.argv")).unwrap();
+    let argv: Vec<&str> = argv.lines().collect();
+    let ports: Vec<&str> = argv
+        .windows(2)
+        .filter(|pair| pair[0] == "-p")
+        .map(|pair| pair[1])
+        .collect();
+    assert_eq!(ports, ["6379"]);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn the_fallback_stage_does_nothing_when_every_service_is_identified(pool: PgPool) {
     let lab = Lab::new(pool).await;
     lab.install_fixture_tools();
-    // The default fixture identifies every port; a nmap that would fail the job proves it is never run.
+    // Product and version are known for the only port; a nmap that would fail the job proves it is never run.
+    lab.groma_report(&format!(
+        r#"{{"findings":[{{"type":"open_port","severity":"info","host":"{PUBLIC_IP}","port":22,"protocol":"tcp","service":"ssh","product":"OpenSSH","version":"9.6"}}]}}"#
+    ));
     lab.tool("nmap", "exit 9");
     let mut config = lab.config();
-    config.nmap_fallback = true;
+    config.nmap = true;
     let worker = lab.worker_with(
         config,
         FakeResolver::public(),
@@ -333,6 +393,91 @@ async fn the_fallback_stage_does_nothing_when_every_service_is_identified(pool: 
             .await
             .contains(&"nmap_fallback".to_owned())
     );
+}
+
+async fn retry_now(lab: &Lab, run: i64) {
+    sqlx::query("UPDATE jobs SET run_at = now() WHERE run_id = $1 AND status = 'queued'")
+        .bind(run)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+}
+
+async fn nmap_failure_lab(pool: PgPool) -> (Lab, limes_pipeline::Worker<FakeResolver>, i64) {
+    let lab = Lab::new(pool).await;
+    lab.install_fixture_tools();
+    lab.groma_tool("groma_report.json");
+    lab.tool("nmap", "exit 9");
+    let mut config = lab.config();
+    config.nmap = true;
+    let worker = lab.worker_with(
+        config,
+        FakeResolver::public(),
+        Arc::new(NoIdentity),
+        Arc::new(limes_pipeline::LoggingFindingSink),
+    );
+    let run = lab.start(RunMode::Asm).await;
+    lab.drain(&worker).await;
+    (lab, worker, run)
+}
+
+async fn assert_went_on_without_nmap(lab: &Lab, run: i64) {
+    let states: Vec<(String, String)> = lab
+        .job_states(run)
+        .await
+        .into_iter()
+        .map(|(stage, status, _)| (stage, status))
+        .collect();
+    for (stage, status) in [
+        ("nmap_fallback", "failed"),
+        ("probe", "succeeded"),
+        ("checks", "succeeded"),
+    ] {
+        assert!(
+            states.contains(&(stage.to_owned(), status.to_owned())),
+            "{states:?}"
+        );
+    }
+    assert_eq!(lab.run_status(run).await, "partial");
+    // What groma found stands.
+    let ports = ports_of(lab, lab.root).await;
+    assert!(
+        ports.iter().any(|(key, _, _)| key == "tcp:6379"),
+        "{ports:?}"
+    );
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_failing_nmap_step_does_not_stop_the_run(pool: PgPool) {
+    let (lab, worker, run) = nmap_failure_lab(pool).await;
+    // Retried first, like any stage.
+    for _ in 0..3 {
+        retry_now(&lab, run).await;
+        lab.drain(&worker).await;
+    }
+    assert_went_on_without_nmap(&lab, run).await;
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn an_nmap_step_lost_with_its_worker_does_not_stop_the_run(pool: PgPool) {
+    let (lab, worker, run) = nmap_failure_lab(pool).await;
+    limes_db::scans::register_worker(&lab.pool, "gone", &["scan".to_owned()], 1, "0")
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE jobs SET status = 'running', attempts = max_attempts, lease_until = now() - interval '1 hour',
+             worker_id = (SELECT id FROM workers WHERE name = 'gone')
+         WHERE run_id = $1 AND status = 'queued'",
+    )
+    .bind(run)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    limes_pipeline::reap_expired_leases(&lab.pool)
+        .await
+        .unwrap();
+    lab.drain(&worker).await;
+    assert_went_on_without_nmap(&lab, run).await;
 }
 
 /// Establishes `tcp:6379` with a good report, then checks that a stage that crashed, timed out, produced garbage or

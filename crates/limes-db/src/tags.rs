@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 
-use limes_core::tag::{AUTO_TAGS, MAX_TAGS_PER_ASSET, MAX_TAGS_PER_PROJECT};
+use limes_core::tag::{
+    AUTO_TAGS, IP_TAG_PATTERN, MAX_TAGS_LISTED, MAX_TAGS_PER_ASSET, MAX_TAGS_PER_PROJECT,
+};
 use sqlx::{PgConnection, PgPool};
 
 use crate::DbError;
@@ -42,7 +44,8 @@ pub async fn create(
     let inserted: Option<Tag> = sqlx::query_as(
         "INSERT INTO tags (project_id, name, created_by)
          SELECT $1, $2, $3
-         WHERE (SELECT count(*) FROM tags WHERE project_id = $1 AND name <> ALL($5)) < $4 OR $2 = ANY($5)
+         WHERE (SELECT count(*) FROM tags WHERE project_id = $1 AND name <> ALL($5)
+                AND NOT (created_by IS NULL AND name ~ $6)) < $4 OR $2 = ANY($5)
          ON CONFLICT (project_id, name) DO NOTHING RETURNING id, name, false AS auto",
     )
     .bind(project_id)
@@ -50,6 +53,7 @@ pub async fn create(
     .bind(created_by)
     .bind(MAX_TAGS_PER_PROJECT)
     .bind(&AUTO_TAGS[..])
+    .bind(IP_TAG_PATTERN)
     .fetch_optional(pool)
     .await?;
     if let Some(tag) = inserted {
@@ -75,17 +79,25 @@ pub async fn find_by_name(
     .await?)
 }
 
-/// The project's tags by name, with how many assets carry each.
+/// The project's tags by name, with how many assets carry each. Where there are more than [`MAX_TAGS_LISTED`], the
+/// address tags only scans use are the ones left out.
 pub async fn list(pool: &PgPool, project_id: i64) -> Result<Vec<TagCount>, DbError> {
-    Ok(sqlx::query_as(
+    let mut listed: Vec<TagCount> = sqlx::query_as(
         "SELECT t.id, t.name, count(a.asset_id) AS asset_count
          FROM tags t LEFT JOIN asset_tags a ON a.project_id = t.project_id AND a.tag_id = t.id
-         WHERE t.project_id = $1 GROUP BY t.id, t.name ORDER BY t.name LIMIT $2",
+         WHERE t.project_id = $1 GROUP BY t.id, t.name
+         -- An address tag no asset carries any more is not worth offering.
+         HAVING count(a.asset_id) > 0 OR t.created_by IS NOT NULL OR t.name !~ $3
+         ORDER BY (t.created_by IS NULL AND t.name ~ $3 AND COALESCE(bool_and(a.auto), true)), t.name
+         LIMIT $2",
     )
     .bind(project_id)
-    .bind(MAX_TAGS_PER_PROJECT + AUTO_TAGS.len() as i64)
+    .bind(MAX_TAGS_LISTED)
+    .bind(IP_TAG_PATTERN)
     .fetch_all(pool)
-    .await?)
+    .await?;
+    listed.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(listed)
 }
 
 /// What [`assign`] did.

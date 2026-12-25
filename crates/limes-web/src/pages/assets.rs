@@ -23,7 +23,7 @@ use limes_db::{
     remediation::{self, MessageRow, NoteTarget},
     subsidiaries::{self, Subsidiary},
     tags::{self, Assigned, Tag, TagCount},
-    targets,
+    targets, vendors,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -275,7 +275,7 @@ struct AssetPage {
     after_fixes: Option<(u16, u16)>,
     /// The finding whose fix alone gives this asset the most.
     best_fix: Option<BestFix>,
-    glance: Vec<(&'static str, String)>,
+    glance: Vec<Glance>,
     can_scan: bool,
     can_decide: bool,
     can_manage: bool,
@@ -564,7 +564,9 @@ pub async fn add(
     }
     Ok(flash::redirect(
         &format!("{}/assets", base_url(&scope)),
-        if outcome.added.created || outcome.added.testing_authorised {
+        if outcome.is_under_vendor {
+            Flash::AssetUnderVendor
+        } else if outcome.added.created || outcome.added.testing_authorised {
             Flash::AssetSaved
         } else {
             Flash::AssetKnown
@@ -611,8 +613,16 @@ fn fact_values(value: &Value) -> Vec<(String, String)> {
     }
 }
 
+/// One line of the short summary of an asset. Technologies are kept apart, so each gets its icon; `text` then only
+/// says how many are not named.
+struct Glance {
+    label: &'static str,
+    technologies: Vec<String>,
+    text: String,
+}
+
 /// What people ask first about a host: where it is, what it runs and how long its certificate lasts.
-fn glance(facts: &[Fact]) -> Vec<(&'static str, String)> {
+fn glance(facts: &[Fact]) -> Vec<Glance> {
     let texts = |value: Option<&Value>| -> Vec<String> {
         match value {
             Some(Value::String(text)) => vec![text.clone()],
@@ -636,29 +646,48 @@ fn glance(facts: &[Fact]) -> Vec<(&'static str, String)> {
         }
         found
     };
-    let listed = |items: Vec<String>| match items.len() {
-        0..=MAX_GLANCE_ITEMS => items.join(", "),
-        count => format!(
-            "{} and {} more",
-            items[..MAX_GLANCE_ITEMS].join(", "),
-            count - MAX_GLANCE_ITEMS
-        ),
+    let more = |count: usize| match count.saturating_sub(MAX_GLANCE_ITEMS) {
+        0 => String::new(),
+        more => format!("and {more} more"),
+    };
+    let listed = |mut items: Vec<String>| {
+        let rest = more(items.len());
+        items.truncate(MAX_GLANCE_ITEMS);
+        match rest.as_str() {
+            "" => items.join(", "),
+            rest => format!("{} {rest}", items.join(", ")),
+        }
+    };
+    let text = |label, text| Glance {
+        label,
+        technologies: Vec::new(),
+        text,
+    };
+    let technologies = |label, field| {
+        let mut names = collect("http", &[field]);
+        let text = more(names.len());
+        names.truncate(MAX_GLANCE_ITEMS);
+        Glance {
+            label,
+            technologies: names,
+            text,
+        }
     };
     let first_end = collect("tls", &["not_after"]).into_iter().min();
     [
-        (
+        text(
             "Addresses",
             listed(collect("dns", &["addresses", "a", "aaaa"])),
         ),
-        ("Web server", listed(collect("http", &["webserver"]))),
-        ("Technologies", listed(collect("http", &["technologies"]))),
-        (
+        technologies("Web server", "webserver"),
+        technologies("Technologies", "technologies"),
+        text(
             "Certificate until",
             first_end.map_or_else(String::new, |end| end.chars().take(10).collect()),
         ),
     ]
     .into_iter()
-    .filter(|(_, text)| !text.is_empty())
+    .filter(|item| !item.text.is_empty() || !item.technologies.is_empty())
     .collect()
 }
 
@@ -898,9 +927,18 @@ async fn decide(
     }
     let decided =
         assets::decide_candidate(&state.pool, project_id, asset_id, decision, reason).await?;
+    let is_under_vendor =
+        decided && vendors::under_vendor_domain(&state.pool, project_id, &[asset_id]).await?;
     let (action, notice) = match (decided, decision) {
         (false, _) => (None, Flash::AssetNotACandidate),
-        (true, CandidateDecision::Accept) => (Some(ASSET_ACCEPTED_ACTION), Flash::AssetAccepted),
+        (true, CandidateDecision::Accept) => (
+            Some(ASSET_ACCEPTED_ACTION),
+            if is_under_vendor {
+                Flash::AssetUnderVendor
+            } else {
+                Flash::AssetAccepted
+            },
+        ),
         (true, CandidateDecision::Reject) => (Some(ASSET_REJECTED_ACTION), Flash::AssetRejected),
     };
     if let Some(action) = action {
@@ -1259,17 +1297,18 @@ mod tests {
                 serde_json::json!({"not_after": "2027-01-01T00:00:00Z"}),
             ),
         ]);
+        let shown: Vec<_> = shown
+            .iter()
+            .map(|item| (item.label, item.technologies.join(", "), item.text.as_str()))
+            .collect();
+        let many = "192.0.2.1, 192.0.2.2, 192.0.2.3, 192.0.2.4, 192.0.2.5, 192.0.2.6 and 2 more";
         assert_eq!(
             shown,
             [
-                (
-                    "Addresses",
-                    "192.0.2.1, 192.0.2.2, 192.0.2.3, 192.0.2.4, 192.0.2.5, 192.0.2.6 and 2 more"
-                        .to_owned()
-                ),
-                ("Web server", "nginx".to_owned()),
-                ("Technologies", "PHP, jQuery".to_owned()),
-                ("Certificate until", "2027-01-01".to_owned()),
+                ("Addresses", String::new(), many),
+                ("Web server", "nginx".to_owned(), ""),
+                ("Technologies", "PHP, jQuery".to_owned(), ""),
+                ("Certificate until", String::new(), "2027-01-01"),
             ]
         );
         assert!(glance(&[]).is_empty());

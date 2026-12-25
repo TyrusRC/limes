@@ -17,6 +17,13 @@ pub const AUTO_TAGS: [&str; 8] = [
     "proxy",
     "waf",
 ];
+/// The names of the automatic address tags (`public-ip`, `country-de`, `provider-aws`, `as13335`, ...), as a
+/// PostgreSQL regular expression. Like [`AUTO_TAGS`], tags of these names that a scan created do not count against
+/// [`MAX_TAGS_PER_PROJECT`].
+pub const IP_TAG_PATTERN: &str =
+    "^((public|private|cgnat|reserved)-ip|country-[a-z]{2}|provider-[a-z0-9-]+|as[0-9]+)$";
+/// The most tags a list of a project's tags returns.
+pub const MAX_TAGS_LISTED: i64 = 1000;
 /// Tags that mark a host as business-critical for the graph rules (plan 4.8, rule `combo.expired_cert_login`).
 pub const CRITICAL_TAGS: [&str; 2] = ["production", "crown-jewel"];
 

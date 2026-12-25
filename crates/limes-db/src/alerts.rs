@@ -11,7 +11,7 @@ pub const MAX_INTEGRATIONS_PER_PROJECT: i64 = 50;
 pub const MAX_RULES_PER_PROJECT: i64 = 100;
 /// Every kind of change event Limes writes, for choosing what a rule reacts to. A new kind belongs here, and its
 /// wording in the web layer's `filters`.
-pub const EVENT_KINDS: [&str; 13] = [
+pub const EVENT_KINDS: [&str; 16] = [
     "finding.new",
     "finding.regressed",
     "finding.fixed",
@@ -25,6 +25,9 @@ pub const EVENT_KINDS: [&str; 13] = [
     "fact_new",
     "fact_changed",
     "fact_removed",
+    "lookalike_found",
+    "leaks_found",
+    "vendor_change",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

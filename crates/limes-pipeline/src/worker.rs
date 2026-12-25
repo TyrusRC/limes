@@ -71,6 +71,7 @@ where
                 pages: Arc::new(crate::SystemPageProbe),
                 renderer,
                 worker_name,
+                secrets: None,
             }),
         })
     }
@@ -89,6 +90,15 @@ where
     pub fn with_renderer(mut self, renderer: Arc<dyn crate::Capture>) -> Self {
         if let Some(env) = Arc::get_mut(&mut self.env) {
             env.renderer = Some(renderer);
+        }
+        self
+    }
+
+    /// The instance key, for jobs that use a project's sealed API key. Call before the worker runs.
+    #[must_use]
+    pub fn with_secrets(mut self, secrets: Arc<limes_crypto::SecretBox>) -> Self {
+        if let Some(env) = Arc::get_mut(&mut self.env) {
+            env.secrets = Some(secrets);
         }
         self
     }
@@ -133,6 +143,11 @@ where
         if swept > 0 {
             tracing::info!(swept, "removed stale job directories");
         }
+    }
+
+    /// Claims up to `batch` jobs without running them. Used by tests.
+    pub async fn claim_batch(&self, batch: i64) -> Result<Vec<Job>, PipelineError> {
+        claim(&self.env, batch).await
     }
 
     /// Claims one job (if any is runnable) and runs it to its end on this task. Used by tests and one-shot tools.
@@ -253,7 +268,8 @@ async fn intel_loop(pool: sqlx::PgPool, shutdown: CancellationToken) {
     }
 }
 
-/// Claims up to `batch` jobs: scan stages first, then the monitor jobs of the `io` queue with what is left.
+/// Claims up to `batch` jobs: scan stages first, then the monitor jobs of the `io` queue with what is left, and
+/// last the long-running background checks, which always leave one slot for scans (unless there is only one).
 async fn claim<R>(env: &Env<R>, batch: i64) -> Result<Vec<Job>, PipelineError> {
     let mut options = ClaimOptions {
         worker_id: env.worker_name.clone(),
@@ -277,6 +293,31 @@ async fn claim<R>(env: &Env<R>, batch: i64) -> Result<Vec<Job>, PipelineError> {
             kinds.push(crate::screenshots::SCREENSHOT_JOB_KIND);
         }
         jobs.extend(limes_jobs::claim_kinds(&env.pool, Queue::Io, &kinds, &options).await?);
+    }
+    let remaining = batch - i64::try_from(jobs.len()).unwrap_or(batch);
+    if remaining > 0 {
+        let mut kinds = vec![
+            limes_db::lookalikes::LOOKALIKE_KIND,
+            limes_db::vendors::VENDOR_JOB_KIND,
+        ];
+        if env.secrets.is_some() {
+            kinds.push(limes_db::leaks::HIBP_KIND);
+        }
+        let running: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM jobs WHERE status = 'running' AND worker_id = $1 AND kind = ANY($2)",
+        )
+        .bind(&env.worker_name)
+        .bind(&kinds)
+        .fetch_one(&env.pool)
+        .await
+        .map_err(limes_db::DbError::from)?;
+        let slots = i64::try_from(env.config.slots).unwrap_or(i64::MAX);
+        let room = (slots - 1).max(1) - running;
+        if room > 0 {
+            options.batch = remaining.min(room);
+            options.per_project_cap = env.config.monitor.jobs_per_project;
+            jobs.extend(limes_jobs::claim_kinds(&env.pool, Queue::Io, &kinds, &options).await?);
+        }
     }
     Ok(jobs)
 }

@@ -39,6 +39,10 @@
     <label for="filter-port">Port</label>
     <input id="filter-port" name="port" type="text" inputmode="numeric" maxlength="5" value="{{ filters.port }}">
   </div>
+  <div class="field">
+    <label for="filter-tag">Tag</label>
+    <select id="filter-tag" name="tag"><option value="">Any</option>{% for name in tags %}<option value="{{ name }}"{% if name == &filters.tag %} selected{% endif %}>{{ name }}</option>{% endfor %}</select>
+  </div>
   {% if !attributions.is_empty() %}<div class="field">
     <label for="filter-country">Country code</label>
     <input id="filter-country" name="country" type="text" maxlength="2" value="{{ filters.country }}">
@@ -55,6 +59,7 @@
   <thead><tr>
     <th scope="col"{% if let Some(order) = heads.address.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.address.href }}">Address<span class="sort-mark"></span></a></th>
     <th scope="col"{% if let Some(order) = heads.hosts.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.hosts.href }}">Hosts<span class="sort-mark"></span></a></th>
+    <th scope="col">Type</th><th scope="col">Provider</th>
     {% if !attributions.is_empty() %}<th scope="col">Country</th><th scope="col">Network</th>{% endif %}
     <th scope="col">Open ports</th>
     <th scope="col"{% if let Some(order) = heads.last_seen.order %} aria-sort="{{ order }}"{% endif %}><a href="{{ heads.last_seen.href }}">Last seen<span class="sort-mark"></span></a></th>
@@ -64,6 +69,8 @@
     <tr>
       <th scope="row" class="scan-text">{{ row.address.address }}</th>
       <td class="scan-text">{% if row.address.host_count > 1 %}<details class="hosts"><summary>{{ row.address.host_count }} hosts</summary><ul>{% for host in row.address.hosts %}<li><a href="{{ base }}/assets/{{ host.id }}">{{ host.value }}</a></li>{% endfor %}</ul>{% if row.unnamed_hosts > 0 %}<span class="muted">and {{ row.unnamed_hosts }} more</span>{% endif %}</details>{% else %}{% for host in row.address.hosts %}<a href="{{ base }}/assets/{{ host.id }}">{{ host.value }}</a>{% endfor %}{% endif %}</td>
+      <td>{{ row.scope }}</td>
+      <td class="scan-text">{% if let Some(provider) = row.location.provider %}{{ provider }}{% endif %}</td>
       {% if !attributions.is_empty() %}<td>{% if let Some(country) = row.location.country %}{{ country }}{% endif %}</td>
       <td class="scan-text">{% if let Some(network) = row.location.network %}{{ network }}{% endif %}</td>{% endif %}
       <td class="scan-text">{% for port in row.address.ports %}<span class="pill">{{ port }}</span> {% endfor %}</td>

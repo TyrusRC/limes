@@ -4,7 +4,7 @@
 use crate::error::PipelineError;
 use limes_db::{assets, findings, remediation_rules, zones};
 use limes_scanners::{HttpService, Observation, PortService, PortSpec, Protocol};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 use std::collections::{BTreeSet, HashMap};
@@ -37,6 +37,8 @@ pub struct IngestContext<'a> {
     /// For port scans of addresses: which hostnames resolved to each vetted address.
     pub address_hosts: &'a HashMap<IpAddr, Vec<String>>,
 }
+
+const NMAP: &str = "nmap";
 
 pub async fn apply_batch(
     connection: &mut PgConnection,
@@ -90,6 +92,15 @@ pub async fn apply_batch(
                     else {
                         continue;
                     };
+                    let previous = existing_fact_value(
+                        connection,
+                        context.project_id,
+                        asset_id,
+                        "ports",
+                        &key,
+                    )
+                    .await?;
+                    let value = merge_port(previous.as_ref(), value.clone(), context.source);
                     fact(
                         connection, context, asset_id, "ports", &key, &value, &mut stats,
                     )
@@ -402,8 +413,84 @@ fn port_value(address: IpAddr, service: Option<&PortService>) -> Value {
         if service.not_probed {
             object.insert("not_probed".to_owned(), json!(true));
         }
+        if !service.scripts.is_empty() {
+            object.insert("scripts".to_owned(), json!(service.scripts));
+        }
     }
     value
+}
+
+/// Set on a `ports` fact that nmap added something to.
+const IDENTIFIED_BY: &str = "identified_by";
+/// Which fields of such a fact nmap supplied; every other one is groma's.
+const NMAP_FIELDS: &str = "nmap_fields";
+/// What nmap last called the service, also when groma's name is the one shown.
+const NMAP_SERVICE: &str = "nmap_service";
+
+/// Combines the two network scanners' views of one port, so that they do not undo each other from run to run. nmap
+/// fills what groma left out and later updates only what it filled; what it filled is dropped when it finds another
+/// service there. A groma report equal to groma's own part of the fact leaves the fact as it is; any other replaces
+/// it.
+fn merge_port(previous: Option<&Value>, new: Value, source: &str) -> Value {
+    let Some(fields) = new.as_object() else {
+        return new;
+    };
+    let previous = previous.and_then(Value::as_object).filter(|previous| {
+        previous.get("address") == fields.get("address") && !fields.contains_key("not_probed")
+    });
+    let supplied: BTreeSet<String> = previous
+        .and_then(|previous| previous.get(NMAP_FIELDS)?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str().map(str::to_owned))
+        .collect();
+    if source != NMAP {
+        let Some(previous) = previous.filter(|_| !supplied.is_empty()) else {
+            return new;
+        };
+        let mut own = previous.clone();
+        own.retain(|name, _| {
+            !supplied.contains(name)
+                && ![IDENTIFIED_BY, NMAP_FIELDS, NMAP_SERVICE].contains(&name.as_str())
+        });
+        return if own == *fields {
+            Value::Object(previous.clone())
+        } else {
+            new
+        };
+    }
+    let mut merged = previous.cloned().unwrap_or_default();
+    let mut supplied = supplied;
+    let differs = |merged: &Map<String, Value>, stored: &str, name: &str| matches!((merged.get(stored), fields.get(name)), (Some(old), Some(new)) if old != new);
+    if differs(&merged, NMAP_SERVICE, "service") {
+        merged.retain(|name, _| !supplied.contains(name));
+        supplied.clear();
+    } else if supplied.contains("product")
+        && differs(&merged, "product", "product")
+        && supplied.remove("version")
+    {
+        merged.remove("version");
+    }
+    for (name, value) in fields {
+        if name == "address" || !merged.contains_key(name) || supplied.contains(name) {
+            merged.insert(name.clone(), value.clone());
+            if name != "address" {
+                supplied.insert(name.clone());
+            }
+        }
+    }
+    if supplied.is_empty() {
+        merged.remove(IDENTIFIED_BY);
+        merged.remove(NMAP_FIELDS);
+        merged.remove(NMAP_SERVICE);
+    } else {
+        merged.insert(IDENTIFIED_BY.to_owned(), json!(NMAP));
+        merged.insert(NMAP_FIELDS.to_owned(), json!(supplied));
+        if let Some(name) = fields.get("service") {
+            merged.insert(NMAP_SERVICE.to_owned(), name.clone());
+        }
+    }
+    Value::Object(merged)
 }
 
 /// The `tech` fact key of an OS guess: lowercase letters, digits, dots and dashes of its name.
@@ -730,6 +817,45 @@ mod tests {
     }
 
     #[test]
+    fn differing_names_do_not_alternate_over_three_runs() {
+        for (groma_name, nmap_name) in [("postgres", "postgresql"), ("https", "http")] {
+            let groma = json!({ "address": "198.51.100.7", "service": groma_name });
+            let nmap = json!({ "address": "198.51.100.7", "service": nmap_name, "version": "1.2" });
+            let mut fact = merge_port(None, groma.clone(), "groma");
+            fact = merge_port(Some(&fact), nmap.clone(), "nmap");
+            assert_eq!(fact["service"], groma_name);
+            assert_eq!(fact["version"], "1.2");
+            let settled = fact.clone();
+            for _ in 0..3 {
+                for (report, source) in [(&groma, "groma"), (&nmap, "nmap")] {
+                    fact = merge_port(Some(&fact), report.clone(), source);
+                    assert_eq!(fact, settled, "{source}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nmap_updates_only_its_own_fields_and_drops_them_with_the_service() {
+        let bare = json!({ "address": "198.51.100.7" });
+        let first = json!({ "address": "198.51.100.7", "service": "redis", "product": "Redis", "version": "7.0" });
+        let fact = merge_port(Some(&bare), first, "nmap");
+        assert_eq!(merge_port(Some(&fact), bare.clone(), "groma"), fact);
+        let upgraded = json!({ "address": "198.51.100.7", "service": "redis", "product": "Redis", "version": "7.2" });
+        assert_eq!(merge_port(Some(&fact), upgraded, "nmap")["version"], "7.2");
+        // Something else listens there now: nothing of the old answer stays.
+        let other = json!({ "address": "198.51.100.7", "service": "ssh" });
+        let replaced = merge_port(Some(&fact), other, "nmap");
+        assert_eq!(replaced["service"], "ssh");
+        assert!(replaced.get("version").is_none() && replaced.get("product").is_none());
+        // groma seeing something else replaces the fact.
+        let changed = json!({ "address": "198.51.100.7", "service": "ftp" });
+        assert_eq!(merge_port(Some(&fact), changed.clone(), "groma"), changed);
+        // A report that adds nothing marks nothing.
+        assert_eq!(merge_port(Some(&bare), bare.clone(), "nmap"), bare);
+    }
+
+    #[test]
     fn port_facts_carry_the_service_only_when_it_is_known() {
         let address: IpAddr = "198.51.100.7".parse().unwrap();
         assert_eq!(
@@ -741,6 +867,7 @@ mod tests {
             product: None,
             version: Some("1.2".into()),
             not_probed: false,
+            scripts: Default::default(),
         };
         assert_eq!(
             port_value(address, Some(&service)),
@@ -748,6 +875,7 @@ mod tests {
         );
         let printer = PortService {
             not_probed: true,
+            scripts: Default::default(),
             ..PortService::default()
         };
         assert_eq!(

@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Questionnaire - {{ vendor.name }} - Limes{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>Questionnaire {{ questionnaire.id }}: {{ vendor.name }}</h1>
+    <p class="lede">{% if questionnaire.completed_at.is_empty() %}Open{% if questionnaire.is_overdue %}, overdue{% endif %}.{% else %}Completed {{ questionnaire.completed_at }}.{% endif %} <a href="{{ base }}/vendors/{{ vendor.id }}">Back to the vendor</a></p>
+  </div>
+</header>
+{% include "_errors.html" %}
+<form method="post" action="{{ base }}/vendors/{{ vendor.id }}/questionnaires/{{ questionnaire.id }}">
+  <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+  <div class="field"><label for="q-reviewer">Reviewer</label><input id="q-reviewer" name="reviewer" type="text" maxlength="100" value="{{ questionnaire.reviewer }}"{% if !can_edit %} disabled{% endif %}></div>
+  <div class="field"><label for="q-due">Due date</label><input id="q-due" name="due_on" type="date" value="{{ questionnaire.due_on }}"{% if !can_edit %} disabled{% endif %}></div>
+  {% for q in questions %}
+  <section class="panel">
+    <div class="field"><label for="a-{{ q.key }}">{{ q.text }}</label><textarea id="a-{{ q.key }}" name="answer_{{ q.key }}" rows="3" maxlength="2000"{% if !can_edit %} disabled{% endif %}>{{ q.answer }}</textarea></div>
+    <div class="field"><label for="e-{{ q.key }}">Evidence link</label><input id="e-{{ q.key }}" name="evidence_{{ q.key }}" type="url" maxlength="500" value="{{ q.evidence }}"{% if !can_edit %} disabled{% endif %}></div>
+    {% if q.linked %}<p><a href="{{ q.evidence }}" rel="noopener noreferrer" target="_blank">Open evidence</a></p>{% endif %}
+  </section>
+  {% endfor %}
+  {% if can_edit %}
+  <label><input type="checkbox" name="completed"{% if completed %} checked{% endif %}> Review complete</label>
+  <button type="submit">Save answers</button>
+  {% endif %}
+</form>
+{% endblock %}

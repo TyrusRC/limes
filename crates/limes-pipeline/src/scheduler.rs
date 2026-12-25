@@ -1,7 +1,7 @@
 //! Scheduling and housekeeping: due scans from the asset cadence, and the reaper of expired leases.
 
 use crate::error::PipelineError;
-use crate::run::start_run;
+use crate::run::{continue_after_nmap, start_run};
 use limes_db::assets;
 use limes_db::monitoring::{self, CT_KIND};
 use limes_db::scans::{self, RunMode, RunTrigger, ScanError};
@@ -50,6 +50,9 @@ impl Default for SchedulerOptions {
         }
     }
 }
+
+/// Vendor checks queued per tick: they are infrequent on purpose.
+const MAX_VENDOR_JOBS_PER_TICK: i64 = 5;
 
 /// Seconds between scans of a root, by cadence tier; `None` for `off`.
 fn interval_seconds(cadence_tier: &str, standard_days: i64) -> Option<i64> {
@@ -241,6 +244,7 @@ pub async fn reap_expired_leases(pool: &PgPool) -> Result<u64, PipelineError> {
         .collect();
     let mut finished_projects = BTreeSet::new();
     for (project_id, run_id) in touched {
+        continue_after_nmap(&mut transaction, project_id, run_id).await?;
         if scans::finish_run_if_done(&mut transaction, project_id, run_id)
             .await?
             .is_some()
@@ -284,6 +288,13 @@ pub(crate) async fn housekeeping_loop(
             Ok(_) => {}
             Err(error) => tracing::error!(%error, "scheduling monitor jobs failed"),
         }
+        if options.continuous_scans {
+            match limes_db::vendors::enqueue_due(&pool, MAX_VENDOR_JOBS_PER_TICK).await {
+                Ok(0) => {}
+                Ok(jobs) => tracing::info!(jobs, "queued due vendor checks"),
+                Err(error) => tracing::error!(%error, "scheduling vendor checks failed"),
+            }
+        }
         if options.screenshots && options.continuous_scans {
             match crate::screenshots::enqueue_due_screenshots(&pool).await {
                 Ok(jobs) if !jobs.is_empty() => {
@@ -291,6 +302,14 @@ pub(crate) async fn housekeeping_loop(
                 }
                 Ok(_) => {}
                 Err(error) => tracing::error!(%error, "scheduling screenshots failed"),
+            }
+        }
+        if options.continuous_scans {
+            if let Err(error) = limes_db::lookalikes::enqueue_due(&pool).await {
+                tracing::error!(%error, "scheduling the lookalike watch failed");
+            }
+            if let Err(error) = limes_db::leaks::enqueue_due(&pool).await {
+                tracing::error!(%error, "scheduling leaked-credential checks failed");
             }
         }
         match crate::retention::enqueue_retention_sweep(&pool).await {

@@ -75,6 +75,7 @@ pub enum Section {
     Overview,
     Targets,
     Subsidiaries,
+    Vendors,
     Assets,
     Technologies,
     Review,
@@ -82,6 +83,7 @@ pub enum Section {
     Findings,
     AttackPaths,
     Monitoring,
+    Lookalikes,
     Changes,
     Remediation,
     Notifications,
@@ -95,12 +97,62 @@ pub enum Section {
     RemediationRules,
     Members,
     Audit,
+    LeakedCredentials,
     Settings,
     /// Reached from the search box in the header, so it has no link of its own.
     Search,
 }
 
+/// The four navigation groups the shell is moving to. The sidebar still shows the older headings
+/// ([`Section::heading`]) until it is rebuilt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the sidebar does not use it yet")
+)]
+enum NavGroup {
+    Overview,
+    AttackSurface,
+    Security,
+    Management,
+}
+
 impl Section {
+    /// Where the section belongs; `None` for one without a link.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the sidebar does not use it yet")
+    )]
+    fn group(self) -> Option<NavGroup> {
+        match self {
+            Self::Overview | Self::Notifications => Some(NavGroup::Overview),
+            Self::Targets
+            | Self::Subsidiaries
+            | Self::Assets
+            | Self::Technologies
+            | Self::Review
+            | Self::AttackPaths
+            | Self::Monitoring
+            | Self::Lookalikes
+            | Self::LeakedCredentials
+            | Self::Vendors
+            | Self::Changes => Some(NavGroup::AttackSurface),
+            Self::Findings | Self::Remediation | Self::Reports => Some(NavGroup::Security),
+            Self::Scans
+            | Self::Integrations
+            | Self::AlertRules
+            | Self::ScanIdentity
+            | Self::Sla
+            | Self::Exclusions
+            | Self::Zones
+            | Self::RemediationRules
+            | Self::Members
+            | Self::Audit
+            | Self::Settings => Some(NavGroup::Management),
+            Self::Search => None,
+        }
+    }
+
     fn is_admin_only(self) -> bool {
         matches!(
             self,
@@ -113,21 +165,24 @@ impl Section {
                 | Self::Zones
                 | Self::RemediationRules
                 | Self::Audit
+                | Self::LeakedCredentials
                 | Self::Settings
         )
     }
 
-    const ALL: [(Self, &'static str, &'static str); 24] = [
+    const ALL: [(Self, &'static str, &'static str); 27] = [
         (Self::Overview, "Overview", ""),
         (Self::Findings, "Findings", "/findings"),
         (Self::AttackPaths, "Attack paths", "/attack-paths"),
         (Self::Targets, "Targets", "/targets"),
         (Self::Subsidiaries, "Subsidiaries", "/subsidiaries"),
+        (Self::Vendors, "Vendors", "/vendors"),
         (Self::Assets, "Assets", "/assets"),
         (Self::Technologies, "Technologies", "/assets/technologies"),
         (Self::Review, "Review", "/review"),
         (Self::Scans, "Scans", "/scans"),
         (Self::Monitoring, "Monitoring", "/monitoring"),
+        (Self::Lookalikes, "Lookalike domains", "/lookalikes"),
         (Self::Changes, "Changes", "/changes"),
         (Self::Remediation, "Remediation", "/remediation"),
         (Self::Notifications, "Notifications", "/notifications"),
@@ -146,6 +201,11 @@ impl Section {
         ),
         (Self::Members, "Members", "/members"),
         (Self::Audit, "Audit log", "/audit"),
+        (
+            Self::LeakedCredentials,
+            "Leaked credentials",
+            "/leaked-credentials",
+        ),
     ];
 
     /// The navigation group a section starts, if it is the first of one.
@@ -164,7 +224,7 @@ impl Section {
             Self::Findings => "shield-alert",
             Self::AttackPaths => "route",
             Self::Targets => "globe",
-            Self::Subsidiaries => "building-2",
+            Self::Subsidiaries | Self::Vendors => "building-2",
             Self::Assets => "boxes",
             Self::Technologies => "cpu",
             Self::Review => "inbox",
@@ -185,6 +245,8 @@ impl Section {
             Self::Audit => "scroll-text",
             Self::Settings => "sliders-horizontal",
             Self::Search => "search",
+            Self::Lookalikes => "globe",
+            Self::LeakedCredentials => "fingerprint",
         }
     }
 
@@ -455,4 +517,16 @@ pub struct TokensPage {
     pub new_token: Option<NewTokenView>,
     pub scopes: [&'static str; 2],
     pub lifetimes: [i64; 3],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_linked_section_is_in_a_navigation_group() {
+        for (section, label, _) in Section::ALL {
+            assert!(section.group().is_some(), "{label}");
+        }
+    }
 }

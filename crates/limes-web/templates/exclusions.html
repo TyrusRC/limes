@@ -48,4 +48,15 @@
   </tbody>
 </table>
 {% endif %}
+{% if !vendor_domains.is_empty() %}
+<section class="panel">
+  <h2>Vendor domains</h2>
+  <p class="muted">Each name, and everything below it, is excluded because it belongs to a <a href="{{ base }}/vendors">vendor</a>. A project admin changes this on the vendor page.</p>
+  <table>
+    <caption class="visually-hidden">Exclusions from vendors</caption>
+    <thead><tr><th scope="col">Domain</th><th scope="col">Vendor</th></tr></thead>
+    <tbody>{% for row in vendor_domains %}<tr><th scope="row"><code>{{ row.domain }}</code></th><td><a href="{{ base }}/vendors/{{ row.vendor_id }}">{{ row.vendor }}</a></td></tr>{% endfor %}</tbody>
+  </table>
+</section>
+{% endif %}
 {% endblock %}

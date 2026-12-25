@@ -34,6 +34,7 @@ pub enum Flash {
     AssetAccepted,
     AssetRejected,
     AssetNotACandidate,
+    AssetUnderVendor,
     RunStarted,
     RunStopping,
     RunAlreadyFinished,
@@ -110,11 +111,22 @@ pub enum Flash {
     ManualFindingResolved,
     SubsidiarySaved,
     SubsidiaryDeleted,
+    VendorSaved,
+    VendorDeleted,
+    VendorCheckQueued,
+    VendorCheckNotQueued,
     PortfolioSaved,
     PortfolioDeleted,
     WafAuditSaved,
     WafAuditQueued,
     WafAuditNotQueued,
+    LookalikeWatchSaved,
+    LookalikeStateSaved,
+    LeakSettingsSaved,
+    LeakDataDeleted,
+    BrandCheckQueued,
+    BrandCheckNotQueued,
+    BrandNotSaved,
     ZoneSaved,
     ZoneNetworkApproved,
     ZoneNetworkRevoked,
@@ -125,12 +137,13 @@ pub enum Flash {
     RemoteWorkersOff,
 }
 
-const ALL: [Flash; 94] = [
+const ALL: [Flash; 106] = [
     Flash::AssetSaved,
     Flash::AssetKnown,
     Flash::AssetAccepted,
     Flash::AssetRejected,
     Flash::AssetNotACandidate,
+    Flash::AssetUnderVendor,
     Flash::RunStarted,
     Flash::RunStopping,
     Flash::RunAlreadyFinished,
@@ -207,11 +220,22 @@ const ALL: [Flash; 94] = [
     Flash::ManualFindingResolved,
     Flash::SubsidiarySaved,
     Flash::SubsidiaryDeleted,
+    Flash::VendorSaved,
+    Flash::VendorDeleted,
+    Flash::VendorCheckQueued,
+    Flash::VendorCheckNotQueued,
     Flash::PortfolioSaved,
     Flash::PortfolioDeleted,
     Flash::WafAuditSaved,
     Flash::WafAuditQueued,
     Flash::WafAuditNotQueued,
+    Flash::LookalikeWatchSaved,
+    Flash::LookalikeStateSaved,
+    Flash::LeakSettingsSaved,
+    Flash::LeakDataDeleted,
+    Flash::BrandCheckQueued,
+    Flash::BrandCheckNotQueued,
+    Flash::BrandNotSaved,
     Flash::ZoneSaved,
     Flash::ZoneNetworkApproved,
     Flash::ZoneNetworkRevoked,
@@ -230,6 +254,7 @@ impl Flash {
             Self::AssetAccepted => "asset_accepted",
             Self::AssetRejected => "asset_rejected",
             Self::AssetNotACandidate => "asset_not_a_candidate",
+            Self::AssetUnderVendor => "asset_under_vendor",
             Self::RunStarted => "run_started",
             Self::RunStopping => "run_stopping",
             Self::RunAlreadyFinished => "run_already_finished",
@@ -314,11 +339,22 @@ impl Flash {
             Self::ManualFindingResolved => "manual_finding_resolved",
             Self::SubsidiarySaved => "subsidiary_saved",
             Self::SubsidiaryDeleted => "subsidiary_deleted",
+            Self::VendorSaved => "vendor_saved",
+            Self::VendorDeleted => "vendor_deleted",
+            Self::VendorCheckQueued => "vendor_check_queued",
+            Self::VendorCheckNotQueued => "vendor_check_not_queued",
             Self::PortfolioSaved => "portfolio_saved",
             Self::PortfolioDeleted => "portfolio_deleted",
             Self::WafAuditSaved => "waf_audit_saved",
             Self::WafAuditQueued => "waf_audit_queued",
             Self::WafAuditNotQueued => "waf_audit_not_queued",
+            Self::LookalikeWatchSaved => "lookalike_watch_saved",
+            Self::LookalikeStateSaved => "lookalike_state_saved",
+            Self::LeakSettingsSaved => "leak_settings_saved",
+            Self::LeakDataDeleted => "leak_data_deleted",
+            Self::BrandCheckQueued => "brand_check_queued",
+            Self::BrandCheckNotQueued => "brand_check_not_queued",
+            Self::BrandNotSaved => "brand_not_saved",
         }
     }
 
@@ -336,7 +372,10 @@ impl Flash {
             | Self::ZoneScanNeedsAdmin
             | Self::RemoteWorkersOff
             | Self::JobNotRetried
-            | Self::WafAuditNotQueued => FlashKind::Problem,
+            | Self::WafAuditNotQueued
+            | Self::BrandCheckNotQueued
+            | Self::BrandNotSaved
+            | Self::VendorCheckNotQueued => FlashKind::Problem,
             _ => FlashKind::Success,
         }
     }
@@ -349,6 +388,9 @@ impl Flash {
                 "The asset was accepted. It is monitored but not actively tested until someone authorises that."
             }
             Self::AssetRejected => "The asset was rejected.",
+            Self::AssetUnderVendor => {
+                "Saved, but a name is under a vendor domain: no scan will test it while the vendor lists that domain."
+            }
             Self::AssetNotACandidate => "That asset is not waiting for a decision.",
             Self::RunStarted => "The scan was queued.",
             Self::RunStopping => "Stop requested. The scan ends when its current step has stopped.",
@@ -387,6 +429,15 @@ impl Flash {
             Self::RuleDeleted => "The alert rule was deleted.",
             Self::WafAuditSaved => "The WAF audit setting was saved.",
             Self::WafAuditQueued => "The WAF audit was queued. Its results show here as it runs.",
+            Self::LookalikeWatchSaved => "The lookalike watch setting was saved.",
+            Self::LookalikeStateSaved => "The state was saved.",
+            Self::LeakSettingsSaved => "The leaked credentials settings were saved.",
+            Self::LeakDataDeleted => "The key and every record were deleted.",
+            Self::BrandCheckQueued => "The check was queued. Results show here when it has run.",
+            Self::BrandCheckNotQueued => {
+                "Nothing was queued: it is off, ran in the last hour, or is running."
+            }
+            Self::BrandNotSaved => "That could not be saved.",
             Self::WafAuditNotQueued => {
                 "No audit was queued: it is switched off, or one was run in the last hour."
             }
@@ -428,6 +479,12 @@ impl Flash {
             Self::ManualFindingAdded => "The finding was added.",
             Self::ManualFindingResolved => "The finding was resolved.",
             Self::SubsidiarySaved => "The subsidiary was saved.",
+            Self::VendorSaved => "Saved.",
+            Self::VendorDeleted => "The vendor was deleted.",
+            Self::VendorCheckQueued => "A passive check was queued.",
+            Self::VendorCheckNotQueued => {
+                "No check was queued: checks are off or one is waiting already."
+            }
             Self::SubsidiaryDeleted => {
                 "The subsidiary was deleted. Its targets are now unassigned."
             }

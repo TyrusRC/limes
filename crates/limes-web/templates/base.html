@@ -29,6 +29,9 @@
       <input id="header-search" name="q" type="search" minlength="2" maxlength="100" required placeholder="Search assets, findings, CVEs">
     </form>
     {% endif %}
+    {%- include "_slot_command_palette.html" -%}
+    {%- include "_slot_theme_control.html" -%}
+    {%- include "_slot_notification_bell.html" %}
   </header>
   <div class="rail" id="rail" popover>
     <div class="rail-head">

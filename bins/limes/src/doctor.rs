@@ -3,6 +3,7 @@
 //! named by the variable that points at them (a secret pasted into such a variable would otherwise be shown).
 
 use crate::migrate;
+use limes_checks::geo::{self, GeoIp};
 use limes_config::Config;
 use limes_notify::SmtpConfig;
 use limes_pipeline::tool_check::{ToolState, check_tool, pinned_version, probe_program};
@@ -155,11 +156,11 @@ pub async fn run() -> Result<(), String> {
         Ok(worker) => Some(worker.tools_dir.clone()),
         Err(_) => setting("LIMES_TOOLS_DIR").map(PathBuf::from),
     };
-    let (nuclei, nmap_fallback) = worker.as_ref().map_or((true, false), |worker| {
-        (worker.nuclei, worker.nmap_fallback)
-    });
+    let (nuclei, nmap) = worker
+        .as_ref()
+        .map_or((true, true), |worker| (worker.nuclei, worker.nmap));
     match tools_dir.as_deref().map(ToolPaths::new) {
-        Some(Ok(tools)) => checks.extend(tool_checks(&tools, nuclei, nmap_fallback).await),
+        Some(Ok(tools)) => checks.extend(tool_checks(&tools, nuclei, nmap).await),
         _ => checks.push(Check::fail(
             "tools",
             "LIMES_TOOLS_DIR is not set to an absolute path",
@@ -175,11 +176,39 @@ pub async fn run() -> Result<(), String> {
     checks.push(work_dir_check(&work_dir));
 
     checks.extend(sandbox_checks().await);
+    checks.push(location_data_check(
+        setting("LIMES_GEOIP_DIR").map(PathBuf::from).as_deref(),
+    ));
 
     for check in &checks {
         println!("{check}");
     }
     outcome(&checks)
+}
+
+/// The data behind the country, network and provider tags. All of it is optional.
+fn location_data_check(directory: Option<&Path>) -> Check {
+    const NAME: &str = "location data";
+    let fix = "run scripts/fetch-geoip.sh into the directory LIMES_GEOIP_DIR names, then restart";
+    let Some(directory) = directory else {
+        return Check::warn(
+            NAME,
+            "LIMES_GEOIP_DIR is not set: addresses are only tagged public or private",
+            fix,
+        );
+    };
+    let (_, problems) = GeoIp::load(directory);
+    let missing: Vec<&str> = [geo::COUNTRY_FILE, geo::ASN_FILE, geo::RANGES_FILE]
+        .into_iter()
+        .filter(|name| !directory.join(name).is_file())
+        .collect();
+    if !problems.is_empty() {
+        Check::warn(NAME, problems.join("; "), fix)
+    } else if !missing.is_empty() {
+        Check::warn(NAME, format!("missing {}", missing.join(", ")), fix)
+    } else {
+        Check::ok(NAME, "country, network and provider files can be read")
+    }
 }
 
 fn outcome(checks: &[Check]) -> Result<(), String> {
@@ -311,12 +340,12 @@ async fn migration_check(pool: &PgPool) -> Check {
     }
 }
 
-async fn tool_checks(tools: &ToolPaths, nuclei: bool, nmap_fallback: bool) -> Vec<Check> {
+async fn tool_checks(tools: &ToolPaths, nuclei: bool, nmap: bool) -> Vec<Check> {
     let mut checks = Vec::new();
     for tool in Tool::ALL {
         let state = check_tool(tools, tool).await;
         let required = match tool {
-            Tool::Nmap => nmap_fallback,
+            Tool::Nmap => nmap,
             Tool::Nuclei => nuclei,
             _ => true,
         };
@@ -341,7 +370,8 @@ fn tool_check_line(tool: Tool, state: ToolState, required: bool) -> Check {
     let name = tool.binary_name();
     let pinned = pinned_version(tool).unwrap_or("unknown");
     let fix = if tool == Tool::Nmap {
-        "install the nmap package and link it into LIMES_TOOLS_DIR".to_owned()
+        "install the nmap package and link it into LIMES_TOOLS_DIR, or set LIMES_NMAP=false"
+            .to_owned()
     } else {
         format!("install {name} {pinned} into LIMES_TOOLS_DIR with scripts/fetch-tools.sh")
     };

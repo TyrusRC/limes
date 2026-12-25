@@ -1274,7 +1274,7 @@ async fn a_host_outside_the_roots_is_tested_as_a_web_site_only(pool: PgPool) {
     // A name below it that is authorised too is still a target of its own.
     authorised_host(&lab, "y.demo.vercel.app").await;
     let mut config = lab.config();
-    config.nmap_fallback = true;
+    config.nmap = true;
     config.nuclei = true;
     lab.nuclei_templates(&["CVE-2021-23017"]);
     lab.tool(

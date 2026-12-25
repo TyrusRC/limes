@@ -125,7 +125,7 @@
   {% if technologies.is_empty() %}
   <p class="muted">No scan has identified a technology yet.</p>
   {% else %}
-  <ul class="counts">{% for item in technologies %}<li><a href="{{ item.href }}">{{ item.label }} <strong>{{ item.count }}</strong></a></li>{% endfor %}</ul>
+  <ul class="counts">{% for item in technologies %}<li><a href="{{ item.href }}"><span>{% call ui::tech(item.label) %}{% endcall %}{{ item.label }}</span> <strong>{{ item.count }}</strong></a></li>{% endfor %}</ul>
   {% endif %}
 </section>
 </div>

@@ -51,6 +51,50 @@ const METADATA_V6: &[(Ipv6Addr, u8)] = &[
     (Ipv6Addr::new(0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254), 128), // Google Cloud
 ];
 
+/// What kind of address this is, as the automatic tags name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddressScope {
+    Public,
+    /// RFC 1918 and IPv6 unique-local.
+    Private,
+    /// Carrier-grade NAT, 100.64.0.0/10.
+    Cgnat,
+    /// Loopback, link-local, documentation, multicast and the other special ranges.
+    Reserved,
+}
+
+impl AddressScope {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Public => "public-ip",
+            Self::Private => "private-ip",
+            Self::Cgnat => "cgnat-ip",
+            Self::Reserved => "reserved-ip",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Public => "Public",
+            Self::Private => "Private",
+            Self::Cgnat => "CGNAT",
+            Self::Reserved => "Reserved",
+        }
+    }
+}
+
+pub fn address_scope(address: IpAddr) -> AddressScope {
+    if is_public_ip(address) {
+        AddressScope::Public
+    } else if matches!(address, IpAddr::V4(v4) if v4_in(v4, Ipv4Addr::new(100, 64, 0, 0), 10)) {
+        AddressScope::Cgnat
+    } else if is_internal_ip(address) {
+        AddressScope::Private
+    } else {
+        AddressScope::Reserved
+    }
+}
+
 /// True for an address of the ranges an internal zone may hold. IPv4-mapped IPv6 is not one.
 pub fn is_internal_ip(address: IpAddr) -> bool {
     match address {
@@ -184,6 +228,20 @@ mod tests {
             "2606:4700::1",
         ] {
             assert!(!target(text), "{text} should be refused");
+        }
+    }
+
+    #[test]
+    fn every_address_has_a_scope() {
+        for (text, scope) in [
+            ("8.8.8.8", AddressScope::Public),
+            ("10.0.0.1", AddressScope::Private),
+            ("fd12::1", AddressScope::Private),
+            ("100.64.0.1", AddressScope::Cgnat),
+            ("127.0.0.1", AddressScope::Reserved),
+            ("169.254.169.254", AddressScope::Reserved),
+        ] {
+            assert_eq!(address_scope(text.parse().unwrap()), scope, "{text}");
         }
     }
 

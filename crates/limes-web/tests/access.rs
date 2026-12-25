@@ -1,5 +1,6 @@
 //! Authorization: the access matrix over actor x route x method, the router walk, and the 404 rule.
 
+mod access_rows;
 mod support;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -168,6 +169,25 @@ async fn fixture(pool: PgPool) -> Fixture {
             .await
             .unwrap()
     );
+    let vendor = limes_db::vendors::VendorFields {
+        name: "Seeded vendor".into(),
+        tier: "low".into(),
+        ..Default::default()
+    };
+    limes_db::vendors::save(
+        &pool,
+        alpha,
+        None,
+        &vendor,
+        &["seeded.example".into()],
+        admin,
+        true,
+    )
+    .await
+    .unwrap();
+    limes_db::vendors::create_questionnaire(&pool, alpha, 1, "", None, admin)
+        .await
+        .unwrap();
     let portfolio = limes_db::portfolios::create(&pool, "Group", global)
         .await
         .unwrap()
@@ -337,13 +357,56 @@ impl Fixture {
         }
     }
 
+    /// A row for a route of project `alpha`, with the path parameters filled in from the fixture.
+    fn alpha(
+        &self,
+        method: &'static str,
+        template: &'static str,
+        fields: Vec<(&'static str, String)>,
+    ) -> Spec {
+        let ids = self.ids.alpha;
+        let alert_ids = self.alerts;
+        let path = template
+            .replace("{slug}", "alpha")
+            .replace("{user_id}", &self.target_id.to_string())
+            .replace("{target_id}", &ids.root.to_string())
+            .replace("{asset_id}", &ids.candidate.to_string())
+            .replace("{tag_id}", "1")
+            .replace("{run_id}", &ids.run.to_string())
+            .replace("{finding_id}", &ids.finding.to_string())
+            .replace("{request_id}", &ids.request.to_string())
+            .replace("{integration_id}", &alert_ids.integration.to_string())
+            .replace("{waiver_id}", &alert_ids.waiver.to_string())
+            .replace("{rule_id}", &alert_ids.rule.to_string())
+            .replace("{notification_id}", &alert_ids.notification.to_string())
+            .replace("{report_id}", &alert_ids.report.to_string())
+            .replace("{schedule_id}", &alert_ids.schedule.to_string())
+            .replace("{header_id}", &alert_ids.identity_header.to_string())
+            .replace("{subsidiary_id}", "1")
+            .replace("{portfolio_id}", "1")
+            .replace("{project_id}", &self.projects[1].to_string())
+            .replace("{exclusion_id}", "1")
+            .replace("{vendor_id}", "1")
+            .replace("{questionnaire_id}", "1")
+            .replace("{lookalike_id}", "1")
+            .replace("{zone_id}", &self.zone.zone.to_string())
+            .replace("{network_id}", &self.zone.network.to_string())
+            .replace("{enrolment_id}", &self.zone.enrolment.to_string())
+            .replace("{remote_worker_id}", &self.zone.worker.to_string())
+            .replace("{remediation_rule_id}", "1");
+        Spec {
+            method,
+            template,
+            path,
+            fields,
+        }
+    }
+
     /// Every route of the application with a valid request for it. Removal comes last because it is destructive.
     fn specs(&self) -> Vec<Spec> {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let target = self.target_id;
         let ids = self.ids.alpha;
-        let alert_ids = self.alerts;
-        let [alpha_id, beta_id] = self.projects;
+        let [alpha_id, _] = self.projects;
         let spec = |method, template, path: String, fields: Vec<(&'static str, String)>| Spec {
             method,
             template,
@@ -352,35 +415,8 @@ impl Fixture {
         };
         let plain =
             |method, template: &'static str| spec(method, template, template.to_owned(), vec![]);
-        let alpha = |method, template: &'static str, fields| {
-            let path = template
-                .replace("{slug}", "alpha")
-                .replace("{user_id}", &target.to_string())
-                .replace("{target_id}", &ids.root.to_string())
-                .replace("{asset_id}", &ids.candidate.to_string())
-                .replace("{tag_id}", "1")
-                .replace("{run_id}", &ids.run.to_string())
-                .replace("{finding_id}", &ids.finding.to_string())
-                .replace("{request_id}", &ids.request.to_string())
-                .replace("{integration_id}", &alert_ids.integration.to_string())
-                .replace("{waiver_id}", &alert_ids.waiver.to_string())
-                .replace("{rule_id}", &alert_ids.rule.to_string())
-                .replace("{notification_id}", &alert_ids.notification.to_string())
-                .replace("{report_id}", &alert_ids.report.to_string())
-                .replace("{schedule_id}", &alert_ids.schedule.to_string())
-                .replace("{header_id}", &alert_ids.identity_header.to_string())
-                .replace("{subsidiary_id}", "1")
-                .replace("{portfolio_id}", "1")
-                .replace("{project_id}", &beta_id.to_string())
-                .replace("{exclusion_id}", "1")
-                .replace("{zone_id}", &self.zone.zone.to_string())
-                .replace("{network_id}", &self.zone.network.to_string())
-                .replace("{enrolment_id}", &self.zone.enrolment.to_string())
-                .replace("{remote_worker_id}", &self.zone.worker.to_string())
-                .replace("{remediation_rule_id}", "1");
-            spec(method, template, path, fields)
-        };
-        vec![
+        let alpha = |method, template: &'static str, fields| self.alpha(method, template, fields);
+        let older = vec![
             plain("GET", "/healthz"),
             plain("GET", "/login"),
             spec(
@@ -613,6 +649,49 @@ impl Fixture {
             alpha(
                 "POST",
                 "/projects/{slug}/subsidiaries/{subsidiary_id}/delete",
+                vec![],
+            ),
+            alpha("GET", "/projects/{slug}/vendors", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/vendors",
+                vec![
+                    ("name", "Matrix vendor".into()),
+                    ("domains", "vendor.example".into()),
+                    ("tier", "low".into()),
+                ],
+            ),
+            alpha("GET", "/projects/{slug}/vendors.csv", vec![]),
+            alpha("POST", "/projects/{slug}/vendors/settings", vec![]),
+            alpha("GET", "/projects/{slug}/vendors/{vendor_id}", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/vendors/{vendor_id}",
+                vec![
+                    ("name", "Seeded vendor".into()),
+                    ("domains", "seeded.example".into()),
+                    ("tier", "low".into()),
+                ],
+            ),
+            alpha("POST", "/projects/{slug}/vendors/{vendor_id}/check", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/vendors/{vendor_id}/questionnaires",
+                vec![],
+            ),
+            alpha(
+                "GET",
+                "/projects/{slug}/vendors/{vendor_id}/questionnaires/{questionnaire_id}",
+                vec![],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/vendors/{vendor_id}/questionnaires/{questionnaire_id}",
+                vec![],
+            ),
+            alpha(
+                "POST",
+                "/projects/{slug}/vendors/{vendor_id}/delete",
                 vec![],
             ),
             plain("GET", "/portfolios"),
@@ -960,6 +1039,26 @@ impl Fixture {
                 "/projects/{slug}/exclusions/{exclusion_id}/delete",
                 vec![],
             ),
+            alpha("GET", "/projects/{slug}/lookalikes", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/lookalikes/settings",
+                vec![("enabled", "on".into())],
+            ),
+            alpha("POST", "/projects/{slug}/lookalikes/run", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/lookalikes/{lookalike_id}/state",
+                vec![("state", "watching".into())],
+            ),
+            alpha("GET", "/projects/{slug}/leaked-credentials", vec![]),
+            alpha(
+                "POST",
+                "/projects/{slug}/leaked-credentials/settings",
+                vec![("retention_days", "90".into())],
+            ),
+            alpha("POST", "/projects/{slug}/leaked-credentials/run", vec![]),
+            alpha("POST", "/projects/{slug}/leaked-credentials/delete", vec![]),
             alpha("GET", "/projects/{slug}/zones", vec![]),
             alpha(
                 "POST",
@@ -1068,7 +1167,10 @@ impl Fixture {
                 "/projects/{slug}/reports/{report_id}/delete",
                 vec![],
             ),
-        ]
+        ];
+        let mut rows = access_rows::rows(self);
+        rows.extend(older);
+        rows
     }
 }
 

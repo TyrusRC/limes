@@ -39,7 +39,7 @@
   <tbody>
     {% for row in rows %}
     <tr>
-      <th scope="row" class="scan-text"><a href="{{ row.href }}">{{ row.technology.name }}<span class="visually-hidden">: show services</span></a></th>
+      <th scope="row" class="scan-text"><a href="{{ row.href }}">{% call ui::tech(row.technology.name) %}{% endcall %}{{ row.technology.name }}<span class="visually-hidden">: show services</span></a></th>
       <td class="scan-text">{% for version in row.technology.versions %}<span class="pill">{{ version }}</span> {% endfor %}</td>
       <td>{% for source in row.sources %}{{ source }}{% if !loop.last %}, {% endif %}{% endfor %}</td>
       <td class="scan-text">{% if row.technology.host_count > 1 %}<details class="hosts"><summary>{{ row.technology.host_count }} hosts</summary><ul>{% for host in row.technology.hosts %}<li><a href="{{ base }}/assets/{{ host.id }}">{{ host.value }}</a></li>{% endfor %}</ul>{% if row.unnamed_hosts > 0 %}<span class="muted">and {{ row.unnamed_hosts }} more</span>{% endif %}</details>{% else %}{% for host in row.technology.hosts %}<a href="{{ base }}/assets/{{ host.id }}">{{ host.value }}</a>{% endfor %}{% endif %}</td>

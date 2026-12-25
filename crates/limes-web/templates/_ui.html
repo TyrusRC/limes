@@ -3,6 +3,9 @@
 {# An icon of src/icons.svg, drawn inline. It is decoration: the text beside it, or an aria-label, says what it means. #}
 {% macro icon(name) %}{{ crate::icons::icon(name) }}{% endmacro %}
 
+{# The logo or a generic icon of a detected technology. Its name is always written beside it. #}
+{% macro tech(name) %}{{ crate::icons::technology(name) }}{% endmacro %}
+
 {# A time as people say it, with the exact one on hover. #}
 {% macro when(at) %}<time title="{{ at|when }}">{{ at|ago }}</time>{% endmacro %}
 

@@ -361,6 +361,7 @@ fn observation_of(finding: RawFinding, scope: &Scope) -> Option<Observation> {
                 product: optional_text(finding.product.as_deref(), MAX_LABEL_CHARS),
                 version: optional_text(finding.version.as_deref(), MAX_LABEL_CHARS),
                 not_probed: finding.not_probed,
+                scripts: Default::default(),
             }),
         }),
         OS_GUESS_TYPE => os_guess_of(&finding, host, address),

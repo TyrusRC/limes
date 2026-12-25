@@ -89,8 +89,8 @@ CMD ["renderer"]
 
 # The application image. It is last so that a build without `--target` makes it.
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
-# ca-certificates: TLS verification for outbound requests. nmap: the optional fallback that identifies services groma
-# could not (`LIMES_NMAP_FALLBACK`); it is the distribution package of the pinned base image, linked into the tools
+# ca-certificates: TLS verification for outbound requests. nmap: identifies the services groma could not fully
+# (on unless `LIMES_NMAP=false`); it is the distribution package of the pinned base image, linked into the tools
 # directory so every scanner is run by one absolute path.
 # nmap is pinned to the version the trixie archive holds for this base image (checked against
 # api.ftp-master.debian.org/madison?package=nmap&s=trixie: 7.95+dfsg-3). Limits: apt resolves it from the live
