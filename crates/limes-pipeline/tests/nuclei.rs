@@ -5,7 +5,10 @@ mod support;
 
 use limes_core::scan_level::ScanLevel;
 use limes_db::scans::RunMode;
-use limes_pipeline::{DatabaseFindingSink, NoIdentity, Worker};
+use limes_pipeline::{
+    BoxFuture, DatabaseFindingSink, IdentityError, IdentityHeader, IdentityProvider, NoIdentity,
+    Worker,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -790,22 +793,39 @@ fn gated_runs(lab: &Lab) -> usize {
     std::fs::read_to_string(lab.tools_dir().join("gated.log")).map_or(0, |log| log.lines().count())
 }
 
-#[sqlx::test(migrator = "limes_db::MIGRATOR")]
-async fn a_gated_template_runs_once_until_a_person_resolves_its_finding(pool: PgPool) {
-    let lab = lab(pool).await;
-    let found = format!(
-        r#"{{"template-id":"{GATED}","template":"gated/{GATED}.yaml","info":{{"name":"Default login","severity":"high"}},"matched-at":"{SERVICE}/login"}}"#
-    );
-    gated_bundle(&lab, &format!("echo '{found}'"));
-    let worker = worker(&lab);
-    let finding = || async {
-        sqlx::query_as::<_, (i64, String)>(
-            "SELECT id, status FROM findings WHERE evidence ->> 'id' = $1",
-        )
-        .bind(GATED)
+/// Attempts with a side effect that gave no result.
+async fn gated_unknown(lab: &Lab) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM gated_template_runs WHERE outcome = 'unknown'")
         .fetch_one(&lab.pool)
         .await
         .unwrap()
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_gated_template_runs_once_until_a_person_resolves_its_finding(pool: PgPool) {
+    let lab = lab(pool).await;
+    // One template, two locations of one service: two findings.
+    let found = |path: &str| {
+        format!(
+            r#"{{"template-id":"{GATED}","template":"gated/{GATED}.yaml","info":{{"name":"Default login","severity":"high"}},"matched-at":"{SERVICE}/{path}"}}"#
+        )
+    };
+    gated_bundle(
+        &lab,
+        &format!("echo '{}'\necho '{}'", found("admin"), found("login")),
+    );
+    let worker = worker(&lab);
+    let found = || async {
+        sqlx::query_as::<_, (i64, String)>(
+            "SELECT id, status FROM findings WHERE evidence ->> 'id' = $1 ORDER BY id",
+        )
+        .bind(GATED)
+        .fetch_all(&lab.pool)
+        .await
+        .unwrap()
+    };
+    let resolve = |project: i64, id: i64| {
+        limes_db::manual_findings::resolve(&lab.pool, project, id, lab.user, "changed it")
     };
 
     scan_level(&lab, &worker, ScanLevel::Standard).await;
@@ -813,13 +833,16 @@ async fn a_gated_template_runs_once_until_a_person_resolves_its_finding(pool: Pg
     scan_level(&lab, &worker, ScanLevel::Maximum).await;
     let first = gated_runs(&lab);
     assert!(first > 0);
-    let (id, status) = finding().await;
-    assert_eq!(status, "open");
+    let findings = found().await;
+    assert_eq!(findings.len(), 2);
+    assert!(findings.iter().all(|(_, status)| status == "open"));
+    let attempted = gated_unknown(&lab).await;
+    assert_eq!(attempted, 0, "a read report is a result");
 
     // Skipped: nothing runs, the finding stays as it is and the run says what it left out.
     scan_level(&lab, &worker, ScanLevel::Maximum).await;
     assert_eq!(gated_runs(&lab), first);
-    assert_eq!(finding().await.1, "open");
+    assert!(found().await.iter().all(|(_, status)| status == "open"));
     let skipped: i64 =
         sqlx::query_scalar("SELECT count(*) FROM gated_template_skips WHERE template_id = $1")
             .bind(GATED)
@@ -828,14 +851,27 @@ async fn a_gated_template_runs_once_until_a_person_resolves_its_finding(pool: Pg
             .unwrap();
     assert!(skipped > 0);
 
-    let resolved =
-        limes_db::manual_findings::resolve(&lab.pool, lab.project, id, lab.user, "changed it")
-            .await
-            .unwrap();
-    assert!(resolved);
+    // Another project's id does nothing.
+    let other = limes_db::projects::create(&lab.pool, "other", "other", lab.user)
+        .await
+        .unwrap()
+        .id;
+    assert!(!resolve(other, findings[0].0).await.unwrap());
+    assert!(found().await.iter().all(|(_, status)| status == "open"));
+
+    // Every finding can be resolved, and the check stays used up while one of them is open.
+    assert!(resolve(lab.project, findings[0].0).await.unwrap());
+    scan_level(&lab, &worker, ScanLevel::Maximum).await;
+    assert_eq!(gated_runs(&lab), first);
+    assert!(resolve(lab.project, findings[1].0).await.unwrap());
     scan_level(&lab, &worker, ScanLevel::Maximum).await;
     assert_eq!(gated_runs(&lab), first + 1);
-    assert_eq!(finding().await.1, "regressed");
+    assert!(
+        found()
+            .await
+            .iter()
+            .all(|(_, status)| status == "regressed")
+    );
     scan_level(&lab, &worker, ScanLevel::Maximum).await;
     assert_eq!(gated_runs(&lab), first + 1);
 }
@@ -848,6 +884,74 @@ async fn a_gated_run_that_fails_is_not_repeated(pool: PgPool) {
     scan_level(&lab, &worker, ScanLevel::Maximum).await;
     let first = gated_runs(&lab);
     assert!(first > 0);
+    assert!(gated_unknown(&lab).await > 0);
     scan_level(&lab, &worker, ScanLevel::Maximum).await;
     assert_eq!(gated_runs(&lab), first);
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn light_and_custom_scans_never_run_a_gated_template(pool: PgPool) {
+    let lab = lab(pool).await;
+    // A light scan needs something of its own to run.
+    let directory = lab.tools_dir().join("nuclei-templates/http/exposures");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join("env-file.yaml"),
+        "id: env-file\ninfo:\n  name: x\n  tags: exposure\nhttp:\n  - raw:\n# digest: 00\n",
+    )
+    .unwrap();
+    gated_bundle(&lab, "");
+    let worker = worker(&lab);
+    for level in [ScanLevel::Light, ScanLevel::Custom] {
+        scan_level(&lab, &worker, level).await;
+        assert_eq!(gated_runs(&lab), 0, "{level:?}");
+    }
+}
+
+/// A secret header and a plain one.
+struct MixedIdentity;
+
+impl IdentityProvider for MixedIdentity {
+    fn headers<'a>(
+        &'a self,
+        _project_id: i64,
+        _asset_id: i64,
+    ) -> BoxFuture<'a, Result<Vec<IdentityHeader>, IdentityError>> {
+        Box::pin(async {
+            let header = |name: &str, value: &str, is_secret| IdentityHeader {
+                name: name.to_owned(),
+                value: value.to_owned(),
+                is_secret,
+            };
+            Ok(vec![
+                header("Authorization", "Bearer scan-secret", true),
+                header("X-Scan-Marker", "limes-marker", false),
+            ])
+        })
+    }
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_gated_run_sends_the_plain_identity_headers_only(pool: PgPool) {
+    let lab = lab(pool).await;
+    let sent = lab.tools_dir().join("gated.headers");
+    gated_bundle(
+        &lab,
+        &format!(
+            "while [ $# -gt 0 ]; do [ \"$1\" = -H ] && cat \"$2\" >> '{}'; shift; done",
+            sent.display()
+        ),
+    );
+    let mut config = lab.config();
+    config.nuclei = true;
+    let worker = lab.worker_with(
+        config,
+        FakeResolver::public(),
+        Arc::new(MixedIdentity),
+        Arc::new(DatabaseFindingSink::new(lab.pool.clone())),
+    );
+    scan_level(&lab, &worker, ScanLevel::Maximum).await;
+    let sent = std::fs::read_to_string(sent).unwrap();
+    assert!(sent.contains("X-Scan-Marker: limes-marker"), "{sent}");
+    assert!(!sent.contains("scan-secret"), "{sent}");
 }

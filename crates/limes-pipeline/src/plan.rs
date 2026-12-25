@@ -466,6 +466,8 @@ fn nuclei_invocations(
     };
     let protocols = input.scan_profile.run_protocols();
     let mut runs = Vec::new();
+    // The headers file of a gated run, per identity group.
+    let mut gated_headers = BTreeMap::new();
     for (index, group) in input.identity_groups.iter().enumerate() {
         if !protocols.contains(&ScanProtocol::Http) {
             break;
@@ -486,6 +488,28 @@ fn nuclei_invocations(
             )?;
             Some(secret_file_path(&reference)?)
         };
+        // No identity secret goes with a gated run: a login by the scan identity would look like a default password
+        // that works. The other headers (User-Agent, markers) still do.
+        let gated_file = if has_secret(&group.headers) {
+            let plain: Vec<IdentityHeader> = group
+                .headers
+                .iter()
+                .filter(|header| !header.is_secret)
+                .cloned()
+                .collect();
+            if plain.is_empty() {
+                None
+            } else {
+                let reference = input.secrets.add(
+                    &indexed("nuclei-gated-headers", "", index),
+                    &header_lines(&plain)?,
+                )?;
+                Some(secret_file_path(&reference)?)
+            }
+        } else {
+            headers_file.clone()
+        };
+        gated_headers.insert(index, gated_file);
         let lines = urls.iter().map(ToString::to_string).collect();
         runs.push((ScanProtocol::Http, index, lines, headers_file));
     }
@@ -570,8 +594,7 @@ fn nuclei_invocations(
             }
         }
     }
-    // Last, so that a run that stops early has not used them up. No identity secrets go with them: a login by the
-    // scan identity would look like a default password that works.
+    // Last, so that a run that stops early has not used them up.
     for (index, batch, plain_run, services) in gated {
         for id in gated_ids() {
             let file = input
@@ -585,19 +608,10 @@ fn nuclei_invocations(
                 .job_dir
                 .join(format!("nuclei-errors-{id}-{index}-{batch}.jsonl"));
             let urls_file = input.job_dir.join(format!("urls-{id}-{index}-{batch}.txt"));
-            let headers_file = if input.identity_groups[index]
-                .headers
-                .iter()
-                .any(|header| header.is_secret)
-            {
-                None
-            } else {
-                plain_run.headers_file.clone()
-            };
             let argv = build_nuclei_argv(&NucleiInput {
                 urls_file: FilePath::parse(&urls_file).map_err(invalid)?,
                 error_log: FilePath::parse(&error_log).map_err(invalid)?,
-                headers_file,
+                headers_file: gated_headers.get(&index).cloned().flatten(),
                 gated: Some(id),
                 ..plain_run.clone()
             });

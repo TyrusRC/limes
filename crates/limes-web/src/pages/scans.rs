@@ -161,6 +161,8 @@ struct RunStatusFragment {
     jobs: Vec<JobView>,
     /// Checks with side effects this run left out: service and template id.
     skipped: Vec<(String, String)>,
+    /// Checks with side effects the ended run tried without getting a result.
+    unknown: Vec<(String, String)>,
     is_active: bool,
     can_stop: bool,
     poll_seconds: u8,
@@ -564,8 +566,14 @@ async fn load_status(
         String::new()
     };
     let skipped = gated::skipped(&state.pool, project_id, run_id).await?;
+    let unknown = if is_active {
+        Vec::new()
+    } else {
+        gated::unknown(&state.pool, project_id, run_id).await?
+    };
     Ok(Some(RunStatusFragment {
         skipped,
+        unknown,
         progress,
         retry_stage,
         csrf_token: principal.page().csrf_token,

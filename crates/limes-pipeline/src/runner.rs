@@ -138,6 +138,8 @@ enum Finish {
         vigil: Option<Box<VigilCoverage>>,
         /// Only for the network stage: see [`FindingBatch::unchecked_ports`].
         unchecked_ports: BTreeSet<(i64, u16)>,
+        /// `(service, template id)` of the gated runs that gave a result.
+        gated_completed: Vec<(String, &'static str)>,
     },
     Cancelled {
         pending: Pending,
@@ -355,6 +357,7 @@ where
                 nuclei: None,
                 vigil: None,
                 unchecked_ports: BTreeSet::new(),
+                gated_completed: Vec::new(),
             });
         }
         without_edge
@@ -471,6 +474,7 @@ where
     // finished, with the last failure.
     let mut untested_services: BTreeSet<String> = BTreeSet::new();
     let mut has_finished_batch = false;
+    let mut gated_completed = Vec::new();
     let mut batch_failure: Option<Finish> = None;
     let mut incomplete_hosts: HashSet<IpAddr> = HashSet::new();
     let mut has_unplaced_gap = false;
@@ -586,6 +590,8 @@ where
             apply_pending(env, info, &mut pending).await?;
         }
         pending.source = invocation.tool.binary_name();
+        // Services this gated run was recorded for.
+        let mut attempted = BTreeSet::new();
         if let Some(batch) = &invocation.batch {
             // The stage runs for hours: what was vetted at its start may not hold any more.
             let vetted = nuclei_stage::vet_batch(env, info.project_id, info.asset_id, batch).await;
@@ -610,6 +616,7 @@ where
                     if allowed.is_empty() {
                         continue;
                     }
+                    attempted = nuclei_stage::service_keys(ScanProtocol::Http, &allowed);
                     allowed
                 }
                 None => allowed,
@@ -675,10 +682,8 @@ where
                     }
                     Ok(Report::Nuclei(mut found, errors)) => {
                         has_finished_batch = true;
-                        let is_gated = invocation
-                            .batch
-                            .as_ref()
-                            .is_some_and(|batch| batch.gated.is_some());
+                        let gated_template =
+                            invocation.batch.as_ref().and_then(|batch| batch.gated);
                         crate::observation_redaction::redact_observations(&redactor, &mut found);
                         for observation in found {
                             if matches!(observation, Observation::Finding { .. }) {
@@ -689,7 +694,22 @@ where
                                 pending.observations.push(observation);
                             }
                         }
-                        if is_gated {
+                        if let Some(template) = gated_template {
+                            // A service with any error may not have been asked at all.
+                            if !errors.unattributed {
+                                gated_completed.extend(
+                                    std::mem::take(&mut attempted)
+                                        .into_iter()
+                                        .filter(|service| {
+                                            !errors.given_up.contains(service)
+                                                && !errors
+                                                    .failed
+                                                    .iter()
+                                                    .any(|(at, _)| at == service)
+                                        })
+                                        .map(|service| (service, template)),
+                                );
+                            }
                             continue;
                         }
                         nuclei_errors.given_up.extend(errors.given_up);
@@ -852,6 +872,7 @@ where
         nuclei,
         vigil: vigil.map(Box::new),
         unchecked_ports,
+        gated_completed,
     })
 }
 
@@ -917,6 +938,7 @@ where
         nuclei: None,
         vigil: None,
         unchecked_ports: BTreeSet::new(),
+        gated_completed: Vec::new(),
     })
 }
 
@@ -963,6 +985,7 @@ async fn run_checks<R>(
         nuclei: None,
         vigil: None,
         unchecked_ports: BTreeSet::new(),
+        gated_completed: Vec::new(),
     })
 }
 
@@ -1618,6 +1641,7 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
             nuclei,
             vigil,
             unchecked_ports,
+            gated_completed,
         } => {
             let removal = Removal {
                 asset_ids: covered_asset_ids.clone(),
@@ -1653,7 +1677,8 @@ async fn finalize<R>(env: &Env<R>, info: &JobInfo, finish: Finish) -> Result<(),
                     return end_job(env, info, &Pending::empty(), end).await;
                 }
             }
-            if let Err(error) = complete_job(env, info, &pending, &removal).await {
+            if let Err(error) = complete_job(env, info, &pending, &removal, &gated_completed).await
+            {
                 tracing::error!(job_id = info.queue_job_id, %error, "the final batch failed");
                 let end = End::Failed {
                     error: "storing the final batch failed".to_owned(),
@@ -1672,6 +1697,7 @@ async fn complete_job<R>(
     info: &JobInfo,
     pending: &Pending,
     removal: &Removal,
+    gated_completed: &[(String, &str)],
 ) -> Result<(), PipelineError> {
     let mut transaction = env.pool.begin().await?;
     let run = scans::lock_run(&mut transaction, info.project_id, info.run_id).await?;
@@ -1688,6 +1714,13 @@ async fn complete_job<R>(
         return Ok(());
     }
     set_scan_job_final(&mut transaction, info, JobStatus::Succeeded, None).await?;
+    gated::complete(
+        &mut transaction,
+        info.project_id,
+        info.run_id,
+        gated_completed,
+    )
+    .await?;
     let web_only = is_web_only(&mut transaction, info.project_id, info.asset_id).await?;
     if run.run_status() != RunStatus::Cancelling
         && let Some(next) = next_stage_for(

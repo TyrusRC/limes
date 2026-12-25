@@ -147,9 +147,10 @@ A scan also has a level, set when you start it and, per target, for its schedule
 
 A `maximum` scan also tries the default password of a few common admin panels (`scripts/gated-templates.txt`). Because
 a failed login can lock an account, each of these checks runs once per service: later scans list it under **Skipped
-checks** on the run page. If it found something, fix it and resolve the finding with a note; the next `maximum` scan
-then runs the check once more, and a match reopens the finding as `regressed`. A check that found nothing does not run
-again on that service.
+checks** on the run page. If it found something, fix it and resolve every finding it produced with a note; the next
+`maximum` scan then runs the check once more, and a match reopens the finding as `regressed`. A check that found nothing does not run
+again on that service. If a run stopped, failed or could not read the result, its page lists the check as "attempted,
+result unknown": verify that service yourself.
 
 Raw network and javascript templates of nuclei are not run at any level. A host outside your root domains gets the web
 checks only. A scan closes only what it asked again: a `standard` scan leaves DNS and TLS findings as they are, a port

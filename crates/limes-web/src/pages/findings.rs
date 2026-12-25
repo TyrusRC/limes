@@ -236,8 +236,9 @@ async fn render_detail(
     let is_manual = finding.source == "manual";
     let by_gated_template =
         limes_db::gated::produced(&state.pool, scope.project().id, finding_id).await?;
-    // A manual finding is never proven fixed by a scan, so no re-check or claim is offered.
-    let recheck_asset_id = if is_manual {
+    // No scan proves these fixed, so no re-check or claim is offered.
+    let needs_person = is_manual || by_gated_template;
+    let recheck_asset_id = if needs_person {
         None
     } else {
         findings::recheck_target(&state.pool, scope.project().id, finding.asset_id).await?
@@ -286,7 +287,7 @@ async fn render_detail(
             has_attack_path,
             timeline,
             claims,
-            can_claim_fix: can_act && is_unresolved && !is_manual,
+            can_claim_fix: can_act && is_unresolved && !needs_person,
             text_cwe: text
                 .as_ref()
                 .filter(|text| is_manual && !text.cwe.is_empty())
@@ -295,7 +296,7 @@ async fn render_detail(
             resolutions,
             // A waived finding can still be resolved: the stored status is what counts.
             can_resolve: can_act
-                && (is_manual || by_gated_template)
+                && needs_person
                 && matches!(finding.status.as_str(), "open" | "regressed"),
             recheck_asset_id,
             accept_page,
@@ -506,10 +507,12 @@ pub async fn claim_fix(
         )
         .await;
     }
-    if finding.source == "manual" {
+    if finding.source == "manual"
+        || limes_db::gated::produced(&state.pool, scope.project().id, finding_id).await?
+    {
         return refuse(
             StatusCode::CONFLICT,
-            "No scan can prove a manual finding fixed. Resolve it with a note instead.",
+            "No scan can prove this finding fixed. Resolve it with a note instead.",
         )
         .await;
     }

@@ -404,8 +404,8 @@ pub async fn create(
     Ok(finding_id)
 }
 
-/// Marks an open manual finding, or one of a gated template, fixed with the person's note; for the latter this also
-/// allows its template to run once more. `false` when the finding is neither or is already closed.
+/// Marks an open manual finding, or one of a gated template, fixed with the person's note. For the latter, once no
+/// finding of the same attempt is open, its template may run once more. `false` when the finding is neither or is already closed.
 pub async fn resolve(
     pool: &PgPool,
     project_id: i64,
@@ -418,12 +418,13 @@ pub async fn resolve(
         return Err(DbError::Invalid);
     }
     let mut transaction = pool.begin().await?;
+    crate::gated::lock_attempts(&mut transaction, project_id, finding_id).await?;
     let closed = sqlx::query(
         "UPDATE findings f SET status = 'fixed', fixed_at = now()
          FROM finding_definitions d
          WHERE f.project_id = $1 AND f.id = $2 AND d.id = f.definition_id
            AND (d.source = 'manual' OR EXISTS (
-                   SELECT 1 FROM gated_template_runs g WHERE g.project_id = f.project_id AND g.finding_id = f.id))
+                   SELECT 1 FROM gated_finding_links l WHERE l.project_id = f.project_id AND l.finding_id = f.id))
            AND f.status IN ('open', 'regressed')",
     )
     .bind(project_id)
@@ -434,13 +435,7 @@ pub async fn resolve(
     if closed == 0 {
         return Ok(false);
     }
-    sqlx::query(
-        "UPDATE gated_template_runs SET released = true WHERE project_id = $1 AND finding_id = $2",
-    )
-    .bind(project_id)
-    .bind(finding_id)
-    .execute(&mut *transaction)
-    .await?;
+    crate::gated::release(&mut transaction, project_id, finding_id).await?;
     sqlx::query(
         "INSERT INTO finding_resolutions (project_id, finding_id, actor_id, note) VALUES ($1, $2, $3, $4)",
     )

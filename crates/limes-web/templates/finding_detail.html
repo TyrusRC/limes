@@ -36,7 +36,7 @@
 {% if can_resolve %}
 {% call ui::drawer("resolve", "Resolve this finding", is_open) %}
 <p class="muted">Marks the finding fixed. No scan does this for this finding, so say how you know.</p>
-{% if manual.is_none() %}<p class="muted">The check behind it tries default credentials and runs once per service: resolving lets the next maximum scan run it once more.</p>{% endif %}
+{% if manual.is_none() %}<p class="muted">The check behind it tries default credentials and runs once per service: once every finding it produced on the service is resolved, the next maximum scan runs it once more.</p>{% endif %}
 <form method="post" action="{{ base }}/findings/{{ finding.id }}/resolve">
   <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
   <div class="field">

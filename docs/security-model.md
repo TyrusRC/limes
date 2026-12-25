@@ -95,11 +95,13 @@ What is built, and how it is protected.
   (a failed login can lock an account). The image build puts them in `gated/`, outside every directory a level runs,
   and fails if one is missing or could contact another service. Only a `maximum` scan (started by a person or by a
   schedule) runs them, never `light`, `standard` or `custom`, and never against a host outside the owned roots. Each
-  has its own nuclei run with that one file, `-retries 0`, only the `default-login` tag lifted, and no scan identity
-  secrets. The limit is one attempt per project, service (`host:port`) and template: the worker records it in
+  has its own nuclei run with that one file, `-retries 0`, only the `default-login` tag lifted, and the scan identity's
+  non-secret headers only. The limit is one attempt per project, service (`host:port`) and template: the worker records it in
   `gated_template_runs` before nuclei starts, so a crash, retry or failed run never repeats it. The record is not part
   of coverage: a scan that skips a check never closes its finding, and no scan closes a finding of these templates at
-  all. Only a person resolving that finding (with a note, audited) allows one more run; waiving it does not. A check
+  all. Only a person resolving every finding of
+  that attempt (with a note, audited) allows one more run; waiving does not. No fix claim or re-check is offered for
+  them. A run that stopped, failed or could not read the result lists the check as "attempted, result unknown". A check
   that found nothing, or whose result was lost because the run stopped, is not run again on that service. Two names
   for one server count as two services. The run page lists what was skipped. Templates that write to the target stay
   excluded.

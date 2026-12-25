@@ -759,6 +759,42 @@ async fn accepting_a_new_page_closes_the_finding_and_a_reader_may_not(pool: PgPo
 }
 
 #[sqlx::test(migrator = "limes_db::MIGRATOR")]
+async fn a_finding_of_a_gated_template_takes_no_fix_claim(pool: PgPool) {
+    let lab = lab(pool).await;
+    let (service, template) = ("app.example.com:443", "panel-default-login");
+    assert!(
+        limes_db::gated::claim(&lab.pool, lab.project, lab.ids.run, service, template)
+            .await
+            .unwrap()
+    );
+    let mut connection = lab.pool.acquire().await.unwrap();
+    limes_db::gated::link_finding(
+        &mut connection,
+        lab.project,
+        service,
+        template,
+        lab.ids.finding,
+    )
+    .await
+    .unwrap();
+    drop(connection);
+    let path = format!("/projects/alpha/findings/{}", lab.ids.finding);
+    let detail = text(lab.app.get(&lab.standard, &path).await).await;
+    assert!(detail.contains("Resolve this finding"));
+    assert!(!detail.contains("Claim this is fixed") && !detail.contains("Re-check this asset"));
+    let claim = lab
+        .app
+        .post(
+            &lab.standard,
+            &format!("{path}/claim-fix"),
+            &[("note", "x")],
+        )
+        .await;
+    assert_eq!(claim.status(), StatusCode::CONFLICT);
+    assert!(text(claim).await.contains("Resolve it with a note"));
+}
+
+#[sqlx::test(migrator = "limes_db::MIGRATOR")]
 async fn claiming_a_fix_records_it_but_never_closes_the_finding(pool: PgPool) {
     let lab = lab(pool).await;
     let path = format!("/projects/alpha/findings/{}", lab.ids.finding);

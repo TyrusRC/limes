@@ -24,6 +24,19 @@
     </form>
     {% endif %}
   </section>
+  {% if !unknown.is_empty() %}
+  <h2>Checks attempted, result unknown</h2>
+  <p class="muted">The run stopped, failed or could not read the result. These checks try default credentials and are not repeated: verify these services yourself.</p>
+  <table>
+    <caption class="visually-hidden">Checks attempted without a result</caption>
+    <thead><tr><th scope="col">Service</th><th scope="col">Check</th><th scope="col">Outcome</th></tr></thead>
+    <tbody>
+      {% for (service, template) in unknown %}
+      <tr><td>{{ service }}</td><td><code>{{ template }}</code></td><td>attempted, result unknown</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
   {% if !skipped.is_empty() %}
   <h2>Skipped checks</h2>
   <p class="muted">These checks try default credentials, so each runs once per service. They run again after a person resolves the finding they produced.</p>
