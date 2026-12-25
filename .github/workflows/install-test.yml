@@ -23,29 +23,34 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        # amd64 only: the pinned scanner tools exist for no other architecture.
         image:
           - debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
           - ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # install.sh takes units and scanner pins from the checkout, so it must be the tag under test.
+          ref: ${{ inputs.version }}
       - name: Install and smoke test
         env:
           IMAGE: ${{ matrix.image }}
           LIMES_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          if [[ ! -f scripts/install.sh ]]; then
-            echo "::error::scripts/install.sh does not exist yet"; exit 1
+          # The installer needs systemd, so the clean image gets it and boots it.
+          printf 'FROM %s\nRUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus ca-certificates curl\n' \
+            "$IMAGE" | docker build -t limes-smoke -
+          docker run --detach --name smoke --privileged --cgroupns=host --tmpfs /run --tmpfs /run/lock \
+            --volume /sys/fs/cgroup:/sys/fs/cgroup:rw --volume "$PWD:/src:ro" limes-smoke /sbin/init
+          timeout 60 sh -c 'until docker exec smoke test -d /run/systemd/system; do sleep 1; done'
+          docker exec smoke systemctl is-system-running --wait || true
+          # LANG: a new PostgreSQL cluster takes its encoding from it, and the image sets none.
+          if ! docker exec --env LANG=C.UTF-8 --env LIMES_VERSION --workdir /src smoke bash scripts/install.sh; then
+            docker exec smoke journalctl --no-pager -n 200; exit 1
           fi
-          docker run --rm --env LIMES_VERSION --volume "$PWD:/src:ro" --workdir /src "$IMAGE" sh -euc '
-            apt-get update
-            apt-get install -y --no-install-recommends ca-certificates curl
-            sh scripts/install.sh
-            limes --version
-            limes doctor
-          '
+          docker exec smoke limesctl --version
+          docker exec smoke limesctl doctor

@@ -33,9 +33,12 @@ First release: attack-surface management for the root domains you own.
   checks on what is open. Scheduled scans of them are off until turned on.
   A project admin confirms each address or network before it is scanned, those added before the upgrade included.
 
-#### Static binaries
+#### Native install
 - Releases also carry static (musl) `limes` binaries for x86_64 and aarch64 Linux, with `SHA256SUMS` and build
   provenance, and an install test on clean Debian and Ubuntu containers.
+- `scripts/install.sh` installs that binary on Debian or Ubuntu (amd64) without Docker or compiling, with the
+  distribution's PostgreSQL and hardened systemd units; `scripts/uninstall.sh` removes it and keeps the data
+  (`docs/native-install.md`).
 
 #### Workers and scan tools
 - A Workers page shows each worker's version, queues, slots, last report, stale or offline state, running jobs and the

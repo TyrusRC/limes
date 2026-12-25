@@ -18,8 +18,8 @@ sha256sum --check --ignore-missing SHA256SUMS
 gh attestation verify limes-x86_64-unknown-linux-musl --repo TyrusRC/limes \
   --signer-workflow TyrusRC/limes/.github/workflows/release.yml --source-ref "refs/tags/v$VERSION"
 ```
-The binary alone is not a complete install: the web interface's static files are still looked up at the path of the
-build machine, and the scanner tools are not included. `.github/workflows/install-test.yml` installs a release on clean
+The binary contains the web interface's static files but not the scanner tools; `scripts/install.sh` installs both
+on amd64 (`docs/native-install.md`). `.github/workflows/install-test.yml` installs a release on clean
 Debian and Ubuntu containers after publishing (it can also be started by hand).
 
 ## Verify the image
