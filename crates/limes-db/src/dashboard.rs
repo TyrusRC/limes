@@ -282,6 +282,16 @@ pub async fn week_changes(pool: &PgPool, project_id: i64) -> Result<WeekChanges,
         .await?)
 }
 
+/// Whether the project has any asset. Score rows appear only after a scoring run, so they cannot tell this.
+pub async fn has_assets(pool: &PgPool, project_id: i64) -> Result<bool, DbError> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM assets WHERE project_id = $1)")
+            .bind(project_id)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
 /// How many assets each category was checked on (`assessed` only), and how many assets have a score row.
 pub async fn assessed_per_category(
     pool: &PgPool,

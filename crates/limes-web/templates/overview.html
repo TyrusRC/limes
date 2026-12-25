@@ -12,7 +12,7 @@
     {% if can_act %}<a class="button" href="{{ base }}/scans#start-scan">{% call ui::icon("play") %}{% endcall %}Start scan</a>{% endif %}
   </div>
 </header>
-{% if total_assets == 0 && attention.is_empty() %}
+{% if !has_assets && attention.is_empty() %}
 {% call ui::empty("globe", "Nothing to watch yet", "Limes finds hosts, services and weaknesses from the domains you own.") %}<a class="button" href="{{ base }}/assets#add-asset">Add your first domain</a>{% endcall %}
 {% else %}
 <div class="dash">

@@ -302,6 +302,7 @@ pub struct OverviewPage {
     delta: Option<Delta>,
     scored_assets: i64,
     total_assets: i64,
+    has_assets: bool,
     open_findings: i64,
     /// Open findings of high or critical severity.
     urgent: i64,
@@ -581,6 +582,8 @@ pub async fn show(
         .collect();
     let (checked, scored_assets, total_assets) =
         dashboard::assessed_per_category(pool, project_id).await?;
+    // Scores appear only after a scoring run, so they cannot tell whether the project is empty.
+    let has_assets = dashboard::has_assets(pool, project_id).await?;
     let open = findings::category_counts(pool, project_id).await?;
     let categories = category_rows(score.categories, &open, &checked, &base);
     let fixes = fix_first(&state, project_id, &base).await?;
@@ -600,6 +603,7 @@ pub async fn show(
             delta: delta(&history),
             scored_assets,
             total_assets,
+            has_assets,
             open_findings: counts.iter().sum(),
             urgent,
             exploited,
